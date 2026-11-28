@@ -14,7 +14,8 @@
     "lint": "uv run ruff check . && uv run ruff format --check . && uv run pyright && npm -w web run lint",
     "format": "uv run ruff format . && uv run ruff check --fix . && npm -w web run format",
     "check": "npm run lint && npm run test",
-    "build": "npm -w web run build"
+    "build": "npm -w web run build",
+    "e2e": "npm -w web run e2e"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

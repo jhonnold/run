@@ -1,0 +1,53 @@
+import { useEffect } from "react";
+import type { ReactElement } from "react";
+import { NavLink } from "react-router";
+
+import { NAV_ENTRIES } from "../nav";
+import { Icon } from "./Icon";
+import { PHONE_MENU_ID } from "./PhoneHeader";
+
+interface PhoneMenuProps {
+  onClose: () => void;
+}
+
+export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
+  useEffect(() => {
+    function closeOnEscape(event: KeyboardEvent): void {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [onClose]);
+
+  return (
+    <div id={PHONE_MENU_ID} className="phone-menu">
+      <div className="phone-bar">
+        <span className="wordmark">RUN</span>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Close menu"
+          onClick={onClose}
+          autoFocus
+        >
+          <Icon path="M6 6l12 12M18 6L6 18" size={22} />
+        </button>
+      </div>
+      <nav className="phone-menu__nav" aria-label="Menu">
+        {NAV_ENTRIES.map((entry) => (
+          <NavLink
+            key={entry.path}
+            to={entry.path}
+            end={entry.path === "/"}
+            className="phone-menu__link"
+            onClick={onClose}
+          >
+            {entry.label}
+          </NavLink>
+        ))}
+      </nav>
+    </div>
+  );
+}
