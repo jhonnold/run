@@ -1,8 +1,10 @@
 from pathlib import Path
 
 import pytest
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 
+from run_app.adapters.db import migration_config
 from run_app.api.health import health_manager
 from run_app.app import build_app
 from run_app.errors import DatabaseUnavailableError
@@ -20,7 +22,8 @@ def test_health_reports_schema_revision(database_path: Path) -> None:
 
     assert database_path.exists()
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "schema_revision": "0001"}
+    head = ScriptDirectory.from_config(migration_config()).get_current_head()
+    assert response.json() == {"status": "ok", "schema_revision": head}
 
 
 @pytest.mark.usefixtures("database_path")

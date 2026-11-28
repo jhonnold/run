@@ -4,8 +4,11 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+from run_app.adapters.tables import GarminConnectionRow
 from run_app.errors import DatabaseUnavailableError
+from run_app.models import StoredGarminKey
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
@@ -43,3 +46,28 @@ class SqlSchemaProbe:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         return str(revision)
+
+
+class SqlGarminKeyStore:
+    """Keep the one Garmin Personal API key in the database."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def load(self) -> StoredGarminKey | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(GarminConnectionRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return StoredGarminKey(api_key=row.api_key, expires_on=row.expires_on)
+
+    def save(self, key: StoredGarminKey) -> None:
+        row = GarminConnectionRow(id=1, api_key=key.api_key, expires_on=key.expires_on)
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
