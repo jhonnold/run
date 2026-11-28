@@ -17,8 +17,14 @@ export interface GarminConnection {
   expiresSoon: boolean;
 }
 
+export type ConnectGarmin = (
+  apiKey: string,
+  expiresOn: string,
+) => Promise<GarminConnection>;
+
 export interface GarminClient {
   get: () => Promise<GarminConnection>;
+  connect: ConnectGarmin;
 }
 
 export class GarminError extends Error {
@@ -117,4 +123,21 @@ export async function fetchGarminConnection(): Promise<GarminConnection> {
   );
 }
 
-export const garminClient: GarminClient = { get: fetchGarminConnection };
+/** Test the key against Garmin. The backend stores it only when Garmin accepts it. */
+export async function connectGarmin(
+  apiKey: string,
+  expiresOn: string,
+): Promise<GarminConnection> {
+  return parseGarminConnection(
+    await requestJson("/api/garmin/connection", GarminError, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: apiKey, expires_on: expiresOn }),
+    }),
+  );
+}
+
+export const garminClient: GarminClient = {
+  get: fetchGarminConnection,
+  connect: connectGarmin,
+};

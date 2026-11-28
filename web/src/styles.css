@@ -4,6 +4,7 @@
   --surface-2: #101317;
   --line: #1c2129;
   --border: #262c35;
+  --input-border: #3a414c;
   --text: #f2f4f7;
   --text-2: #c9d0d8;
   --muted: #9aa4b0;
@@ -12,6 +13,7 @@
   --accent-soft: rgb(212 255 58 / 14%);
   --warn: #ff9f5a;
   --warn-soft: rgb(255 159 90 / 14%);
+  --error: #ff7a93;
   --font-body: Inter, system-ui, sans-serif;
   --font-display: "Barlow Condensed", sans-serif;
 
@@ -280,6 +282,92 @@ button {
 .chip--warn {
   background: var(--warn-soft);
   color: var(--warn);
+}
+
+.row__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.row .key-form {
+  flex-basis: 100%;
+}
+
+.intro {
+  max-width: 600px;
+  margin: 0;
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.key-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 520px;
+}
+
+.key-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.key-form__ok {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.key-form__error {
+  color: var(--error);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.input {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:disabled {
+  color: var(--muted);
+  cursor: progress;
 }
 
 @media (width >= 1024px) {

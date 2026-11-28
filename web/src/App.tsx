@@ -9,6 +9,7 @@ import { NAV_ENTRIES } from "./nav";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Settings } from "./pages/Settings";
+import { Setup } from "./pages/Setup";
 import { Today } from "./pages/Today";
 import { DeskNav } from "./shell/DeskNav";
 import { ExpiryBanner } from "./shell/ExpiryBanner";
@@ -48,6 +49,7 @@ export function App({
           <Routes>
             <Route index element={<Today getHealth={getHealth} />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/setup" element={<Setup />} />
             {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
               (entry) => (
                 <Route
