@@ -1,0 +1,11 @@
+import os
+from pathlib import Path
+
+
+def database_url() -> str:
+    return os.environ.get("RUN_DATABASE_URL", "sqlite:///data/run.db")
+
+
+def web_dir() -> Path | None:
+    value = os.environ.get("RUN_WEB_DIR")
+    return Path(value) if value else None

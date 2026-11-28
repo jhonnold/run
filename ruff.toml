@@ -1,0 +1,24 @@
+target-version = "py313"
+line-length = 100
+extend-exclude = ["web"]
+
+[lint]
+select = ["ALL"]
+ignore = [
+    "D",      # docstrings: not required
+    "CPY",    # no copyright headers
+    "COM812", # conflicts with the formatter
+    "ISC001", # conflicts with the formatter
+]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Use a dataclass, Pydantic model or TypedDict instead of Any."
+"typing_extensions.Any".msg = "Use a dataclass, Pydantic model or TypedDict instead of Any."
+"unittest.mock".msg = "Fake adapters at the Protocol boundary instead of mocking."
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004"]
+"src/run_app/migrations/versions/*" = ["INP001"]
