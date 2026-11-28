@@ -21,7 +21,8 @@ class GarminKeyChecker:
             try:
                 authenticator.obtain_token(api_key, force_refresh=True)
             except HttpError as error:
-                if 400 <= error.status_code < 500:  # noqa: PLR2004
+                rejected = 400 <= error.status_code < 500 and error.status_code != 429  # noqa: PLR2004
+                if rejected:
                     raise GarminKeyRejectedError(error.status_code) from error
                 raise GarminUnavailableError from error
             except (GarminPersonalApiError, requests.RequestException) as error:

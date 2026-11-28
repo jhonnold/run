@@ -84,11 +84,12 @@ def test_a_rejected_key_raises_with_its_status(tmp_path: Path, status: int) -> N
     "transport",
     [
         ReplayTransport(status=500, body="Server error"),
+        ReplayTransport(status=429, body="Too many requests"),
         ReplayTransport(body="not a token"),
         ReplayTransport(error=requests.ConnectionError("no route")),
         ReplayTransport(error=requests.Timeout("too slow")),
     ],
-    ids=["server error", "not a token", "connection error", "timeout"],
+    ids=["server error", "rate limited", "not a token", "connection error", "timeout"],
 )
 def test_a_garmin_failure_raises_unavailable(tmp_path: Path, transport: ReplayTransport) -> None:
     with pytest.raises(GarminUnavailableError):
