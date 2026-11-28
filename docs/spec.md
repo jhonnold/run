@@ -89,9 +89,10 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 ### Stack
 
 - Python, FastAPI and SQLite.
+- SQLAlchemy and Alembic for the database and its migrations.
 - The official Garmin client, `garmin-connect-personal-api-python`.
 - The Claude Agent SDK for Python. See [ADR 2](adr/0002-claude-through-agent-sdk-subscription.md).
-- A separate design thread decides the interface. This specification gives no interface design.
+- The interface is a React single-page app in TypeScript. The backend serves the built app. The [design](https://claude.ai/artifact/7ra1mD1QZzHb6ubv7KvPki) shows each page.
 
 ### Garmin sync
 
@@ -171,7 +172,6 @@ Tests for the plan flow use the fake Claude adapter with fixed proposals, valid 
 - More than one user.
 - Strava.
 - Noom and other nutrition data. We did not check if Noom has an API.
-- Interface design.
 
 ## Phases
 
