@@ -1,0 +1,192 @@
+# Specification: run
+
+Date: 2026-11-28
+
+Terms in this document follow the [glossary](../GLOSSARY.md).
+
+## Problem
+
+Runna costs about 20 dollars each month and shows ads. It also has features for many users that one runner does not need. A plan from a chat prompt costs nothing, but it keeps no state. It cannot link an activity to a session, and it cannot track a plan across weeks.
+
+## Solution
+
+A self-hosted web app for one user. You enter an event and a goal, and the app builds a plan of run sessions and lifting sessions. The app reads your activities from Garmin and links them to sessions. When your results or your calendar change, the app adjusts the plan. When you have no event, a maintenance plan keeps you in training.
+
+## User stories
+
+### Setup
+
+1. As the runner, I enter my weekly template, so that the plan fits my normal week.
+2. As the runner, I enter the gear in my home gym, so that each lifting session uses gear that I have.
+3. As the runner, I approve an exercise list, so that lifting sessions contain exercises that I accept.
+4. As the runner, I see a baseline that the app proposes from about 12 weeks of Garmin history, and I can correct it.
+5. As the runner, I set miles and pounds as my units.
+
+### Events and plans
+
+6. As the runner, I enter a goal event with a distance, a date and a goal time, so that the app builds an event plan.
+7. As the runner, I see a warning and a predicted time range when my goal looks unrealistic, and I can continue.
+8. As the runner, I add a tune-up race, so that the plan holds it as a fixed session.
+9. As the runner, I see the skeleton for every week of an event plan.
+10. As the runner, I see full sessions for the detail window.
+11. As the runner, I get a maintenance plan when I have no event, so that I continue to train.
+12. As the runner, I set the weekly volume target of the maintenance plan.
+13. As the runner, I get a recovery block after a goal event, and then the maintenance plan starts.
+14. As the runner, I add an event during maintenance, and the event plan starts from my current fitness.
+
+### Sessions
+
+15. As the runner, I see each run session with its type, distance and pace zone.
+16. As the runner, I see each lifting session with its exercises, sets and repetitions.
+17. As the runner, I get lifting sessions that put legs and core first and include a small amount of upper body work.
+18. As the runner, I select the gym profile for one lifting session when I go to a commercial gym.
+
+### Activities and links
+
+19. As the runner, I see each Garmin activity in the app in less than an hour after it reaches Garmin Connect.
+20. As the runner, I see each activity linked to its session with no action from me.
+21. As the runner, I can move a link to a different session or remove it.
+22. As the runner, I can mark a lifting session as completed by hand.
+23. As the runner, I see the state of every session.
+24. As the runner, I see unplanned activities, and they count toward my load.
+
+### Adjustments
+
+25. As the runner, I get minor adjustments with no approval step.
+26. As the runner, I approve or reject each major adjustment before it applies.
+27. As the runner, I see a log of every adjustment with its reason.
+28. As the runner, I ask for an adjustment in plain text, for example a request for less load.
+29. As the runner, I change the event or the goal, and the plan rebuilds.
+
+### Disruptions
+
+30. As the runner, I add a disruption with a date range, so that the plan fits travel or a holiday.
+31. As the runner, I get the reduced mode by default: no lifting, and short, easy runs.
+32. As the runner, I can select the off mode, so that the plan has no sessions in that range.
+33. As the runner, I log that I am sick with no end date, and I end it when I am well.
+34. As the runner, I log a niggle, so that the plan limits the sessions near it.
+35. As the runner, I return from a disruption on a ramp. The plan does not add the missed sessions later.
+
+### Health
+
+36. As the runner, I see my Garmin health signals, which include weight and BMI.
+37. As the runner, I get a suggestion to ease a hard session when my health signals are poor. The plan does not change until I accept.
+
+### Lifting app (version 1.1)
+
+38. As the runner, I find each planned lifting session in Hevy as a routine.
+39. As the runner, I see each completed Hevy workout in the app, linked to its lifting session.
+
+## Implementation decisions
+
+### Hosting
+
+- The app runs in a Debian 13 LXC on pve-alpha, on VLAN 10. It follows the service pattern of the homelab repository.
+- Caddy serves the app at `run.lan.honnold.me`. Authelia protects it with the `two_factor` policy.
+- Access from other networks goes through the existing WireGuard VPN. The app has no public address.
+- The first build does not include notifications. Approvals that wait show in the app only.
+
+### Stack
+
+- Python, FastAPI and SQLite.
+- The official Garmin client, `garmin-connect-personal-api-python`.
+- The Claude Agent SDK for Python. See [ADR 2](adr/0002-claude-through-agent-sdk-subscription.md).
+- A separate design thread decides the interface. This specification gives no interface design.
+
+### Garmin sync
+
+- The app polls Garmin about every 30 minutes. Garmin offers no webhooks.
+- The app reads every endpoint that the Personal API gives and stores each raw response.
+- The app models these records: activities, sleep, HRV, resting heart rate, heart rate zones, VO2 max, body battery, stress, steps, weight and BMI.
+- The Personal API has no lap endpoint. To score an interval session, the app downloads the activity file and reads the laps from it.
+- The API key expires after 1 year at most. The app shows the expiry date and warns in the 2 weeks before it.
+- The app does not send workouts to the watch. See [ADR 1](adr/0001-garmin-read-only-official-api.md).
+
+### Plan generation
+
+- Claude returns a plan as a structured proposal. Code validates it. See [ADR 3](adr/0003-claude-proposes-code-validates.md).
+- If a proposal fails a guardrail, the app sends the failure to Claude and asks again. After repeated failures, the app keeps the current plan and shows an error.
+- Code calculates the pace zones from a recent race or time trial. Claude does not set paces.
+- The guardrails are:
+  - a limit on the increase in weekly volume from one week to the next
+  - a limit on the long run as a share of weekly volume
+  - no hard run sessions on consecutive days
+  - no heavy leg lifting on the day before a hard run session or a long run
+  - a taper before the goal event
+  - no session that breaks a disruption, a sick entry or a niggle entry
+- An event plan has a skeleton for every week and full sessions for the detail window only.
+- A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
+
+### Links
+
+- The app links an activity to the session with the same date and type and the nearest distance or duration.
+- A session becomes partial when the activity is well short of the plan. It becomes missed when the day ends with no activity.
+- A manual link takes priority over an automatic link.
+
+### Adjustments
+
+- Code checks the triggers. Claude runs only after a trigger. The triggers are:
+  - a missed or partial quality session or long run
+  - a pace or heart rate that is far from the target
+  - a new or changed disruption, sick entry or niggle entry
+  - the weekly review on Sunday evening
+  - a request from you
+  - a change to the event or the goal
+- A minor adjustment moves sessions inside one week or updates pace targets. It applies at once.
+- A major adjustment changes weekly volume, the long run progression or the chance of the goal. It waits for your approval.
+- The app logs every adjustment with its trigger, its reason and the sessions that changed.
+- An adjustment changes the detail window first. It changes the skeleton only when that is necessary.
+
+### Disruptions and health
+
+- A disruption in reduced mode removes the lifting sessions and replaces each run session with a short, easy run.
+- A disruption in off mode, and a sick entry, remove all sessions in the range.
+- After a disruption ends, the plan ramps from your current level. It does not reschedule the missed sessions.
+- Health signals are soft inputs. They cause suggestions only.
+
+### Lifting
+
+- You enter the gear of the home gym profile once and can edit it. The gym profile needs no gear list.
+- Claude builds each lifting session from the exercise list and the active equipment profile.
+- Lifting load decreases in the peak and taper weeks of an event plan.
+- In the first build, a Garmin strength activity or a manual mark completes a lifting session.
+- In version 1.1, the app sends each planned lifting session to Hevy as a routine and reads completed Hevy workouts by polling. This needs a Hevy Pro API key. Hevy webhooks need a public address, so the app does not use them.
+- When Garmin and Hevy both record the same lifting session, the app counts it one time.
+
+## Testing decisions
+
+Tests use four seams. Each test uses recorded or fixed data and makes no network call.
+
+1. The guardrail validator. Input: a plan or a proposal. Output: accept, or a list of failures.
+2. The link function. Input: sessions and activities. Output: links and session states.
+3. The trigger function. Input: plan state and new data. Output: the triggers that fire.
+4. The Garmin, Hevy and Claude adapters. Each has a fake that replays recorded responses.
+
+Tests for the plan flow use the fake Claude adapter with fixed proposals, valid and invalid.
+
+## Out of scope
+
+- Workouts sent to the watch. This is a later option.
+- Notifications outside the app.
+- More than one user.
+- Strava.
+- Noom and other nutrition data. We did not check if Noom has an API.
+- Interface design.
+
+## Phases
+
+1. Setup, Garmin sync and the activity list.
+2. Event plan and maintenance plan generation with guardrails.
+3. Links and session states.
+4. Triggers, adjustments and the approval step.
+5. Disruptions, sick entries and niggle entries.
+6. Health signals and suggestions.
+7. Version 1.1: Hevy routines and Hevy workouts.
+
+## Open questions
+
+- The numeric values of the guardrails, for example the weekly increase limit.
+- The thresholds for partial, and for a pace or heart rate that is far from the target.
+- The Hevy Pro price. Hevy's own pages did not confirm it.
+- If Garmin returns BMI with weight for this account.
+- The rate limits of the Garmin Personal API. Garmin does not publish them.

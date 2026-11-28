@@ -1,0 +1,119 @@
+# Glossary
+
+Each entry says what a thing is. Use these terms in code, documents and the interface.
+
+## Event
+
+A race with a distance and a date. A goal event is the one event that the plan trains for. A tune-up race is an extra event that the plan holds as a fixed session.
+
+_Avoid:_ race (as the general term), target.
+
+## Goal
+
+The finish time that you want at the goal event.
+
+## Plan
+
+The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block.
+
+_Avoid:_ program, schedule.
+
+## Event plan
+
+A plan that ends at a goal event. It has a skeleton for every week and a detail window.
+
+## Maintenance plan
+
+A plan with no event. It holds a weekly volume target and rolls forward 4 weeks at a time.
+
+## Recovery block
+
+A plan of 1 to 2 easy weeks that follows a goal event. The maintenance plan starts when it ends.
+
+## Skeleton
+
+The week-level outline of an event plan. For each week it gives the phase, the weekly volume and the long run distance.
+
+## Detail window
+
+The next 2 weeks of a plan. Only these weeks have full sessions.
+
+## Session
+
+One planned unit of training on one date. A session is a run session or a lifting session.
+
+_Avoid:_ workout (Garmin and Hevy use that word for their own records).
+
+## Session state
+
+The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption or your own choice excused the session.
+
+## Activity
+
+A record of training that you did. Garmin supplies run and strength activities. Hevy supplies lifting activities from version 1.1.
+
+## Link
+
+The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load.
+
+## Weekly template
+
+Your normal week: the days that you run, the long run day, the lifting days and the maximum session length.
+
+## Disruption
+
+A date range in which normal training is not possible. A disruption has one mode.
+
+- Reduced: no lifting, and each run is short and easy. This is the default.
+- Off: no sessions.
+- Sick: no sessions, with no fixed end date. The plan returns with a gentle ramp.
+
+_Avoid:_ skip, break, time off.
+
+## Adjustment
+
+A change to the active plan after it starts. A minor adjustment applies with no approval. A major adjustment waits for your approval.
+
+## Proposal
+
+A set of plan changes that Claude returns in a structured form. The guardrails accept or reject each proposal.
+
+## Guardrail
+
+A rule in code that every plan and every proposal must pass.
+
+## Pace zone
+
+A pace range for one type of run. Code calculates the pace zones from a recent race or time trial.
+
+## Baseline
+
+Your weekly volume and fitness at the start of a plan. The app proposes the baseline from Garmin history, and you confirm it.
+
+## Health signal
+
+A daily measurement from Garmin, such as sleep, HRV, resting heart rate, body battery or weight. A health signal is a soft input: it can cause a suggestion but not a plan change.
+
+## Hard input
+
+A statement from you that the plan must obey. A disruption, a sick entry and a niggle entry are hard inputs.
+
+## Niggle
+
+A minor pain or injury that you log. It limits the sessions near it.
+
+## Equipment profile
+
+The list of gear that a lifting session can use. The home gym profile holds the gear that you entered and is the default. The gym profile assumes a full commercial gym.
+
+## Exercise list
+
+The exercises that you approved for lifting sessions.
+
+## Trigger
+
+A condition in code that starts an adjustment. Code checks the triggers before it calls Claude.
+
+## Weekly review
+
+The Sunday evening run that scores the week and extends the detail window.
