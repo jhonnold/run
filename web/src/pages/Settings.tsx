@@ -2,12 +2,10 @@ import type { ReactElement } from "react";
 
 import { formatDate } from "../format";
 import type { GarminState } from "../garmin";
+import { useGarmin } from "../garmin";
 
-interface SettingsProps {
-  garmin: GarminState;
-}
-
-export function Settings({ garmin }: SettingsProps): ReactElement {
+export function Settings(): ReactElement {
+  const { state } = useGarmin();
   return (
     <>
       <h1 className="page-title">Settings</h1>
@@ -15,7 +13,7 @@ export function Settings({ garmin }: SettingsProps): ReactElement {
         <h2 id="connections" className="label">
           Connections
         </h2>
-        <GarminRow state={garmin} />
+        <GarminRow state={state} />
       </section>
     </>
   );

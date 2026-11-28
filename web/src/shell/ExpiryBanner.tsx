@@ -1,14 +1,10 @@
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { GarminState } from "../garmin";
-import { expiryWarning } from "../garmin";
+import { expiryWarning, useGarmin } from "../garmin";
 
-export function ExpiryBanner({
-  state,
-}: {
-  state: GarminState;
-}): ReactElement | null {
+export function ExpiryBanner(): ReactElement | null {
+  const { state } = useGarmin();
   if (state.kind !== "ready") return null;
   const { expiresSoon, daysLeft } = state.connection;
   if (!expiresSoon || daysLeft === null) return null;

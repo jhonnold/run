@@ -4,7 +4,7 @@ import { Route, Routes } from "react-router";
 
 import { fetchHealth, garminClient } from "./api";
 import type { GarminClient, HealthClient } from "./api";
-import { useGarminConnection } from "./garmin";
+import { GarminProvider } from "./garmin";
 import { NAV_ENTRIES } from "./nav";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
@@ -27,39 +27,40 @@ export function App({
   getHealth = fetchHealth,
   garmin = garminClient,
 }: AppProps): ReactElement {
-  const [garminState] = useGarminConnection(garmin);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
   }, []);
 
   return (
-    <div className="shell">
-      <PhoneHeader
-        menuOpen={menuOpen}
-        onOpenMenu={() => {
-          setMenuOpen(true);
-        }}
-      />
-      {menuOpen && <PhoneMenu onClose={closeMenu} />}
-      <DeskNav />
-      <main className="content">
-        <ExpiryBanner state={garminState} />
-        <Routes>
-          <Route index element={<Today getHealth={getHealth} />} />
-          <Route path="/settings" element={<Settings garmin={garminState} />} />
-          {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
-            (entry) => (
-              <Route
-                key={entry.path}
-                path={entry.path}
-                element={<Placeholder title={entry.label} />}
-              />
-            ),
-          )}
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </main>
-    </div>
+    <GarminProvider client={garmin}>
+      <div className="shell">
+        <PhoneHeader
+          menuOpen={menuOpen}
+          onOpenMenu={() => {
+            setMenuOpen(true);
+          }}
+        />
+        {menuOpen && <PhoneMenu onClose={closeMenu} />}
+        <DeskNav />
+        <main className="content">
+          <ExpiryBanner />
+          <Routes>
+            <Route index element={<Today getHealth={getHealth} />} />
+            <Route path="/settings" element={<Settings />} />
+            {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
+              (entry) => (
+                <Route
+                  key={entry.path}
+                  path={entry.path}
+                  element={<Placeholder title={entry.label} />}
+                />
+              ),
+            )}
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </main>
+      </div>
+    </GarminProvider>
   );
 }

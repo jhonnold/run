@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import type { GarminClient, GarminConnection } from "./api";
 
@@ -7,10 +8,22 @@ export type GarminState =
   | { kind: "ready"; connection: GarminConnection }
   | { kind: "error"; message: string };
 
-/** Load the Garmin connection once. The setter replaces it, for example after a new key. */
-export function useGarminConnection(
-  client: GarminClient,
-): [GarminState, (connection: GarminConnection) => void] {
+interface GarminContextValue {
+  state: GarminState;
+}
+
+const GarminContext = createContext<GarminContextValue | null>(null);
+
+interface GarminProviderProps {
+  client: GarminClient;
+  children: ReactNode;
+}
+
+/** Load the Garmin connection once and share it with every page. */
+export function GarminProvider({
+  client,
+  children,
+}: GarminProviderProps): ReactElement {
   const [state, setState] = useState<GarminState>({ kind: "loading" });
 
   useEffect(() => {
@@ -32,12 +45,15 @@ export function useGarminConnection(
     };
   }, [client]);
 
-  return [
-    state,
-    (connection) => {
-      setState({ kind: "ready", connection });
-    },
-  ];
+  return <GarminContext value={{ state }}>{children}</GarminContext>;
+}
+
+export function useGarmin(): GarminContextValue {
+  const value = useContext(GarminContext);
+  if (value === null) {
+    throw new Error("useGarmin needs a GarminProvider.");
+  }
+  return value;
 }
 
 export function expiryWarning(daysLeft: number): string {
