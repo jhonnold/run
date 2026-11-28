@@ -1,0 +1,22 @@
+{
+  "name": "run",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "web"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"uv run uvicorn --factory run_app.app:build_app --reload --reload-dir src\" \"npm -w web run dev\"",
+    "test": "uv run pytest -q && npm -w web run test",
+    "lint": "uv run ruff check . && uv run ruff format --check . && uv run pyright && npm -w web run lint",
+    "format": "uv run ruff format . && uv run ruff check --fix . && npm -w web run format",
+    "check": "npm run lint && npm run test",
+    "build": "npm -w web run build"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}
