@@ -7,7 +7,7 @@ import globals from "globals";
 import { configs as tsConfigs } from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["dist"] },
+  { ignores: ["dist", "test-results", "playwright-report"] },
   js.configs.recommended,
   tsConfigs.strictTypeChecked,
   tsConfigs.stylisticTypeChecked,
