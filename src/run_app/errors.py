@@ -1,2 +1,14 @@
 class DatabaseUnavailableError(Exception):
     """The database could not be read."""
+
+
+class GarminKeyRejectedError(Exception):
+    """Garmin did not accept the Personal API key."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Garmin rejected the key with status {status_code}")
+        self.status_code = status_code
+
+
+class GarminUnavailableError(Exception):
+    """Garmin could not be reached or did not answer as expected."""

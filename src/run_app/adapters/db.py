@@ -2,10 +2,11 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy import Date, Engine, bindparam, create_engine, make_url, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from run_app.errors import DatabaseUnavailableError
+from run_app.models import StoredGarminKey
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
@@ -43,3 +44,39 @@ class SqlSchemaProbe:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         return str(revision)
+
+
+class SqlGarminKeyStore:
+    """Keep the one Garmin Personal API key in the database."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def load(self) -> StoredGarminKey | None:
+        query = text("SELECT api_key, expires_on FROM garmin_connection WHERE id = 1").columns(
+            expires_on=Date,
+        )
+        try:
+            with self._engine.connect() as connection:
+                row = connection.execute(query).one_or_none()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return StoredGarminKey(api_key=row.api_key, expires_on=row.expires_on)
+
+    def save(self, key: StoredGarminKey) -> None:
+        statement = text(
+            "INSERT INTO garmin_connection (id, api_key, expires_on)"
+            " VALUES (1, :api_key, :expires_on)"
+            " ON CONFLICT (id) DO UPDATE"
+            " SET api_key = excluded.api_key, expires_on = excluded.expires_on",
+        ).bindparams(bindparam("expires_on", type_=Date))
+        try:
+            with self._engine.begin() as connection:
+                connection.execute(
+                    statement,
+                    {"api_key": key.api_key, "expires_on": key.expires_on},
+                )
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
