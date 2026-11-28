@@ -1,6 +1,7 @@
 :root {
   --bg: #0b0d10;
   --surface: #14181e;
+  --surface-2: #101317;
   --line: #1c2129;
   --border: #262c35;
   --text: #f2f4f7;
@@ -8,7 +9,9 @@
   --muted: #9aa4b0;
   --accent: #d4ff3a;
   --accent-hover: #e6ff85;
+  --accent-soft: rgb(212 255 58 / 14%);
   --warn: #ff9f5a;
+  --warn-soft: rgb(255 159 90 / 14%);
   --font-body: Inter, system-ui, sans-serif;
   --font-display: "Barlow Condensed", sans-serif;
 
@@ -199,6 +202,84 @@ button {
   flex-direction: column;
   gap: 12px;
   padding: 14px 16px 32px;
+}
+
+.label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.banner {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.banner--warn {
+  border: 1px solid var(--warn);
+  color: var(--warn);
+}
+
+.banner--warn a {
+  color: var(--warn);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.row--warn {
+  border-color: var(--warn);
+}
+
+.row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.row__title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.chip--warn {
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 @media (width >= 1024px) {

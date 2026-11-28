@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchHealth } from "./api";
+import { fetchGarminConnection, fetchHealth } from "./api";
 
 function stubFetch(result: () => Promise<Response>): void {
   vi.stubGlobal("fetch", vi.fn(result));
@@ -40,5 +40,67 @@ describe("fetchHealth", () => {
     stubFetch(() => Promise.resolve(Response.json({ status: "maybe" })));
 
     await expect(fetchHealth()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("fetchGarminConnection", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns the connection", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          connected: true,
+          expires_on: "2027-10-03",
+          days_left: 309,
+          expires_soon: false,
+        }),
+      ),
+    );
+
+    await expect(fetchGarminConnection()).resolves.toEqual({
+      connected: true,
+      expiresOn: "2027-10-03",
+      daysLeft: 309,
+      expiresSoon: false,
+    });
+  });
+
+  it("returns a connection with no key", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          connected: false,
+          expires_on: null,
+          days_left: null,
+          expires_soon: false,
+        }),
+      ),
+    );
+
+    await expect(fetchGarminConnection()).resolves.toMatchObject({
+      connected: false,
+      expiresOn: null,
+    });
+  });
+
+  it("fails with the detail of an error response", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ detail: "Database unavailable" }, { status: 503 }),
+      ),
+    );
+
+    await expect(fetchGarminConnection()).rejects.toThrow(
+      "Database unavailable",
+    );
+  });
+
+  it("fails on a body that is not a connection", async () => {
+    stubFetch(() => Promise.resolve(Response.json({ connected: "yes" })));
+
+    await expect(fetchGarminConnection()).rejects.toThrow("invalid response");
   });
 });
