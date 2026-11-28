@@ -1,60 +1,50 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { ReactElement } from "react";
+import { Route, Routes } from "react-router";
 
 import { fetchHealth } from "./api";
-import type { Health, HealthClient } from "./api";
-
-type HealthState =
-  | { kind: "loading" }
-  | { kind: "ready"; health: Health }
-  | { kind: "error"; message: string };
+import type { HealthClient } from "./api";
+import { NAV_ENTRIES } from "./nav";
+import { NotFound } from "./pages/NotFound";
+import { Placeholder } from "./pages/Placeholder";
+import { Today } from "./pages/Today";
+import { DeskNav } from "./shell/DeskNav";
+import { PhoneHeader } from "./shell/PhoneHeader";
+import { PhoneMenu } from "./shell/PhoneMenu";
 
 interface AppProps {
   getHealth?: HealthClient;
 }
 
 export function App({ getHealth = fetchHealth }: AppProps): ReactElement {
-  const [state, setState] = useState<HealthState>({ kind: "loading" });
-
-  useEffect(() => {
-    let active = true;
-    getHealth().then(
-      (health) => {
-        if (active) setState({ kind: "ready", health });
-      },
-      (error: unknown) => {
-        if (active) {
-          const message =
-            error instanceof Error ? error.message : "Unknown error.";
-          setState({ kind: "error", message });
-        }
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [getHealth]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+  }, []);
 
   return (
-    <main>
-      <h1>run</h1>
-      <HealthStatus state={state} />
-    </main>
+    <div className="shell">
+      <PhoneHeader
+        menuOpen={menuOpen}
+        onOpenMenu={() => {
+          setMenuOpen(true);
+        }}
+      />
+      {menuOpen && <PhoneMenu onClose={closeMenu} />}
+      <DeskNav />
+      <main className="content">
+        <Routes>
+          <Route index element={<Today getHealth={getHealth} />} />
+          {NAV_ENTRIES.filter((entry) => entry.path !== "/").map((entry) => (
+            <Route
+              key={entry.path}
+              path={entry.path}
+              element={<Placeholder title={entry.label} />}
+            />
+          ))}
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </main>
+    </div>
   );
-}
-
-function HealthStatus({ state }: { state: HealthState }): ReactElement {
-  switch (state.kind) {
-    case "loading":
-      return <p>Checking the backend…</p>;
-    case "ready":
-      return (
-        <p>
-          Backend: <strong>{state.health.status}</strong> (schema{" "}
-          {state.health.schemaRevision})
-        </p>
-      );
-    case "error":
-      return <p role="alert">Backend unavailable. {state.message}</p>;
-  }
 }
