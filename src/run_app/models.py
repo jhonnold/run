@@ -8,3 +8,13 @@ class StoredGarminKey:
 
     api_key: str = field(repr=False)
     expires_on: date
+
+
+@dataclass(frozen=True)
+class GarminConnection:
+    """The state of the Garmin connection, without the key."""
+
+    connected: bool
+    expires_on: date | None = None
+    days_left: int | None = None
+    expires_soon: bool = False

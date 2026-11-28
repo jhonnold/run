@@ -12,3 +12,7 @@ class GarminKeyRejectedError(Exception):
 
 class GarminUnavailableError(Exception):
     """Garmin could not be reached or did not answer as expected."""
+
+
+class ExpiryDateInPastError(Exception):
+    """The expiry date of a key is before today."""
