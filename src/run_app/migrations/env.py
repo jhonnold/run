@@ -3,10 +3,11 @@ from sqlalchemy import Connection
 
 from run_app import config as app_config
 from run_app.adapters.db import create_db_engine
+from run_app.adapters.tables import Base
 
 
 def run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection)
+    context.configure(connection=connection, target_metadata=Base.metadata)
     with context.begin_transaction():
         context.run_migrations()
 
