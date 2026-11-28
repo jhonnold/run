@@ -1,8 +1,10 @@
+import { useState } from "react";
 import type { ReactElement } from "react";
 
 import { formatDate } from "../format";
 import type { GarminState } from "../garmin";
 import { useGarmin } from "../garmin";
+import { GarminKeyForm } from "../shell/GarminKeyForm";
 
 export function Settings(): ReactElement {
   const { state } = useGarmin();
@@ -20,7 +22,9 @@ export function Settings(): ReactElement {
 }
 
 function GarminRow({ state }: { state: GarminState }): ReactElement {
+  const [replacing, setReplacing] = useState(false);
   const warn = state.kind === "ready" && state.connection.expiresSoon;
+  const connected = state.kind === "ready" && state.connection.connected;
   return (
     <div className={warn ? "row row--warn" : "row"}>
       <div className="row__text">
@@ -28,9 +32,29 @@ function GarminRow({ state }: { state: GarminState }): ReactElement {
         <GarminSummary state={state} />
       </div>
       {state.kind === "ready" && (
-        <span className={warn ? "chip chip--warn" : "chip"}>
-          {state.connection.connected ? "Connected" : "Not connected"}
-        </span>
+        <div className="row__actions">
+          <span className={warn ? "chip chip--warn" : "chip"}>
+            {connected ? "Connected" : "Not connected"}
+          </span>
+          {!replacing && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setReplacing(true);
+              }}
+            >
+              {connected ? "Replace key" : "Add key"}
+            </button>
+          )}
+        </div>
+      )}
+      {replacing && (
+        <GarminKeyForm
+          onConnected={() => {
+            setReplacing(false);
+          }}
+        />
       )}
     </div>
   );

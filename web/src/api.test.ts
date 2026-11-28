@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchGarminConnection, fetchHealth } from "./api";
+import { connectGarmin, fetchGarminConnection, fetchHealth } from "./api";
 
 function stubFetch(result: () => Promise<Response>): void {
   vi.stubGlobal("fetch", vi.fn(result));
@@ -102,5 +102,52 @@ describe("fetchGarminConnection", () => {
     stubFetch(() => Promise.resolve(Response.json({ connected: "yes" })));
 
     await expect(fetchGarminConnection()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("connectGarmin", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the key and the expiry date and returns the connection", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          connected: true,
+          expires_on: "2027-10-03",
+          days_left: 309,
+          expires_soon: false,
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(connectGarmin("my-key", "2027-10-03")).resolves.toEqual({
+      connected: true,
+      expiresOn: "2027-10-03",
+      daysLeft: 309,
+      expiresSoon: false,
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/garmin/connection", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: "my-key", expires_on: "2027-10-03" }),
+    });
+  });
+
+  it("fails with the error text of a rejected key", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json(
+          { detail: "Garmin rejected this key (401)." },
+          { status: 422 },
+        ),
+      ),
+    );
+
+    await expect(connectGarmin("bad", "2027-10-03")).rejects.toThrow(
+      "Garmin rejected this key (401).",
+    );
   });
 });

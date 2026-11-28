@@ -1,7 +1,14 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { GarminClient, GarminConnection } from "./api";
+import type { ConnectGarmin, GarminClient, GarminConnection } from "./api";
 
 export type GarminState =
   | { kind: "loading" }
@@ -10,6 +17,8 @@ export type GarminState =
 
 interface GarminContextValue {
   state: GarminState;
+  /** Test a key and store it. On success every page sees the new connection. */
+  connect: ConnectGarmin;
 }
 
 const GarminContext = createContext<GarminContextValue | null>(null);
@@ -45,7 +54,17 @@ export function GarminProvider({
     };
   }, [client]);
 
-  return <GarminContext value={{ state }}>{children}</GarminContext>;
+  const connect = useCallback<ConnectGarmin>(
+    async (apiKey, expiresOn) => {
+      const connection = await client.connect(apiKey, expiresOn);
+      setState({ kind: "ready", connection });
+      return connection;
+    },
+    [client],
+  );
+  const value = useMemo(() => ({ state, connect }), [state, connect]);
+
+  return <GarminContext value={value}>{children}</GarminContext>;
 }
 
 export function useGarmin(): GarminContextValue {

@@ -25,8 +25,25 @@ function connectedFor(daysLeft: number, expiresOn = "2027-10-03") {
   } satisfies GarminConnection;
 }
 
-function garminWith(connection: GarminConnection): GarminClient {
-  return { get: () => Promise.resolve(connection) };
+const REJECTED =
+  "Garmin rejected this key (401). Check that you copied all of it and that it is not expired.";
+
+function garminWith(
+  connection: GarminConnection,
+  connect: GarminClient["connect"] = () =>
+    Promise.reject(new GarminError(REJECTED)),
+): GarminClient {
+  return { get: () => Promise.resolve(connection), connect };
+}
+
+function enterKey(apiKey: string, expiresOn: string): void {
+  fireEvent.change(screen.getByLabelText("Personal API key"), {
+    target: { value: apiKey },
+  });
+  fireEvent.change(screen.getByLabelText("Expires on"), {
+    target: { value: expiresOn },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
 }
 
 interface Clients {
@@ -181,7 +198,9 @@ describe("Garmin key expiry", () => {
     "does not warn on %s when the key expires in 15 days",
     async (path) => {
       const connection = Promise.resolve(connectedFor(15));
-      renderAt(path, { garmin: { get: () => connection } });
+      renderAt(path, {
+        garmin: { ...garminWith(NOT_CONNECTED), get: () => connection },
+      });
 
       await act(() => connection);
 
@@ -236,6 +255,7 @@ describe("Settings", () => {
 
   it("shows an error when the connection cannot be read", async () => {
     const garmin: GarminClient = {
+      ...garminWith(NOT_CONNECTED),
       get: () => Promise.reject(new GarminError("Database unavailable")),
     };
 
@@ -244,5 +264,68 @@ describe("Settings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Database unavailable",
     );
+  });
+});
+
+describe("Garmin key form", () => {
+  it("connects in setup step 1 and shows the expiry date", async () => {
+    const calls: [string, string][] = [];
+    const garmin = garminWith(NOT_CONNECTED, (apiKey, expiresOn) => {
+      calls.push([apiKey, expiresOn]);
+      return Promise.resolve(connectedFor(309));
+    });
+    renderAt("/setup", { garmin });
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Connect Garmin" }),
+    ).toBeInTheDocument();
+
+    enterKey("my-key", "2027-10-03");
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Connected · key expires Oct 3, 2027",
+    );
+    expect(calls).toEqual([["my-key", "2027-10-03"]]);
+    expect(screen.getByLabelText("Personal API key")).toHaveValue("");
+  });
+
+  it("shows the error text when Garmin rejects the key", async () => {
+    renderAt("/setup");
+
+    enterKey("bad-key", "2027-10-03");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(REJECTED);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("replaces the key in Settings and updates the warning", async () => {
+    const garmin = garminWith(connectedFor(3, "2026-12-01"), () =>
+      Promise.resolve(connectedFor(309)),
+    );
+    renderAt("/settings", { garmin });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Garmin key expires in 3 days",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace key" }));
+    enterKey("new-key", "2027-10-03");
+
+    expect(
+      await screen.findByText("Connected · key expires Oct 3, 2027"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Personal API key")).not.toBeInTheDocument();
+  });
+
+  it("keeps the form open with the error when a replacement is rejected", async () => {
+    renderAt("/settings", { garmin: garminWith(connectedFor(309)) });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Replace key" }));
+    enterKey("bad-key", "2027-10-03");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(REJECTED);
+    expect(screen.getByLabelText("Personal API key")).toBeInTheDocument();
+    expect(
+      screen.getByText("Connected · key expires Oct 3, 2027"),
+    ).toBeInTheDocument();
   });
 });
