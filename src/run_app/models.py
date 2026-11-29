@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 
 
 @dataclass(frozen=True)
@@ -183,6 +183,32 @@ class Split:
     elevation_change_m: float | None = None
 
 
+class PaceBand(IntEnum):
+    """Where the pace at a point of a route falls among the paces of that run, slow to fast."""
+
+    SLOW = 0
+    MIDDLE = 1
+    FAST = 2
+
+
+@dataclass(frozen=True)
+class RoutePoint:
+    position: LatLon
+    band: PaceBand
+
+
+@dataclass(frozen=True)
+class Route:
+    """The positions of a run in order, each with its pace band.
+
+    `bounds` are the paces in seconds per meter between the bands, faster first. None means the
+    run was at an even pace, and every point is in the middle band.
+    """
+
+    points: tuple[RoutePoint, ...]
+    bounds: tuple[float, float] | None
+
+
 @dataclass(frozen=True)
 class RunReview:
     activity: Activity
@@ -190,3 +216,4 @@ class RunReview:
     laps: tuple[ReviewLap, ...] = ()
     splits: tuple[Split, ...] = ()
     totals: SessionTotals | None = None
+    route: Route | None = None

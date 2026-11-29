@@ -22,7 +22,7 @@ def mile_splits(
     full_miles = int(distance_m // METERS_PER_MILE)
     edges = [(0.0, 0.0)]
     edges += [
-        (mile * METERS_PER_MILE, _interpolate(distances, timers, mile * METERS_PER_MILE))
+        (mile * METERS_PER_MILE, interpolate(distances, timers, mile * METERS_PER_MILE))
         for mile in range(1, full_miles + 1)
     ]
     if distance_m > full_miles * METERS_PER_MILE:
@@ -41,7 +41,7 @@ def mile_splits(
     )
 
 
-def _interpolate(xs: Sequence[float], ys: Sequence[float], x: float) -> float:
+def interpolate(xs: Sequence[float], ys: Sequence[float], x: float) -> float:
     """The y at x on the line through the points, held flat past either end."""
     i = bisect_left(xs, x)
     if i == 0:
@@ -71,4 +71,4 @@ def _elevation_change(altitudes: Sequence[Sample], start_s: float, end_s: float)
         return None
     timers = [s.timer_s for s in altitudes]
     heights = [s.altitude_m or 0.0 for s in altitudes]
-    return _interpolate(timers, heights, end_s) - _interpolate(timers, heights, start_s)
+    return interpolate(timers, heights, end_s) - interpolate(timers, heights, start_s)
