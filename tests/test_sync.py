@@ -15,9 +15,15 @@ from run_app.errors import (
     SyncInProgressError,
 )
 from run_app.managers.poller import CHECK_SECONDS, poll_garmin
-from run_app.managers.sync import SyncManager
+from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
 from run_app.models import GarminFetch, StoredGarminKey, SyncStatus
-from tests.fakes import FakeActivitySource, FakeClock, FakeGarminKeyStore, a_run
+from tests.fakes import (
+    FakeActivitySource,
+    FakeClock,
+    FakeGarminKeyStore,
+    FakeRouteRecorder,
+    a_run,
+)
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 INTERVAL = timedelta(minutes=30)
@@ -28,12 +34,14 @@ def manager_with(
     source: FakeActivitySource,
     clock: FakeClock,
     key: StoredGarminKey | None = KEY,
+    routes: FakeRouteRecorder | None = None,
 ) -> SyncManager:
     return SyncManager(
         source,
         FakeGarminKeyStore(key),
         SqlActivityStore(engine),
         SqlSyncLog(engine),
+        routes=routes if routes is not None else FakeRouteRecorder(),
         now=clock.now,
         interval=INTERVAL,
     )
@@ -111,13 +119,15 @@ def test_a_failed_sync_keeps_the_old_data(
 
 
 def test_a_sync_with_no_key_fails(migrated_engine: Engine) -> None:
-    manager = manager_with(migrated_engine, FakeActivitySource(), FakeClock(), key=None)
+    routes = FakeRouteRecorder()
+    manager = manager_with(migrated_engine, FakeActivitySource(), FakeClock(), None, routes)
 
     with pytest.raises(GarminNotConnectedError):
         manager.sync()
     manager.poll()
 
     assert manager.status() == SyncStatus()
+    assert routes.limits == []
 
 
 class SyncNowDuringFetch(FakeActivitySource):
@@ -145,18 +155,34 @@ def test_a_sync_while_one_runs_is_refused(migrated_engine: Engine) -> None:
     assert len(source.windows) == 1
 
 
-def test_the_poll_syncs_only_when_due(migrated_engine: Engine) -> None:
+def test_the_poll_syncs_only_when_due_and_fetches_routes_each_time(
+    migrated_engine: Engine,
+) -> None:
     source = FakeActivitySource()
     clock = FakeClock()
-    manager = manager_with(migrated_engine, source, clock)
+    routes = FakeRouteRecorder()
+    manager = manager_with(migrated_engine, source, clock, routes=routes)
 
     manager.poll()
     clock.advance(minutes=29)
     manager.poll()
     clock.advance(minutes=1)
     manager.poll()
+    manager.sync()
 
-    assert len(source.windows) == 2
+    assert len(source.windows) == 3
+    assert routes.limits == [ROUTES_PER_POLL] * 3
+
+
+def test_the_poll_fetches_no_routes_after_a_failed_sync(migrated_engine: Engine) -> None:
+    source = FakeActivitySource(error=GarminUnavailableError())
+    routes = FakeRouteRecorder()
+    manager = manager_with(migrated_engine, source, FakeClock(), routes=routes)
+
+    manager.poll()
+
+    assert manager.status().failed
+    assert routes.limits == []
 
 
 def test_the_poller_keeps_polling_after_a_database_error() -> None:

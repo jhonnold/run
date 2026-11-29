@@ -22,6 +22,7 @@ from tests.fakes import (
     FakeActivitySource,
     FakeClock,
     FakeGarminKeyStore,
+    FakeRouteRecorder,
     a_run,
 )
 from tests.fit_files import START_LAT, START_LON, FitLap, north_of_start, recorded_run
@@ -40,6 +41,7 @@ def client_with(
         FakeGarminKeyStore(key),
         SqlActivityStore(engine),
         SqlSyncLog(engine),
+        routes=FakeRouteRecorder(),
         now=clock.now,
         interval=timedelta(minutes=30),
     )

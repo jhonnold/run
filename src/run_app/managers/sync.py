@@ -24,6 +24,8 @@ FIRST_SYNC_DAYS = 84
 """The first sync reads about 12 weeks of history."""
 OVERLAP_DAYS = 7
 """Later syncs read again from a week before the last success, for late uploads and renames."""
+ROUTES_PER_POLL = 25
+"""Each poll downloads at most this many activity files for route thumbnails."""
 
 
 class ActivitySource(Protocol):
@@ -46,6 +48,12 @@ class SyncLog(Protocol):
     def history(self) -> SyncHistory: ...
 
 
+class RouteRecorder(Protocol):
+    def record_missing_routes(self, limit: int) -> None:
+        """Store the route thumbnails of up to `limit` runs that have none yet."""
+        ...
+
+
 class SyncManager:
     def __init__(  # noqa: PLR0913
         self,
@@ -54,6 +62,7 @@ class SyncManager:
         activities: ActivityStore,
         log: SyncLog,
         *,
+        routes: RouteRecorder,
         now: Callable[[], datetime],
         interval: timedelta | None,
     ) -> None:
@@ -61,6 +70,7 @@ class SyncManager:
         self._keys = keys
         self._activities = activities
         self._log = log
+        self._routes = routes
         self._now = now
         self._interval = interval
         self._lock = threading.Lock()
@@ -97,14 +107,19 @@ class SyncManager:
         return self.status()
 
     def poll(self) -> None:
-        """Sync when a key is stored and the next sync is due."""
-        due = self.status().next_sync_at
-        if due is not None and self._now() < due:
-            return
+        """Sync when a key is stored and the next sync is due, then fetch missing routes.
+
+        Routes are fetched here and not in `sync`, so that Sync now stays quick. After a failed
+        sync they wait for the next good one, so a rejected key does not call Garmin each poll.
+        """
         if self._keys.load() is None:
             return
-        with suppress(SyncInProgressError):
-            self.sync()
+        due = self.status().next_sync_at
+        if due is None or self._now() >= due:
+            with suppress(SyncInProgressError):
+                self.sync()
+        if not self.status().failed:
+            self._routes.record_missing_routes(ROUTES_PER_POLL)
 
     def status(self) -> SyncStatus:
         history = self._log.history()

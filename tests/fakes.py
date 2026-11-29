@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 
 from run_app.errors import GarminKeyRejectedError
@@ -79,14 +80,28 @@ class FakeActivityFileStore:
 
 
 class FakeActivityRouteStore:
-    def __init__(self) -> None:
+    """`runs` are the Garmin ids of the runs, newest first."""
+
+    def __init__(self, runs: Sequence[int] = ()) -> None:
         self.routes: dict[int, ActivityRoute] = {}
+        self.runs = list(runs)
 
     def get(self, garmin_id: int) -> ActivityRoute | None:
         return self.routes.get(garmin_id)
 
     def upsert(self, route: ActivityRoute) -> None:
         self.routes[route.garmin_id] = route
+
+    def missing_runs(self, limit: int) -> list[int]:
+        return [garmin_id for garmin_id in self.runs if garmin_id not in self.routes][:limit]
+
+
+class FakeRouteRecorder:
+    def __init__(self) -> None:
+        self.limits: list[int] = []
+
+    def record_missing_routes(self, limit: int) -> None:
+        self.limits.append(limit)
 
 
 class FakeActivityFileSource:

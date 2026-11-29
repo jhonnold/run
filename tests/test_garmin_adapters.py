@@ -2,6 +2,7 @@ import base64
 import io
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -313,6 +314,18 @@ def test_the_route_store_keeps_a_thumbnail_and_the_lack_of_one(migrated_engine: 
     assert store.get(1) == route
     assert store.get(2) == ActivityRoute(2, computed_at, None)
     assert store.get(3) is None
+
+
+def test_the_missing_routes_are_runs_with_none_stored_newest_first(
+    migrated_engine: Engine,
+) -> None:
+    lift = replace(a_run(9, 28), type=ActivityType.STRENGTH)
+    SqlActivityStore(migrated_engine).upsert([a_run(1, 23), a_run(2, 24), a_run(3, 25), lift])
+    store = SqlActivityRouteStore(migrated_engine)
+    store.upsert(ActivityRoute(2, datetime(2026, 11, 29, tzinfo=UTC), None))
+
+    assert store.missing_runs(5) == [3, 1]
+    assert store.missing_runs(1) == [3]
 
 
 def test_the_sync_log_keeps_each_raw_response(migrated_engine: Engine) -> None:
