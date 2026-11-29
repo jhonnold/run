@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from run_app.adapters.tables import (
+    ActivityFileRow,
     ActivityRow,
     Base,
     GarminConnectionRow,
@@ -18,6 +19,7 @@ from run_app.adapters.tables import (
 from run_app.errors import DatabaseUnavailableError
 from run_app.models import (
     Activity,
+    ActivityFile,
     ActivityType,
     GarminResponse,
     StoredGarminKey,
@@ -128,6 +130,15 @@ class SqlActivityStore:
             raise DatabaseUnavailableError from error
         return [_activity(row) for row in rows]
 
+    def get(self, garmin_id: int) -> Activity | None:
+        query = select(ActivityRow).where(ActivityRow.garmin_id == garmin_id)
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return _activity(row) if row is not None else None
+
 
 def _fill_activity_row(row: ActivityRow, activity: Activity) -> None:
     row.garmin_id = activity.garmin_id
@@ -209,3 +220,37 @@ def _attempt(row: GarminSyncRow | None) -> SyncAttempt | None:
         finished_at=_from_db(row.finished_at),
         error=row.error,
     )
+
+
+class SqlActivityFileStore:
+    """Keep each activity file that Garmin sent, or the fact that Garmin has none."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def get(self, garmin_id: int) -> ActivityFile | None:
+        query = select(ActivityFileRow).where(ActivityFileRow.garmin_id == garmin_id)
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return ActivityFile(
+            garmin_id=row.garmin_id,
+            fetched_at=_from_db(row.fetched_at),
+            content=row.content,
+        )
+
+    def add(self, file: ActivityFile) -> None:
+        row = ActivityFileRow(
+            garmin_id=file.garmin_id,
+            fetched_at=_to_db(file.fetched_at),
+            content=file.content,
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.add(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
