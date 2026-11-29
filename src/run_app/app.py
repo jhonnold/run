@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 
 from run_app import config
 from run_app.adapters.db import (
+    SqlActivityFileStore,
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlSchemaProbe,
@@ -16,13 +17,19 @@ from run_app.adapters.db import (
     create_db_engine,
     upgrade_to_head,
 )
-from run_app.adapters.garmin import GarminActivitySource, GarminKeyChecker
+from run_app.adapters.fit import FitRecordingReader
+from run_app.adapters.garmin import (
+    GarminActivityFileSource,
+    GarminActivitySource,
+    GarminKeyChecker,
+)
 from run_app.api import activities, garmin, health
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.poller import poll_garmin
+from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
 
 
@@ -40,15 +47,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     )
     now = partial(datetime.now, UTC)
     minutes = config.garmin_sync_minutes()
+    activities = SqlActivityStore(engine)
     sync_manager = SyncManager(
         GarminActivitySource(token_cache, now),
         keys,
-        SqlActivityStore(engine),
+        activities,
         SqlSyncLog(engine),
         now=now,
         interval=timedelta(minutes=minutes) if minutes > 0 else None,
     )
     app.state.sync_manager = sync_manager
+    app.state.review_manager = ReviewManager(
+        activities,
+        SqlActivityFileStore(engine),
+        GarminActivityFileSource(token_cache),
+        FitRecordingReader(),
+        keys,
+        now=now,
+    )
     poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
     yield
     if poller is not None:
