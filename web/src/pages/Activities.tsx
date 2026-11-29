@@ -2,7 +2,8 @@ import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { ActivitiesClient, Activity } from "../api";
+import type { ActivitiesClient, Activity, ListedActivity } from "../api";
+import { RouteThumbnail } from "../map/RouteThumbnail";
 import {
   formatClock,
   formatDuration,
@@ -32,7 +33,7 @@ const FILTERS: readonly [Filter, string][] = [
 
 type ListState =
   | { kind: "loading" }
-  | { kind: "ready"; activities: Activity[] }
+  | { kind: "ready"; activities: ListedActivity[] }
   | { kind: "error"; message: string };
 
 interface ActivitiesProps {
@@ -226,7 +227,7 @@ function SyncProblem({
 function ActivityTable({
   activities,
 }: {
-  activities: Activity[];
+  activities: ListedActivity[];
 }): ReactElement | null {
   if (activities.length === 0) return null;
   return (
@@ -263,7 +264,7 @@ function ActivityTable({
   );
 }
 
-function ActivityRow({ activity }: { activity: Activity }): ReactElement {
+function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
   const { distanceM, durationS } = activity;
   const run = activity.type === "run";
   return (
@@ -271,7 +272,11 @@ function ActivityRow({ activity }: { activity: Activity }): ReactElement {
       <td className="muted">{formatShortDate(activity.startedAt)}</td>
       <td>
         <span className="activity-icon">
-          <Icon path={run ? RUN_ICON : LIFT_ICON} size={22} />
+          {activity.thumbnail === null ? (
+            <Icon path={run ? RUN_ICON : LIFT_ICON} size={22} />
+          ) : (
+            <RouteThumbnail thumbnail={activity.thumbnail} />
+          )}
           <span className="visually-hidden">{run ? "Run" : "Strength"}</span>
         </span>
       </td>

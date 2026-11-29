@@ -214,8 +214,18 @@ export interface Activity {
   averageHr: number | null;
 }
 
+/** [latitude, longitude] pairs along a route. */
+export type Thumbnail = [number, number][];
+
+/** An activity in the list, with its route thumbnail once its file has been read. */
+export interface ListedActivity extends Activity {
+  thumbnail: Thumbnail | null;
+}
+
 /** Read the activities that started on or after an ISO date, or all of them. */
-export type ActivitiesClient = (since: string | null) => Promise<Activity[]>;
+export type ActivitiesClient = (
+  since: string | null,
+) => Promise<ListedActivity[]>;
 
 export class ActivitiesError extends Error {
   override name = "ActivitiesError";
@@ -253,9 +263,37 @@ function parseActivity(item: unknown): Activity {
   throw new ActivitiesError(INVALID);
 }
 
+function parseThumbnail(item: unknown): Thumbnail | null {
+  if (item === null) return null;
+  if (!Array.isArray(item)) throw new ActivitiesError(INVALID);
+  const pairs: unknown[] = item;
+  return pairs.map((pair) => {
+    const values: unknown[] = Array.isArray(pair) ? pair : [];
+    const [lat, lon] = values;
+    if (
+      values.length === 2 &&
+      typeof lat === "number" &&
+      typeof lon === "number"
+    ) {
+      return [lat, lon];
+    }
+    throw new ActivitiesError(INVALID);
+  });
+}
+
+function parseListedActivity(item: unknown): ListedActivity {
+  if (typeof item === "object" && item !== null && "thumbnail" in item) {
+    return {
+      ...parseActivity(item),
+      thumbnail: parseThumbnail(item.thumbnail),
+    };
+  }
+  throw new ActivitiesError(INVALID);
+}
+
 export async function fetchActivities(
   since: string | null,
-): Promise<Activity[]> {
+): Promise<ListedActivity[]> {
   const query = since === null ? "" : `?since=${since}`;
   const body = await requestJson(`/api/activities${query}`, ActivitiesError);
   if (
@@ -264,7 +302,7 @@ export async function fetchActivities(
     "activities" in body &&
     Array.isArray(body.activities)
   ) {
-    return body.activities.map(parseActivity);
+    return body.activities.map(parseListedActivity);
   }
   throw new ActivitiesError(INVALID);
 }

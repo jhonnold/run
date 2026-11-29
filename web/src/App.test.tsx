@@ -19,6 +19,7 @@ import type {
   GarminClient,
   GarminConnection,
   HealthClient,
+  ListedActivity,
   RunReview,
   Route,
   RunReviewClient,
@@ -447,7 +448,7 @@ describe("Garmin key form", () => {
 });
 
 describe("Activities", () => {
-  const run: Activity = {
+  const run: ListedActivity = {
     garminId: 2,
     type: "run",
     name: "Easy run",
@@ -455,8 +456,13 @@ describe("Activities", () => {
     durationS: 2227,
     distanceM: 6470,
     averageHr: 138,
+    thumbnail: [
+      [40, -74],
+      [40.01, -74.01],
+      [40.02, -74],
+    ],
   };
-  const lift: Activity = {
+  const lift: ListedActivity = {
     garminId: 1,
     type: "strength",
     name: "Lift A · legs + core",
@@ -464,6 +470,7 @@ describe("Activities", () => {
     durationS: 2472,
     distanceM: null,
     averageHr: 112,
+    thumbnail: null,
   };
   const synced: SyncStatus = {
     lastSyncedAt: "2026-11-29T16:12:00Z",
@@ -497,6 +504,12 @@ describe("Activities", () => {
       "Wed 11/25RunEasy run4.0237:079:14138",
       "Tue 11/24StrengthLift A · legs + coreGarmin strength activity—41:12—112",
     ]);
+    // The run shows its route thumbnail, and the lift its type icon.
+    const [runRow, liftRow] = within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1);
+    expect(runRow?.querySelector(".route-thumbnail polyline")).not.toBeNull();
+    expect(liftRow?.querySelector(".route-thumbnail")).toBeNull();
     expect(
       screen.getByText("Showing 2 in the last 12 weeks"),
     ).toBeInTheDocument();
@@ -845,7 +858,7 @@ describe("Run review", () => {
 
   it("opens from the activity list and links back", async () => {
     renderAt("/activities", {
-      activities: () => Promise.resolve([run]),
+      activities: () => Promise.resolve([{ ...run, thumbnail: null }]),
       review: reviewOf(intervals),
     });
 

@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from run_app.adapters.db import SqlActivityStore, SqlSyncLog
+from run_app.adapters.db import SqlActivityRouteStore, SqlActivityStore, SqlSyncLog
 from run_app.adapters.tables import GarminResponseRow
 from run_app.errors import (
     DatabaseUnavailableError,
@@ -42,6 +42,7 @@ def manager_with(
         SqlActivityStore(engine),
         SqlSyncLog(engine),
         routes=routes if routes is not None else FakeRouteRecorder(),
+        thumbnails=SqlActivityRouteStore(engine),
         now=clock.now,
         interval=INTERVAL,
     )
@@ -71,7 +72,7 @@ def test_a_second_sync_adds_no_duplicate(migrated_engine: Engine) -> None:
     manager.sync()
     manager.sync()
 
-    assert [a.garmin_id for a in manager.activities()] == [2, 1]
+    assert [a.activity.garmin_id for a in manager.activities()] == [2, 1]
     with Session(migrated_engine) as session:
         assert session.scalar(select(func.count()).select_from(GarminResponseRow)) == 2
 
@@ -115,7 +116,7 @@ def test_a_failed_sync_keeps_the_old_data(
     assert status.error == text
     assert status.last_synced_at == clock.START
     assert status.last_attempt_at == clock.START + timedelta(minutes=30)
-    assert [a.garmin_id for a in manager.activities()] == [1]
+    assert [a.activity.garmin_id for a in manager.activities()] == [1]
 
 
 def test_a_sync_with_no_key_fails(migrated_engine: Engine) -> None:

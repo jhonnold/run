@@ -4,6 +4,7 @@ import {
   connectGarmin,
   fetchGarminConnection,
   fetchHealth,
+  fetchActivities,
   fetchRunReview,
   fetchSyncStatus,
   syncNow,
@@ -200,6 +201,56 @@ describe("the sync client", () => {
     stubFetch(() => Promise.resolve(Response.json({ ...body, failed: "no" })));
 
     await expect(fetchSyncStatus()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("fetchActivities", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const listed = {
+    garmin_id: 1,
+    type: "run",
+    name: "Easy run",
+    started_at: "2026-11-25T06:30:00",
+    duration_s: 2227,
+    distance_m: 6470,
+    average_hr: 138,
+    thumbnail: [
+      [40, -74],
+      [40.001, -74],
+    ],
+  };
+
+  it("returns each activity with its thumbnail or none", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          activities: [listed, { ...listed, garmin_id: 2, thumbnail: null }],
+        }),
+      ),
+    );
+
+    const activities = await fetchActivities(null);
+
+    expect(activities.map((a) => a.thumbnail)).toEqual([
+      [
+        [40, -74],
+        [40.001, -74],
+      ],
+      null,
+    ]);
+  });
+
+  it("fails on a thumbnail point that is not a pair", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ activities: [{ ...listed, thumbnail: [[40]] }] }),
+      ),
+    );
+
+    await expect(fetchActivities(null)).rejects.toThrow("invalid response");
   });
 });
 

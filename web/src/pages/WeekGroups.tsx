@@ -1,7 +1,8 @@
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { Activity } from "../api";
+import type { ListedActivity } from "../api";
+import { RouteThumbnail } from "../map/RouteThumbnail";
 import { METERS_PER_MILE, formatMiles, formatPace } from "../format";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
 
@@ -17,11 +18,11 @@ const MONTH_DAY = new Intl.DateTimeFormat("en-US", {
 
 interface Week {
   start: Date;
-  activities: Activity[];
+  activities: ListedActivity[];
 }
 
 /** Group activities, newest first, by the Monday of their week. */
-function byWeek(activities: readonly Activity[]): Week[] {
+function byWeek(activities: readonly ListedActivity[]): Week[] {
   const weeks = new Map<string, Week>();
   for (const activity of activities) {
     const start = weekStart(fromIsoDate(activity.startedAt));
@@ -52,7 +53,7 @@ function weekTitle(start: Date, now: Date): string {
 }
 
 interface WeekGroupsProps {
-  activities: readonly Activity[];
+  activities: readonly ListedActivity[];
   now: Date;
 }
 
@@ -87,7 +88,11 @@ export function WeekGroups({ activities, now }: WeekGroupsProps): ReactElement {
   );
 }
 
-function ActivityCard({ activity }: { activity: Activity }): ReactElement {
+function ActivityCard({
+  activity,
+}: {
+  activity: ListedActivity;
+}): ReactElement {
   const { distanceM, durationS, averageHr } = activity;
   const run = activity.type === "run";
   const hr = averageHr === null ? "" : ` · ${String(averageHr)} bpm`;
@@ -101,6 +106,11 @@ function ActivityCard({ activity }: { activity: Activity }): ReactElement {
       : `${String(Math.round(durationS / 60))}m`;
   return (
     <article className="activity-card">
+      {activity.thumbnail !== null && (
+        <span className="activity-icon">
+          <RouteThumbnail thumbnail={activity.thumbnail} />
+        </span>
+      )}
       <div className="activity-card__text">
         <span className="muted">
           {DAY.format(fromIsoDate(activity.startedAt))}

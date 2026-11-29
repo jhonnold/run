@@ -274,6 +274,23 @@ class SqlActivityRouteStore:
             raise DatabaseUnavailableError from error
         return _route(row) if row is not None else None
 
+    def get_many(self, garmin_ids: Sequence[int]) -> dict[int, tuple[LatLon, ...]]:
+        query = (
+            select(ActivityRouteRow)
+            .where(ActivityRouteRow.garmin_id.in_(garmin_ids))
+            .where(ActivityRouteRow.points.is_not(None))
+        )
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(query).all()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return {
+            row.garmin_id: thumbnail
+            for row in rows
+            if (thumbnail := _route(row).thumbnail) is not None
+        }
+
     def missing_runs(self, limit: int) -> list[int]:
         stored = select(ActivityRouteRow.garmin_id)
         query = (

@@ -12,7 +12,7 @@ from run_app.errors import (
 )
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import Activity, Route, RunReview, SyncStatus
+from run_app.models import Activity, ListedActivity, Route, RunReview, SyncStatus
 
 router = APIRouter()
 
@@ -28,8 +28,13 @@ class ActivityResponse(BaseModel):
     average_hr: int | None
 
 
+class ListedActivityResponse(ActivityResponse):
+    thumbnail: list[tuple[float, float]] | None
+    """About 48 [latitude, longitude] points along the route. None before the file is read."""
+
+
 class ActivitiesResponse(BaseModel):
-    activities: list[ActivityResponse]
+    activities: list[ListedActivityResponse]
 
 
 class LapResponse(BaseModel):
@@ -112,6 +117,23 @@ def _activity(activity: Activity) -> ActivityResponse:
     )
 
 
+def _listed(listed: ListedActivity) -> ListedActivityResponse:
+    activity = listed.activity
+    thumbnail = listed.thumbnail
+    return ListedActivityResponse(
+        garmin_id=activity.garmin_id,
+        type=activity.type.value,
+        name=activity.name,
+        started_at=activity.started_at_local,
+        duration_s=activity.duration_s,
+        distance_m=activity.distance_m,
+        average_hr=activity.average_hr,
+        thumbnail=[(round(p.lat, 5), round(p.lon, 5)) for p in thumbnail]
+        if thumbnail is not None
+        else None,
+    )
+
+
 def _review(review: RunReview) -> RunReviewResponse:
     totals = review.totals
     return RunReviewResponse(
@@ -178,7 +200,7 @@ def get_activities(manager: Manager, since: date | None = None) -> ActivitiesRes
         activities = manager.activities(since)
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
-    return ActivitiesResponse(activities=[_activity(a) for a in activities])
+    return ActivitiesResponse(activities=[_listed(a) for a in activities])
 
 
 @router.get("/activities/{garmin_id}")

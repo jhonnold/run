@@ -15,6 +15,8 @@ from run_app.models import (
     Activity,
     GarminFetch,
     GarminResponse,
+    LatLon,
+    ListedActivity,
     SyncAttempt,
     SyncHistory,
     SyncStatus,
@@ -48,6 +50,12 @@ class SyncLog(Protocol):
     def history(self) -> SyncHistory: ...
 
 
+class RouteThumbnails(Protocol):
+    def get_many(self, garmin_ids: Sequence[int]) -> dict[int, tuple[LatLon, ...]]:
+        """The thumbnails of those activities that have a route."""
+        ...
+
+
 class RouteRecorder(Protocol):
     def record_missing_routes(self, limit: int) -> None:
         """Store the route thumbnails of up to `limit` runs that have none yet."""
@@ -63,6 +71,7 @@ class SyncManager:
         log: SyncLog,
         *,
         routes: RouteRecorder,
+        thumbnails: RouteThumbnails,
         now: Callable[[], datetime],
         interval: timedelta | None,
     ) -> None:
@@ -71,6 +80,7 @@ class SyncManager:
         self._activities = activities
         self._log = log
         self._routes = routes
+        self._thumbnails = thumbnails
         self._now = now
         self._interval = interval
         self._lock = threading.Lock()
@@ -134,5 +144,7 @@ class SyncManager:
             next_sync_at=attempt.finished_at + self._interval if self._interval else None,
         )
 
-    def activities(self, since: date | None = None) -> list[Activity]:
-        return self._activities.list(since)
+    def activities(self, since: date | None = None) -> list[ListedActivity]:
+        activities = self._activities.list(since)
+        thumbnails = self._thumbnails.get_many([a.garmin_id for a in activities])
+        return [ListedActivity(a, thumbnails.get(a.garmin_id)) for a in activities]

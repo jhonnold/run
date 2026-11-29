@@ -314,6 +314,7 @@ def test_the_route_store_keeps_a_thumbnail_and_the_lack_of_one(migrated_engine: 
     assert store.get(1) == route
     assert store.get(2) == ActivityRoute(2, computed_at, None)
     assert store.get(3) is None
+    assert store.get_many([1, 2, 3]) == {1: route.thumbnail}
 
 
 def test_the_missing_routes_are_runs_with_none_stored_newest_first(

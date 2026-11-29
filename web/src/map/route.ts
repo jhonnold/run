@@ -1,4 +1,4 @@
-import type { PaceBand, Route } from "../api";
+import type { PaceBand, Route, Thumbnail } from "../api";
 
 /** The line color of each pace band: slow, middle, fast. */
 export const PACE_BAND_COLORS: Record<PaceBand, string> = {
@@ -53,4 +53,32 @@ export function routeBounds(
     [Math.min(...lons), Math.min(...lats)],
     [Math.max(...lons), Math.max(...lats)],
   ];
+}
+
+/**
+ * Fit a thumbnail into a square of `size` pixels with `padding` on each side, north up.
+ *
+ * Longitudes shrink by the cosine of the latitude, so the shape is not stretched.
+ */
+export function thumbnailPoints(
+  thumbnail: Thumbnail,
+  size: number,
+  padding: number,
+): [number, number][] {
+  const meanLat =
+    thumbnail.reduce((sum, [lat]) => sum + lat, 0) / thumbnail.length;
+  const cos = Math.cos((meanLat * Math.PI) / 180);
+  const xs = thumbnail.map(([, lon]) => lon * cos);
+  const ys = thumbnail.map(([lat]) => -lat);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const spanX = Math.max(...xs) - minX;
+  const spanY = Math.max(...ys) - minY;
+  const scale = (size - 2 * padding) / Math.max(spanX, spanY, Number.EPSILON);
+  const offsetX = (size - spanX * scale) / 2;
+  const offsetY = (size - spanY * scale) / 2;
+  return xs.map((x, i) => [
+    offsetX + (x - minX) * scale,
+    offsetY + ((ys[i] ?? minY) - minY) * scale,
+  ]);
 }
