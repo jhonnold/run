@@ -94,6 +94,10 @@ A rule in code that every plan and every proposal must pass.
 
 A pace range for one type of run. Code calculates the pace zones from a recent race or time trial.
 
+## Heart rate zone
+
+One of five heart rate ranges that Garmin holds for you. The review shows the time of a run in each zone. Zone 1 holds every heart rate below zone 2, and zone 5 has no top. A heart rate zone is not a pace zone.
+
 ## Baseline
 
 Your weekly volume and fitness at the start of a plan. The app proposes the baseline from Garmin history, and you confirm it.

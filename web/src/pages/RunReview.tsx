@@ -12,6 +12,8 @@ import {
   formatPace,
   formatStart,
 } from "../format";
+import { HrZones } from "../charts/HrZones";
+import { RunCharts } from "../charts/RunCharts";
 import type { MapViewComponent } from "../map/MapView";
 import { ReviewTabs } from "./ReviewTabs";
 import type { ReviewTab } from "./ReviewTabs";
@@ -112,10 +114,10 @@ export function RunReviewPage({
 }
 
 function reviewTabs(
-  { laps, splits, route }: RunReview,
+  { laps, splits, route, chart, hrZones }: RunReview,
   MapView: MapViewComponent,
 ): ReviewTab[] {
-  return [
+  const tabs: ReviewTab[] = [
     {
       id: "overview",
       label: "Overview",
@@ -137,6 +139,35 @@ function reviewTabs(
       ),
     },
   ];
+  if (chart.length > 0) {
+    tabs.push({
+      id: "charts",
+      label: "Charts",
+      panel: <Charts chart={chart} hrZones={hrZones} />,
+    });
+  }
+  return tabs;
+}
+
+function Charts({
+  chart,
+  hrZones,
+}: Pick<RunReview, "chart" | "hrZones">): ReactElement {
+  const hasHr = chart.some((point) => point.heartRate !== null);
+  return (
+    <>
+      <RunCharts points={chart} />
+      {hrZones !== null ? (
+        <HrZones zones={hrZones} />
+      ) : (
+        <p className="muted">
+          {hasHr
+            ? "The heart rate zones come with the next Garmin sync."
+            : "This run has no heart rate data."}
+        </p>
+      )}
+    </>
+  );
 }
 
 function BackLink(): ReactElement {

@@ -902,6 +902,81 @@ describe("Run review", () => {
     expect(laps).toHaveFocus();
   });
 
+  const chart = [0, 800, 1600, 2400].map((distanceM, index) => ({
+    distanceM,
+    paceSPerM: (480 - index * 10) / METERS_PER_MILE,
+    heartRate: 140 + index * 10,
+    altitudeM: 200 + index,
+  }));
+  const hrZones = [
+    { zone: 1, floorBpm: null, ceilingBpm: 130, timeS: 0 },
+    { zone: 2, floorBpm: 130, ceilingBpm: 145, timeS: 1000 },
+    { zone: 3, floorBpm: 145, ceilingBpm: 160, timeS: 1000 },
+    { zone: 4, floorBpm: 160, ceilingBpm: 170, timeS: 291 },
+    { zone: 5, floorBpm: 170, ceilingBpm: null, timeS: 0 },
+  ];
+
+  it("reads pace, heart rate and elevation at the cursor on the Charts tab", async () => {
+    renderAt("/activities/1?tab=charts", {
+      review: reviewOf({ ...intervals, chart, hrZones }),
+    });
+
+    const charts = within(
+      await screen.findByRole("region", {
+        name: "Pace, heart rate and elevation",
+      }),
+    );
+    expect(
+      charts.getByText("Move along the chart to read the values."),
+    ).toBeInTheDocument();
+    const cursor = charts.getByRole("slider", { name: "Cursor along the run" });
+    fireEvent.keyDown(cursor, { key: "ArrowRight" });
+    fireEvent.keyDown(cursor, { key: "ArrowRight" });
+    expect(
+      charts.getByText("Cursor · mile 0.50 · 7:50 /mi · 150 bpm · 659 ft"),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(cursor, { key: "End" });
+    expect(cursor).toHaveAttribute(
+      "aria-valuetext",
+      "mile 1.49, 7:30 /mi, 170 bpm, 666 ft",
+    );
+    const rows = within(
+      screen.getByRole("region", { name: "Heart rate zones" }),
+    )
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+    expect(rows).toEqual([
+      "Z1< 130 bpm0:000%",
+      "Z2130–144 bpm16:4044%",
+      "Z3145–159 bpm16:4043%",
+      "Z4160–169 bpm4:5113%",
+      "Z5170+ bpm0:000%",
+    ]);
+  });
+
+  it("shows pace and elevation for a run with no heart rate", async () => {
+    const noHr = chart.map((point) => ({ ...point, heartRate: null }));
+    renderAt("/activities/1?tab=charts", {
+      review: reviewOf({ ...intervals, chart: noHr, hrZones: null }),
+    });
+
+    const cursor = await screen.findByRole("slider");
+    fireEvent.keyDown(cursor, { key: "Home" });
+    expect(cursor).toHaveAttribute(
+      "aria-valuetext",
+      "mile 0.00, 8:00 /mi, 656 ft",
+    );
+    expect(
+      screen.getByRole("heading", { name: "Pace · Elevation" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("This run has no heart rate data."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Heart rate zones" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows the error for an unknown activity", async () => {
     renderAt("/activities/3");
 
