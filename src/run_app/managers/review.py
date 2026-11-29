@@ -5,6 +5,7 @@ from typing import Protocol
 
 from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, GarminUnavailableError
 from run_app.managers.garmin import GarminKeyStore
+from run_app.managers.route import route
 from run_app.managers.splits import mile_splits
 from run_app.models import (
     Activity,
@@ -89,6 +90,7 @@ class ReviewManager:
             laps=_named_laps(recording.laps),
             splits=mile_splits(recording.samples, activity.distance_m or 0.0, activity.duration_s),
             totals=recording.totals,
+            route=route(recording.samples),
         )
 
     def activity_file(self, garmin_id: int) -> ActivityFile | None:

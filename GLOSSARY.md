@@ -52,6 +52,14 @@ The state of a session: planned, completed, partial, missed or skipped. Skipped 
 
 A record of training that you did. Garmin supplies run and strength activities. Hevy supplies lifting activities from version 1.1.
 
+## Route
+
+The path of a run activity on the map, from the GPS positions in its activity file. The review colors the route by pace band. A route thumbnail is a small drawing of the route with no map under it.
+
+## Pace band
+
+One of three pace ranges within one run: the slowest third, the middle third and the fastest third of its distance. A run at an even pace has one pace band. A pace band is not a pace zone.
+
 ## Link
 
 The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load.

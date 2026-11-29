@@ -4,6 +4,7 @@ import pytest
 
 from run_app.errors import ActivityNotFoundError, GarminUnavailableError
 from run_app.managers.review import ReviewManager
+from run_app.managers.route import EVEN_PACE_S_PER_M, THUMBNAIL_POINTS, route, thumbnail
 from run_app.managers.splits import METERS_PER_MILE, mile_splits
 from run_app.models import (
     Activity,
@@ -12,6 +13,8 @@ from run_app.models import (
     FileState,
     Lap,
     LapIntensity,
+    LatLon,
+    PaceBand,
     Recording,
     ReviewLap,
     RunReview,
@@ -78,6 +81,16 @@ def test_two_opens_download_the_file_once() -> None:
     assert first.laps == (ReviewLap("Lap 1", 1609.344, 600.0, 140),)
     assert first.totals == TOTALS
     assert sum(split.distance_m for split in first.splits) == pytest.approx(RUN.distance_m)
+    assert first.route is None
+
+
+def test_a_file_with_gps_gives_the_route() -> None:
+    recording = Recording((), gps_run([6.0, 5.0, 4.0]), TOTALS)
+
+    review = manager_with(FakeActivityFileSource(), recording=recording).review(1)
+
+    assert review.route is not None
+    assert review.route.points[0].position == LatLon(40.0, -74.0)
 
 
 def test_a_run_with_no_file_is_not_downloaded_again() -> None:
@@ -199,3 +212,82 @@ def test_a_whole_number_of_miles_has_no_part_mile() -> None:
 
 def test_samples_with_no_distance_give_no_splits() -> None:
     assert mile_splits([Sample(0.0), Sample(10.0)], 1000.0, 10.0) == ()
+
+
+def gps_run(
+    paces_s_per_m: list[float], km_each: float = 1.0, gps_from_m: float = 0.0
+) -> tuple[Sample, ...]:
+    """Samples every 10 m due north, one stretch of `km_each` at each pace in turn."""
+    samples: list[Sample] = []
+    t = 0.0
+    d = 0.0
+    for pace in paces_s_per_m:
+        for _ in range(round(km_each * 100)):
+            position = LatLon(40.0 + d / 111_320, -74.0) if d >= gps_from_m else None
+            samples.append(Sample(t, d, position=position))
+            t += pace * 10
+            d += 10
+    samples.append(Sample(t, d, position=LatLon(40.0 + d / 111_320, -74.0)))
+    return tuple(samples)
+
+
+def test_the_route_bands_the_slow_middle_and_fast_thirds() -> None:
+    result = route(gps_run([6.0, 5.0, 4.0]))
+
+    assert result is not None
+    assert result.bounds is not None
+    faster, slower = result.bounds
+    assert 4.0 <= faster <= 5.0 <= slower <= 6.0
+    bands = [point.band for point in result.points]
+    assert bands[0] == PaceBand.SLOW
+    assert bands[len(bands) // 2] == PaceBand.MIDDLE
+    assert bands[-1] == PaceBand.FAST
+
+
+def test_a_stretch_at_a_bound_stays_in_one_band() -> None:
+    # The second and fourth stretches set the bounds, so rounding must not flip their points.
+    result = route(gps_run([0.36, 0.28, 0.47, 0.27, 0.45]))
+
+    assert result is not None
+    assert result.bounds == pytest.approx((0.28, 0.45))
+    bands = [point.band for point in result.points]
+    assert set(bands[110:190]) == {PaceBand.MIDDLE}
+    assert set(bands[410:490]) == {PaceBand.MIDDLE}
+
+
+def test_an_even_pace_gives_one_band() -> None:
+    nearly_even = 5.0 + EVEN_PACE_S_PER_M / 4
+
+    result = route(gps_run([5.0, nearly_even, 5.0]))
+
+    assert result is not None
+    assert result.bounds is None
+    assert {point.band for point in result.points} == {PaceBand.MIDDLE}
+
+
+def test_the_route_starts_where_gps_starts() -> None:
+    result = route(gps_run([5.0], gps_from_m=500.0))
+
+    assert result is not None
+    assert result.points[0].position.lat == pytest.approx(40.0 + 500 / 111_320)
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [even_run(2, 500), [Sample(0.0, 0.0, position=LatLon(40.0, -74.0))]],
+    ids=["no gps", "one position"],
+)
+def test_samples_that_make_no_line_give_no_route(samples: list[Sample]) -> None:
+    assert route(samples) is None
+    assert thumbnail(samples) is None
+
+
+def test_the_thumbnail_spreads_its_points_from_start_to_finish() -> None:
+    samples = gps_run([5.0, 4.0, 6.0])
+
+    points = thumbnail(samples)
+
+    assert points is not None
+    assert len(points) <= THUMBNAIL_POINTS
+    assert points[0] == samples[0].position
+    assert points[-1] == samples[-1].position
