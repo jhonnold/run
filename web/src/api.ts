@@ -202,3 +202,69 @@ export async function syncNow(): Promise<SyncStatus> {
 }
 
 export const syncClient: SyncClient = { get: fetchSyncStatus, syncNow };
+
+export interface Activity {
+  garminId: number;
+  type: "run" | "strength";
+  name: string;
+  /** Local time where the activity took place, ISO with no offset. */
+  startedAt: string;
+  durationS: number;
+  distanceM: number | null;
+  averageHr: number | null;
+}
+
+/** Read the activities that started on or after an ISO date, or all of them. */
+export type ActivitiesClient = (since: string | null) => Promise<Activity[]>;
+
+export class ActivitiesError extends Error {
+  override name = "ActivitiesError";
+}
+
+function parseActivity(item: unknown): Activity {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "garmin_id" in item &&
+    typeof item.garmin_id === "number" &&
+    "type" in item &&
+    (item.type === "run" || item.type === "strength") &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "started_at" in item &&
+    typeof item.started_at === "string" &&
+    "duration_s" in item &&
+    typeof item.duration_s === "number" &&
+    "distance_m" in item &&
+    (typeof item.distance_m === "number" || item.distance_m === null) &&
+    "average_hr" in item &&
+    (typeof item.average_hr === "number" || item.average_hr === null)
+  ) {
+    return {
+      garminId: item.garmin_id,
+      type: item.type,
+      name: item.name,
+      startedAt: item.started_at,
+      durationS: item.duration_s,
+      distanceM: item.distance_m,
+      averageHr: item.average_hr,
+    };
+  }
+  throw new ActivitiesError(INVALID);
+}
+
+export async function fetchActivities(
+  since: string | null,
+): Promise<Activity[]> {
+  const query = since === null ? "" : `?since=${since}`;
+  const body = await requestJson(`/api/activities${query}`, ActivitiesError);
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "activities" in body &&
+    Array.isArray(body.activities)
+  ) {
+    return body.activities.map(parseActivity);
+  }
+  throw new ActivitiesError(INVALID);
+}

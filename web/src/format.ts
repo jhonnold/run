@@ -23,3 +23,39 @@ export function formatAge(isoTime: string, now: Date): string {
   if (hours < 24) return `${String(hours)} h`;
   return `${String(Math.floor(hours / 24))} d`;
 }
+
+const METERS_PER_MILE = 1609.344;
+
+export function formatMiles(meters: number): string {
+  return (meters / METERS_PER_MILE).toFixed(2);
+}
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** Format seconds as "46:50" or "1:06:02". */
+export function formatDuration(seconds: number): string {
+  const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = twoDigits(total % 60);
+  if (hours === 0) return `${String(minutes)}:${rest}`;
+  return `${String(hours)}:${twoDigits(minutes)}:${rest}`;
+}
+
+/** Format the pace in minutes per mile, for example "9:14". */
+export function formatPace(seconds: number, meters: number): string {
+  return formatDuration((seconds / meters) * METERS_PER_MILE);
+}
+
+const WEEKDAY = new Intl.DateTimeFormat("en-US", {
+  weekday: "short",
+  timeZone: "UTC",
+});
+
+/** Format a local ISO time with no offset as "Fri 11/27". */
+export function formatShortDate(localIso: string): string {
+  const day = new Date(`${localIso.slice(0, 10)}T00:00:00Z`);
+  return `${WEEKDAY.format(day)} ${String(day.getUTCMonth() + 1)}/${String(day.getUTCDate())}`;
+}
