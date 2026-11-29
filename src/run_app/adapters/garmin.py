@@ -19,6 +19,7 @@ from run_app.models import Activity, ActivityType, GarminFetch, GarminResponse
 SEARCH_PATH = "/activitylist-service/activities/search/activities"
 PAGE_SIZE = 100
 MAX_PAGES = 50
+NOT_FOUND = 404
 
 # Garmin activity types: "running" and its child types, and "strength_training".
 RUN_TYPE_KEYS = frozenset(
@@ -111,6 +112,15 @@ def _activity(raw: dict[str, object]) -> Activity | None:
     )
 
 
+def _bearer_token(api_key: str, token_cache_file: Path, session: requests.Session | None) -> str:
+    """Exchange the key for a bearer token, or reuse the cached one."""
+    with PersonalApiAuthenticator(
+        session=session,
+        bearer_token_cache_file=token_cache_file,
+    ) as authenticator:
+        return authenticator.obtain_token(api_key).access_token
+
+
 class GarminActivitySource:
     """Read run and strength activities from the Garmin activity search."""
 
@@ -127,12 +137,8 @@ class GarminActivitySource:
     def fetch(self, api_key: str, start: date, end: date) -> GarminFetch:
         """Read every activity from `start` to `end`, inclusive, one page at a time."""
         try:
-            with PersonalApiAuthenticator(
-                session=self._session,
-                bearer_token_cache_file=self._token_cache_file,
-            ) as authenticator:
-                token = authenticator.obtain_token(api_key)
-            with GarminPersonalApiClient(token.access_token, session=self._session) as client:
+            token = _bearer_token(api_key, self._token_cache_file, self._session)
+            with GarminPersonalApiClient(token, session=self._session) as client:
                 return self._read_pages(client, start, end)
         except (GarminPersonalApiError, requests.RequestException) as error:
             raise _domain_error(error) from error
@@ -168,3 +174,28 @@ class GarminActivitySource:
             if len(entries) < PAGE_SIZE:
                 break
         return GarminFetch(responses=tuple(responses), activities=tuple(activities))
+
+
+class GarminActivityFileSource:
+    """Download the original activity file of one activity, as ZIP bytes."""
+
+    def __init__(self, token_cache_file: Path, session: requests.Session | None = None) -> None:
+        self._token_cache_file = token_cache_file
+        self._session = session
+
+    def download(self, api_key: str, garmin_id: int) -> bytes | None:
+        """Return None when Garmin has no file for the activity."""
+        try:
+            token = _bearer_token(api_key, self._token_cache_file, self._session)
+            with GarminPersonalApiClient(token, session=self._session) as client:
+                try:
+                    return client.download_activity(garmin_id)
+                except HttpError as error:
+                    if error.status_code != NOT_FOUND:
+                        raise
+                    return None
+                except GarminPersonalApiError:
+                    # The library raises its base error when the file is empty.
+                    return None
+        except (GarminPersonalApiError, requests.RequestException) as error:
+            raise _domain_error(error) from error

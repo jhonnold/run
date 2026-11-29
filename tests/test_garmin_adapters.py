@@ -16,7 +16,12 @@ from run_app.adapters.db import (
     SqlGarminKeyStore,
     SqlSyncLog,
 )
-from run_app.adapters.garmin import PAGE_SIZE, GarminActivitySource, GarminKeyChecker
+from run_app.adapters.garmin import (
+    PAGE_SIZE,
+    GarminActivityFileSource,
+    GarminActivitySource,
+    GarminKeyChecker,
+)
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
 from run_app.models import (
     Activity,
@@ -40,7 +45,7 @@ def jwt_with_exp(exp: int) -> str:
     return f"header.{payload}.signature"
 
 
-type Reply = tuple[int, str] | Exception
+type Reply = tuple[int, str | bytes] | Exception
 
 
 class ReplayTransport(BaseAdapter):
@@ -52,7 +57,7 @@ class ReplayTransport(BaseAdapter):
     def __init__(
         self,
         status: int = 200,
-        body: str = "",
+        body: str | bytes = "",
         error: Exception | None = None,
         then: Sequence[Reply] = (),
     ) -> None:
@@ -72,7 +77,7 @@ class ReplayTransport(BaseAdapter):
             raise reply
         response = requests.Response()
         response.status_code, body = reply
-        response.raw = io.BytesIO(body.encode())
+        response.raw = io.BytesIO(body.encode() if isinstance(body, str) else body)
         response.url = str(request.url)
         response.request = request
         return response
@@ -91,6 +96,12 @@ def source_with(transport: ReplayTransport, tmp_path: Path) -> GarminActivitySou
     session = requests.Session()
     session.mount("https://", transport)
     return GarminActivitySource(tmp_path / "token.json", lambda: FETCHED_AT, session=session)
+
+
+def files_with(transport: ReplayTransport, tmp_path: Path) -> GarminActivityFileSource:
+    session = requests.Session()
+    session.mount("https://", transport)
+    return GarminActivityFileSource(tmp_path / "token.json", session=session)
 
 
 FETCHED_AT = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
@@ -152,6 +163,52 @@ def test_a_failed_search_raises_a_domain_error(
 
     with pytest.raises(expected):
         source_with(transport, tmp_path).fetch("key", date(2026, 11, 22), date(2026, 11, 29))
+
+
+def test_the_file_source_downloads_the_zip(tmp_path: Path) -> None:
+    transport = ReplayTransport(*TOKEN, then=[(200, b"PK\x03\x04 zip")])
+
+    content = files_with(transport, tmp_path).download("key", 24951635703)
+
+    assert content == b"PK\x03\x04 zip"
+    assert transport.requests[1].url == (
+        "https://personal.connectapi.garmin.com/download-service/files/activity/24951635703"
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [(404, '{"message":"Activity not found"}'), (200, b"")],
+    ids=["not found", "empty"],
+)
+def test_the_file_source_returns_none_when_garmin_has_no_file(
+    tmp_path: Path,
+    reply: Reply,
+) -> None:
+    transport = ReplayTransport(*TOKEN, then=[reply])
+
+    assert files_with(transport, tmp_path).download("key", 1) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ((401, "Unauthorized"), GarminKeyRejectedError),
+        ((500, "Server error"), GarminUnavailableError),
+        ((429, "Too many requests"), GarminUnavailableError),
+        (requests.ConnectionError("no route"), GarminUnavailableError),
+    ],
+    ids=["rejected", "server error", "rate limited", "connection error"],
+)
+def test_a_failed_download_raises_a_domain_error(
+    tmp_path: Path,
+    reply: Reply,
+    expected: type[Exception],
+) -> None:
+    transport = ReplayTransport(*TOKEN, then=[reply])
+
+    with pytest.raises(expected):
+        files_with(transport, tmp_path).download("key", 1)
 
 
 def test_a_valid_key_passes_and_caches_the_token(tmp_path: Path) -> None:
