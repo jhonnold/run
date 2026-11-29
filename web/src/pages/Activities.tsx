@@ -276,7 +276,12 @@ function ActivityRow({ activity }: { activity: Activity }): ReactElement {
         </span>
       </td>
       <td>
-        <span className="activity-name">{activity.name}</span>
+        <Link
+          to={`/activities/${String(activity.garminId)}`}
+          className="activity-name"
+        >
+          {activity.name}
+        </Link>
         {!run && <span className="activity-sub">Garmin strength activity</span>}
       </td>
       <td className="num activity-dist">

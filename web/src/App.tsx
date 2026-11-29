@@ -2,11 +2,18 @@ import { useCallback, useState } from "react";
 import type { ReactElement } from "react";
 import { Route, Routes } from "react-router";
 
-import { fetchActivities, fetchHealth, garminClient, syncClient } from "./api";
+import {
+  fetchActivities,
+  fetchHealth,
+  fetchRunReview,
+  garminClient,
+  syncClient,
+} from "./api";
 import type {
   ActivitiesClient,
   GarminClient,
   HealthClient,
+  RunReviewClient,
   SyncClient,
 } from "./api";
 import { GarminProvider } from "./garmin";
@@ -14,6 +21,7 @@ import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
+import { RunReviewPage } from "./pages/RunReview";
 import { Settings } from "./pages/Settings";
 import { Setup } from "./pages/Setup";
 import { Today } from "./pages/Today";
@@ -28,6 +36,7 @@ interface AppProps {
   garmin?: GarminClient;
   sync?: SyncClient;
   activities?: ActivitiesClient;
+  review?: RunReviewClient;
   clock?: () => Date;
 }
 
@@ -41,6 +50,7 @@ export function App({
   garmin = garminClient,
   sync = syncClient,
   activities = fetchActivities,
+  review = fetchRunReview,
   clock = systemClock,
 }: AppProps): ReactElement {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -67,6 +77,10 @@ export function App({
               <Route
                 path="/activities"
                 element={<Activities getActivities={activities} />}
+              />
+              <Route
+                path="/activities/:garminId"
+                element={<RunReviewPage getReview={review} />}
               />
               <Route path="/settings" element={<Settings />} />
               <Route path="/setup" element={<Setup />} />

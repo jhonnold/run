@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 
 import type { Activity } from "../api";
 import { METERS_PER_MILE, formatMiles, formatPace } from "../format";
@@ -104,7 +105,12 @@ function ActivityCard({ activity }: { activity: Activity }): ReactElement {
         <span className="muted">
           {DAY.format(fromIsoDate(activity.startedAt))}
         </span>
-        <span className="activity-name">{activity.name}</span>
+        <Link
+          to={`/activities/${String(activity.garminId)}`}
+          className="activity-name"
+        >
+          {activity.name}
+        </Link>
         <span className="activity-sub">{meta}</span>
       </div>
       <span className="activity-card__big">{big}</span>
