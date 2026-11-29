@@ -1,6 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import CheckConstraint, Text
+from sqlalchemy import BigInteger, CheckConstraint, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -17,3 +17,39 @@ class GarminConnectionRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     api_key: Mapped[str] = mapped_column(Text)
     expires_on: Mapped[date]
+
+
+class ActivityRow(Base):
+    __tablename__ = "activity"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    type: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    started_at_local: Mapped[datetime]
+    started_at_utc: Mapped[datetime]
+    duration_s: Mapped[float]
+    distance_m: Mapped[float | None]
+    average_hr: Mapped[int | None]
+
+
+class GarminResponseRow(Base):
+    """A raw Garmin response. Times are UTC with no offset."""
+
+    __tablename__ = "garmin_response"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    endpoint: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime]
+    body: Mapped[str] = mapped_column(Text)
+
+
+class GarminSyncRow(Base):
+    """One sync attempt. Times are UTC with no offset. A row with no error succeeded."""
+
+    __tablename__ = "garmin_sync"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime]
+    error: Mapped[str | None] = mapped_column(Text)

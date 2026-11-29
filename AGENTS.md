@@ -25,6 +25,7 @@ Use the terms of `GLOSSARY.md` in code, documents and the interface.
 - Adapters raise domain exceptions, never library or HTTP client ones. Managers translate them, and only the interface maps them to HTTP status codes.
 - In tests, fake adapters at the `Protocol` boundary. Do not patch internals.
 - A schema change is a new Alembic revision. Do not edit a revision that has run.
+- A table of records from an outside source has a surrogate `id` primary key and a unique key from the source, for example the Garmin id. The adapter upserts by loading the rows for those keys, then updating or adding ORM rows. Do not build dicts of column values.
 
 ## Commits
 
