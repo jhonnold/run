@@ -63,3 +63,11 @@ class SyncAttempt:
 class SyncHistory:
     last_attempt: SyncAttempt | None = None
     last_success: SyncAttempt | None = None
+
+
+@dataclass(frozen=True)
+class GarminFetch:
+    """The activities that one fetch read, and the raw responses that held them."""
+
+    responses: tuple[GarminResponse, ...]
+    activities: tuple[Activity, ...]
