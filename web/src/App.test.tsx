@@ -733,6 +733,12 @@ describe("Run review", () => {
       "85 ft",
       "162 spm",
     ]);
+    expect(
+      screen.getByRole("tab", { name: "Overview", selected: true }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("This run has no GPS route.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
+    expect(screen.getByRole("tabpanel", { name: "Laps" })).toBeInTheDocument();
     expect(screen.getByText("3 laps")).toBeInTheDocument();
     const laps = within(screen.getByRole("table"))
       .getAllByRole("row")
@@ -879,6 +885,21 @@ describe("Run review", () => {
     const main = within(screen.getByRole("main"));
     fireEvent.click(main.getByRole("link", { name: "Activities" }));
     expect(await screen.findByRole("table")).toBeInTheDocument();
+  });
+
+  it("moves between the tabs with the arrow keys and keeps the tab in the URL", async () => {
+    renderAt("/activities/1?tab=laps", { review: reviewOf(intervals) });
+
+    const laps = await screen.findByRole("tab", { name: "Laps" });
+    expect(laps).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("3 laps")).toBeInTheDocument();
+    fireEvent.keyDown(laps, { key: "ArrowRight" });
+    const overview = screen.getByRole("tab", { name: "Overview" });
+    expect(overview).toHaveAttribute("aria-selected", "true");
+    expect(overview).toHaveFocus();
+    expect(screen.queryByText("3 laps")).not.toBeInTheDocument();
+    fireEvent.keyDown(overview, { key: "End" });
+    expect(laps).toHaveFocus();
   });
 
   it("shows the error for an unknown activity", async () => {

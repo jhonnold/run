@@ -13,6 +13,8 @@ import {
   formatStart,
 } from "../format";
 import type { MapViewComponent } from "../map/MapView";
+import { ReviewTabs } from "./ReviewTabs";
+import type { ReviewTab } from "./ReviewTabs";
 import { RouteMap } from "./RouteMap";
 
 type ReviewState =
@@ -64,7 +66,7 @@ export function RunReviewPage({
       </>
     );
   }
-  const { activity, file, laps, splits, route } = state.review;
+  const { activity, file } = state.review;
   const run = activity.type === "run";
   return (
     <>
@@ -97,12 +99,8 @@ export function RunReviewPage({
           later.
         </p>
       )}
-      {route !== null && <RouteMap route={route} MapView={MapView} />}
-      {(laps.length > 0 || splits.length > 0) && (
-        <div className="review-grid">
-          {laps.length > 0 && <LapTable laps={laps} />}
-          {splits.length > 0 && <MileSplits splits={splits} />}
-        </div>
+      {run && file === "read" && (
+        <ReviewTabs tabs={reviewTabs(state.review, MapView)} />
       )}
       <a
         href={`https://connect.garmin.com/modern/activity/${String(activity.garminId)}`}
@@ -111,6 +109,34 @@ export function RunReviewPage({
       </a>
     </>
   );
+}
+
+function reviewTabs(
+  { laps, splits, route }: RunReview,
+  MapView: MapViewComponent,
+): ReviewTab[] {
+  return [
+    {
+      id: "overview",
+      label: "Overview",
+      panel:
+        route === null ? (
+          <p className="muted">This run has no GPS route.</p>
+        ) : (
+          <RouteMap route={route} MapView={MapView} />
+        ),
+    },
+    {
+      id: "laps",
+      label: "Laps",
+      panel: (
+        <div className="review-grid">
+          {laps.length > 0 && <LapTable laps={laps} />}
+          {splits.length > 0 && <MileSplits splits={splits} />}
+        </div>
+      ),
+    },
+  ];
 }
 
 function BackLink(): ReactElement {
