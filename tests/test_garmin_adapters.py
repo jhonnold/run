@@ -1,7 +1,7 @@
 import base64
 import io
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from run_app.adapters.db import (
     create_db_engine,
     upgrade_to_head,
 )
-from run_app.adapters.garmin import GarminKeyChecker
+from run_app.adapters.garmin import PAGE_SIZE, GarminActivitySource, GarminKeyChecker
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
 from run_app.models import (
     Activity,
@@ -39,14 +39,24 @@ def jwt_with_exp(exp: int) -> str:
     return f"header.{payload}.signature"
 
 
-class ReplayTransport(BaseAdapter):
-    """Answer every request with one recorded response, or raise one error."""
+type Reply = tuple[int, str] | Exception
 
-    def __init__(self, status: int = 200, body: str = "", error: Exception | None = None) -> None:
+
+class ReplayTransport(BaseAdapter):
+    """Answer the first request with one recorded response, or raise one error.
+
+    Answer the requests after it with the replies in `then`, in order.
+    """
+
+    def __init__(
+        self,
+        status: int = 200,
+        body: str = "",
+        error: Exception | None = None,
+        then: Sequence[Reply] = (),
+    ) -> None:
         super().__init__()
-        self._status = status
-        self._body = body
-        self._error = error
+        self._replies: list[Reply] = [error or (status, body), *then]
         self.requests: list[requests.PreparedRequest] = []
 
     def send(
@@ -55,12 +65,13 @@ class ReplayTransport(BaseAdapter):
         *_args: object,
         **_kwargs: object,
     ) -> requests.Response:
+        reply = self._replies[min(len(self.requests), len(self._replies) - 1)]
         self.requests.append(request)
-        if self._error is not None:
-            raise self._error
+        if isinstance(reply, Exception):
+            raise reply
         response = requests.Response()
-        response.status_code = self._status
-        response.raw = io.BytesIO(self._body.encode())
+        response.status_code, body = reply
+        response.raw = io.BytesIO(body.encode())
         response.url = str(request.url)
         response.request = request
         return response
@@ -73,6 +84,73 @@ def checker_with(transport: ReplayTransport, tmp_path: Path) -> GarminKeyChecker
     session = requests.Session()
     session.mount("https://", transport)
     return GarminKeyChecker(tmp_path / "token.json", session=session)
+
+
+def source_with(transport: ReplayTransport, tmp_path: Path) -> GarminActivitySource:
+    session = requests.Session()
+    session.mount("https://", transport)
+    return GarminActivitySource(tmp_path / "token.json", lambda: FETCHED_AT, session=session)
+
+
+FETCHED_AT = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
+TOKEN = (200, jwt_with_exp(4_000_000_000))
+
+
+def search_entry(activity_id: int, type_key: str = "running") -> dict[str, object]:
+    return {
+        "activityId": activity_id,
+        "activityName": "Easy run",
+        "startTimeLocal": "2026-11-25 06:30:00",
+        "startTimeGMT": "2026-11-25 12:30:00",
+        "activityType": {"typeKey": type_key},
+        "distance": 6470.0,
+        "duration": 2227.0,
+        "averageHR": 138.0,
+    }
+
+
+def test_the_source_reads_pages_until_a_short_one(tmp_path: Path) -> None:
+    full = [search_entry(n) for n in range(PAGE_SIZE)]
+    short = [
+        search_entry(PAGE_SIZE, "strength_training"),
+        {"activityId": PAGE_SIZE + 1, "activityType": {"typeKey": "walking"}},
+    ]
+    transport = ReplayTransport(*TOKEN, then=[(200, json.dumps(full)), (200, json.dumps(short))])
+
+    fetched = source_with(transport, tmp_path).fetch("key", date(2026, 9, 6), date(2026, 11, 29))
+
+    assert len(transport.requests) == 3
+    assert [r.endpoint for r in fetched.responses] == [
+        f"/activitylist-service/activities/search/activities?start={start}&limit=100"
+        "&startDate=2026-09-06&endDate=2026-11-29"
+        for start in (0, 100)
+    ]
+    assert fetched.responses[1] == GarminResponse(
+        fetched.responses[1].endpoint, FETCHED_AT, json.dumps(short)
+    )
+    assert len(fetched.activities) == PAGE_SIZE + 1
+    assert fetched.activities[-1].type == ActivityType.STRENGTH
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ((401, "Unauthorized"), GarminKeyRejectedError),
+        ((500, "Server error"), GarminUnavailableError),
+        ((200, '{"not": "a list"}'), GarminUnavailableError),
+        (requests.ConnectionError("no route"), GarminUnavailableError),
+    ],
+    ids=["rejected", "server error", "unexpected body", "connection error"],
+)
+def test_a_failed_search_raises_a_domain_error(
+    tmp_path: Path,
+    reply: Reply,
+    expected: type[Exception],
+) -> None:
+    transport = ReplayTransport(*TOKEN, then=[reply])
+
+    with pytest.raises(expected):
+        source_with(transport, tmp_path).fetch("key", date(2026, 11, 22), date(2026, 11, 29))
 
 
 def test_a_valid_key_passes_and_caches_the_token(tmp_path: Path) -> None:
@@ -201,3 +279,25 @@ def test_the_sync_history_has_the_last_attempt_and_the_last_success(engine: Engi
     log.record(failed)
 
     assert log.history() == SyncHistory(last_attempt=failed, last_success=ok)
+
+
+def test_a_recorded_search_keeps_runs_and_strength_only(tmp_path: Path) -> None:
+    recorded = (Path(__file__).parent / "fixtures" / "garmin" / "activity_search.json").read_text()
+    transport = ReplayTransport(*TOKEN, then=[(200, recorded)])
+
+    fetched = source_with(transport, tmp_path).fetch("key", date(2026, 9, 6), date(2026, 11, 30))
+
+    assert json.loads(fetched.responses[0].body) == json.loads(recorded)
+    assert [(a.garmin_id, a.type, a.name) for a in fetched.activities] == [
+        (20_000_000_001, ActivityType.RUN, "Easy run"),
+        (20_000_000_002, ActivityType.RUN, "Long run"),
+        (20_000_000_003, ActivityType.STRENGTH, "Strength"),
+    ]
+    easy, _, strength = fetched.activities
+    assert easy.started_at_local == datetime(2026, 11, 27, 8, 3, 56)  # noqa: DTZ001
+    assert easy.started_at_utc == datetime(2026, 11, 27, 13, 3, 56, tzinfo=UTC)
+    assert (easy.distance_m, easy.duration_s, easy.average_hr) == pytest.approx(
+        (8206.46, 2614.31, 161),
+        abs=0.01,
+    )
+    assert strength.distance_m is None
