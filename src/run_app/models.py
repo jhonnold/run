@@ -136,6 +136,14 @@ class ActivityRoute:
 
 
 @dataclass(frozen=True)
+class ListedActivity:
+    """An activity in the list, with its route thumbnail when it has one."""
+
+    activity: Activity
+    thumbnail: tuple[LatLon, ...] | None = None
+
+
+@dataclass(frozen=True)
 class Sample:
     """One record of an activity file. `timer_s` is the timer time since the start."""
 

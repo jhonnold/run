@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Route } from "../api";
-import { bandLines, routeBounds } from "./route";
+import { bandLines, routeBounds, thumbnailPoints } from "./route";
 
 const route: Route = {
   points: [
@@ -55,6 +55,25 @@ describe("routeBounds", () => {
     expect(routeBounds(route)).toEqual([
       [-74.001, 40],
       [-73.999, 40.004],
+    ]);
+  });
+});
+
+describe("thumbnailPoints", () => {
+  it("fits the route in the square with north up and keeps its shape", () => {
+    const points = thumbnailPoints(
+      [
+        [40, -74],
+        [40.01, -74],
+      ],
+      48,
+      6,
+    );
+
+    // A line due north: the start is at the bottom and the finish at the top, centered.
+    expect(points).toEqual([
+      [24, 42],
+      [24, 6],
     ]);
   });
 });

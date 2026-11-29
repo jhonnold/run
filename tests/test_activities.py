@@ -16,7 +16,7 @@ from run_app.app import build_app
 from run_app.errors import GarminUnavailableError
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import Activity, ActivityType, StoredGarminKey
+from run_app.models import Activity, ActivityRoute, ActivityType, LatLon, StoredGarminKey
 from tests.fakes import (
     FakeActivityFileSource,
     FakeActivitySource,
@@ -42,6 +42,7 @@ def client_with(
         SqlActivityStore(engine),
         SqlSyncLog(engine),
         routes=FakeRouteRecorder(),
+        thumbnails=SqlActivityRouteStore(engine),
         now=clock.now,
         interval=timedelta(minutes=30),
     )
@@ -78,6 +79,8 @@ def test_sync_now_stores_each_raw_response_and_sets_the_last_sync_time(
 
 def test_the_activities_show_once_after_two_syncs(migrated_engine: Engine) -> None:
     source = FakeActivitySource((a_run(1, 24), a_run(2, 25)))
+    route = ActivityRoute(1, FakeClock.START, (LatLon(40.0, -74.0), LatLon(40.123456, -74.0)))
+    SqlActivityRouteStore(migrated_engine).upsert(route)
     with client_with(migrated_engine, source, FakeClock()) as client:
         client.post("/api/garmin/sync")
         client.post("/api/garmin/sync")
@@ -94,7 +97,9 @@ def test_the_activities_show_once_after_two_syncs(migrated_engine: Engine) -> No
         "duration_s": 2227.0,
         "distance_m": 6470.0,
         "average_hr": 138,
+        "thumbnail": None,
     }
+    assert everything[1]["thumbnail"] == [[40.0, -74.0], [40.12346, -74.0]]
     assert [a["garmin_id"] for a in recent["activities"]] == [2]
 
 

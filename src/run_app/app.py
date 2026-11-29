@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         activities,
         SqlSyncLog(engine),
         routes=review_manager,
+        thumbnails=SqlActivityRouteStore(engine),
         now=now,
         interval=timedelta(minutes=minutes) if minutes > 0 else None,
     )
