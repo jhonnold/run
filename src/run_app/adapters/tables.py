@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, LargeBinary, Text
+from sqlalchemy import JSON, BigInteger, CheckConstraint, LargeBinary, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -67,3 +67,17 @@ class ActivityFileRow(Base):
     garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     fetched_at: Mapped[datetime]
     content: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+
+class ActivityRouteRow(Base):
+    """The route thumbnail of one run activity, as [latitude, longitude] pairs. Times are UTC.
+
+    No points means that the activity file holds no route.
+    """
+
+    __tablename__ = "activity_route"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    computed_at: Mapped[datetime]
+    points: Mapped[list[list[float]] | None] = mapped_column(JSON)

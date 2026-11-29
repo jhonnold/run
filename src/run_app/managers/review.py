@@ -5,11 +5,12 @@ from typing import Protocol
 
 from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, GarminUnavailableError
 from run_app.managers.garmin import GarminKeyStore
-from run_app.managers.route import route
+from run_app.managers.route import route, thumbnail
 from run_app.managers.splits import mile_splits
 from run_app.models import (
     Activity,
     ActivityFile,
+    ActivityRoute,
     ActivityType,
     FileState,
     Lap,
@@ -46,6 +47,12 @@ class ActivityFileSource(Protocol):
         ...
 
 
+class ActivityRouteStore(Protocol):
+    def get(self, garmin_id: int) -> ActivityRoute | None: ...
+
+    def upsert(self, route: ActivityRoute) -> None: ...
+
+
 class RecordingReader(Protocol):
     def read(self, content: bytes) -> Recording | None:
         """Return None when the file holds nothing that can be read."""
@@ -61,12 +68,14 @@ class ReviewManager:
         reader: RecordingReader,
         keys: GarminKeyStore,
         *,
+        routes: ActivityRouteStore,
         now: Callable[[], datetime],
     ) -> None:
         self._activities = activities
         self._files = files
         self._source = source
         self._reader = reader
+        self._routes = routes
         self._keys = keys
         self._now = now
         self._lock = threading.Lock()
@@ -82,6 +91,9 @@ class ReviewManager:
         if file is None:
             return RunReview(activity, FileState.UNAVAILABLE)
         recording = self._reader.read(file.content) if file.content is not None else None
+        if self._routes.get(garmin_id) is None:
+            # Runs opened before routes were stored get their thumbnail now.
+            self._store_route(garmin_id, recording)
         if recording is None:
             return RunReview(activity, FileState.NONE)
         return RunReview(
@@ -112,6 +124,10 @@ class ReviewManager:
             file = ActivityFile(garmin_id=garmin_id, fetched_at=self._now(), content=content)
             self._files.add(file)
             return file
+
+    def _store_route(self, garmin_id: int, recording: Recording | None) -> None:
+        points = thumbnail(recording.samples) if recording is not None else None
+        self._routes.upsert(ActivityRoute(garmin_id, self._now(), points))
 
 
 def _named_laps(laps: Sequence[Lap]) -> tuple[ReviewLap, ...]:

@@ -4,7 +4,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
-from run_app.adapters.db import SqlActivityFileStore, SqlActivityStore, SqlSyncLog
+from run_app.adapters.db import (
+    SqlActivityFileStore,
+    SqlActivityRouteStore,
+    SqlActivityStore,
+    SqlSyncLog,
+)
 from run_app.adapters.fit import FitRecordingReader
 from run_app.api.activities import review_manager, sync_manager
 from run_app.app import build_app
@@ -131,6 +136,7 @@ def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestCli
         files,
         FitRecordingReader(),
         FakeGarminKeyStore(KEY),
+        routes=SqlActivityRouteStore(engine),
         now=FakeClock().now,
     )
     app = build_app()

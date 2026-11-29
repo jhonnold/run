@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from run_app import config
 from run_app.adapters.db import (
     SqlActivityFileStore,
+    SqlActivityRouteStore,
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlSchemaProbe,
@@ -63,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         GarminActivityFileSource(token_cache),
         FitRecordingReader(),
         keys,
+        routes=SqlActivityRouteStore(engine),
         now=now,
     )
     poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None

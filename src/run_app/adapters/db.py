@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from run_app.adapters.tables import (
     ActivityFileRow,
+    ActivityRouteRow,
     ActivityRow,
     Base,
     GarminConnectionRow,
@@ -20,8 +21,10 @@ from run_app.errors import DatabaseUnavailableError
 from run_app.models import (
     Activity,
     ActivityFile,
+    ActivityRoute,
     ActivityType,
     GarminResponse,
+    LatLon,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
@@ -254,3 +257,44 @@ class SqlActivityFileStore:
                 session.add(row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+
+class SqlActivityRouteStore:
+    """Keep the route thumbnail of each run, or the fact that it has none."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def get(self, garmin_id: int) -> ActivityRoute | None:
+        query = select(ActivityRouteRow).where(ActivityRouteRow.garmin_id == garmin_id)
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return _route(row) if row is not None else None
+
+    def upsert(self, route: ActivityRoute) -> None:
+        query = select(ActivityRouteRow).where(ActivityRouteRow.garmin_id == route.garmin_id)
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.scalars(query).first() or ActivityRouteRow(garmin_id=route.garmin_id)
+                row.computed_at = _to_db(route.computed_at)
+                row.points = (
+                    [[point.lat, point.lon] for point in route.thumbnail]
+                    if route.thumbnail is not None
+                    else None
+                )
+                session.add(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _route(row: ActivityRouteRow) -> ActivityRoute:
+    return ActivityRoute(
+        garmin_id=row.garmin_id,
+        computed_at=_from_db(row.computed_at),
+        thumbnail=tuple(LatLon(lat, lon) for lat, lon in row.points)
+        if row.points is not None
+        else None,
+    )

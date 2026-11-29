@@ -9,6 +9,7 @@ from run_app.managers.splits import METERS_PER_MILE, mile_splits
 from run_app.models import (
     Activity,
     ActivityFile,
+    ActivityRoute,
     ActivityType,
     FileState,
     Lap,
@@ -26,6 +27,7 @@ from tests.fakes import (
     FakeActivityFileSource,
     FakeActivityFileStore,
     FakeActivityLookup,
+    FakeActivityRouteStore,
     FakeClock,
     FakeGarminKeyStore,
     FakeRecordingReader,
@@ -55,6 +57,7 @@ def manager_with(
     files: FakeActivityFileStore | None = None,
     key: StoredGarminKey | None = KEY,
     recording: Recording | None = RECORDING,
+    routes: FakeActivityRouteStore | None = None,
 ) -> ReviewManager:
     return ReviewManager(
         FakeActivityLookup(RUN, LIFT),
@@ -62,6 +65,7 @@ def manager_with(
         source,
         FakeRecordingReader(recording),
         FakeGarminKeyStore(key),
+        routes=routes if routes is not None else FakeActivityRouteStore(),
         now=FakeClock().now,
     )
 
@@ -84,13 +88,37 @@ def test_two_opens_download_the_file_once() -> None:
     assert first.route is None
 
 
-def test_a_file_with_gps_gives_the_route() -> None:
+def test_a_file_with_gps_gives_the_route_and_stores_its_thumbnail() -> None:
     recording = Recording((), gps_run([6.0, 5.0, 4.0]), TOTALS)
+    routes = FakeActivityRouteStore()
 
-    review = manager_with(FakeActivityFileSource(), recording=recording).review(1)
+    review = manager_with(FakeActivityFileSource(), recording=recording, routes=routes).review(1)
 
     assert review.route is not None
     assert review.route.points[0].position == LatLon(40.0, -74.0)
+    stored = routes.routes[1]
+    assert stored.computed_at == FakeClock.START
+    assert stored.thumbnail == thumbnail(recording.samples)
+
+
+@pytest.mark.parametrize("recording", [RECORDING, None], ids=["no gps", "unreadable"])
+def test_a_file_with_no_route_stores_that_it_has_none(recording: Recording | None) -> None:
+    routes = FakeActivityRouteStore()
+
+    manager_with(FakeActivityFileSource(), recording=recording, routes=routes).review(1)
+
+    assert routes.routes[1] == ActivityRoute(1, FakeClock.START, None)
+
+
+def test_garmin_down_stores_no_route_and_a_stored_route_is_kept() -> None:
+    routes = FakeActivityRouteStore()
+    manager_with(FakeActivityFileSource(error=GarminUnavailableError()), routes=routes).review(1)
+    assert routes.routes == {}
+
+    kept = ActivityRoute(1, FakeClock.START, (LatLon(1.0, 2.0), LatLon(1.1, 2.0)))
+    routes.upsert(kept)
+    manager_with(FakeActivityFileSource(), routes=routes).review(1)
+    assert routes.routes[1] == kept
 
 
 def test_a_run_with_no_file_is_not_downloaded_again() -> None:
