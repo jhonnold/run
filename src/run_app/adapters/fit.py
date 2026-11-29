@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from garmin_fit_sdk import Decoder, Stream, convert_timestamp_to_datetime
 
-from run_app.models import Lap, LapIntensity, Recording, Sample, SessionTotals
+from run_app.models import Lap, LapIntensity, LatLon, Recording, Sample, SessionTotals
 
 if TYPE_CHECKING:
     # The SDK ships the message types as stubs only, so they exist for type checks alone.
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     )
 
 INTENSITIES = {intensity.value: intensity for intensity in LapIntensity}
+DEGREES_PER_SEMICIRCLE = 180 / 2**31
 
 
 class FitRecordingReader:
@@ -107,7 +108,17 @@ def _sample(timestamp: int | datetime, record: RecordMesg, timer: _Timer) -> Sam
         distance_m=record.get("distance"),
         heart_rate=record.get("heart_rate"),
         altitude_m=altitude,
+        position=_position(record),
     )
+
+
+def _position(record: RecordMesg) -> LatLon | None:
+    """The position in degrees. A record without both coordinates has none, never (0, 0)."""
+    lat = record.get("position_lat")
+    lon = record.get("position_long")
+    if lat is None or lon is None:
+        return None
+    return LatLon(lat * DEGREES_PER_SEMICIRCLE, lon * DEGREES_PER_SEMICIRCLE)
 
 
 def _totals(session: SessionMesg) -> SessionTotals:

@@ -119,6 +119,14 @@ class Lap:
 
 
 @dataclass(frozen=True)
+class LatLon:
+    """A point on the earth in degrees."""
+
+    lat: float
+    lon: float
+
+
+@dataclass(frozen=True)
 class Sample:
     """One record of an activity file. `timer_s` is the timer time since the start."""
 
@@ -126,6 +134,7 @@ class Sample:
     distance_m: float | None = None
     heart_rate: int | None = None
     altitude_m: float | None = None
+    position: LatLon | None = None
 
 
 @dataclass(frozen=True)

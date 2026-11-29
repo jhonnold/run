@@ -10,6 +10,10 @@ from garmin_fit_sdk import Encoder, Profile
 
 START = datetime(2026, 11, 3, 13, 8, 4, tzinfo=UTC)
 SAMPLE_EVERY_S = 10
+START_LAT = 40.0
+START_LON = -74.0
+METERS_PER_DEGREE_LAT = 111_320
+SEMICIRCLES_PER_DEGREE = 2**31 / 180
 
 
 @dataclass(frozen=True)
@@ -23,10 +27,12 @@ class FitLap:
 def recorded_run(
     laps: Sequence[FitLap],
     pause: tuple[float, float] | None = None,
+    gps_from_m: float | None = None,
 ) -> bytes:
     """A ZIP that holds a FIT file of a run at an even pace within each lap.
 
-    `pause` is (timer time when the timer stops, seconds stopped).
+    `pause` is (timer time when the timer stops, seconds stopped). With `gps_from_m`, the
+    records from that distance on hold a position on a line due north from START_LAT, START_LON.
     """
     pause_at, pause_s = pause if pause is not None else (float("inf"), 0.0)
 
@@ -57,16 +63,16 @@ def recorded_run(
                     {"timestamp": clock(pause_at), "event": "timer", "event_type": "start"},
                 )
             d = distance_m + lap.distance_m * step / steps
-            _write(
-                encoder,
-                "RECORD",
-                {
-                    "timestamp": clock(t),
-                    "distance": d,
-                    "heart_rate": lap.average_hr,
-                    "enhanced_altitude": 300 + d / 100,
-                },
-            )
+            record: dict[str, object] = {
+                "timestamp": clock(t),
+                "distance": d,
+                "heart_rate": lap.average_hr,
+                "enhanced_altitude": 300 + d / 100,
+            }
+            if gps_from_m is not None and d >= gps_from_m:
+                record["position_lat"] = semicircles(north_of_start(d))
+                record["position_long"] = semicircles(START_LON)
+            _write(encoder, "RECORD", record)
         _write(
             encoder,
             "LAP",
@@ -99,6 +105,15 @@ def recorded_run(
         },
     )
     return zipped(encoder.close())
+
+
+def north_of_start(distance_m: float) -> float:
+    """The latitude `distance_m` due north of the start."""
+    return START_LAT + distance_m / METERS_PER_DEGREE_LAT
+
+
+def semicircles(degrees: float) -> int:
+    return round(degrees * SEMICIRCLES_PER_DEGREE)
 
 
 def zipped(content: bytes, name: str = "24951635703_ACTIVITY.fit") -> bytes:
