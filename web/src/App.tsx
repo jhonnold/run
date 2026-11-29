@@ -2,8 +2,8 @@ import { useCallback, useState } from "react";
 import type { ReactElement } from "react";
 import { Route, Routes } from "react-router";
 
-import { fetchHealth, garminClient } from "./api";
-import type { GarminClient, HealthClient } from "./api";
+import { fetchHealth, garminClient, syncClient } from "./api";
+import type { GarminClient, HealthClient, SyncClient } from "./api";
 import { GarminProvider } from "./garmin";
 import { NAV_ENTRIES } from "./nav";
 import { NotFound } from "./pages/NotFound";
@@ -15,11 +15,16 @@ import { DeskNav } from "./shell/DeskNav";
 import { ExpiryBanner } from "./shell/ExpiryBanner";
 import { PhoneHeader } from "./shell/PhoneHeader";
 import { PhoneMenu } from "./shell/PhoneMenu";
+import { SyncProvider } from "./sync";
 
 interface AppProps {
   getHealth?: HealthClient;
   garmin?: GarminClient;
+  sync?: SyncClient;
+  clock?: () => Date;
 }
+
+const systemClock = (): Date => new Date();
 
 /** Pages that are built. Every other navigation entry shows a placeholder. */
 const BUILT = new Set(["/", "/settings"]);
@@ -27,6 +32,8 @@ const BUILT = new Set(["/", "/settings"]);
 export function App({
   getHealth = fetchHealth,
   garmin = garminClient,
+  sync = syncClient,
+  clock = systemClock,
 }: AppProps): ReactElement {
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => {
@@ -35,34 +42,36 @@ export function App({
 
   return (
     <GarminProvider client={garmin}>
-      <div className="shell">
-        <PhoneHeader
-          menuOpen={menuOpen}
-          onOpenMenu={() => {
-            setMenuOpen(true);
-          }}
-        />
-        {menuOpen && <PhoneMenu onClose={closeMenu} />}
-        <DeskNav />
-        <main className="content">
-          <ExpiryBanner />
-          <Routes>
-            <Route index element={<Today getHealth={getHealth} />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route path="/setup" element={<Setup />} />
-            {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
-              (entry) => (
-                <Route
-                  key={entry.path}
-                  path={entry.path}
-                  element={<Placeholder title={entry.label} />}
-                />
-              ),
-            )}
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </main>
-      </div>
+      <SyncProvider client={sync} clock={clock}>
+        <div className="shell">
+          <PhoneHeader
+            menuOpen={menuOpen}
+            onOpenMenu={() => {
+              setMenuOpen(true);
+            }}
+          />
+          {menuOpen && <PhoneMenu onClose={closeMenu} />}
+          <DeskNav />
+          <main className="content">
+            <ExpiryBanner />
+            <Routes>
+              <Route index element={<Today getHealth={getHealth} />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="/setup" element={<Setup />} />
+              {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
+                (entry) => (
+                  <Route
+                    key={entry.path}
+                    path={entry.path}
+                    element={<Placeholder title={entry.label} />}
+                  />
+                ),
+              )}
+              <Route path="*" element={<NotFound />} />
+            </Routes>
+          </main>
+        </div>
+      </SyncProvider>
     </GarminProvider>
   );
 }

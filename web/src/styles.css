@@ -397,3 +397,39 @@ button {
     font-size: 40px;
   }
 }
+
+/* Garmin sync status in the navigation */
+
+.desk-nav__status {
+  margin: 24px 0 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.phone-bar__end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sync-stamp {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sync-stamp svg {
+  color: var(--accent);
+}
+
+.sync-stamp--failed,
+.sync-stamp--failed svg {
+  color: var(--warn);
+}

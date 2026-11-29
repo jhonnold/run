@@ -4,7 +4,13 @@ import { describe, expect, it } from "vitest";
 
 import { App } from "./App";
 import { GarminError, HealthError } from "./api";
-import type { GarminClient, GarminConnection, HealthClient } from "./api";
+import type {
+  GarminClient,
+  GarminConnection,
+  HealthClient,
+  SyncClient,
+  SyncStatus,
+} from "./api";
 
 const healthy: HealthClient = () =>
   Promise.resolve({ status: "ok", schemaRevision: "0001" });
@@ -46,18 +52,45 @@ function enterKey(apiKey: string, expiresOn: string): void {
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
 }
 
+const NOW = new Date("2026-11-29T16:24:00Z");
+
+const NEVER_SYNCED: SyncStatus = {
+  lastSyncedAt: null,
+  lastAttemptAt: null,
+  failed: false,
+  error: null,
+  nextSyncAt: null,
+};
+
+function syncWith(status: SyncStatus): SyncClient {
+  return {
+    get: () => Promise.resolve(status),
+    syncNow: () => Promise.resolve(status),
+  };
+}
+
 interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
+  sync?: SyncClient;
 }
 
 function renderAt(
   path: string,
-  { getHealth = healthy, garmin = garminWith(NOT_CONNECTED) }: Clients = {},
+  {
+    getHealth = healthy,
+    garmin = garminWith(NOT_CONNECTED),
+    sync = syncWith(NEVER_SYNCED),
+  }: Clients = {},
 ): void {
   render(
     <MemoryRouter initialEntries={[path]}>
-      <App getHealth={getHealth} garmin={garmin} />
+      <App
+        getHealth={getHealth}
+        garmin={garmin}
+        sync={sync}
+        clock={() => NOW}
+      />
     </MemoryRouter>,
   );
 }
@@ -175,6 +208,51 @@ describe("App", () => {
       "The backend is not reachable.",
     );
     expect(screen.queryByText("ok")).not.toBeInTheDocument();
+  });
+});
+
+describe("Garmin sync status", () => {
+  const synced: SyncStatus = {
+    lastSyncedAt: "2026-11-29T16:12:00Z",
+    lastAttemptAt: "2026-11-29T16:12:00Z",
+    failed: false,
+    error: null,
+    nextSyncAt: "2026-11-29T16:42:00Z",
+  };
+
+  it("shows the last sync time and the key expiry in the navigation", async () => {
+    renderAt("/plan", {
+      garmin: garminWith(connectedFor(309)),
+      sync: syncWith(synced),
+    });
+
+    expect(
+      await within(nav("Main")).findByText(/Garmin synced 12 min ago/),
+    ).toHaveTextContent("API key valid to Oct 3, 2027");
+    expect(screen.getByLabelText("Garmin synced 12 min ago")).toHaveTextContent(
+      "12 min",
+    );
+  });
+
+  it("shows that the last sync failed", async () => {
+    renderAt("/plan", {
+      sync: syncWith({ ...synced, failed: true, error: "Garmin is down." }),
+    });
+
+    expect(
+      await within(nav("Main")).findByText("Garmin sync failed"),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Garmin sync failed")).toHaveTextContent(
+      "failed",
+    );
+  });
+
+  it("shows that Garmin has not synced yet", async () => {
+    renderAt("/plan");
+
+    expect(
+      await within(nav("Main")).findByText("Garmin not synced yet"),
+    ).toBeInTheDocument();
   });
 });
 

@@ -1,7 +1,9 @@
 import type { ReactElement } from "react";
 import { NavLink } from "react-router";
 
+import { formatAge } from "../format";
 import { NAV_ENTRIES } from "../nav";
+import { syncSummary, useSync } from "../sync";
 import { Icon } from "./Icon";
 
 export const PHONE_MENU_ID = "phone-menu";
@@ -19,16 +21,19 @@ export function PhoneHeader({
     <header className="phone-header">
       <div className="phone-bar">
         <span className="wordmark">RUN</span>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Open menu"
-          aria-expanded={menuOpen}
-          aria-controls={PHONE_MENU_ID}
-          onClick={onOpenMenu}
-        >
-          <Icon path="M4 6h16M4 12h16M4 18h16" size={22} />
-        </button>
+        <div className="phone-bar__end">
+          <SyncStamp />
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Open menu"
+            aria-expanded={menuOpen}
+            aria-controls={PHONE_MENU_ID}
+            onClick={onOpenMenu}
+          >
+            <Icon path="M4 6h16M4 12h16M4 18h16" size={22} />
+          </button>
+        </div>
       </div>
       <nav className="phone-tabs" aria-label="Tabs">
         {NAV_ENTRIES.filter((entry) => entry.tab).map((entry) => (
@@ -43,5 +48,25 @@ export function PhoneHeader({
         ))}
       </nav>
     </header>
+  );
+}
+
+/** The short sync time next to the menu button, for example "12 min". */
+function SyncStamp(): ReactElement | null {
+  const { state, now } = useSync();
+  const summary = syncSummary(state, now);
+  if (summary === null || state.kind !== "ready") return null;
+  const { failed, lastSyncedAt } = state.status;
+  let short = "–";
+  if (failed) short = "failed";
+  else if (lastSyncedAt !== null) short = formatAge(lastSyncedAt, now);
+  return (
+    <span
+      className={failed ? "sync-stamp sync-stamp--failed" : "sync-stamp"}
+      aria-label={summary}
+    >
+      <Icon path="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" size={13} />
+      {short}
+    </span>
   );
 }
