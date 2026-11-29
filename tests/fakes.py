@@ -4,6 +4,7 @@ from run_app.errors import GarminKeyRejectedError
 from run_app.models import (
     Activity,
     ActivityFile,
+    ActivityRoute,
     ActivityType,
     GarminFetch,
     GarminResponse,
@@ -75,6 +76,17 @@ class FakeActivityFileStore:
 
     def add(self, file: ActivityFile) -> None:
         self.files[file.garmin_id] = file
+
+
+class FakeActivityRouteStore:
+    def __init__(self) -> None:
+        self.routes: dict[int, ActivityRoute] = {}
+
+    def get(self, garmin_id: int) -> ActivityRoute | None:
+        return self.routes.get(garmin_id)
+
+    def upsert(self, route: ActivityRoute) -> None:
+        self.routes[route.garmin_id] = route
 
 
 class FakeActivityFileSource:

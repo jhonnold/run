@@ -127,6 +127,15 @@ class LatLon:
 
 
 @dataclass(frozen=True)
+class ActivityRoute:
+    """The route thumbnail of one activity. None means its activity file holds no route."""
+
+    garmin_id: int
+    computed_at: datetime
+    thumbnail: tuple[LatLon, ...] | None
+
+
+@dataclass(frozen=True)
 class Sample:
     """One record of an activity file. `timer_s` is the timer time since the start."""
 

@@ -12,6 +12,7 @@ from sqlalchemy import Engine, text
 
 from run_app.adapters.db import (
     SqlActivityFileStore,
+    SqlActivityRouteStore,
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlSyncLog,
@@ -26,8 +27,10 @@ from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
 from run_app.models import (
     Activity,
     ActivityFile,
+    ActivityRoute,
     ActivityType,
     GarminResponse,
+    LatLon,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
@@ -295,6 +298,20 @@ def test_the_file_store_keeps_a_file_and_the_lack_of_one(migrated_engine: Engine
 
     assert store.get(1) == file
     assert store.get(2) == no_file
+    assert store.get(3) is None
+
+
+def test_the_route_store_keeps_a_thumbnail_and_the_lack_of_one(migrated_engine: Engine) -> None:
+    store = SqlActivityRouteStore(migrated_engine)
+    computed_at = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
+    route = ActivityRoute(1, computed_at, (LatLon(40.0, -74.0), LatLon(40.001, -74.0)))
+
+    store.upsert(ActivityRoute(1, computed_at, None))
+    store.upsert(route)
+    store.upsert(ActivityRoute(2, computed_at, None))
+
+    assert store.get(1) == route
+    assert store.get(2) == ActivityRoute(2, computed_at, None)
     assert store.get(3) is None
 
 
