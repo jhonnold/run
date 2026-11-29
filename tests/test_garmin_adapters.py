@@ -1,17 +1,32 @@
 import base64
 import io
 import json
-from datetime import date
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 import requests
 from requests.adapters import BaseAdapter
+from sqlalchemy import Engine, text
 
-from run_app.adapters.db import SqlGarminKeyStore, create_db_engine, upgrade_to_head
+from run_app.adapters.db import (
+    SqlActivityStore,
+    SqlGarminKeyStore,
+    SqlSyncLog,
+    create_db_engine,
+    upgrade_to_head,
+)
 from run_app.adapters.garmin import GarminKeyChecker
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
-from run_app.models import StoredGarminKey
+from run_app.models import (
+    Activity,
+    ActivityType,
+    GarminResponse,
+    StoredGarminKey,
+    SyncAttempt,
+    SyncHistory,
+)
 
 KEY_EXCHANGE_URL = (
     "https://personal.connectapi.garmin.com"
@@ -96,9 +111,15 @@ def test_a_garmin_failure_raises_unavailable(tmp_path: Path, transport: ReplayTr
         checker_with(transport, tmp_path).check("good-key")
 
 
-def test_the_store_saves_loads_and_replaces_the_key(database_path: Path) -> None:
+@pytest.fixture
+def engine(database_path: Path) -> Iterator[Engine]:
     engine = create_db_engine(f"sqlite:///{database_path}")
     upgrade_to_head(engine)
+    yield engine
+    engine.dispose()
+
+
+def test_the_store_saves_loads_and_replaces_the_key(engine: Engine) -> None:
     store = SqlGarminKeyStore(engine)
 
     assert store.load() is None
@@ -107,4 +128,76 @@ def test_the_store_saves_loads_and_replaces_the_key(database_path: Path) -> None
     store.save(StoredGarminKey(api_key="second", expires_on=date(2027, 11, 1)))
 
     assert store.load() == StoredGarminKey(api_key="second", expires_on=date(2027, 11, 1))
-    engine.dispose()
+
+
+def a_run(garmin_id: int, day: int, name: str = "Easy run") -> Activity:
+    return Activity(
+        garmin_id=garmin_id,
+        type=ActivityType.RUN,
+        name=name,
+        started_at_local=datetime(2026, 11, day, 6, 30),  # noqa: DTZ001 - local time, no offset
+        started_at_utc=datetime(2026, 11, day, 12, 30, tzinfo=UTC),
+        duration_s=2227.0,
+        distance_m=6470.0,
+        average_hr=138,
+    )
+
+
+def test_a_second_upsert_updates_and_adds_no_duplicate(engine: Engine) -> None:
+    store = SqlActivityStore(engine)
+    lift = Activity(
+        garmin_id=3,
+        type=ActivityType.STRENGTH,
+        name="Lift A",
+        started_at_local=datetime(2026, 11, 24, 18, 0),  # noqa: DTZ001
+        started_at_utc=datetime(2026, 11, 25, 0, 0, tzinfo=UTC),
+        duration_s=2472.0,
+    )
+
+    store.upsert([a_run(1, 24), lift])
+    store.upsert([a_run(1, 24, name="Easy run, renamed"), a_run(2, 25), a_run(2, 25)])
+
+    assert store.list() == [a_run(2, 25), lift, a_run(1, 24, name="Easy run, renamed")]
+
+
+def test_the_list_starts_on_the_since_date(engine: Engine) -> None:
+    store = SqlActivityStore(engine)
+    store.upsert([a_run(1, 23), a_run(2, 24), a_run(3, 25)])
+
+    assert [a.garmin_id for a in store.list(since=date(2026, 11, 24))] == [3, 2]
+
+
+def test_the_sync_log_keeps_each_raw_response(engine: Engine) -> None:
+    log = SqlSyncLog(engine)
+    fetched_at = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
+
+    log.add_responses([GarminResponse("/activities?start=0", fetched_at, "[]")])
+    log.add_responses([GarminResponse("/activities?start=0", fetched_at, "[{}]")])
+
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT endpoint, fetched_at, body FROM garmin_response ORDER BY id"),
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        ("/activities?start=0", "2026-11-29 16:12:00.000000", "[]"),
+        ("/activities?start=0", "2026-11-29 16:12:00.000000", "[{}]"),
+    ]
+
+
+def test_the_sync_history_has_the_last_attempt_and_the_last_success(engine: Engine) -> None:
+    log = SqlSyncLog(engine)
+    assert log.history() == SyncHistory()
+
+    ok = SyncAttempt(
+        started_at=datetime(2026, 11, 29, 16, 0, tzinfo=UTC),
+        finished_at=datetime(2026, 11, 29, 16, 1, tzinfo=UTC),
+    )
+    failed = SyncAttempt(
+        started_at=datetime(2026, 11, 29, 16, 30, tzinfo=UTC),
+        finished_at=datetime(2026, 11, 29, 16, 30, tzinfo=UTC),
+        error="Garmin is not reachable.",
+    )
+    log.record(ok)
+    log.record(failed)
+
+    assert log.history() == SyncHistory(last_attempt=failed, last_success=ok)

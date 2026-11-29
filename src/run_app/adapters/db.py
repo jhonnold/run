@@ -1,14 +1,29 @@
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy import Engine, create_engine, make_url, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from run_app.adapters.tables import GarminConnectionRow
+from run_app.adapters.tables import (
+    ActivityRow,
+    Base,
+    GarminConnectionRow,
+    GarminResponseRow,
+    GarminSyncRow,
+)
 from run_app.errors import DatabaseUnavailableError
-from run_app.models import StoredGarminKey
+from run_app.models import (
+    Activity,
+    ActivityType,
+    GarminResponse,
+    StoredGarminKey,
+    SyncAttempt,
+    SyncHistory,
+)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
@@ -71,3 +86,126 @@ class SqlGarminKeyStore:
                 session.merge(row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+
+def _to_db(moment: datetime) -> datetime:
+    """Store an aware time as UTC with no offset, because SQLite keeps no offset."""
+    return moment.astimezone(UTC).replace(tzinfo=None)
+
+
+def _from_db(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=UTC)
+
+
+class SqlActivityStore:
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def upsert(self, activities: Sequence[Activity]) -> None:
+        """Add new activities and update the ones with a known Garmin id."""
+        ids = [activity.garmin_id for activity in activities]
+        try:
+            with Session(self._engine) as session, session.begin():
+                known = session.scalars(select(ActivityRow).where(ActivityRow.garmin_id.in_(ids)))
+                rows = {row.garmin_id: row for row in known}
+                for activity in activities:
+                    # A repeat within one batch (pages can shift) updates the same row.
+                    row = rows.setdefault(activity.garmin_id, ActivityRow())
+                    _fill_activity_row(row, activity)
+                    session.add(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def list(self, since: date | None = None) -> list[Activity]:
+        """Return the activities that started on or after `since`, newest first."""
+        query = select(ActivityRow).order_by(ActivityRow.started_at_local.desc())
+        if since is not None:
+            query = query.where(ActivityRow.started_at_local >= datetime.combine(since, time()))
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(query).all()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return [_activity(row) for row in rows]
+
+
+def _fill_activity_row(row: ActivityRow, activity: Activity) -> None:
+    row.garmin_id = activity.garmin_id
+    row.type = activity.type.value
+    row.name = activity.name
+    row.started_at_local = activity.started_at_local
+    row.started_at_utc = _to_db(activity.started_at_utc)
+    row.duration_s = activity.duration_s
+    row.distance_m = activity.distance_m
+    row.average_hr = activity.average_hr
+
+
+def _activity(row: ActivityRow) -> Activity:
+    return Activity(
+        garmin_id=row.garmin_id,
+        type=ActivityType(row.type),
+        name=row.name,
+        started_at_local=row.started_at_local,
+        started_at_utc=_from_db(row.started_at_utc),
+        duration_s=row.duration_s,
+        distance_m=row.distance_m,
+        average_hr=row.average_hr,
+    )
+
+
+class SqlSyncLog:
+    """Keep each raw Garmin response and each sync attempt."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def add_responses(self, responses: Sequence[GarminResponse]) -> None:
+        rows = [
+            GarminResponseRow(
+                endpoint=response.endpoint,
+                fetched_at=_to_db(response.fetched_at),
+                body=response.body,
+            )
+            for response in responses
+        ]
+        self._add(rows)
+
+    def record(self, attempt: SyncAttempt) -> None:
+        row = GarminSyncRow(
+            started_at=_to_db(attempt.started_at),
+            finished_at=_to_db(attempt.finished_at),
+            error=attempt.error,
+        )
+        self._add([row])
+
+    def history(self) -> SyncHistory:
+        newest = select(GarminSyncRow).order_by(GarminSyncRow.id.desc()).limit(1)
+        try:
+            with Session(self._engine) as session:
+                last_attempt = session.scalars(newest).first()
+                last_success = session.scalars(
+                    newest.where(GarminSyncRow.error.is_(None)),
+                ).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return SyncHistory(
+            last_attempt=_attempt(last_attempt),
+            last_success=_attempt(last_success),
+        )
+
+    def _add(self, rows: Sequence[Base]) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.add_all(rows)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _attempt(row: GarminSyncRow | None) -> SyncAttempt | None:
+    if row is None:
+        return None
+    return SyncAttempt(
+        started_at=_from_db(row.started_at),
+        finished_at=_from_db(row.finished_at),
+        error=row.error,
+    )

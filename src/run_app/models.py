@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
+from enum import StrEnum
 
 
 @dataclass(frozen=True)
@@ -18,3 +19,47 @@ class GarminConnection:
     expires_on: date | None = None
     days_left: int | None = None
     expires_soon: bool = False
+
+
+class ActivityType(StrEnum):
+    RUN = "run"
+    STRENGTH = "strength"
+
+
+@dataclass(frozen=True)
+class Activity:
+    """A run or strength activity from Garmin. Distances are in meters and times in seconds."""
+
+    garmin_id: int
+    type: ActivityType
+    name: str
+    started_at_local: datetime
+    """The start in the time zone where the activity took place, with no offset."""
+    started_at_utc: datetime
+    duration_s: float
+    distance_m: float | None = None
+    average_hr: int | None = None
+
+
+@dataclass(frozen=True)
+class GarminResponse:
+    """One raw response body from Garmin, as JSON text."""
+
+    endpoint: str
+    fetched_at: datetime
+    body: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class SyncAttempt:
+    """One Garmin sync. A sync with no error succeeded."""
+
+    started_at: datetime
+    finished_at: datetime
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class SyncHistory:
+    last_attempt: SyncAttempt | None = None
+    last_success: SyncAttempt | None = None
