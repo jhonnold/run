@@ -20,7 +20,7 @@ SEARCH_PATH = "/activitylist-service/activities/search/activities"
 PAGE_SIZE = 100
 MAX_PAGES = 50
 
-# Assumption until a recorded response confirms them: Garmin's type keys for runs and strength.
+# Garmin activity types: "running" and its child types, and "strength_training".
 RUN_TYPE_KEYS = frozenset(
     {
         "running",

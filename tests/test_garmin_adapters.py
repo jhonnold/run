@@ -279,3 +279,25 @@ def test_the_sync_history_has_the_last_attempt_and_the_last_success(engine: Engi
     log.record(failed)
 
     assert log.history() == SyncHistory(last_attempt=failed, last_success=ok)
+
+
+def test_a_recorded_search_keeps_runs_and_strength_only(tmp_path: Path) -> None:
+    recorded = (Path(__file__).parent / "fixtures" / "garmin" / "activity_search.json").read_text()
+    transport = ReplayTransport(*TOKEN, then=[(200, recorded)])
+
+    fetched = source_with(transport, tmp_path).fetch("key", date(2026, 9, 6), date(2026, 11, 30))
+
+    assert json.loads(fetched.responses[0].body) == json.loads(recorded)
+    assert [(a.garmin_id, a.type, a.name) for a in fetched.activities] == [
+        (20_000_000_001, ActivityType.RUN, "Easy run"),
+        (20_000_000_002, ActivityType.RUN, "Long run"),
+        (20_000_000_003, ActivityType.STRENGTH, "Strength"),
+    ]
+    easy, _, strength = fetched.activities
+    assert easy.started_at_local == datetime(2026, 11, 27, 8, 3, 56)  # noqa: DTZ001
+    assert easy.started_at_utc == datetime(2026, 11, 27, 13, 3, 56, tzinfo=UTC)
+    assert (easy.distance_m, easy.duration_s, easy.average_hr) == pytest.approx(
+        (8206.46, 2614.31, 161),
+        abs=0.01,
+    )
+    assert strength.distance_m is None
