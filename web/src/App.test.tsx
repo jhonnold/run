@@ -10,6 +10,8 @@ import type {
   GarminClient,
   GarminConnection,
   HealthClient,
+  RunReview,
+  RunReviewClient,
   SyncClient,
   SyncStatus,
 } from "./api";
@@ -76,6 +78,7 @@ interface Clients {
   garmin?: GarminClient;
   sync?: SyncClient;
   activities?: ActivitiesClient;
+  review?: RunReviewClient;
 }
 
 function renderAt(
@@ -85,6 +88,7 @@ function renderAt(
     garmin = garminWith(NOT_CONNECTED),
     sync = syncWith(NEVER_SYNCED),
     activities = () => Promise.resolve([]),
+    review = () => Promise.reject(new Error("No such activity.")),
   }: Clients = {},
 ): void {
   render(
@@ -94,6 +98,7 @@ function renderAt(
         garmin={garmin}
         sync={sync}
         activities={activities}
+        review={review}
         clock={() => NOW}
       />
     </MemoryRouter>,
@@ -607,5 +612,132 @@ describe("Activities", () => {
     expect(
       screen.getByRole("region", { name: "Oct 26–Nov 1" }),
     ).toHaveTextContent("10.0 mi · 1 activity");
+  });
+});
+
+describe("Run review", () => {
+  const run: Activity = {
+    garminId: 24951635703,
+    type: "run",
+    name: "1 km repeats",
+    startedAt: "2026-11-03T06:08:04",
+    durationS: 2291,
+    distanceM: 6946.71,
+    averageHr: 153,
+  };
+  const intervals: RunReview = {
+    activity: run,
+    file: "read",
+    totals: { maxHr: 175, ascentM: 26, cadenceSpm: 162 },
+  };
+
+  function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
+    const ids: number[] = [];
+    const client = (garminId: number) => {
+      ids.push(garminId);
+      return Promise.resolve(review);
+    };
+    return Object.assign(client, { ids });
+  }
+
+  function summary(): string[] {
+    return screen.getAllByRole("definition").map((value) => value.textContent);
+  }
+
+  it("shows the summary with the file totals", async () => {
+    const review = reviewOf(intervals);
+    renderAt("/activities/24951635703", { review });
+
+    expect(
+      await screen.findByRole("heading", { name: "1 km repeats" }),
+    ).toBeInTheDocument();
+    expect(review.ids).toEqual([24951635703]);
+    expect(
+      screen.getByText(/Tue Nov 3 · 6:08 AM · Garmin/),
+    ).toBeInTheDocument();
+    expect(summary()).toEqual([
+      "4.32 mi",
+      "38:11",
+      "8:51 /mi",
+      "153 bpm",
+      "175 bpm",
+      "85 ft",
+      "162 spm",
+    ]);
+    expect(
+      screen.getByRole("link", { name: "Open in Garmin Connect" }),
+    ).toHaveAttribute(
+      "href",
+      "https://connect.garmin.com/modern/activity/24951635703",
+    );
+  });
+
+  it("shows a strength activity with no lap table", async () => {
+    const lift: Activity = {
+      ...run,
+      type: "strength",
+      name: "Strength",
+      distanceM: null,
+    };
+    renderAt("/activities/1", {
+      review: reviewOf({
+        activity: lift,
+        file: "none",
+        totals: null,
+      }),
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Strength" }),
+    ).toBeInTheDocument();
+    expect(summary()).toEqual(["38:11", "153 bpm"]);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText(/no lap data/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["none", "This activity has no lap data."],
+    [
+      "unavailable",
+      "Garmin could not send the activity file. Open this activity again later.",
+    ],
+  ] as const)(
+    "explains a run with no laps when the file is %s",
+    async (file, text) => {
+      renderAt("/activities/1", {
+        review: reviewOf({ activity: run, file, totals: null }),
+      });
+
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+      expect(summary()).toEqual(["4.32 mi", "38:11", "8:51 /mi", "153 bpm"]);
+    },
+  );
+
+  it("opens from the activity list and links back", async () => {
+    renderAt("/activities", {
+      activities: () => Promise.resolve([run]),
+      review: reviewOf(intervals),
+    });
+
+    // The desktop table and the phone cards both link to it.
+    const [link] = await screen.findAllByRole("link", { name: "1 km repeats" });
+    if (link === undefined) throw new Error("No link to the review.");
+    fireEvent.click(link);
+
+    expect(
+      await screen.findByRole("heading", { name: "1 km repeats" }),
+    ).toBeInTheDocument();
+    const main = within(screen.getByRole("main"));
+    fireEvent.click(main.getByRole("link", { name: "Activities" }));
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+  });
+
+  it("shows the error for an unknown activity", async () => {
+    renderAt("/activities/3");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "No such activity.",
+    );
   });
 });

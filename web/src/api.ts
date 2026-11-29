@@ -268,3 +268,71 @@ export async function fetchActivities(
   }
   throw new ActivitiesError(INVALID);
 }
+
+/** Totals from the activity file. */
+export interface SessionTotals {
+  maxHr: number | null;
+  ascentM: number | null;
+  cadenceSpm: number | null;
+}
+
+export interface RunReview {
+  activity: Activity;
+  /** Whether the laps could be read from the activity file. */
+  file: "read" | "none" | "unavailable";
+  totals: SessionTotals | null;
+}
+
+export type RunReviewClient = (garminId: number) => Promise<RunReview>;
+
+export class RunReviewError extends Error {
+  override name = "RunReviewError";
+}
+
+function isNumberOrNull(value: unknown): value is number | null {
+  return typeof value === "number" || value === null;
+}
+
+function parseTotals(item: unknown): SessionTotals | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "max_hr" in item &&
+    isNumberOrNull(item.max_hr) &&
+    "ascent_m" in item &&
+    isNumberOrNull(item.ascent_m) &&
+    "cadence_spm" in item &&
+    isNumberOrNull(item.cadence_spm)
+  ) {
+    return {
+      maxHr: item.max_hr,
+      ascentM: item.ascent_m,
+      cadenceSpm: item.cadence_spm,
+    };
+  }
+  throw new RunReviewError(INVALID);
+}
+
+export async function fetchRunReview(garminId: number): Promise<RunReview> {
+  const body = await requestJson(
+    `/api/activities/${String(garminId)}`,
+    RunReviewError,
+  );
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "activity" in body &&
+    "file" in body &&
+    (body.file === "read" ||
+      body.file === "none" ||
+      body.file === "unavailable") &&
+    "totals" in body
+  ) {
+    return {
+      activity: parseActivity(body.activity),
+      file: body.file,
+      totals: parseTotals(body.totals),
+    };
+  }
+  throw new RunReviewError(INVALID);
+}

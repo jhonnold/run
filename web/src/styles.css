@@ -555,6 +555,14 @@ button {
   font-weight: 600;
 }
 
+a.activity-name {
+  text-decoration: none;
+}
+
+a.activity-name:hover {
+  text-decoration: underline;
+}
+
 .activity-sub {
   display: block;
   color: var(--muted);
@@ -701,6 +709,32 @@ button {
   font-size: 24px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.review-type {
+  margin-top: 8px;
+  color: var(--accent);
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--border);
+  gap: 1px;
+}
+
+.stat {
+  flex: 1 1 110px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.stat dd {
+  margin: 0;
 }
 
 .activity-table th:is(:nth-child(1), :nth-child(2)) {

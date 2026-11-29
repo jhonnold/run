@@ -4,6 +4,7 @@ import {
   connectGarmin,
   fetchGarminConnection,
   fetchHealth,
+  fetchRunReview,
   fetchSyncStatus,
   syncNow,
 } from "./api";
@@ -199,5 +200,54 @@ describe("the sync client", () => {
     stubFetch(() => Promise.resolve(Response.json({ ...body, failed: "no" })));
 
     await expect(fetchSyncStatus()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("fetchRunReview", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const activity = {
+    garmin_id: 1,
+    type: "run",
+    name: "Easy run",
+    started_at: "2026-11-25T06:30:00",
+    duration_s: 2227,
+    distance_m: 6470,
+    average_hr: 138,
+  };
+  const totals = { max_hr: 173, ascent_m: 20, cadence_spm: 160 };
+
+  it("returns the activity and the totals", async () => {
+    const fetch = vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          activity,
+          file: "read",
+          totals,
+          laps: [],
+          splits: [],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    const review = await fetchRunReview(1);
+
+    expect(fetch).toHaveBeenCalledWith("/api/activities/1", undefined);
+    expect(review.file).toBe("read");
+    expect(review.activity.name).toBe("Easy run");
+    expect(review.totals).toEqual({ maxHr: 173, ascentM: 20, cadenceSpm: 160 });
+  });
+
+  it("fails on a body that is not a review", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ activity, file: "maybe", totals: null, laps: [] }),
+      ),
+    );
+
+    await expect(fetchRunReview(1)).rejects.toThrow("invalid response");
   });
 });

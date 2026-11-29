@@ -69,3 +69,24 @@ const CLOCK = new Intl.DateTimeFormat("en-US", {
 export function formatClock(isoTime: string): string {
   return CLOCK.format(new Date(isoTime));
 }
+
+export const FEET_PER_METER = 3.28084;
+
+const LONG_DATE = new Intl.DateTimeFormat("en-US", {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+const LOCAL_CLOCK = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+/** Format a local ISO time with no offset as "Thu Nov 26 · 6:12 AM". */
+export function formatStart(localIso: string): string {
+  const moment = new Date(`${localIso}Z`);
+  return `${LONG_DATE.format(moment).replace(",", "")} · ${LOCAL_CLOCK.format(moment)}`;
+}
