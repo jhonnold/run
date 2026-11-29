@@ -15,6 +15,8 @@ import { Icon } from "../shell/Icon";
 import type { SyncState } from "../sync";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, weekStart } from "../weeks";
+import { WeekGroups } from "./WeekGroups";
+import { MonthKpis, WeeklyMilesChart } from "./WeeklyMiles";
 
 const RUN_ICON = "M3 12h4l3-8 4 16 3-8h4";
 const LIFT_ICON = "M6 9v6M9 7v10M15 7v10M18 9v6M9 12h6";
@@ -151,6 +153,13 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
         ))}
       </div>
 
+      {list.kind === "ready" && (
+        <>
+          <MonthKpis activities={list.activities} now={sync.now} />
+          <WeeklyMilesChart activities={list.activities} now={sync.now} />
+        </>
+      )}
+
       <section aria-label="Activity list" className="card card--flush">
         {list.kind === "loading" && <p className="list-note">Loading…</p>}
         {list.kind === "error" && (
@@ -161,6 +170,7 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
         {list.kind === "ready" && (
           <>
             <ActivityTable activities={shown} />
+            <WeekGroups activities={shown} now={sync.now} />
             <p className="list-note">
               {shown.length === 0
                 ? "No activities in this range."
@@ -220,7 +230,7 @@ function ActivityTable({
 }): ReactElement | null {
   if (activities.length === 0) return null;
   return (
-    <div className="table-scroll">
+    <div className="table-scroll desk-only">
       <table className="activity-table">
         <thead>
           <tr>

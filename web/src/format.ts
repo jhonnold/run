@@ -24,7 +24,7 @@ export function formatAge(isoTime: string, now: Date): string {
   return `${String(Math.floor(hours / 24))} d`;
 }
 
-const METERS_PER_MILE = 1609.344;
+export const METERS_PER_MILE = 1609.344;
 
 export function formatMiles(meters: number): string {
   return (meters / METERS_PER_MILE).toFixed(2);
