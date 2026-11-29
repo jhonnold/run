@@ -2,7 +2,7 @@ import pytest
 
 from run_app.adapters.fit import FitRecordingReader
 from run_app.models import Lap, LapIntensity, SessionTotals
-from tests.fit_files import FitLap, recorded_run, zipped
+from tests.fit_files import START_LON, FitLap, north_of_start, recorded_run, zipped
 
 INTERVALS = (
     FitLap("warmup", 1609.34, 576.0, 131),
@@ -38,6 +38,22 @@ def test_the_samples_leave_out_a_pause() -> None:
     assert last.distance_m == pytest.approx(3218.68)
     assert last.heart_rate == 151
     assert last.altitude_m == pytest.approx(332.2, abs=0.1)
+    assert last.position is None
+
+
+def test_the_samples_hold_positions_in_degrees_once_gps_starts() -> None:
+    laps = (FitLap("active", 1000.0, 300.0, 150),)
+
+    recording = FitRecordingReader().read(recorded_run(laps, gps_from_m=500.0))
+
+    assert recording is not None
+    before = [s for s in recording.samples if s.distance_m is not None and s.distance_m < 500]
+    assert before
+    assert all(s.position is None for s in before)
+    last = recording.samples[-1].position
+    assert last is not None
+    assert last.lat == pytest.approx(north_of_start(1000.0), abs=1e-6)
+    assert last.lon == pytest.approx(START_LON, abs=1e-6)
 
 
 @pytest.mark.parametrize(
