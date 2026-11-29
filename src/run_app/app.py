@@ -17,7 +17,7 @@ from run_app.adapters.db import (
     upgrade_to_head,
 )
 from run_app.adapters.garmin import GarminActivitySource, GarminKeyChecker
-from run_app.api import garmin, health
+from run_app.api import activities, garmin, health
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.garmin import GarminConnectionManager
@@ -63,6 +63,7 @@ def build_app() -> FastAPI:
     app.add_exception_handler(RequestValidationError, validation_error_without_input)
     app.include_router(health.router, prefix="/api")
     app.include_router(garmin.router, prefix="/api")
+    app.include_router(activities.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
