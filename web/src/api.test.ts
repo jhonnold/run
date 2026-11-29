@@ -300,6 +300,14 @@ describe("fetchRunReview", () => {
           laps: [lap],
           splits: [split],
           route,
+          chart: [
+            [0, null, 130, 300.2],
+            [10.5, 0.3446, null, null],
+          ],
+          hr_zones: [
+            { zone: 1, floor_bpm: null, ceiling_bpm: 130, time_s: 600 },
+            { zone: 5, floor_bpm: 170, ceiling_bpm: null, time_s: 1627 },
+          ],
         }),
       ),
     );
@@ -329,6 +337,14 @@ describe("fetchRunReview", () => {
       ],
       paceBounds: [0.3, 0.35],
     });
+    expect(review.chart).toEqual([
+      { distanceM: 0, paceSPerM: null, heartRate: 130, altitudeM: 300.2 },
+      { distanceM: 10.5, paceSPerM: 0.3446, heartRate: null, altitudeM: null },
+    ]);
+    expect(review.hrZones).toEqual([
+      { zone: 1, floorBpm: null, ceilingBpm: 130, timeS: 600 },
+      { zone: 5, floorBpm: 170, ceilingBpm: null, timeS: 1627 },
+    ]);
   });
 
   it("reads a route at an even pace and a review with no route", async () => {
@@ -342,6 +358,8 @@ describe("fetchRunReview", () => {
           laps: [],
           splits: [],
           route: even,
+          chart: [],
+          hr_zones: null,
         }),
       ),
     );
@@ -356,6 +374,8 @@ describe("fetchRunReview", () => {
           laps: [],
           splits: [],
           route: null,
+          chart: [],
+          hr_zones: null,
         }),
       ),
     );
@@ -373,6 +393,27 @@ describe("fetchRunReview", () => {
           laps: [],
           splits: [],
           route: bad,
+          chart: [],
+          hr_zones: null,
+        }),
+      ),
+    );
+
+    await expect(fetchRunReview(1)).rejects.toThrow("invalid response");
+  });
+
+  it("fails on a chart point that is not four values", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          activity,
+          file: "read",
+          totals,
+          laps: [],
+          splits: [],
+          route: null,
+          chart: [[0, null, 130]],
+          hr_zones: null,
         }),
       ),
     );

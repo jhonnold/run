@@ -17,7 +17,14 @@ from run_app.app import build_app
 from run_app.errors import GarminUnavailableError
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import Activity, ActivityRoute, ActivityType, LatLon, StoredGarminKey
+from run_app.models import (
+    Activity,
+    ActivityRoute,
+    ActivityType,
+    HeartRateZones,
+    LatLon,
+    StoredGarminKey,
+)
 from tests.fakes import (
     FakeActivityFileSource,
     FakeActivitySource,
@@ -133,6 +140,9 @@ def test_sync_now_with_no_key_is_a_conflict(migrated_engine: Engine) -> None:
 
 
 def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestClient:
+    SqlHeartRateZoneStore(engine).upsert(
+        [HeartRateZones("RUNNING", (110, 130, 145, 160, 170), FakeClock.START)]
+    )
     activities = SqlActivityStore(engine)
     lift = Activity(
         garmin_id=2,
@@ -188,6 +198,17 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     assert route["points"][0][:2] == pytest.approx([START_LAT, START_LON], abs=1e-3)
     assert route["points"][-1][0] == pytest.approx(north_of_start(6470.0), abs=1e-5)
     assert {point[2] for point in route["points"]} <= {0, 1, 2}
+    chart = body["chart"]
+    assert chart[0][0] < 50
+    assert chart[-1][0] == pytest.approx(6470.0, abs=0.1)
+    assert {point[2] for point in chart} == {130, 150}
+    assert body["hr_zones"] == [
+        {"zone": 1, "floor_bpm": None, "ceiling_bpm": 130, "time_s": 0},
+        {"zone": 2, "floor_bpm": 130, "ceiling_bpm": 145, "time_s": 600},
+        {"zone": 3, "floor_bpm": 145, "ceiling_bpm": 160, "time_s": 1627},
+        {"zone": 4, "floor_bpm": 160, "ceiling_bpm": 170, "time_s": 0},
+        {"zone": 5, "floor_bpm": 170, "ceiling_bpm": None, "time_s": 0},
+    ]
 
 
 def test_a_run_with_no_gps_has_no_route(migrated_engine: Engine) -> None:
@@ -196,6 +217,7 @@ def test_a_run_with_no_gps_has_no_route(migrated_engine: Engine) -> None:
         body = client.get("/api/activities/1").json()
 
     assert (body["file"], body["route"]) == ("read", None)
+    assert body["chart"][0][1:3] == [pytest.approx(2227 / 6470, abs=1e-3), 140]
 
 
 def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:

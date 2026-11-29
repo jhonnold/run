@@ -346,6 +346,22 @@ export interface Route {
   paceBounds: [number, number] | null;
 }
 
+/** One point of the run charts. Null means the activity file has no value there. */
+export interface ChartPoint {
+  distanceM: number;
+  paceSPerM: number | null;
+  heartRate: number | null;
+  altitudeM: number | null;
+}
+
+/** The time in one heart rate zone. Zone 1 has no floor and zone 5 no ceiling. */
+export interface HrZoneTime {
+  zone: number;
+  floorBpm: number | null;
+  ceilingBpm: number | null;
+  timeS: number;
+}
+
 export interface RunReview {
   activity: Activity;
   /** Whether the laps could be read from the activity file. */
@@ -354,6 +370,9 @@ export interface RunReview {
   laps: ReviewLap[];
   splits: Split[];
   route: Route | null;
+  chart: ChartPoint[];
+  /** Null when the run has no heart rate, or Garmin has sent no heart rate zones. */
+  hrZones: HrZoneTime[] | null;
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -473,6 +492,44 @@ function parseRoute(item: unknown): Route | null {
   throw new RunReviewError(INVALID);
 }
 
+function parseChartPoint(item: unknown): ChartPoint {
+  const values: unknown[] = Array.isArray(item) ? item : [];
+  const [distanceM, paceSPerM, heartRate, altitudeM] = values;
+  if (
+    values.length === 4 &&
+    typeof distanceM === "number" &&
+    isNumberOrNull(paceSPerM) &&
+    isNumberOrNull(heartRate) &&
+    isNumberOrNull(altitudeM)
+  ) {
+    return { distanceM, paceSPerM, heartRate, altitudeM };
+  }
+  throw new RunReviewError(INVALID);
+}
+
+function parseHrZone(item: unknown): HrZoneTime {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "zone" in item &&
+    typeof item.zone === "number" &&
+    "floor_bpm" in item &&
+    isNumberOrNull(item.floor_bpm) &&
+    "ceiling_bpm" in item &&
+    isNumberOrNull(item.ceiling_bpm) &&
+    "time_s" in item &&
+    typeof item.time_s === "number"
+  ) {
+    return {
+      zone: item.zone,
+      floorBpm: item.floor_bpm,
+      ceilingBpm: item.ceiling_bpm,
+      timeS: item.time_s,
+    };
+  }
+  throw new RunReviewError(INVALID);
+}
+
 export async function fetchRunReview(garminId: number): Promise<RunReview> {
   const body = await requestJson(
     `/api/activities/${String(garminId)}`,
@@ -491,7 +548,11 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     Array.isArray(body.laps) &&
     "splits" in body &&
     Array.isArray(body.splits) &&
-    "route" in body
+    "route" in body &&
+    "chart" in body &&
+    Array.isArray(body.chart) &&
+    "hr_zones" in body &&
+    (body.hr_zones === null || Array.isArray(body.hr_zones))
   ) {
     return {
       activity: parseActivity(body.activity),
@@ -500,6 +561,8 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
       laps: body.laps.map(parseLap),
       splits: body.splits.map(parseSplit),
       route: parseRoute(body.route),
+      chart: body.chart.map(parseChartPoint),
+      hrZones: body.hr_zones === null ? null : body.hr_zones.map(parseHrZone),
     };
   }
   throw new RunReviewError(INVALID);
