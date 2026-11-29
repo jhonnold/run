@@ -654,6 +654,7 @@ describe("Run review", () => {
         elevationChangeM: null,
       },
     ],
+    route: null,
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -725,6 +726,7 @@ describe("Run review", () => {
         totals: null,
         laps: [],
         splits: [],
+        route: null,
       }),
     });
 
@@ -753,6 +755,7 @@ describe("Run review", () => {
           totals: null,
           laps: [],
           splits: [],
+          route: null,
         }),
       });
 
