@@ -17,6 +17,8 @@ import type {
   SyncClient,
 } from "./api";
 import { GarminProvider } from "./garmin";
+import { MapView } from "./map/MapView";
+import type { MapViewComponent } from "./map/MapView";
 import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { NotFound } from "./pages/NotFound";
@@ -37,6 +39,8 @@ interface AppProps {
   sync?: SyncClient;
   activities?: ActivitiesClient;
   review?: RunReviewClient;
+  /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
+  mapView?: MapViewComponent;
   clock?: () => Date;
 }
 
@@ -51,6 +55,7 @@ export function App({
   sync = syncClient,
   activities = fetchActivities,
   review = fetchRunReview,
+  mapView = MapView,
   clock = systemClock,
 }: AppProps): ReactElement {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -80,7 +85,7 @@ export function App({
               />
               <Route
                 path="/activities/:garminId"
-                element={<RunReviewPage getReview={review} />}
+                element={<RunReviewPage getReview={review} MapView={mapView} />}
               />
               <Route path="/settings" element={<Settings />} />
               <Route path="/setup" element={<Setup />} />

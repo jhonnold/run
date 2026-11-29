@@ -1,4 +1,13 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useEffect } from "react";
+import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
@@ -11,10 +20,13 @@ import type {
   GarminConnection,
   HealthClient,
   RunReview,
+  Route,
   RunReviewClient,
   SyncClient,
   SyncStatus,
 } from "./api";
+import { METERS_PER_MILE } from "./format";
+import type { MapViewComponent, MapViewProps } from "./map/MapView";
 
 const healthy: HealthClient = () =>
   Promise.resolve({ status: "ok", schemaRevision: "0001" });
@@ -73,12 +85,26 @@ function syncWith(status: SyncStatus): SyncClient {
   };
 }
 
+/** A map that counts zooms, because jsdom has no WebGL and tests make no tile requests. */
+const zooms: string[] = [];
+
+function FakeMapView({ route, onReady }: MapViewProps): ReactElement {
+  useEffect(() => {
+    onReady?.({
+      zoomIn: () => zooms.push("in"),
+      zoomOut: () => zooms.push("out"),
+    });
+  }, [onReady]);
+  return <div>Map of {route.points.length} points</div>;
+}
+
 interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
   sync?: SyncClient;
   activities?: ActivitiesClient;
   review?: RunReviewClient;
+  mapView?: MapViewComponent;
 }
 
 function renderAt(
@@ -89,6 +115,7 @@ function renderAt(
     sync = syncWith(NEVER_SYNCED),
     activities = () => Promise.resolve([]),
     review = () => Promise.reject(new Error("No such activity.")),
+    mapView = FakeMapView,
   }: Clients = {},
 ): void {
   render(
@@ -99,6 +126,7 @@ function renderAt(
         sync={sync}
         activities={activities}
         review={review}
+        mapView={mapView}
         clock={() => NOW}
       />
     </MemoryRouter>,
@@ -710,6 +738,56 @@ describe("Run review", () => {
       "href",
       "https://connect.garmin.com/modern/activity/24951635703",
     );
+    expect(
+      screen.queryByRole("region", { name: "Route map" }),
+    ).not.toBeInTheDocument();
+  });
+
+  const route: Route = {
+    points: [
+      { lat: 40, lon: -74, band: 0 },
+      { lat: 40.001, lon: -74, band: 1 },
+      { lat: 40.002, lon: -74, band: 2 },
+    ],
+    paceBounds: [450 / METERS_PER_MILE, 540 / METERS_PER_MILE],
+  };
+
+  it("shows the route with the pace legend, the credit and zoom", async () => {
+    zooms.length = 0;
+    renderAt("/activities/1", { review: reviewOf({ ...intervals, route }) });
+
+    const map = within(
+      await screen.findByRole("region", { name: "Route map" }),
+    );
+    expect(map.getByText("Map of 3 points")).toBeInTheDocument();
+    expect(
+      within(map.getByRole("list", { name: "Pace" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["> 9:00", "7:30–9:00", "< 7:30 /mi"]);
+    expect(map.getAllByRole("link").map((link) => link.textContent)).toEqual([
+      "© OpenFreeMap",
+      "© OpenMapTiles",
+      "© OpenStreetMap",
+    ]);
+    // The buttons work once the map is ready.
+    const zoomIn = map.getByRole("button", { name: "Zoom in" });
+    await waitFor(() => {
+      expect(zoomIn).toBeEnabled();
+    });
+    fireEvent.click(zoomIn);
+    fireEvent.click(map.getByRole("button", { name: "Zoom out" }));
+    expect(zooms).toEqual(["in", "out"]);
+  });
+
+  it("shows one pace range for a run at an even pace", async () => {
+    renderAt("/activities/1", {
+      review: reviewOf({ ...intervals, route: { ...route, paceBounds: null } }),
+    });
+
+    const legend = await screen.findByRole("list", { name: "Pace" });
+    expect(legend).toHaveTextContent("Even pace");
+    expect(within(legend).getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("shows a strength activity with no lap table", async () => {

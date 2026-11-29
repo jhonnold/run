@@ -12,6 +12,8 @@ import {
   formatPace,
   formatStart,
 } from "../format";
+import type { MapViewComponent } from "../map/MapView";
+import { RouteMap } from "./RouteMap";
 
 type ReviewState =
   | { kind: "loading" }
@@ -20,9 +22,13 @@ type ReviewState =
 
 interface RunReviewProps {
   getReview: RunReviewClient;
+  MapView: MapViewComponent;
 }
 
-export function RunReviewPage({ getReview }: RunReviewProps): ReactElement {
+export function RunReviewPage({
+  getReview,
+  MapView,
+}: RunReviewProps): ReactElement {
   const { garminId: param } = useParams();
   const garminId = Number(param);
   const [state, setState] = useState<ReviewState>({ kind: "loading" });
@@ -58,7 +64,7 @@ export function RunReviewPage({ getReview }: RunReviewProps): ReactElement {
       </>
     );
   }
-  const { activity, file, laps, splits } = state.review;
+  const { activity, file, laps, splits, route } = state.review;
   const run = activity.type === "run";
   return (
     <>
@@ -91,6 +97,7 @@ export function RunReviewPage({ getReview }: RunReviewProps): ReactElement {
           later.
         </p>
       )}
+      {route !== null && <RouteMap route={route} MapView={MapView} />}
       {(laps.length > 0 || splits.length > 0) && (
         <div className="review-grid">
           {laps.length > 0 && <LapTable laps={laps} />}
