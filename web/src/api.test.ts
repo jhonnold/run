@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { connectGarmin, fetchGarminConnection, fetchHealth } from "./api";
+import {
+  connectGarmin,
+  fetchGarminConnection,
+  fetchHealth,
+  fetchSyncStatus,
+  syncNow,
+} from "./api";
 
 function stubFetch(result: () => Promise<Response>): void {
   vi.stubGlobal("fetch", vi.fn(result));
@@ -149,5 +155,49 @@ describe("connectGarmin", () => {
     await expect(connectGarmin("bad", "2027-10-03")).rejects.toThrow(
       "Garmin rejected this key (401).",
     );
+  });
+});
+
+describe("the sync client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const body = {
+    last_synced_at: "2026-11-29T16:12:00Z",
+    last_attempt_at: "2026-11-29T16:30:00Z",
+    failed: true,
+    error: "Garmin is not reachable.",
+    next_sync_at: "2026-11-29T17:00:00Z",
+  };
+
+  it("returns the sync status", async () => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(fetchSyncStatus()).resolves.toEqual({
+      lastSyncedAt: "2026-11-29T16:12:00Z",
+      lastAttemptAt: "2026-11-29T16:30:00Z",
+      failed: true,
+      error: "Garmin is not reachable.",
+      nextSyncAt: "2026-11-29T17:00:00Z",
+    });
+  });
+
+  it("posts Sync now and fails with the detail of a conflict", async () => {
+    const fetch = vi.fn(() =>
+      Promise.resolve(
+        Response.json({ detail: "Connect Garmin first." }, { status: 409 }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(syncNow()).rejects.toThrow("Connect Garmin first.");
+    expect(fetch).toHaveBeenCalledWith("/api/garmin/sync", { method: "POST" });
+  });
+
+  it("fails on a body that is not a sync status", async () => {
+    stubFetch(() => Promise.resolve(Response.json({ ...body, failed: "no" })));
+
+    await expect(fetchSyncStatus()).rejects.toThrow("invalid response");
   });
 });

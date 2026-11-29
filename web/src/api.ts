@@ -141,3 +141,64 @@ export const garminClient: GarminClient = {
   get: fetchGarminConnection,
   connect: connectGarmin,
 };
+
+export interface SyncStatus {
+  /** ISO times in UTC. */
+  lastSyncedAt: string | null;
+  lastAttemptAt: string | null;
+  failed: boolean;
+  error: string | null;
+  nextSyncAt: string | null;
+}
+
+export interface SyncClient {
+  get: () => Promise<SyncStatus>;
+  /** Sync with Garmin now. A Garmin failure resolves with `failed` set. */
+  syncNow: () => Promise<SyncStatus>;
+}
+
+export class SyncError extends Error {
+  override name = "SyncError";
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return typeof value === "string" || value === null;
+}
+
+function parseSyncStatus(body: unknown): SyncStatus {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "last_synced_at" in body &&
+    isNullableString(body.last_synced_at) &&
+    "last_attempt_at" in body &&
+    isNullableString(body.last_attempt_at) &&
+    "failed" in body &&
+    typeof body.failed === "boolean" &&
+    "error" in body &&
+    isNullableString(body.error) &&
+    "next_sync_at" in body &&
+    isNullableString(body.next_sync_at)
+  ) {
+    return {
+      lastSyncedAt: body.last_synced_at,
+      lastAttemptAt: body.last_attempt_at,
+      failed: body.failed,
+      error: body.error,
+      nextSyncAt: body.next_sync_at,
+    };
+  }
+  throw new SyncError(INVALID);
+}
+
+export async function fetchSyncStatus(): Promise<SyncStatus> {
+  return parseSyncStatus(await requestJson("/api/garmin/sync", SyncError));
+}
+
+export async function syncNow(): Promise<SyncStatus> {
+  return parseSyncStatus(
+    await requestJson("/api/garmin/sync", SyncError, { method: "POST" }),
+  );
+}
+
+export const syncClient: SyncClient = { get: fetchSyncStatus, syncNow };

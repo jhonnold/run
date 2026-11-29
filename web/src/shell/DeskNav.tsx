@@ -1,10 +1,18 @@
 import type { ReactElement } from "react";
 import { NavLink } from "react-router";
 
+import { formatDate } from "../format";
+import { useGarmin } from "../garmin";
 import { NAV_ENTRIES } from "../nav";
+import { syncSummary, useSync } from "../sync";
 import { Icon } from "./Icon";
 
 export function DeskNav(): ReactElement {
+  const { state, now } = useSync();
+  const garmin = useGarmin().state;
+  const synced = syncSummary(state, now);
+  const expiresOn =
+    garmin.kind === "ready" ? garmin.connection.expiresOn : null;
   return (
     <nav className="desk-nav" aria-label="Main">
       <span className="wordmark desk-nav__wordmark">RUN</span>
@@ -19,6 +27,13 @@ export function DeskNav(): ReactElement {
           {entry.label}
         </NavLink>
       ))}
+      {(synced !== null || expiresOn !== null) && (
+        <p className="desk-nav__status">
+          {synced}
+          {synced !== null && expiresOn !== null && <br />}
+          {expiresOn !== null && `API key valid to ${formatDate(expiresOn)}`}
+        </p>
+      )}
     </nav>
   );
 }
