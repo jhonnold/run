@@ -144,3 +144,40 @@ class Recording:
     laps: tuple[Lap, ...]
     samples: tuple[Sample, ...]
     totals: SessionTotals
+
+
+class FileState(StrEnum):
+    """Whether the laps of an activity could be read from its activity file."""
+
+    READ = "read"
+    NONE = "none"
+    """No laps: a strength activity, or Garmin has no file, or the file holds no FIT data."""
+    UNAVAILABLE = "unavailable"
+    """Garmin did not send the file this time. The next open tries again."""
+
+
+@dataclass(frozen=True)
+class ReviewLap:
+    name: str
+    distance_m: float
+    timer_s: float
+    average_hr: int | None = None
+
+
+@dataclass(frozen=True)
+class Split:
+    """One mile of a run, or the part mile at the end."""
+
+    distance_m: float
+    timer_s: float
+    average_hr: int | None = None
+    elevation_change_m: float | None = None
+
+
+@dataclass(frozen=True)
+class RunReview:
+    activity: Activity
+    file: FileState
+    laps: tuple[ReviewLap, ...] = ()
+    splits: tuple[Split, ...] = ()
+    totals: SessionTotals | None = None
