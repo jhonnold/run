@@ -217,17 +217,29 @@ describe("fetchRunReview", () => {
     distance_m: 6470,
     average_hr: 138,
   };
+  const lap = {
+    name: "Lap 1",
+    distance_m: 1609.34,
+    timer_s: 560,
+    average_hr: 136,
+  };
   const totals = { max_hr: 173, ascent_m: 20, cadence_spm: 160 };
+  const split = {
+    distance_m: 1609.344,
+    timer_s: 559.3,
+    average_hr: 136,
+    elevation_change_m: -0.9,
+  };
 
-  it("returns the activity and the totals", async () => {
+  it("returns the activity, the totals, the laps and the splits", async () => {
     const fetch = vi.fn(() =>
       Promise.resolve(
         Response.json({
           activity,
           file: "read",
           totals,
-          laps: [],
-          splits: [],
+          laps: [lap],
+          splits: [split],
         }),
       ),
     );
@@ -239,12 +251,29 @@ describe("fetchRunReview", () => {
     expect(review.file).toBe("read");
     expect(review.activity.name).toBe("Easy run");
     expect(review.totals).toEqual({ maxHr: 173, ascentM: 20, cadenceSpm: 160 });
+    expect(review.laps).toEqual([
+      { name: "Lap 1", distanceM: 1609.34, timerS: 560, averageHr: 136 },
+    ]);
+    expect(review.splits).toEqual([
+      {
+        distanceM: 1609.344,
+        timerS: 559.3,
+        averageHr: 136,
+        elevationChangeM: -0.9,
+      },
+    ]);
   });
 
   it("fails on a body that is not a review", async () => {
     stubFetch(() =>
       Promise.resolve(
-        Response.json({ activity, file: "maybe", totals: null, laps: [] }),
+        Response.json({
+          activity,
+          file: "maybe",
+          totals: null,
+          laps: [],
+          splits: [],
+        }),
       ),
     );
 

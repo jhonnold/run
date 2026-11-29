@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Link, useParams } from "react-router";
 
-import type { RunReview, RunReviewClient } from "../api";
+import type { ReviewLap, RunReview, RunReviewClient, Split } from "../api";
 import {
   FEET_PER_METER,
+  METERS_PER_MILE,
+  formatElevationChange,
   formatDuration,
   formatMiles,
   formatPace,
@@ -56,7 +58,7 @@ export function RunReviewPage({ getReview }: RunReviewProps): ReactElement {
       </>
     );
   }
-  const { activity, file } = state.review;
+  const { activity, file, laps, splits } = state.review;
   const run = activity.type === "run";
   return (
     <>
@@ -88,6 +90,12 @@ export function RunReviewPage({ getReview }: RunReviewProps): ReactElement {
           Garmin could not send the activity file. Open this activity again
           later.
         </p>
+      )}
+      {(laps.length > 0 || splits.length > 0) && (
+        <div className="review-grid">
+          {laps.length > 0 && <LapTable laps={laps} />}
+          {splits.length > 0 && <MileSplits splits={splits} />}
+        </div>
       )}
       <a
         href={`https://connect.garmin.com/modern/activity/${String(activity.garminId)}`}
@@ -137,4 +145,87 @@ function stats({ activity, totals }: RunReview): Stat[] {
     list.push({ label: "Cadence", value: String(cadence), unit: "spm" });
   }
   return list;
+}
+
+function LapTable({ laps }: { laps: ReviewLap[] }): ReactElement {
+  return (
+    <section aria-label="Laps" className="card card--flush">
+      <div className="section-head">
+        <h2 className="label">Laps · from activity file</h2>
+        <span className="muted">
+          {laps.length} {laps.length === 1 ? "lap" : "laps"}
+        </span>
+      </div>
+      <table className="lap-table">
+        <thead>
+          <tr>
+            <th scope="col">Lap</th>
+            <th scope="col">Mi</th>
+            <th scope="col">Time</th>
+            <th scope="col">Pace</th>
+            <th scope="col">HR</th>
+          </tr>
+        </thead>
+        <tbody>
+          {laps.map((lap, index) => (
+            // Lap names repeat, so the position is the key.
+            <tr key={index}>
+              <th scope="row">{lap.name}</th>
+              <td>{formatMiles(lap.distanceM)}</td>
+              <td>{formatDuration(lap.timerS)}</td>
+              <td className="lap-table__pace">
+                {lap.distanceM > 0
+                  ? formatPace(lap.timerS, lap.distanceM)
+                  : "—"}
+              </td>
+              <td>{lap.averageHr ?? "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function MileSplits({ splits }: { splits: Split[] }): ReactElement {
+  const paces = splits.map((split) => split.timerS / split.distanceM);
+  const fastest = Math.min(...paces);
+  return (
+    <section aria-label="Mile splits" className="card splits">
+      <div className="section-head section-head--inset">
+        <h2 className="label">Mile splits</h2>
+        <span className="muted">Pace · HR · elev</span>
+      </div>
+      <ol className="splits__list">
+        {splits.map((split, index) => {
+          const whole = split.distanceM >= METERS_PER_MILE - 1;
+          return (
+            // Splits have no id, and their order never changes.
+            <li key={index} className="split">
+              <span className="split__mi">
+                {whole ? String(index + 1) : formatMiles(split.distanceM)}
+              </span>
+              <span className="split__track" aria-hidden="true">
+                <span
+                  className="split__bar"
+                  style={{
+                    width: `${String((fastest / (paces[index] ?? fastest)) * 100)}%`,
+                  }}
+                />
+              </span>
+              <span className="split__pace">
+                {formatPace(split.timerS, split.distanceM)}
+              </span>
+              <span className="split__hr">{split.averageHr ?? "—"}</span>
+              <span className="split__elev">
+                {split.elevationChangeM === null
+                  ? "—"
+                  : formatElevationChange(split.elevationChangeM)}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
 }

@@ -737,6 +737,128 @@ a.activity-name:hover {
   margin: 0;
 }
 
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 14px 14px 8px;
+  font-size: 12px;
+}
+
+.section-head--inset {
+  padding: 0;
+}
+
+.review-grid {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+
+.splits {
+  gap: 8px;
+  padding: 14px;
+}
+
+.splits__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 40px 32px 34px;
+  gap: 8px;
+  align-items: center;
+  min-height: 28px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.split__mi {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.split__track {
+  height: 18px;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.split__bar {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.split__pace {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.split__hr {
+  color: var(--text-2);
+  text-align: right;
+}
+
+.split__elev {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+.lap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lap-table :is(th, td) {
+  padding: 10px 4px;
+  text-align: right;
+}
+
+.lap-table thead th {
+  padding-block: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lap-table tbody tr {
+  border-top: 1px solid var(--border);
+}
+
+.lap-table :is(th, td):first-child {
+  padding-left: 14px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.lap-table :is(th, td):last-child {
+  padding-right: 14px;
+}
+
+.lap-table td {
+  color: var(--text-2);
+}
+
+.lap-table .lap-table__pace {
+  color: var(--text);
+  font-weight: 700;
+}
+
 .activity-table th:is(:nth-child(1), :nth-child(2)) {
   width: 1%;
 }
@@ -759,6 +881,10 @@ a.activity-name:hover {
 @media (width >= 1024px) {
   .desk-only {
     display: block;
+  }
+
+  .review-grid {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   }
 
   .week-groups {
