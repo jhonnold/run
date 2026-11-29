@@ -52,6 +52,10 @@ class ActivityRouteStore(Protocol):
 
     def upsert(self, route: ActivityRoute) -> None: ...
 
+    def missing_runs(self, limit: int) -> list[int]:
+        """The Garmin ids of up to `limit` runs with no stored route, newest first."""
+        ...
+
 
 class RecordingReader(Protocol):
     def read(self, content: bytes) -> Recording | None:
@@ -124,6 +128,19 @@ class ReviewManager:
             file = ActivityFile(garmin_id=garmin_id, fetched_at=self._now(), content=content)
             self._files.add(file)
             return file
+
+    def record_missing_routes(self, limit: int) -> None:
+        """Download the files of runs with no stored route and store their thumbnails.
+
+        Stop at the first run whose file Garmin cannot send, and try again at the next call.
+        """
+        for garmin_id in self._routes.missing_runs(limit):
+            file = self.activity_file(garmin_id)
+            if file is None:
+                return
+            content = file.content
+            recording = self._reader.read(content) if content is not None else None
+            self._store_route(garmin_id, recording)
 
     def _store_route(self, garmin_id: int, recording: Recording | None) -> None:
         points = thumbnail(recording.samples) if recording is not None else None

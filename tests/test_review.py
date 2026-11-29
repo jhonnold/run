@@ -110,6 +110,40 @@ def test_a_file_with_no_route_stores_that_it_has_none(recording: Recording | Non
     assert routes.routes[1] == ActivityRoute(1, FakeClock.START, None)
 
 
+def test_missing_routes_are_stored_for_runs_newest_first_up_to_the_limit() -> None:
+    routes = FakeActivityRouteStore(runs=[5, 4, 3])
+    source = FakeActivityFileSource()
+    recording = Recording((), gps_run([5.0, 4.0]), TOTALS)
+
+    manager_with(source, recording=recording, routes=routes).record_missing_routes(2)
+
+    assert source.downloads == [5, 4]
+    assert sorted(routes.routes) == [4, 5]
+    assert routes.routes[5].thumbnail == thumbnail(recording.samples)
+
+
+def test_missing_routes_stop_at_the_first_garmin_failure() -> None:
+    routes = FakeActivityRouteStore(runs=[5, 4])
+    source = FakeActivityFileSource(error=GarminUnavailableError())
+
+    manager_with(source, routes=routes).record_missing_routes(25)
+
+    assert source.downloads == [5]
+    assert routes.routes == {}
+
+
+def test_a_run_with_no_file_gets_no_route_and_is_not_asked_for_again() -> None:
+    routes = FakeActivityRouteStore(runs=[5])
+    source = FakeActivityFileSource(content=None)
+    manager = manager_with(source, routes=routes)
+
+    manager.record_missing_routes(25)
+    manager.record_missing_routes(25)
+
+    assert source.downloads == [5]
+    assert routes.routes[5] == ActivityRoute(5, FakeClock.START, None)
+
+
 def test_garmin_down_stores_no_route_and_a_stored_route_is_kept() -> None:
     routes = FakeActivityRouteStore()
     manager_with(FakeActivityFileSource(error=GarminUnavailableError()), routes=routes).review(1)

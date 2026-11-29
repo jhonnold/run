@@ -274,6 +274,21 @@ class SqlActivityRouteStore:
             raise DatabaseUnavailableError from error
         return _route(row) if row is not None else None
 
+    def missing_runs(self, limit: int) -> list[int]:
+        stored = select(ActivityRouteRow.garmin_id)
+        query = (
+            select(ActivityRow.garmin_id)
+            .where(ActivityRow.type == ActivityType.RUN.value)
+            .where(ActivityRow.garmin_id.not_in(stored))
+            .order_by(ActivityRow.started_at_local.desc())
+            .limit(limit)
+        )
+        try:
+            with Session(self._engine) as session:
+                return list(session.scalars(query))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def upsert(self, route: ActivityRoute) -> None:
         query = select(ActivityRouteRow).where(ActivityRouteRow.garmin_id == route.garmin_id)
         try:
