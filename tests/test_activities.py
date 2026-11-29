@@ -3,13 +3,22 @@ from datetime import date, timedelta
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
-from run_app.adapters.db import SqlActivityStore, SqlSyncLog
-from run_app.api.activities import sync_manager
+from run_app.adapters.db import SqlActivityFileStore, SqlActivityStore, SqlSyncLog
+from run_app.adapters.fit import FitRecordingReader
+from run_app.api.activities import review_manager, sync_manager
 from run_app.app import build_app
 from run_app.errors import GarminUnavailableError
+from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import StoredGarminKey
-from tests.fakes import FakeActivitySource, FakeClock, FakeGarminKeyStore, a_run
+from run_app.models import Activity, ActivityType, StoredGarminKey
+from tests.fakes import (
+    FakeActivityFileSource,
+    FakeActivitySource,
+    FakeClock,
+    FakeGarminKeyStore,
+    a_run,
+)
+from tests.fit_files import FitLap, recorded_run
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 
@@ -102,3 +111,81 @@ def test_sync_now_with_no_key_is_a_conflict(migrated_engine: Engine) -> None:
 
     assert response.status_code == 409
     assert response.json() == {"detail": "Connect Garmin first."}
+
+
+def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestClient:
+    activities = SqlActivityStore(engine)
+    lift = Activity(
+        garmin_id=2,
+        type=ActivityType.STRENGTH,
+        name="Strength",
+        started_at_local=a_run(1, 25).started_at_local,
+        started_at_utc=a_run(1, 25).started_at_utc,
+        duration_s=2358.0,
+    )
+    activities.upsert([a_run(1, 25), lift])
+    manager = ReviewManager(
+        activities,
+        SqlActivityFileStore(engine),
+        files,
+        FitRecordingReader(),
+        FakeGarminKeyStore(KEY),
+        now=FakeClock().now,
+    )
+    app = build_app()
+    app.dependency_overrides[review_manager] = lambda: manager
+    return TestClient(app)
+
+
+RUN_FILE = recorded_run(
+    [FitLap("warmup", 1609.344, 600.0, 130), FitLap("active", 4860.656, 1627.0, 150)],
+)
+
+
+def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
+    migrated_engine: Engine,
+) -> None:
+    files = FakeActivityFileSource(RUN_FILE)
+    with review_client_with(migrated_engine, files) as client:
+        response = client.get("/api/activities/1")
+        assert client.get("/api/activities/1").json() == response.json()
+
+    assert files.downloads == [1]
+    body = response.json()
+    assert body["activity"]["distance_m"] == 6470.0
+    assert body["file"] == "read"
+    assert body["totals"] == {"max_hr": 150, "ascent_m": 26.0, "cadence_spm": 161}
+    assert [(lap["name"], lap["average_hr"]) for lap in body["laps"]] == [
+        ("Warm-up", 130),
+        ("Rep 1", 150),
+    ]
+    assert len(body["splits"]) == 5
+    assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
+    assert sum(split["timer_s"] for split in body["splits"]) == 2227.0
+
+
+def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
+    files = FakeActivityFileSource(RUN_FILE)
+    with review_client_with(migrated_engine, files) as client:
+        body = client.get("/api/activities/2").json()
+
+    assert (body["file"], body["laps"], body["splits"], body["totals"]) == ("none", [], [], None)
+    assert files.downloads == []
+
+
+def test_a_review_while_garmin_is_down_shows_the_summary(migrated_engine: Engine) -> None:
+    files = FakeActivityFileSource(error=GarminUnavailableError())
+    with review_client_with(migrated_engine, files) as client:
+        response = client.get("/api/activities/1")
+
+    assert response.status_code == 200
+    assert response.json()["file"] == "unavailable"
+    assert response.json()["activity"]["name"] == "Easy run"
+
+
+def test_an_unknown_activity_is_not_found(migrated_engine: Engine) -> None:
+    with review_client_with(migrated_engine, FakeActivityFileSource()) as client:
+        response = client.get("/api/activities/3")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "No such activity."}

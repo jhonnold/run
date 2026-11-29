@@ -4,9 +4,15 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
-from run_app.errors import DatabaseUnavailableError, GarminNotConnectedError, SyncInProgressError
+from run_app.errors import (
+    ActivityNotFoundError,
+    DatabaseUnavailableError,
+    GarminNotConnectedError,
+    SyncInProgressError,
+)
+from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import Activity, SyncStatus
+from run_app.models import Activity, RunReview, SyncStatus
 
 router = APIRouter()
 
@@ -24,6 +30,35 @@ class ActivityResponse(BaseModel):
 
 class ActivitiesResponse(BaseModel):
     activities: list[ActivityResponse]
+
+
+class LapResponse(BaseModel):
+    name: str
+    distance_m: float
+    timer_s: float
+    average_hr: int | None
+
+
+class SplitResponse(BaseModel):
+    distance_m: float
+    timer_s: float
+    average_hr: int | None
+    elevation_change_m: float | None
+
+
+class TotalsResponse(BaseModel):
+    max_hr: int | None
+    ascent_m: float | None
+    cadence_spm: int | None
+
+
+class RunReviewResponse(BaseModel):
+    activity: ActivityResponse
+    file: Literal["read", "none", "unavailable"]
+    """Whether the laps could be read from the activity file. Unavailable tries again later."""
+    totals: TotalsResponse | None
+    laps: list[LapResponse]
+    splits: list[SplitResponse]
 
 
 class SyncStatusResponse(BaseModel):
@@ -45,6 +80,17 @@ def sync_manager(request: Request) -> SyncManager:
 Manager = Annotated[SyncManager, Depends(sync_manager)]
 
 
+def review_manager(request: Request) -> ReviewManager:
+    manager = request.app.state.review_manager
+    if not isinstance(manager, ReviewManager):
+        msg = "ReviewManager is not configured"
+        raise TypeError(msg)
+    return manager
+
+
+Reviews = Annotated[ReviewManager, Depends(review_manager)]
+
+
 def _activity(activity: Activity) -> ActivityResponse:
     return ActivityResponse(
         garmin_id=activity.garmin_id,
@@ -54,6 +100,39 @@ def _activity(activity: Activity) -> ActivityResponse:
         duration_s=activity.duration_s,
         distance_m=activity.distance_m,
         average_hr=activity.average_hr,
+    )
+
+
+def _review(review: RunReview) -> RunReviewResponse:
+    totals = review.totals
+    return RunReviewResponse(
+        activity=_activity(review.activity),
+        file=review.file.value,
+        totals=TotalsResponse(
+            max_hr=totals.max_hr,
+            ascent_m=totals.ascent_m,
+            cadence_spm=totals.cadence_spm,
+        )
+        if totals is not None
+        else None,
+        laps=[
+            LapResponse(
+                name=lap.name,
+                distance_m=lap.distance_m,
+                timer_s=lap.timer_s,
+                average_hr=lap.average_hr,
+            )
+            for lap in review.laps
+        ],
+        splits=[
+            SplitResponse(
+                distance_m=split.distance_m,
+                timer_s=split.timer_s,
+                average_hr=split.average_hr,
+                elevation_change_m=split.elevation_change_m,
+            )
+            for split in review.splits
+        ],
     )
 
 
@@ -81,6 +160,20 @@ def get_activities(manager: Manager, since: date | None = None) -> ActivitiesRes
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
     return ActivitiesResponse(activities=[_activity(a) for a in activities])
+
+
+@router.get("/activities/{garmin_id}")
+def get_run_review(reviews: Reviews, garmin_id: int) -> RunReviewResponse:
+    """The activity with the laps and mile splits from its activity file."""
+    try:
+        return _review(reviews.review(garmin_id))
+    except ActivityNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No such activity.",
+        ) from error
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
 
 
 @router.get("/garmin/sync")
