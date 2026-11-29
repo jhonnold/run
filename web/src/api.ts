@@ -292,6 +292,22 @@ export interface SessionTotals {
   cadenceSpm: number | null;
 }
 
+/** Where the pace at a point falls among the paces of the run: 0 slow, 1 middle, 2 fast. */
+export type PaceBand = 0 | 1 | 2;
+
+export interface RoutePoint {
+  lat: number;
+  lon: number;
+  band: PaceBand;
+}
+
+/** The GPS route of a run, each point with its pace band. */
+export interface Route {
+  points: RoutePoint[];
+  /** Seconds per meter between the bands, faster first. Null means an even pace: one band. */
+  paceBounds: [number, number] | null;
+}
+
 export interface RunReview {
   activity: Activity;
   /** Whether the laps could be read from the activity file. */
@@ -299,6 +315,7 @@ export interface RunReview {
   totals: SessionTotals | null;
   laps: ReviewLap[];
   splits: Split[];
+  route: Route | null;
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -377,6 +394,47 @@ function parseTotals(item: unknown): SessionTotals | null {
   throw new RunReviewError(INVALID);
 }
 
+function parseRoutePoint(item: unknown): RoutePoint {
+  const values: unknown[] = Array.isArray(item) ? item : [];
+  const [lat, lon, band] = values;
+  if (
+    values.length === 3 &&
+    typeof lat === "number" &&
+    typeof lon === "number" &&
+    (band === 0 || band === 1 || band === 2)
+  ) {
+    return { lat, lon, band };
+  }
+  throw new RunReviewError(INVALID);
+}
+
+function parseRoute(item: unknown): Route | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "points" in item &&
+    Array.isArray(item.points) &&
+    "pace_bounds_s_per_m" in item
+  ) {
+    const bounds = item.pace_bounds_s_per_m;
+    if (bounds === null) {
+      return { points: item.points.map(parseRoutePoint), paceBounds: null };
+    }
+    if (
+      Array.isArray(bounds) &&
+      bounds.length === 2 &&
+      typeof bounds[0] === "number" &&
+      typeof bounds[1] === "number"
+    ) {
+      return {
+        points: item.points.map(parseRoutePoint),
+        paceBounds: [bounds[0], bounds[1]],
+      };
+    }
+  }
+  throw new RunReviewError(INVALID);
+}
+
 export async function fetchRunReview(garminId: number): Promise<RunReview> {
   const body = await requestJson(
     `/api/activities/${String(garminId)}`,
@@ -394,7 +452,8 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     "laps" in body &&
     Array.isArray(body.laps) &&
     "splits" in body &&
-    Array.isArray(body.splits)
+    Array.isArray(body.splits) &&
+    "route" in body
   ) {
     return {
       activity: parseActivity(body.activity),
@@ -402,6 +461,7 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
       totals: parseTotals(body.totals),
       laps: body.laps.map(parseLap),
       splits: body.splits.map(parseSplit),
+      route: parseRoute(body.route),
     };
   }
   throw new RunReviewError(INVALID);

@@ -12,7 +12,7 @@ from run_app.errors import (
 )
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import Activity, RunReview, SyncStatus
+from run_app.models import Activity, Route, RunReview, SyncStatus
 
 router = APIRouter()
 
@@ -52,6 +52,13 @@ class TotalsResponse(BaseModel):
     cadence_spm: int | None
 
 
+class RouteResponse(BaseModel):
+    points: list[tuple[float, float, int]]
+    """Latitude, longitude and pace band (0 slow, 1 middle, 2 fast) of each point in order."""
+    pace_bounds_s_per_m: tuple[float, float] | None
+    """The paces between the bands, faster first. None means an even pace: one band."""
+
+
 class RunReviewResponse(BaseModel):
     activity: ActivityResponse
     file: Literal["read", "none", "unavailable"]
@@ -59,6 +66,8 @@ class RunReviewResponse(BaseModel):
     totals: TotalsResponse | None
     laps: list[LapResponse]
     splits: list[SplitResponse]
+    route: RouteResponse | None
+    """None when the activity file holds no GPS positions."""
 
 
 class SyncStatusResponse(BaseModel):
@@ -133,6 +142,16 @@ def _review(review: RunReview) -> RunReviewResponse:
             )
             for split in review.splits
         ],
+        route=_route(review.route) if review.route is not None else None,
+    )
+
+
+def _route(route: Route) -> RouteResponse:
+    return RouteResponse(
+        points=[
+            (round(p.position.lat, 6), round(p.position.lon, 6), p.band.value) for p in route.points
+        ],
+        pace_bounds_s_per_m=route.bounds,
     )
 
 

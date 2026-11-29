@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
@@ -18,7 +19,7 @@ from tests.fakes import (
     FakeGarminKeyStore,
     a_run,
 )
-from tests.fit_files import FitLap, recorded_run
+from tests.fit_files import START_LAT, START_LON, FitLap, north_of_start, recorded_run
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 
@@ -139,6 +140,7 @@ def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestCli
 
 RUN_FILE = recorded_run(
     [FitLap("warmup", 1609.344, 600.0, 130), FitLap("active", 4860.656, 1627.0, 150)],
+    gps_from_m=0.0,
 )
 
 
@@ -162,6 +164,18 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     assert len(body["splits"]) == 5
     assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
     assert sum(split["timer_s"] for split in body["splits"]) == 2227.0
+    route = body["route"]
+    assert route["points"][0][:2] == pytest.approx([START_LAT, START_LON], abs=1e-3)
+    assert route["points"][-1][0] == pytest.approx(north_of_start(6470.0), abs=1e-5)
+    assert {point[2] for point in route["points"]} <= {0, 1, 2}
+
+
+def test_a_run_with_no_gps_has_no_route(migrated_engine: Engine) -> None:
+    files = FakeActivityFileSource(recorded_run([FitLap("active", 6470.0, 2227.0, 140)]))
+    with review_client_with(migrated_engine, files) as client:
+        body = client.get("/api/activities/1").json()
+
+    assert (body["file"], body["route"]) == ("read", None)
 
 
 def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
@@ -169,7 +183,13 @@ def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
     with review_client_with(migrated_engine, files) as client:
         body = client.get("/api/activities/2").json()
 
-    assert (body["file"], body["laps"], body["splits"], body["totals"]) == ("none", [], [], None)
+    assert (body["file"], body["laps"], body["splits"], body["totals"], body["route"]) == (
+        "none",
+        [],
+        [],
+        None,
+        None,
+    )
     assert files.downloads == []
 
 

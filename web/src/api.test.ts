@@ -231,7 +231,15 @@ describe("fetchRunReview", () => {
     elevation_change_m: -0.9,
   };
 
-  it("returns the activity, the totals, the laps and the splits", async () => {
+  const route = {
+    points: [
+      [40, -74, 0],
+      [40.001, -74, 2],
+    ],
+    pace_bounds_s_per_m: [0.3, 0.35],
+  };
+
+  it("returns the activity, the totals, the laps, the splits and the route", async () => {
     const fetch = vi.fn(() =>
       Promise.resolve(
         Response.json({
@@ -240,6 +248,7 @@ describe("fetchRunReview", () => {
           totals,
           laps: [lap],
           splits: [split],
+          route,
         }),
       ),
     );
@@ -262,6 +271,62 @@ describe("fetchRunReview", () => {
         elevationChangeM: -0.9,
       },
     ]);
+    expect(review.route).toEqual({
+      points: [
+        { lat: 40, lon: -74, band: 0 },
+        { lat: 40.001, lon: -74, band: 2 },
+      ],
+      paceBounds: [0.3, 0.35],
+    });
+  });
+
+  it("reads a route at an even pace and a review with no route", async () => {
+    const even = { ...route, pace_bounds_s_per_m: null };
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          activity,
+          file: "read",
+          totals,
+          laps: [],
+          splits: [],
+          route: even,
+        }),
+      ),
+    );
+    expect((await fetchRunReview(1)).route?.paceBounds).toBeNull();
+
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          activity,
+          file: "none",
+          totals: null,
+          laps: [],
+          splits: [],
+          route: null,
+        }),
+      ),
+    );
+    expect((await fetchRunReview(1)).route).toBeNull();
+  });
+
+  it("fails on a route point with an unknown band", async () => {
+    const bad = { ...route, points: [[40, -74, 3]] };
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          activity,
+          file: "read",
+          totals,
+          laps: [],
+          splits: [],
+          route: bad,
+        }),
+      ),
+    );
+
+    await expect(fetchRunReview(1)).rejects.toThrow("invalid response");
   });
 
   it("fails on a body that is not a review", async () => {
@@ -273,6 +338,7 @@ describe("fetchRunReview", () => {
           totals: null,
           laps: [],
           splits: [],
+          route: null,
         }),
       ),
     );
