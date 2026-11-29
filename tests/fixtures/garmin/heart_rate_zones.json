@@ -1,0 +1,5 @@
+[
+{"trainingMethod": "HR_MAX_BASED", "restingHeartRateUsed": 52, "lactateThresholdHeartRateUsed": 170, "zone1Floor": 110, "zone2Floor": 128, "zone3Floor": 146, "zone4Floor": 158, "zone5Floor": 170, "maxHeartRateUsed": 189, "restingHrAutoUpdateUsed": false, "sport": "DEFAULT", "changeState": "UNCHANGED"},
+{"trainingMethod": "LACTATE_THRESHOLD", "restingHeartRateUsed": 52, "lactateThresholdHeartRateUsed": 170, "zone1Floor": 112, "zone2Floor": 130, "zone3Floor": 147, "zone4Floor": 159, "zone5Floor": 171, "maxHeartRateUsed": 189, "restingHrAutoUpdateUsed": false, "sport": "RUNNING", "changeState": "UNCHANGED"},
+{"trainingMethod": "HR_MAX_BASED", "restingHeartRateUsed": 52, "lactateThresholdHeartRateUsed": null, "zone1Floor": 0, "zone2Floor": 0, "zone3Floor": 0, "zone4Floor": 0, "zone5Floor": 0, "maxHeartRateUsed": 189, "restingHrAutoUpdateUsed": false, "sport": "CYCLING", "changeState": "UNCHANGED"}
+]
