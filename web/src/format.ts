@@ -59,3 +59,13 @@ export function formatShortDate(localIso: string): string {
   const day = new Date(`${localIso.slice(0, 10)}T00:00:00Z`);
   return `${WEEKDAY.format(day)} ${String(day.getUTCMonth() + 1)}/${String(day.getUTCDate())}`;
 }
+
+const CLOCK = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** Format an ISO time as a clock time in this browser's time zone, for example "4:12 PM". */
+export function formatClock(isoTime: string): string {
+  return CLOCK.format(new Date(isoTime));
+}

@@ -1,14 +1,18 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 
 import type { ActivitiesClient, Activity } from "../api";
 import {
+  formatClock,
   formatDuration,
   formatMiles,
   formatPace,
   formatShortDate,
 } from "../format";
+import { useGarmin } from "../garmin";
 import { Icon } from "../shell/Icon";
+import type { SyncState } from "../sync";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, weekStart } from "../weeks";
 
@@ -16,6 +20,13 @@ const RUN_ICON = "M3 12h4l3-8 4 16 3-8h4";
 const LIFT_ICON = "M6 9v6M9 7v10M15 7v10M18 9v6M9 12h6";
 
 type Range = "weeks" | "all";
+type Filter = "all" | Activity["type"];
+
+const FILTERS: readonly [Filter, string][] = [
+  ["all", "All"],
+  ["run", "Runs"],
+  ["strength", "Strength"],
+];
 
 type ListState =
   | { kind: "loading" }
@@ -29,7 +40,10 @@ interface ActivitiesProps {
 export function Activities({ getActivities }: ActivitiesProps): ReactElement {
   const id = useId();
   const sync = useSync();
+  const garmin = useGarmin().state;
   const [range, setRange] = useState<Range>("weeks");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [search, setSearch] = useState("");
   const [list, setList] = useState<ListState>({ kind: "loading" });
 
   const since =
@@ -57,13 +71,37 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
     };
   }, [getActivities, since, lastSyncedAt]);
 
-  const shown = list.kind === "ready" ? list.activities : [];
+  const query = search.trim().toLowerCase();
+  const shown =
+    list.kind === "ready"
+      ? list.activities.filter(
+          (activity) =>
+            (filter === "all" || activity.type === filter) &&
+            activity.name.toLowerCase().includes(query),
+        )
+      : [];
 
   return (
     <>
       <header className="page-header">
-        <h1 className="page-title">Activities</h1>
+        <div>
+          <p className="label">{pollLine(sync.state)}</p>
+          <h1 className="page-title">Activities</h1>
+        </div>
         <div className="toolbar">
+          <div className="field">
+            <label htmlFor={`${id}-search`}>Search</label>
+            <input
+              id={`${id}-search`}
+              className="input"
+              type="search"
+              placeholder="Name"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+              }}
+            />
+          </div>
           <div className="field">
             <label htmlFor={`${id}-range`}>Range</label>
             <select
@@ -78,8 +116,40 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
               <option value="all">All time</option>
             </select>
           </div>
+          <button
+            type="button"
+            className="button"
+            disabled={sync.syncing}
+            onClick={() => void sync.syncNow()}
+          >
+            {sync.syncing ? "Syncing…" : "Sync now"}
+          </button>
         </div>
       </header>
+
+      {garmin.kind === "ready" && !garmin.connection.connected && (
+        <p className="banner">
+          Connect Garmin to see your activities.{" "}
+          <Link to="/setup">Connect Garmin</Link>
+        </p>
+      )}
+      <SyncProblem state={sync.state} syncNowError={sync.syncNowError} />
+
+      <div role="group" aria-label="Filter" className="filters">
+        {FILTERS.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            className="filter"
+            aria-pressed={filter === value}
+            onClick={() => {
+              setFilter(value);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
       <section aria-label="Activity list" className="card card--flush">
         {list.kind === "loading" && <p className="list-note">Loading…</p>}
@@ -100,6 +170,46 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
         )}
       </section>
     </>
+  );
+}
+
+function pollLine(state: SyncState): string {
+  if (state.kind !== "ready" || state.status.lastAttemptAt === null) {
+    return "Garmin · not synced yet";
+  }
+  const { lastAttemptAt, nextSyncAt } = state.status;
+  const next =
+    nextSyncAt === null ? "" : ` · next about ${formatClock(nextSyncAt)}`;
+  return `Garmin · last poll ${formatClock(lastAttemptAt)}${next}`;
+}
+
+interface SyncProblemProps {
+  state: SyncState;
+  syncNowError: string | null;
+}
+
+function SyncProblem({
+  state,
+  syncNowError,
+}: SyncProblemProps): ReactElement | null {
+  if (syncNowError !== null) {
+    return (
+      <p role="alert" className="banner banner--warn">
+        {syncNowError}
+      </p>
+    );
+  }
+  if (state.kind !== "ready" || !state.status.failed) return null;
+  const { error, lastSyncedAt } = state.status;
+  const kept =
+    lastSyncedAt === null
+      ? ""
+      : ` Showing activities from the sync at ${formatClock(lastSyncedAt)}.`;
+  return (
+    <p role="alert" className="banner banner--warn">
+      The last sync failed. {error}
+      {kept}
+    </p>
   );
 }
 

@@ -10,6 +10,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // Clock times in the tests are in UTC.
+    env: { TZ: "UTC" },
     setupFiles: ["./src/test-setup.ts"],
     exclude: [...configDefaults.exclude, "e2e/**"],
   },
