@@ -51,6 +51,15 @@ class GarminResponse:
 
 
 @dataclass(frozen=True)
+class ActivityFile:
+    """The activity file of one activity, as Garmin sent it. No content means Garmin has none."""
+
+    garmin_id: int
+    fetched_at: datetime
+    content: bytes | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
 class SyncAttempt:
     """One Garmin sync. A sync with no error succeeded."""
 

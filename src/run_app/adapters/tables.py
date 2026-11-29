@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, Text
+from sqlalchemy import BigInteger, CheckConstraint, LargeBinary, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -53,3 +53,17 @@ class GarminSyncRow(Base):
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime]
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class ActivityFileRow(Base):
+    """The activity file of one Garmin activity, as Garmin sent it. Times are UTC with no offset.
+
+    No content means that Garmin has no file for the activity.
+    """
+
+    __tablename__ = "activity_file"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    fetched_at: Mapped[datetime]
+    content: Mapped[bytes | None] = mapped_column(LargeBinary)

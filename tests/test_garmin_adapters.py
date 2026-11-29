@@ -11,6 +11,7 @@ from requests.adapters import BaseAdapter
 from sqlalchemy import Engine, text
 
 from run_app.adapters.db import (
+    SqlActivityFileStore,
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlSyncLog,
@@ -19,6 +20,7 @@ from run_app.adapters.garmin import PAGE_SIZE, GarminActivitySource, GarminKeyCh
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
 from run_app.models import (
     Activity,
+    ActivityFile,
     ActivityType,
     GarminResponse,
     StoredGarminKey,
@@ -221,6 +223,22 @@ def test_the_list_starts_on_the_since_date(migrated_engine: Engine) -> None:
     store.upsert([a_run(1, 23), a_run(2, 24), a_run(3, 25)])
 
     assert [a.garmin_id for a in store.list(since=date(2026, 11, 24))] == [3, 2]
+    assert store.get(2) == a_run(2, 24)
+    assert store.get(4) is None
+
+
+def test_the_file_store_keeps_a_file_and_the_lack_of_one(migrated_engine: Engine) -> None:
+    store = SqlActivityFileStore(migrated_engine)
+    fetched_at = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
+    file = ActivityFile(garmin_id=1, fetched_at=fetched_at, content=b"PK\x03\x04 zip")
+    no_file = ActivityFile(garmin_id=2, fetched_at=fetched_at)
+
+    store.add(file)
+    store.add(no_file)
+
+    assert store.get(1) == file
+    assert store.get(2) == no_file
+    assert store.get(3) is None
 
 
 def test_the_sync_log_keeps_each_raw_response(migrated_engine: Engine) -> None:
