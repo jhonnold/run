@@ -150,6 +150,7 @@ def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestCli
         FitRecordingReader(),
         FakeGarminKeyStore(KEY),
         routes=SqlActivityRouteStore(engine),
+        hr_zones=SqlHeartRateZoneStore(engine),
         now=FakeClock().now,
     )
     app = build_app()

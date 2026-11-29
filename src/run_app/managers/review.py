@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Protocol
 
 from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, GarminUnavailableError
+from run_app.managers.charts import chart_points, time_in_hr_zones
 from run_app.managers.garmin import GarminKeyStore
 from run_app.managers.route import route, thumbnail
 from run_app.managers.splits import mile_splits
@@ -13,11 +14,14 @@ from run_app.models import (
     ActivityRoute,
     ActivityType,
     FileState,
+    HeartRateZones,
+    HrZoneTime,
     Lap,
     LapIntensity,
     Recording,
     ReviewLap,
     RunReview,
+    Sample,
 )
 
 WORKOUT_LAP_NAMES = {
@@ -26,6 +30,8 @@ WORKOUT_LAP_NAMES = {
     LapIntensity.REST: "Recovery",
     LapIntensity.RECOVERY: "Recovery",
 }
+RUN_SPORTS = ("RUNNING", "DEFAULT")
+"""The Garmin sports whose heart rate zones apply to a run, in order of preference."""
 
 
 class ActivityLookup(Protocol):
@@ -57,6 +63,10 @@ class ActivityRouteStore(Protocol):
         ...
 
 
+class HeartRateZoneLookup(Protocol):
+    def get(self, sport: str) -> HeartRateZones | None: ...
+
+
 class RecordingReader(Protocol):
     def read(self, content: bytes) -> Recording | None:
         """Return None when the file holds nothing that can be read."""
@@ -73,6 +83,7 @@ class ReviewManager:
         keys: GarminKeyStore,
         *,
         routes: ActivityRouteStore,
+        hr_zones: HeartRateZoneLookup,
         now: Callable[[], datetime],
     ) -> None:
         self._activities = activities
@@ -80,6 +91,7 @@ class ReviewManager:
         self._source = source
         self._reader = reader
         self._routes = routes
+        self._hr_zones = hr_zones
         self._keys = keys
         self._now = now
         self._lock = threading.Lock()
@@ -107,7 +119,18 @@ class ReviewManager:
             splits=mile_splits(recording.samples, activity.distance_m or 0.0, activity.duration_s),
             totals=recording.totals,
             route=route(recording.samples),
+            chart=chart_points(recording.samples),
+            hr_zones=self._time_in_hr_zones(recording.samples, activity.duration_s),
         )
+
+    def _time_in_hr_zones(
+        self, samples: Sequence[Sample], duration_s: float
+    ) -> tuple[HrZoneTime, ...] | None:
+        for sport in RUN_SPORTS:
+            zones = self._hr_zones.get(sport)
+            if zones is not None:
+                return time_in_hr_zones(samples, zones.floors_bpm, duration_s)
+        return None
 
     def activity_file(self, garmin_id: int) -> ActivityFile | None:
         """The stored file, or a new download that is then stored.
