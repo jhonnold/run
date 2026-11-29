@@ -459,7 +459,7 @@ describe("Activities", () => {
   it("shows distances in miles and paces in minutes per mile", async () => {
     renderAt("/activities", { activities: listing(), sync: syncWith(synced) });
 
-    expect(await screen.findByText("Easy run")).toBeInTheDocument();
+    expect(await screen.findByRole("table")).toBeInTheDocument();
     expect(rows()).toEqual([
       "Wed 11/25RunEasy run4.0237:079:14138",
       "Tue 11/24StrengthLift A · legs + coreGarmin strength activity—41:12—112",
@@ -477,7 +477,7 @@ describe("Activities", () => {
     ["Strength", "Lift A · legs + core"],
   ])("shows only that type with the %s filter", async (filter, name) => {
     renderAt("/activities", { activities: listing() });
-    await screen.findByText("Easy run");
+    await screen.findByRole("table");
 
     fireEvent.click(screen.getByRole("button", { name: filter }));
 
@@ -491,7 +491,7 @@ describe("Activities", () => {
 
   it("searches by name", async () => {
     renderAt("/activities", { activities: listing() });
-    await screen.findByText("Easy run");
+    await screen.findByRole("table");
 
     fireEvent.change(screen.getByLabelText("Search"), {
       target: { value: "LIFT" },
@@ -504,7 +504,7 @@ describe("Activities", () => {
   it("reads 12 weeks from a Monday, or all time", async () => {
     const activities = listing();
     renderAt("/activities", { activities });
-    await screen.findByText("Easy run");
+    await screen.findByRole("table");
 
     fireEvent.change(screen.getByLabelText("Range"), {
       target: { value: "all" },
@@ -528,7 +528,7 @@ describe("Activities", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The last sync failed. Garmin is not reachable. Showing activities from the sync at 4:12 PM.",
     );
-    expect(await screen.findByText("Easy run")).toBeInTheDocument();
+    expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
   it("syncs now, then shows the new sync time and reads the list again", async () => {
@@ -568,5 +568,44 @@ describe("Activities", () => {
     expect(
       await screen.findByText("No activities in this range."),
     ).toBeInTheDocument();
+  });
+
+  it("shows the weekly run miles, this month and the weeks on the phone", async () => {
+    const earlier = { ...run, garminId: 3, startedAt: "2026-11-23T06:30:00" };
+    const october = {
+      ...run,
+      garminId: 4,
+      startedAt: "2026-10-26T07:00:00",
+      distanceM: 16093.44,
+    };
+    const activities = () => Promise.resolve([run, lift, earlier, october]);
+    renderAt("/activities", { activities });
+
+    const chart = await screen.findByRole("img", { name: /Weekly miles/ });
+    expect(chart).toHaveAccessibleName(
+      "Weekly miles for 12 weeks. This week 8 miles.",
+    );
+    expect(
+      within(chart)
+        .getAllByText(/./)
+        .map((value) => value.textContent),
+    ).toEqual(["0", "0", "0", "0", "0", "0", "0", "10", "0", "0", "0", "8"]);
+    expect(screen.getByText("November").nextSibling).toHaveTextContent(
+      "8.0 mi",
+    );
+    expect(
+      screen.getByText("Runs", { selector: "dt" }).nextSibling,
+    ).toHaveTextContent("2");
+    expect(screen.getByText("Lifting").nextSibling).toHaveTextContent("1");
+
+    const thisWeek = screen.getByRole("region", {
+      name: "This week · Nov 23–29",
+    });
+    expect(thisWeek).toHaveTextContent("8.0 mi · 3 activities");
+    expect(thisWeek).toHaveTextContent("9:14 /mi · 138 bpm");
+    expect(thisWeek).toHaveTextContent("Garmin strength · 41 min");
+    expect(
+      screen.getByRole("region", { name: "Oct 26–Nov 1" }),
+    ).toHaveTextContent("10.0 mi · 1 activity");
   });
 });

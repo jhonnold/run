@@ -576,3 +576,164 @@ button {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.kpi {
+  padding: 12px 16px;
+}
+
+.kpi + .kpi {
+  border-left: 1px solid var(--border);
+}
+
+.kpi__value {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.kpi__unit {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.chart {
+  gap: 10px;
+}
+
+.chart__bars,
+.chart__weeks {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.chart__bars {
+  align-items: end;
+  height: 150px;
+}
+
+.chart__weeks {
+  color: var(--muted);
+}
+
+.chart__col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.chart__bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: #8fa82a;
+}
+
+.chart__col--current {
+  color: var(--accent);
+}
+
+.chart__col--current .chart__bar {
+  background: var(--accent);
+}
+
+.week-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+
+.week-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.week-group__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+.activity-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.activity-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.activity-card__big {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-table th:is(:nth-child(1), :nth-child(2)) {
+  width: 1%;
+}
+
+.activity-table th:nth-child(3) {
+  width: 45%;
+}
+
+.desk-only {
+  display: none;
+}
+
+/* Phone: label every other week, so the labels fit. */
+@media (width < 1024px) {
+  .chart__weeks span:nth-child(odd) {
+    visibility: hidden;
+  }
+}
+
+@media (width >= 1024px) {
+  .desk-only {
+    display: block;
+  }
+
+  .week-groups {
+    display: none;
+  }
+
+  .chart__bars,
+  .chart__weeks {
+    gap: 10px;
+    font-size: 11px;
+  }
+}
