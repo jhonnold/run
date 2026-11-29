@@ -1,7 +1,15 @@
 from datetime import UTC, date, datetime, timedelta
 
 from run_app.errors import GarminKeyRejectedError
-from run_app.models import Activity, ActivityType, GarminFetch, GarminResponse, StoredGarminKey
+from run_app.models import (
+    Activity,
+    ActivityFile,
+    ActivityType,
+    GarminFetch,
+    GarminResponse,
+    Recording,
+    StoredGarminKey,
+)
 
 
 class FakeGarminKeyChecker:
@@ -48,6 +56,50 @@ class FakeActivitySource:
         del api_key
         response = GarminResponse("/search", FakeClock.START, "[]")
         return GarminFetch(responses=(response,), activities=self.activities)
+
+
+class FakeActivityLookup:
+    def __init__(self, *activities: Activity) -> None:
+        self._activities = {activity.garmin_id: activity for activity in activities}
+
+    def get(self, garmin_id: int) -> Activity | None:
+        return self._activities.get(garmin_id)
+
+
+class FakeActivityFileStore:
+    def __init__(self) -> None:
+        self.files: dict[int, ActivityFile] = {}
+
+    def get(self, garmin_id: int) -> ActivityFile | None:
+        return self.files.get(garmin_id)
+
+    def add(self, file: ActivityFile) -> None:
+        self.files[file.garmin_id] = file
+
+
+class FakeActivityFileSource:
+    """Return the given content for every activity, or raise the given error."""
+
+    def __init__(self, content: bytes | None = b"zip", error: Exception | None = None) -> None:
+        self.content = content
+        self.error = error
+        self.downloads: list[int] = []
+
+    def download(self, api_key: str, garmin_id: int) -> bytes | None:
+        del api_key
+        self.downloads.append(garmin_id)
+        if self.error is not None:
+            raise self.error
+        return self.content
+
+
+class FakeRecordingReader:
+    def __init__(self, recording: Recording | None) -> None:
+        self.recording = recording
+
+    def read(self, content: bytes) -> Recording | None:
+        del content
+        return self.recording
 
 
 class FakeClock:

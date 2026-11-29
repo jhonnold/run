@@ -1,0 +1,130 @@
+import threading
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Protocol
+
+from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, GarminUnavailableError
+from run_app.managers.garmin import GarminKeyStore
+from run_app.managers.splits import mile_splits
+from run_app.models import (
+    Activity,
+    ActivityFile,
+    ActivityType,
+    FileState,
+    Lap,
+    LapIntensity,
+    Recording,
+    ReviewLap,
+    RunReview,
+)
+
+WORKOUT_LAP_NAMES = {
+    LapIntensity.WARMUP: "Warm-up",
+    LapIntensity.COOLDOWN: "Cool-down",
+    LapIntensity.REST: "Recovery",
+    LapIntensity.RECOVERY: "Recovery",
+}
+
+
+class ActivityLookup(Protocol):
+    def get(self, garmin_id: int) -> Activity | None: ...
+
+
+class ActivityFileStore(Protocol):
+    def get(self, garmin_id: int) -> ActivityFile | None: ...
+
+    def add(self, file: ActivityFile) -> None: ...
+
+
+class ActivityFileSource(Protocol):
+    def download(self, api_key: str, garmin_id: int) -> bytes | None:
+        """Return None when Garmin has no file.
+
+        Raise GarminKeyRejectedError or GarminUnavailableError when Garmin fails.
+        """
+        ...
+
+
+class RecordingReader(Protocol):
+    def read(self, content: bytes) -> Recording | None:
+        """Return None when the file holds nothing that can be read."""
+        ...
+
+
+class ReviewManager:
+    def __init__(  # noqa: PLR0913
+        self,
+        activities: ActivityLookup,
+        files: ActivityFileStore,
+        source: ActivityFileSource,
+        reader: RecordingReader,
+        keys: GarminKeyStore,
+        *,
+        now: Callable[[], datetime],
+    ) -> None:
+        self._activities = activities
+        self._files = files
+        self._source = source
+        self._reader = reader
+        self._keys = keys
+        self._now = now
+        self._lock = threading.Lock()
+
+    def review(self, garmin_id: int) -> RunReview:
+        """The activity with its laps and mile splits, when its file can be read."""
+        activity = self._activities.get(garmin_id)
+        if activity is None:
+            raise ActivityNotFoundError
+        if activity.type != ActivityType.RUN:
+            return RunReview(activity, FileState.NONE)
+        file = self.activity_file(garmin_id)
+        if file is None:
+            return RunReview(activity, FileState.UNAVAILABLE)
+        recording = self._reader.read(file.content) if file.content is not None else None
+        if recording is None:
+            return RunReview(activity, FileState.NONE)
+        return RunReview(
+            activity,
+            FileState.READ,
+            laps=_named_laps(recording.laps),
+            splits=mile_splits(recording.samples, activity.distance_m or 0.0, activity.duration_s),
+            totals=recording.totals,
+        )
+
+    def activity_file(self, garmin_id: int) -> ActivityFile | None:
+        """The stored file, or a new download that is then stored.
+
+        Return None when Garmin could not send it, so that a later call tries again.
+        """
+        with self._lock:
+            stored = self._files.get(garmin_id)
+            if stored is not None:
+                return stored
+            key = self._keys.load()
+            if key is None:
+                return None
+            try:
+                content = self._source.download(key.api_key, garmin_id)
+            except (GarminKeyRejectedError, GarminUnavailableError):
+                return None
+            file = ActivityFile(garmin_id=garmin_id, fetched_at=self._now(), content=content)
+            self._files.add(file)
+            return file
+
+
+def _named_laps(laps: Sequence[Lap]) -> tuple[ReviewLap, ...]:
+    """Name the laps of a workout by their step, and other laps by their number."""
+    workout = any(lap.intensity in WORKOUT_LAP_NAMES for lap in laps)
+    named: list[ReviewLap] = []
+    reps = 0
+    for number, lap in enumerate(laps, start=1):
+        step = WORKOUT_LAP_NAMES.get(lap.intensity) if lap.intensity is not None else None
+        if not workout:
+            name = f"Lap {number}"
+        elif step is not None:
+            name = step
+        else:
+            reps += 1
+            name = f"Rep {reps}"
+        named.append(ReviewLap(name, lap.distance_m, lap.timer_s, lap.average_hr))
+    return tuple(named)

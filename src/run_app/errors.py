@@ -24,3 +24,7 @@ class GarminNotConnectedError(Exception):
 
 class SyncInProgressError(Exception):
     """A Garmin sync is already running."""
+
+
+class ActivityNotFoundError(Exception):
+    """No activity has the Garmin id."""
