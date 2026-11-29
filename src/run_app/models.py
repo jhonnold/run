@@ -94,3 +94,53 @@ class SyncStatus:
     @property
     def failed(self) -> bool:
         return self.error is not None
+
+
+class LapIntensity(StrEnum):
+    """The intensity that the watch gives a lap, from the workout step or the activity."""
+
+    ACTIVE = "active"
+    INTERVAL = "interval"
+    WARMUP = "warmup"
+    COOLDOWN = "cooldown"
+    REST = "rest"
+    RECOVERY = "recovery"
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class Lap:
+    """One lap of an activity file. Times leave out pauses."""
+
+    timer_s: float
+    distance_m: float
+    average_hr: int | None = None
+    intensity: LapIntensity | None = None
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One record of an activity file. `timer_s` is the timer time since the start."""
+
+    timer_s: float
+    distance_m: float | None = None
+    heart_rate: int | None = None
+    altitude_m: float | None = None
+
+
+@dataclass(frozen=True)
+class SessionTotals:
+    """Totals from an activity file that the activity search does not give."""
+
+    max_hr: int | None = None
+    ascent_m: float | None = None
+    cadence_spm: int | None = None
+
+
+@dataclass(frozen=True)
+class Recording:
+    """What an activity file holds: the laps, the samples and the session totals."""
+
+    laps: tuple[Lap, ...]
+    samples: tuple[Sample, ...]
+    totals: SessionTotals
