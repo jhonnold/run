@@ -1,5 +1,7 @@
+from datetime import UTC, date, datetime, timedelta
+
 from run_app.errors import GarminKeyRejectedError
-from run_app.models import StoredGarminKey
+from run_app.models import Activity, ActivityType, GarminFetch, GarminResponse, StoredGarminKey
 
 
 class FakeGarminKeyChecker:
@@ -27,3 +29,48 @@ class FakeGarminKeyStore:
 
     def save(self, key: StoredGarminKey) -> None:
         self.key = key
+
+
+class FakeActivitySource:
+    """Return the given activities in one raw response, or raise the given error."""
+
+    def __init__(
+        self, activities: tuple[Activity, ...] = (), error: Exception | None = None
+    ) -> None:
+        self.activities = activities
+        self.error = error
+        self.windows: list[tuple[date, date]] = []
+
+    def fetch(self, api_key: str, start: date, end: date) -> GarminFetch:
+        self.windows.append((start, end))
+        if self.error is not None:
+            raise self.error
+        del api_key
+        response = GarminResponse("/search", FakeClock.START, "[]")
+        return GarminFetch(responses=(response,), activities=self.activities)
+
+
+class FakeClock:
+    START = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
+
+    def __init__(self) -> None:
+        self.moment = self.START
+
+    def now(self) -> datetime:
+        return self.moment
+
+    def advance(self, minutes: int) -> None:
+        self.moment += timedelta(minutes=minutes)
+
+
+def a_run(garmin_id: int, day: int, name: str = "Easy run") -> Activity:
+    return Activity(
+        garmin_id=garmin_id,
+        type=ActivityType.RUN,
+        name=name,
+        started_at_local=datetime(2026, 11, day, 6, 30),  # noqa: DTZ001 - local time, no offset
+        started_at_utc=datetime(2026, 11, day, 12, 30, tzinfo=UTC),
+        duration_s=2227.0,
+        distance_m=6470.0,
+        average_hr=138,
+    )

@@ -1,6 +1,10 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
+
+from run_app.adapters.db import create_db_engine, upgrade_to_head
 
 
 @pytest.fixture
@@ -8,3 +12,17 @@ def database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "data" / "run.db"
     monkeypatch.setenv("RUN_DATABASE_URL", f"sqlite:///{path}")
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_garmin_poller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the poller off, so that no test calls Garmin."""
+    monkeypatch.setenv("RUN_GARMIN_SYNC_MINUTES", "0")
+
+
+@pytest.fixture
+def migrated_engine(database_path: Path) -> Iterator[Engine]:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    upgrade_to_head(engine)
+    yield engine
+    engine.dispose()

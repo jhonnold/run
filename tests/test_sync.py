@@ -1,0 +1,180 @@
+import asyncio
+from datetime import date, timedelta
+
+import pytest
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+from run_app.adapters.db import SqlActivityStore, SqlSyncLog
+from run_app.adapters.tables import GarminResponseRow
+from run_app.errors import (
+    DatabaseUnavailableError,
+    GarminKeyRejectedError,
+    GarminNotConnectedError,
+    GarminUnavailableError,
+    SyncInProgressError,
+)
+from run_app.managers.poller import CHECK_SECONDS, poll_garmin
+from run_app.managers.sync import SyncManager
+from run_app.models import GarminFetch, StoredGarminKey, SyncStatus
+from tests.fakes import FakeActivitySource, FakeClock, FakeGarminKeyStore, a_run
+
+KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
+INTERVAL = timedelta(minutes=30)
+
+
+def manager_with(
+    engine: Engine,
+    source: FakeActivitySource,
+    clock: FakeClock,
+    key: StoredGarminKey | None = KEY,
+) -> SyncManager:
+    return SyncManager(
+        source,
+        FakeGarminKeyStore(key),
+        SqlActivityStore(engine),
+        SqlSyncLog(engine),
+        now=clock.now,
+        interval=INTERVAL,
+    )
+
+
+def test_the_first_sync_reads_12_weeks_and_later_ones_a_week_before_the_last(
+    migrated_engine: Engine,
+) -> None:
+    source = FakeActivitySource()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, source, clock)
+
+    manager.sync()
+    clock.advance(minutes=60 * 24 * 3)
+    manager.sync()
+
+    assert source.windows == [
+        (date(2026, 9, 6), date(2026, 11, 30)),
+        (date(2026, 11, 22), date(2026, 12, 3)),
+    ]
+
+
+def test_a_second_sync_adds_no_duplicate(migrated_engine: Engine) -> None:
+    source = FakeActivitySource((a_run(1, 24), a_run(2, 25)))
+    manager = manager_with(migrated_engine, source, FakeClock())
+
+    manager.sync()
+    manager.sync()
+
+    assert [a.garmin_id for a in manager.activities()] == [2, 1]
+    with Session(migrated_engine) as session:
+        assert session.scalar(select(func.count()).select_from(GarminResponseRow)) == 2
+
+
+def test_a_sync_sets_the_last_sync_time_and_the_next(migrated_engine: Engine) -> None:
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, FakeActivitySource(), clock)
+    assert manager.status() == SyncStatus()
+
+    status = manager.sync()
+
+    assert status == SyncStatus(
+        last_synced_at=clock.START,
+        last_attempt_at=clock.START,
+        next_sync_at=clock.START + INTERVAL,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (GarminUnavailableError(), "Garmin is not reachable."),
+        (GarminKeyRejectedError(401), "Garmin rejected the key (401)."),
+    ],
+)
+def test_a_failed_sync_keeps_the_old_data(
+    migrated_engine: Engine,
+    error: Exception,
+    text: str,
+) -> None:
+    source = FakeActivitySource((a_run(1, 24),))
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, source, clock)
+    manager.sync()
+
+    source.error = error
+    clock.advance(minutes=30)
+    status = manager.sync()
+
+    assert status.failed
+    assert status.error == text
+    assert status.last_synced_at == clock.START
+    assert status.last_attempt_at == clock.START + timedelta(minutes=30)
+    assert [a.garmin_id for a in manager.activities()] == [1]
+
+
+def test_a_sync_with_no_key_fails(migrated_engine: Engine) -> None:
+    manager = manager_with(migrated_engine, FakeActivitySource(), FakeClock(), key=None)
+
+    with pytest.raises(GarminNotConnectedError):
+        manager.sync()
+    manager.poll()
+
+    assert manager.status() == SyncStatus()
+
+
+class SyncNowDuringFetch(FakeActivitySource):
+    """Press Sync now while the fetch of another sync runs."""
+
+    manager: SyncManager | None = None
+    refused = False
+
+    def fetch(self, api_key: str, start: date, end: date) -> GarminFetch:
+        assert self.manager is not None
+        try:
+            self.manager.sync()
+        except SyncInProgressError:
+            self.refused = True
+        return super().fetch(api_key, start, end)
+
+
+def test_a_sync_while_one_runs_is_refused(migrated_engine: Engine) -> None:
+    source = SyncNowDuringFetch()
+    source.manager = manager_with(migrated_engine, source, FakeClock())
+
+    source.manager.sync()
+
+    assert source.refused
+    assert len(source.windows) == 1
+
+
+def test_the_poll_syncs_only_when_due(migrated_engine: Engine) -> None:
+    source = FakeActivitySource()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, source, clock)
+
+    manager.poll()
+    clock.advance(minutes=29)
+    manager.poll()
+    clock.advance(minutes=1)
+    manager.poll()
+
+    assert len(source.windows) == 2
+
+
+def test_the_poller_keeps_polling_after_a_database_error() -> None:
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def poll() -> None:
+        calls.append("poll")
+        if len(calls) == 1:
+            raise DatabaseUnavailableError
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(poll_garmin(poll, sleep))
+
+    assert calls == ["poll", "poll"]
+    assert waits == [CHECK_SECONDS, CHECK_SECONDS]
