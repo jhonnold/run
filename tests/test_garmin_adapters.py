@@ -1,7 +1,7 @@
 import base64
 import io
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -14,8 +14,6 @@ from run_app.adapters.db import (
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlSyncLog,
-    create_db_engine,
-    upgrade_to_head,
 )
 from run_app.adapters.garmin import PAGE_SIZE, GarminActivitySource, GarminKeyChecker
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
@@ -27,6 +25,7 @@ from run_app.models import (
     SyncAttempt,
     SyncHistory,
 )
+from tests.fakes import a_run
 
 KEY_EXCHANGE_URL = (
     "https://personal.connectapi.garmin.com"
@@ -189,16 +188,8 @@ def test_a_garmin_failure_raises_unavailable(tmp_path: Path, transport: ReplayTr
         checker_with(transport, tmp_path).check("good-key")
 
 
-@pytest.fixture
-def engine(database_path: Path) -> Iterator[Engine]:
-    engine = create_db_engine(f"sqlite:///{database_path}")
-    upgrade_to_head(engine)
-    yield engine
-    engine.dispose()
-
-
-def test_the_store_saves_loads_and_replaces_the_key(engine: Engine) -> None:
-    store = SqlGarminKeyStore(engine)
+def test_the_store_saves_loads_and_replaces_the_key(migrated_engine: Engine) -> None:
+    store = SqlGarminKeyStore(migrated_engine)
 
     assert store.load() is None
 
@@ -208,21 +199,8 @@ def test_the_store_saves_loads_and_replaces_the_key(engine: Engine) -> None:
     assert store.load() == StoredGarminKey(api_key="second", expires_on=date(2027, 11, 1))
 
 
-def a_run(garmin_id: int, day: int, name: str = "Easy run") -> Activity:
-    return Activity(
-        garmin_id=garmin_id,
-        type=ActivityType.RUN,
-        name=name,
-        started_at_local=datetime(2026, 11, day, 6, 30),  # noqa: DTZ001 - local time, no offset
-        started_at_utc=datetime(2026, 11, day, 12, 30, tzinfo=UTC),
-        duration_s=2227.0,
-        distance_m=6470.0,
-        average_hr=138,
-    )
-
-
-def test_a_second_upsert_updates_and_adds_no_duplicate(engine: Engine) -> None:
-    store = SqlActivityStore(engine)
+def test_a_second_upsert_updates_and_adds_no_duplicate(migrated_engine: Engine) -> None:
+    store = SqlActivityStore(migrated_engine)
     lift = Activity(
         garmin_id=3,
         type=ActivityType.STRENGTH,
@@ -238,21 +216,21 @@ def test_a_second_upsert_updates_and_adds_no_duplicate(engine: Engine) -> None:
     assert store.list() == [a_run(2, 25), lift, a_run(1, 24, name="Easy run, renamed")]
 
 
-def test_the_list_starts_on_the_since_date(engine: Engine) -> None:
-    store = SqlActivityStore(engine)
+def test_the_list_starts_on_the_since_date(migrated_engine: Engine) -> None:
+    store = SqlActivityStore(migrated_engine)
     store.upsert([a_run(1, 23), a_run(2, 24), a_run(3, 25)])
 
     assert [a.garmin_id for a in store.list(since=date(2026, 11, 24))] == [3, 2]
 
 
-def test_the_sync_log_keeps_each_raw_response(engine: Engine) -> None:
-    log = SqlSyncLog(engine)
+def test_the_sync_log_keeps_each_raw_response(migrated_engine: Engine) -> None:
+    log = SqlSyncLog(migrated_engine)
     fetched_at = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
 
     log.add_responses([GarminResponse("/activities?start=0", fetched_at, "[]")])
     log.add_responses([GarminResponse("/activities?start=0", fetched_at, "[{}]")])
 
-    with engine.connect() as connection:
+    with migrated_engine.connect() as connection:
         rows = connection.execute(
             text("SELECT endpoint, fetched_at, body FROM garmin_response ORDER BY id"),
         ).all()
@@ -262,8 +240,10 @@ def test_the_sync_log_keeps_each_raw_response(engine: Engine) -> None:
     ]
 
 
-def test_the_sync_history_has_the_last_attempt_and_the_last_success(engine: Engine) -> None:
-    log = SqlSyncLog(engine)
+def test_the_sync_history_has_the_last_attempt_and_the_last_success(
+    migrated_engine: Engine,
+) -> None:
+    log = SqlSyncLog(migrated_engine)
     assert log.history() == SyncHistory()
 
     ok = SyncAttempt(

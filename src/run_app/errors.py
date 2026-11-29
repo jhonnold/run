@@ -16,3 +16,11 @@ class GarminUnavailableError(Exception):
 
 class ExpiryDateInPastError(Exception):
     """The expiry date of a key is before today."""
+
+
+class GarminNotConnectedError(Exception):
+    """No Garmin key is stored."""
+
+
+class SyncInProgressError(Exception):
+    """A Garmin sync is already running."""

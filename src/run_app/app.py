@@ -1,23 +1,29 @@
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
-from datetime import date
+from contextlib import asynccontextmanager, suppress
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 
 from run_app import config
 from run_app.adapters.db import (
+    SqlActivityStore,
     SqlGarminKeyStore,
     SqlSchemaProbe,
+    SqlSyncLog,
     create_db_engine,
     upgrade_to_head,
 )
-from run_app.adapters.garmin import GarminKeyChecker
+from run_app.adapters.garmin import GarminActivitySource, GarminKeyChecker
 from run_app.api import garmin, health
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
+from run_app.managers.poller import poll_garmin
+from run_app.managers.sync import SyncManager
 
 
 @asynccontextmanager
@@ -25,12 +31,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     engine = create_db_engine(config.database_url())
     upgrade_to_head(engine)
     app.state.health_manager = HealthManager(SqlSchemaProbe(engine))
+    keys = SqlGarminKeyStore(engine)
+    token_cache = config.garmin_token_cache_file()
     app.state.garmin_manager = GarminConnectionManager(
-        GarminKeyChecker(config.garmin_token_cache_file()),
-        SqlGarminKeyStore(engine),
+        GarminKeyChecker(token_cache),
+        keys,
         date.today,
     )
+    now = partial(datetime.now, UTC)
+    minutes = config.garmin_sync_minutes()
+    sync_manager = SyncManager(
+        GarminActivitySource(token_cache, now),
+        keys,
+        SqlActivityStore(engine),
+        SqlSyncLog(engine),
+        now=now,
+        interval=timedelta(minutes=minutes) if minutes > 0 else None,
+    )
+    app.state.sync_manager = sync_manager
+    poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
     yield
+    if poller is not None:
+        poller.cancel()
+        with suppress(asyncio.CancelledError):
+            await poller
     engine.dispose()
 
 

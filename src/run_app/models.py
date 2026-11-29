@@ -71,3 +71,17 @@ class GarminFetch:
 
     responses: tuple[GarminResponse, ...]
     activities: tuple[Activity, ...]
+
+
+@dataclass(frozen=True)
+class SyncStatus:
+    """When Garmin last synced, whether the last attempt failed, and when the next is due."""
+
+    last_synced_at: datetime | None = None
+    last_attempt_at: datetime | None = None
+    error: str | None = None
+    next_sync_at: datetime | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.error is not None
