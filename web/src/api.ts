@@ -269,6 +269,22 @@ export async function fetchActivities(
   throw new ActivitiesError(INVALID);
 }
 
+export interface ReviewLap {
+  name: string;
+  distanceM: number;
+  /** Timer time, which leaves out pauses. */
+  timerS: number;
+  averageHr: number | null;
+}
+
+/** One mile of a run, or the part mile at the end. */
+export interface Split {
+  distanceM: number;
+  timerS: number;
+  averageHr: number | null;
+  elevationChangeM: number | null;
+}
+
 /** Totals from the activity file. */
 export interface SessionTotals {
   maxHr: number | null;
@@ -281,6 +297,8 @@ export interface RunReview {
   /** Whether the laps could be read from the activity file. */
   file: "read" | "none" | "unavailable";
   totals: SessionTotals | null;
+  laps: ReviewLap[];
+  splits: Split[];
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -291,6 +309,52 @@ export class RunReviewError extends Error {
 
 function isNumberOrNull(value: unknown): value is number | null {
   return typeof value === "number" || value === null;
+}
+
+function parseLap(item: unknown): ReviewLap {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "timer_s" in item &&
+    typeof item.timer_s === "number" &&
+    "average_hr" in item &&
+    isNumberOrNull(item.average_hr)
+  ) {
+    return {
+      name: item.name,
+      distanceM: item.distance_m,
+      timerS: item.timer_s,
+      averageHr: item.average_hr,
+    };
+  }
+  throw new RunReviewError(INVALID);
+}
+
+function parseSplit(item: unknown): Split {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "timer_s" in item &&
+    typeof item.timer_s === "number" &&
+    "average_hr" in item &&
+    isNumberOrNull(item.average_hr) &&
+    "elevation_change_m" in item &&
+    isNumberOrNull(item.elevation_change_m)
+  ) {
+    return {
+      distanceM: item.distance_m,
+      timerS: item.timer_s,
+      averageHr: item.average_hr,
+      elevationChangeM: item.elevation_change_m,
+    };
+  }
+  throw new RunReviewError(INVALID);
 }
 
 function parseTotals(item: unknown): SessionTotals | null {
@@ -326,12 +390,18 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     (body.file === "read" ||
       body.file === "none" ||
       body.file === "unavailable") &&
-    "totals" in body
+    "totals" in body &&
+    "laps" in body &&
+    Array.isArray(body.laps) &&
+    "splits" in body &&
+    Array.isArray(body.splits)
   ) {
     return {
       activity: parseActivity(body.activity),
       file: body.file,
       totals: parseTotals(body.totals),
+      laps: body.laps.map(parseLap),
+      splits: body.splits.map(parseSplit),
     };
   }
   throw new RunReviewError(INVALID);

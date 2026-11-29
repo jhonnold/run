@@ -72,6 +72,14 @@ export function formatClock(isoTime: string): string {
 
 export const FEET_PER_METER = 3.28084;
 
+/** Format a change in height as feet with a sign, for example "+12" or "−8". */
+export function formatElevationChange(meters: number): string {
+  const feet = Math.round(meters * FEET_PER_METER);
+  if (feet > 0) return `+${String(feet)}`;
+  if (feet < 0) return `−${String(-feet)}`;
+  return "0";
+}
+
 const LONG_DATE = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   month: "short",

@@ -629,6 +629,31 @@ describe("Run review", () => {
     activity: run,
     file: "read",
     totals: { maxHr: 175, ascentM: 26, cadenceSpm: 162 },
+    laps: [
+      { name: "Warm-up", distanceM: 1609.34, timerS: 576, averageHr: 131 },
+      { name: "Rep 1", distanceM: 997.79, timerS: 286.7, averageHr: 161 },
+      { name: "Cool-down", distanceM: 0, timerS: 2, averageHr: null },
+    ],
+    splits: [
+      {
+        distanceM: 1609.344,
+        timerS: 575,
+        averageHr: 132,
+        elevationChangeM: -2,
+      },
+      {
+        distanceM: 1609.344,
+        timerS: 483,
+        averageHr: 163,
+        elevationChangeM: 1.3,
+      },
+      {
+        distanceM: 674.6,
+        timerS: 233,
+        averageHr: null,
+        elevationChangeM: null,
+      },
+    ],
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -644,7 +669,7 @@ describe("Run review", () => {
     return screen.getAllByRole("definition").map((value) => value.textContent);
   }
 
-  it("shows the summary with the file totals", async () => {
+  it("shows the summary, the file totals, the laps and the mile splits", async () => {
     const review = reviewOf(intervals);
     renderAt("/activities/24951635703", { review });
 
@@ -664,6 +689,20 @@ describe("Run review", () => {
       "85 ft",
       "162 spm",
     ]);
+    expect(screen.getByText("3 laps")).toBeInTheDocument();
+    const laps = within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.textContent);
+    expect(laps).toEqual([
+      "Warm-up1.009:369:36131",
+      "Rep 10.624:477:42161",
+      "Cool-down0.000:02——",
+    ]);
+    const splits = within(screen.getByRole("region", { name: "Mile splits" }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+    expect(splits).toEqual(["19:35132−7", "28:03163+4", "0.429:16——"]);
     expect(
       screen.getByRole("link", { name: "Open in Garmin Connect" }),
     ).toHaveAttribute(
@@ -684,6 +723,8 @@ describe("Run review", () => {
         activity: lift,
         file: "none",
         totals: null,
+        laps: [],
+        splits: [],
       }),
     });
 
@@ -693,6 +734,7 @@ describe("Run review", () => {
     expect(summary()).toEqual(["38:11", "153 bpm"]);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByText(/no lap data/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Mile splits")).not.toBeInTheDocument();
   });
 
   it.each([
@@ -705,7 +747,13 @@ describe("Run review", () => {
     "explains a run with no laps when the file is %s",
     async (file, text) => {
       renderAt("/activities/1", {
-        review: reviewOf({ activity: run, file, totals: null }),
+        review: reviewOf({
+          activity: run,
+          file,
+          totals: null,
+          laps: [],
+          splits: [],
+        }),
       });
 
       expect(await screen.findByText(text)).toBeInTheDocument();
