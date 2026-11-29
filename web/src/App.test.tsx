@@ -432,6 +432,14 @@ describe("Activities", () => {
     distanceM: null,
     averageHr: 112,
   };
+  const synced: SyncStatus = {
+    lastSyncedAt: "2026-11-29T16:12:00Z",
+    lastAttemptAt: "2026-11-29T16:12:00Z",
+    failed: false,
+    error: null,
+    nextSyncAt: "2026-11-29T16:42:00Z",
+  };
+
   function listing(): ActivitiesClient & { calls: (string | null)[] } {
     const calls: (string | null)[] = [];
     const client = (since: string | null) => {
@@ -449,7 +457,7 @@ describe("Activities", () => {
   }
 
   it("shows distances in miles and paces in minutes per mile", async () => {
-    renderAt("/activities", { activities: listing() });
+    renderAt("/activities", { activities: listing(), sync: syncWith(synced) });
 
     expect(await screen.findByText("Easy run")).toBeInTheDocument();
     expect(rows()).toEqual([
@@ -459,6 +467,38 @@ describe("Activities", () => {
     expect(
       screen.getByText("Showing 2 in the last 12 weeks"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText("Garmin · last poll 4:12 PM · next about 4:42 PM"),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Runs", "Easy run"],
+    ["Strength", "Lift A · legs + core"],
+  ])("shows only that type with the %s filter", async (filter, name) => {
+    renderAt("/activities", { activities: listing() });
+    await screen.findByText("Easy run");
+
+    fireEvent.click(screen.getByRole("button", { name: filter }));
+
+    expect(screen.getByRole("button", { name: filter })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toContain(name);
+  });
+
+  it("searches by name", async () => {
+    renderAt("/activities", { activities: listing() });
+    await screen.findByText("Easy run");
+
+    fireEvent.change(screen.getByLabelText("Search"), {
+      target: { value: "LIFT" },
+    });
+
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toContain("Lift A");
   });
 
   it("reads 12 weeks from a Monday, or all time", async () => {
@@ -474,5 +514,59 @@ describe("Activities", () => {
       await screen.findByText("Showing 2 of all time"),
     ).toBeInTheDocument();
     expect(activities.calls).toEqual(["2026-09-07", null]);
+  });
+
+  it("shows that the sync failed and keeps the old data", async () => {
+    const failed = {
+      ...synced,
+      lastAttemptAt: "2026-11-29T16:42:00Z",
+      failed: true,
+      error: "Garmin is not reachable.",
+    };
+    renderAt("/activities", { activities: listing(), sync: syncWith(failed) });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The last sync failed. Garmin is not reachable. Showing activities from the sync at 4:12 PM.",
+    );
+    expect(await screen.findByText("Easy run")).toBeInTheDocument();
+  });
+
+  it("syncs now, then shows the new sync time and reads the list again", async () => {
+    const activities = listing();
+    const later = {
+      ...synced,
+      lastSyncedAt: "2026-11-29T16:24:00Z",
+      lastAttemptAt: "2026-11-29T16:24:00Z",
+      nextSyncAt: "2026-11-29T16:54:00Z",
+    };
+    const sync: SyncClient = {
+      get: () => Promise.resolve(synced),
+      syncNow: () => Promise.resolve(later),
+    };
+    renderAt("/activities", { activities, sync });
+    await screen.findByText("Garmin · last poll 4:12 PM · next about 4:42 PM");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
+
+    expect(
+      await screen.findByText(
+        "Garmin · last poll 4:24 PM · next about 4:54 PM",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(nav("Main")).getByText(/Garmin synced just now/),
+    ).toBeInTheDocument();
+    expect(activities.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("asks to connect Garmin when no key is stored", async () => {
+    renderAt("/activities");
+
+    expect(
+      await screen.findByRole("link", { name: "Connect Garmin" }),
+    ).toHaveAttribute("href", "/setup");
+    expect(
+      await screen.findByText("No activities in this range."),
+    ).toBeInTheDocument();
   });
 });
