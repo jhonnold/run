@@ -13,6 +13,7 @@ from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlGarminKeyStore,
+    SqlHeartRateZoneStore,
     SqlSchemaProbe,
     SqlSyncLog,
     create_db_engine,
@@ -22,6 +23,7 @@ from run_app.adapters.fit import FitRecordingReader
 from run_app.adapters.garmin import (
     GarminActivityFileSource,
     GarminActivitySource,
+    GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
 from run_app.api import activities, garmin, health
@@ -65,6 +67,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         SqlSyncLog(engine),
         routes=review_manager,
         thumbnails=SqlActivityRouteStore(engine),
+        hr_zone_source=GarminHeartRateZoneSource(token_cache, now),
+        hr_zone_store=SqlHeartRateZoneStore(engine),
         now=now,
         interval=timedelta(minutes=minutes) if minutes > 0 else None,
     )

@@ -5,7 +5,12 @@ import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from run_app.adapters.db import SqlActivityRouteStore, SqlActivityStore, SqlSyncLog
+from run_app.adapters.db import (
+    SqlActivityRouteStore,
+    SqlActivityStore,
+    SqlHeartRateZoneStore,
+    SqlSyncLog,
+)
 from run_app.adapters.tables import GarminResponseRow
 from run_app.errors import (
     DatabaseUnavailableError,
@@ -16,11 +21,12 @@ from run_app.errors import (
 )
 from run_app.managers.poller import CHECK_SECONDS, poll_garmin
 from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
-from run_app.models import GarminFetch, StoredGarminKey, SyncStatus
+from run_app.models import GarminFetch, HeartRateZones, StoredGarminKey, SyncStatus
 from tests.fakes import (
     FakeActivitySource,
     FakeClock,
     FakeGarminKeyStore,
+    FakeHeartRateZoneSource,
     FakeRouteRecorder,
     a_run,
 )
@@ -29,12 +35,14 @@ KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 INTERVAL = timedelta(minutes=30)
 
 
-def manager_with(
+def manager_with(  # noqa: PLR0913
     engine: Engine,
     source: FakeActivitySource,
     clock: FakeClock,
     key: StoredGarminKey | None = KEY,
     routes: FakeRouteRecorder | None = None,
+    *,
+    hr_zones: FakeHeartRateZoneSource | None = None,
 ) -> SyncManager:
     return SyncManager(
         source,
@@ -43,6 +51,8 @@ def manager_with(
         SqlSyncLog(engine),
         routes=routes if routes is not None else FakeRouteRecorder(),
         thumbnails=SqlActivityRouteStore(engine),
+        hr_zone_source=hr_zones if hr_zones is not None else FakeHeartRateZoneSource(),
+        hr_zone_store=SqlHeartRateZoneStore(engine),
         now=clock.now,
         interval=INTERVAL,
     )
@@ -74,7 +84,21 @@ def test_a_second_sync_adds_no_duplicate(migrated_engine: Engine) -> None:
 
     assert [a.activity.garmin_id for a in manager.activities()] == [2, 1]
     with Session(migrated_engine) as session:
-        assert session.scalar(select(func.count()).select_from(GarminResponseRow)) == 2
+        # Each sync keeps the search response and the heart rate zones response.
+        assert session.scalar(select(func.count()).select_from(GarminResponseRow)) == 4
+
+
+def test_a_sync_keeps_the_heart_rate_zones(migrated_engine: Engine) -> None:
+    running = HeartRateZones("RUNNING", (112, 130, 147, 159, 171), FakeClock.START, max_hr=189)
+    hr_zones = FakeHeartRateZoneSource((running,))
+    manager = manager_with(migrated_engine, FakeActivitySource(), FakeClock(), hr_zones=hr_zones)
+
+    manager.sync()
+    hr_zones.error = GarminUnavailableError()
+    status = manager.sync()
+
+    assert not status.failed
+    assert SqlHeartRateZoneStore(migrated_engine).get("RUNNING") == running
 
 
 def test_a_sync_sets_the_last_sync_time_and_the_next(migrated_engine: Engine) -> None:

@@ -81,3 +81,19 @@ class ActivityRouteRow(Base):
     garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     computed_at: Mapped[datetime]
     points: Mapped[list[list[float]] | None] = mapped_column(JSON)
+
+
+class HeartRateZonesRow(Base):
+    """The heart rate zones that Garmin holds for one sport, as floors in bpm. Times are UTC."""
+
+    __tablename__ = "heart_rate_zones"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sport: Mapped[str] = mapped_column(unique=True)
+    fetched_at: Mapped[datetime]
+    zone1_floor_bpm: Mapped[int]
+    zone2_floor_bpm: Mapped[int]
+    zone3_floor_bpm: Mapped[int]
+    zone4_floor_bpm: Mapped[int]
+    zone5_floor_bpm: Mapped[int]
+    max_hr: Mapped[int | None]

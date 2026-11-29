@@ -8,6 +8,7 @@ from run_app.adapters.db import (
     SqlActivityFileStore,
     SqlActivityRouteStore,
     SqlActivityStore,
+    SqlHeartRateZoneStore,
     SqlSyncLog,
 )
 from run_app.adapters.fit import FitRecordingReader
@@ -22,6 +23,7 @@ from tests.fakes import (
     FakeActivitySource,
     FakeClock,
     FakeGarminKeyStore,
+    FakeHeartRateZoneSource,
     FakeRouteRecorder,
     a_run,
 )
@@ -43,6 +45,8 @@ def client_with(
         SqlSyncLog(engine),
         routes=FakeRouteRecorder(),
         thumbnails=SqlActivityRouteStore(engine),
+        hr_zone_source=FakeHeartRateZoneSource(),
+        hr_zone_store=SqlHeartRateZoneStore(engine),
         now=clock.now,
         interval=timedelta(minutes=30),
     )
@@ -74,7 +78,9 @@ def test_sync_now_stores_each_raw_response_and_sets_the_last_sync_time(
 
     with migrated_engine.connect() as connection:
         rows = connection.execute(text("SELECT endpoint, fetched_at FROM garmin_response")).all()
-    assert [tuple(row) for row in rows] == [("/search", "2026-11-29 16:12:00.000000")] * 2
+    assert [tuple(row) for row in rows] == [
+        (endpoint, "2026-11-29 16:12:00.000000") for endpoint in ("/search", "/heartRateZones") * 2
+    ]
 
 
 def test_the_activities_show_once_after_two_syncs(migrated_engine: Engine) -> None:
