@@ -2,10 +2,16 @@ import { useCallback, useState } from "react";
 import type { ReactElement } from "react";
 import { Route, Routes } from "react-router";
 
-import { fetchHealth, garminClient, syncClient } from "./api";
-import type { GarminClient, HealthClient, SyncClient } from "./api";
+import { fetchActivities, fetchHealth, garminClient, syncClient } from "./api";
+import type {
+  ActivitiesClient,
+  GarminClient,
+  HealthClient,
+  SyncClient,
+} from "./api";
 import { GarminProvider } from "./garmin";
 import { NAV_ENTRIES } from "./nav";
+import { Activities } from "./pages/Activities";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Settings } from "./pages/Settings";
@@ -21,18 +27,20 @@ interface AppProps {
   getHealth?: HealthClient;
   garmin?: GarminClient;
   sync?: SyncClient;
+  activities?: ActivitiesClient;
   clock?: () => Date;
 }
 
 const systemClock = (): Date => new Date();
 
 /** Pages that are built. Every other navigation entry shows a placeholder. */
-const BUILT = new Set(["/", "/settings"]);
+const BUILT = new Set(["/", "/activities", "/settings"]);
 
 export function App({
   getHealth = fetchHealth,
   garmin = garminClient,
   sync = syncClient,
+  activities = fetchActivities,
   clock = systemClock,
 }: AppProps): ReactElement {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -56,6 +64,10 @@ export function App({
             <ExpiryBanner />
             <Routes>
               <Route index element={<Today getHealth={getHealth} />} />
+              <Route
+                path="/activities"
+                element={<Activities getActivities={activities} />}
+              />
               <Route path="/settings" element={<Settings />} />
               <Route path="/setup" element={<Setup />} />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(

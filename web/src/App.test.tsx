@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { App } from "./App";
 import { GarminError, HealthError } from "./api";
 import type {
+  ActivitiesClient,
+  Activity,
   GarminClient,
   GarminConnection,
   HealthClient,
@@ -73,6 +75,7 @@ interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
   sync?: SyncClient;
+  activities?: ActivitiesClient;
 }
 
 function renderAt(
@@ -81,6 +84,7 @@ function renderAt(
     getHealth = healthy,
     garmin = garminWith(NOT_CONNECTED),
     sync = syncWith(NEVER_SYNCED),
+    activities = () => Promise.resolve([]),
   }: Clients = {},
 ): void {
   render(
@@ -89,6 +93,7 @@ function renderAt(
         getHealth={getHealth}
         garmin={garmin}
         sync={sync}
+        activities={activities}
         clock={() => NOW}
       />
     </MemoryRouter>,
@@ -405,5 +410,69 @@ describe("Garmin key form", () => {
     expect(
       screen.getByText("Connected · key expires Oct 3, 2027"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Activities", () => {
+  const run: Activity = {
+    garminId: 2,
+    type: "run",
+    name: "Easy run",
+    startedAt: "2026-11-25T06:30:00",
+    durationS: 2227,
+    distanceM: 6470,
+    averageHr: 138,
+  };
+  const lift: Activity = {
+    garminId: 1,
+    type: "strength",
+    name: "Lift A · legs + core",
+    startedAt: "2026-11-24T18:00:00",
+    durationS: 2472,
+    distanceM: null,
+    averageHr: 112,
+  };
+  function listing(): ActivitiesClient & { calls: (string | null)[] } {
+    const calls: (string | null)[] = [];
+    const client = (since: string | null) => {
+      calls.push(since);
+      return Promise.resolve([run, lift]);
+    };
+    return Object.assign(client, { calls });
+  }
+
+  function rows(): string[] {
+    return within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.textContent);
+  }
+
+  it("shows distances in miles and paces in minutes per mile", async () => {
+    renderAt("/activities", { activities: listing() });
+
+    expect(await screen.findByText("Easy run")).toBeInTheDocument();
+    expect(rows()).toEqual([
+      "Wed 11/25RunEasy run4.0237:079:14138",
+      "Tue 11/24StrengthLift A · legs + coreGarmin strength activity—41:12—112",
+    ]);
+    expect(
+      screen.getByText("Showing 2 in the last 12 weeks"),
+    ).toBeInTheDocument();
+  });
+
+  it("reads 12 weeks from a Monday, or all time", async () => {
+    const activities = listing();
+    renderAt("/activities", { activities });
+    await screen.findByText("Easy run");
+
+    fireEvent.change(screen.getByLabelText("Range"), {
+      target: { value: "all" },
+    });
+
+    expect(
+      await screen.findByText("Showing 2 of all time"),
+    ).toBeInTheDocument();
+    expect(activities.calls).toEqual(["2026-09-07", null]);
   });
 });
