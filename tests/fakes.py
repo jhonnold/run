@@ -9,6 +9,8 @@ from run_app.models import (
     ActivityType,
     GarminFetch,
     GarminResponse,
+    HeartRateZoneFetch,
+    HeartRateZones,
     Recording,
     StoredGarminKey,
 )
@@ -58,6 +60,34 @@ class FakeActivitySource:
         del api_key
         response = GarminResponse("/search", FakeClock.START, "[]")
         return GarminFetch(responses=(response,), activities=self.activities)
+
+
+class FakeHeartRateZoneSource:
+    """Return the given zones in one raw response, or raise the given error."""
+
+    def __init__(
+        self, zones: tuple[HeartRateZones, ...] = (), error: Exception | None = None
+    ) -> None:
+        self.zones = zones
+        self.error = error
+
+    def fetch(self, api_key: str) -> HeartRateZoneFetch:
+        del api_key
+        if self.error is not None:
+            raise self.error
+        response = GarminResponse("/heartRateZones", FakeClock.START, "[]")
+        return HeartRateZoneFetch(response=response, zones=self.zones)
+
+
+class FakeHeartRateZoneStore:
+    def __init__(self, *zones: HeartRateZones) -> None:
+        self.zones = {z.sport: z for z in zones}
+
+    def get(self, sport: str) -> HeartRateZones | None:
+        return self.zones.get(sport)
+
+    def upsert(self, zones: Sequence[HeartRateZones]) -> None:
+        self.zones.update({z.sport: z for z in zones})
 
 
 class FakeActivityLookup:

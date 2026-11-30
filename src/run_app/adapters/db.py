@@ -16,6 +16,7 @@ from run_app.adapters.tables import (
     GarminConnectionRow,
     GarminResponseRow,
     GarminSyncRow,
+    HeartRateZonesRow,
 )
 from run_app.errors import DatabaseUnavailableError
 from run_app.models import (
@@ -24,6 +25,7 @@ from run_app.models import (
     ActivityRoute,
     ActivityType,
     GarminResponse,
+    HeartRateZones,
     LatLon,
     StoredGarminKey,
     SyncAttempt,
@@ -329,4 +331,56 @@ def _route(row: ActivityRouteRow) -> ActivityRoute:
         thumbnail=tuple(LatLon(lat, lon) for lat, lon in row.points)
         if row.points is not None
         else None,
+    )
+
+
+class SqlHeartRateZoneStore:
+    """Keep the latest heart rate zones of each sport."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def get(self, sport: str) -> HeartRateZones | None:
+        query = select(HeartRateZonesRow).where(HeartRateZonesRow.sport == sport)
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return _hr_zones(row) if row is not None else None
+
+    def upsert(self, zones: Sequence[HeartRateZones]) -> None:
+        sports = {z.sport for z in zones}
+        query = select(HeartRateZonesRow).where(HeartRateZonesRow.sport.in_(sports))
+        try:
+            with Session(self._engine) as session, session.begin():
+                rows = {row.sport: row for row in session.scalars(query)}
+                for z in zones:
+                    row = rows.setdefault(z.sport, HeartRateZonesRow(sport=z.sport))
+                    row.fetched_at = _to_db(z.fetched_at)
+                    (
+                        row.zone1_floor_bpm,
+                        row.zone2_floor_bpm,
+                        row.zone3_floor_bpm,
+                        row.zone4_floor_bpm,
+                        row.zone5_floor_bpm,
+                    ) = z.floors_bpm
+                    row.max_hr = z.max_hr
+                    session.add(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _hr_zones(row: HeartRateZonesRow) -> HeartRateZones:
+    return HeartRateZones(
+        sport=row.sport,
+        floors_bpm=(
+            row.zone1_floor_bpm,
+            row.zone2_floor_bpm,
+            row.zone3_floor_bpm,
+            row.zone4_floor_bpm,
+            row.zone5_floor_bpm,
+        ),
+        fetched_at=_from_db(row.fetched_at),
+        max_hr=row.max_hr,
     )

@@ -16,6 +16,7 @@ from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlGarminKeyStore,
+    SqlHeartRateZoneStore,
     SqlSyncLog,
 )
 from run_app.adapters.garmin import (
@@ -335,6 +336,22 @@ def test_the_missing_routes_are_runs_with_none_stored_newest_first(
 
     assert store.missing_runs(5) == [3, 1]
     assert store.missing_runs(1) == [3]
+
+
+def test_the_heart_rate_zone_store_keeps_the_latest_zones_of_each_sport(
+    migrated_engine: Engine,
+) -> None:
+    store = SqlHeartRateZoneStore(migrated_engine)
+    old = HeartRateZones("RUNNING", (110, 128, 146, 158, 170), FETCHED_AT)
+    new = HeartRateZones("RUNNING", (112, 130, 147, 159, 171), FETCHED_AT, max_hr=189)
+    default = HeartRateZones("DEFAULT", (110, 128, 146, 158, 170), FETCHED_AT, max_hr=189)
+
+    store.upsert([old])
+    store.upsert([new, default])
+
+    assert store.get("RUNNING") == new
+    assert store.get("DEFAULT") == default
+    assert store.get("CYCLING") is None
 
 
 def test_the_sync_log_keeps_each_raw_response(migrated_engine: Engine) -> None:

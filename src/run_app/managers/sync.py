@@ -15,6 +15,8 @@ from run_app.models import (
     Activity,
     GarminFetch,
     GarminResponse,
+    HeartRateZoneFetch,
+    HeartRateZones,
     LatLon,
     ListedActivity,
     SyncAttempt,
@@ -50,6 +52,16 @@ class SyncLog(Protocol):
     def history(self) -> SyncHistory: ...
 
 
+class HeartRateZoneSource(Protocol):
+    def fetch(self, api_key: str) -> HeartRateZoneFetch:
+        """Raise GarminKeyRejectedError or GarminUnavailableError when Garmin fails."""
+        ...
+
+
+class HeartRateZoneStore(Protocol):
+    def upsert(self, zones: Sequence[HeartRateZones]) -> None: ...
+
+
 class RouteThumbnails(Protocol):
     def get_many(self, garmin_ids: Sequence[int]) -> dict[int, tuple[LatLon, ...]]:
         """The thumbnails of those activities that have a route."""
@@ -72,6 +84,8 @@ class SyncManager:
         *,
         routes: RouteRecorder,
         thumbnails: RouteThumbnails,
+        hr_zone_source: HeartRateZoneSource,
+        hr_zone_store: HeartRateZoneStore,
         now: Callable[[], datetime],
         interval: timedelta | None,
     ) -> None:
@@ -81,6 +95,8 @@ class SyncManager:
         self._log = log
         self._routes = routes
         self._thumbnails = thumbnails
+        self._hr_zone_source = hr_zone_source
+        self._hr_zone_store = hr_zone_store
         self._now = now
         self._interval = interval
         self._lock = threading.Lock()
@@ -111,10 +127,20 @@ class SyncManager:
             else:
                 self._log.add_responses(fetched.responses)
                 self._activities.upsert(fetched.activities)
+                self._sync_hr_zones(key.api_key)
             self._log.record(SyncAttempt(started_at, self._now(), error))
         finally:
             self._lock.release()
         return self.status()
+
+    def _sync_hr_zones(self, api_key: str) -> None:
+        """Read the heart rate zones. A failure keeps the old zones and does not fail the sync."""
+        try:
+            fetched = self._hr_zone_source.fetch(api_key)
+        except (GarminKeyRejectedError, GarminUnavailableError):
+            return
+        self._log.add_responses([fetched.response])
+        self._hr_zone_store.upsert(fetched.zones)
 
     def poll(self) -> None:
         """Sync when a key is stored and the next sync is due, then fetch missing routes.
