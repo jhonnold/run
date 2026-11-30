@@ -60,6 +60,27 @@ class ActivityFile:
 
 
 @dataclass(frozen=True)
+class HeartRateZones:
+    """The heart rate zones that Garmin holds for one sport, as the floors of zones 1 to 5 in bpm.
+
+    Each zone runs up to the floor of the next one. Zone 5 has no ceiling.
+    """
+
+    sport: str
+    floors_bpm: tuple[int, int, int, int, int]
+    fetched_at: datetime
+    max_hr: int | None = None
+
+
+@dataclass(frozen=True)
+class HeartRateZoneFetch:
+    """The heart rate zones of each sport, and the raw response that held them."""
+
+    response: GarminResponse
+    zones: tuple[HeartRateZones, ...]
+
+
+@dataclass(frozen=True)
 class SyncAttempt:
     """One Garmin sync. A sync with no error succeeded."""
 

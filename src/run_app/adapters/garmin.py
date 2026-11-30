@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -14,9 +15,18 @@ from garmin_personal_api import (
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
-from run_app.models import Activity, ActivityType, GarminFetch, GarminResponse
+from run_app.models import (
+    Activity,
+    ActivityType,
+    GarminFetch,
+    GarminResponse,
+    HeartRateZoneFetch,
+    HeartRateZones,
+)
 
 SEARCH_PATH = "/activitylist-service/activities/search/activities"
+HR_ZONES_PATH = "/biometric-service/heartRateZones/v2"
+DEFAULT_SPORT = "DEFAULT"
 PAGE_SIZE = 100
 MAX_PAGES = 50
 NOT_FOUND = 404
@@ -199,3 +209,68 @@ class GarminActivityFileSource:
                     return None
         except (GarminPersonalApiError, requests.RequestException) as error:
             raise _domain_error(error) from error
+
+
+class _GarminHeartRateZones(BaseModel):
+    """One sport's entry of the heart rate zones response. Other fields are ignored."""
+
+    sport: str | None = None
+    zone1_floor: int = Field(alias="zone1Floor")
+    zone2_floor: int = Field(alias="zone2Floor")
+    zone3_floor: int = Field(alias="zone3Floor")
+    zone4_floor: int = Field(alias="zone4Floor")
+    zone5_floor: int = Field(alias="zone5Floor")
+    max_heart_rate_used: int | None = Field(default=None, alias="maxHeartRateUsed")
+
+
+_HR_ZONES = TypeAdapter(list[_GarminHeartRateZones])
+
+
+def _hr_zones(entry: _GarminHeartRateZones, fetched_at: datetime) -> HeartRateZones | None:
+    """The zones of one sport, or None when the floors do not rise from zone 1 to zone 5."""
+    floors = (
+        entry.zone1_floor,
+        entry.zone2_floor,
+        entry.zone3_floor,
+        entry.zone4_floor,
+        entry.zone5_floor,
+    )
+    if any(low >= high for low, high in pairwise(floors)):
+        return None
+    return HeartRateZones(
+        sport=entry.sport or DEFAULT_SPORT,
+        floors_bpm=floors,
+        fetched_at=fetched_at,
+        max_hr=entry.max_heart_rate_used,
+    )
+
+
+class GarminHeartRateZoneSource:
+    """Read the heart rate zones that Garmin holds for each sport."""
+
+    def __init__(
+        self,
+        token_cache_file: Path,
+        now: Callable[[], datetime],
+        session: requests.Session | None = None,
+    ) -> None:
+        self._token_cache_file = token_cache_file
+        self._now = now
+        self._session = session
+
+    def fetch(self, api_key: str) -> HeartRateZoneFetch:
+        """A body of an unknown shape gives no zones, but its raw response is still kept."""
+        try:
+            token = _bearer_token(api_key, self._token_cache_file, self._session)
+            with GarminPersonalApiClient(token, session=self._session) as client:
+                body = client.get_heart_rate_zones()
+        except (GarminPersonalApiError, requests.RequestException) as error:
+            raise _domain_error(error) from error
+        fetched_at = self._now()
+        response = GarminResponse(HR_ZONES_PATH, fetched_at, json.dumps(body))
+        try:
+            entries = _HR_ZONES.validate_python(body)
+        except ValidationError:
+            return HeartRateZoneFetch(response=response, zones=())
+        zones = (_hr_zones(entry, fetched_at) for entry in entries)
+        return HeartRateZoneFetch(response=response, zones=tuple(z for z in zones if z is not None))

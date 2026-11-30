@@ -22,6 +22,7 @@ from run_app.adapters.garmin import (
     PAGE_SIZE,
     GarminActivityFileSource,
     GarminActivitySource,
+    GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
@@ -31,6 +32,7 @@ from run_app.models import (
     ActivityRoute,
     ActivityType,
     GarminResponse,
+    HeartRateZones,
     LatLon,
     StoredGarminKey,
     SyncAttempt,
@@ -106,6 +108,12 @@ def files_with(transport: ReplayTransport, tmp_path: Path) -> GarminActivityFile
     session = requests.Session()
     session.mount("https://", transport)
     return GarminActivityFileSource(tmp_path / "token.json", session=session)
+
+
+def hr_zones_with(transport: ReplayTransport, tmp_path: Path) -> GarminHeartRateZoneSource:
+    session = requests.Session()
+    session.mount("https://", transport)
+    return GarminHeartRateZoneSource(tmp_path / "token.json", lambda: FETCHED_AT, session=session)
 
 
 FETCHED_AT = datetime(2026, 11, 29, 16, 12, tzinfo=UTC)
@@ -387,3 +395,50 @@ def test_a_recorded_search_keeps_runs_and_strength_only(tmp_path: Path) -> None:
         abs=0.01,
     )
     assert strength.distance_m is None
+
+
+def test_the_heart_rate_zones_keep_each_sport_with_rising_floors(tmp_path: Path) -> None:
+    # The shape of this response is assumed until a real one is recorded.
+    recorded = (Path(__file__).parent / "fixtures" / "garmin" / "heart_rate_zones.json").read_text()
+    transport = ReplayTransport(*TOKEN, then=[(200, recorded)])
+
+    fetched = hr_zones_with(transport, tmp_path).fetch("key")
+
+    assert transport.requests[1].url == (
+        "https://personal.connectapi.garmin.com/biometric-service/heartRateZones/v2"
+    )
+    assert fetched.response.endpoint == "/biometric-service/heartRateZones/v2"
+    assert json.loads(fetched.response.body) == json.loads(recorded)
+    assert fetched.zones == (
+        HeartRateZones("DEFAULT", (110, 128, 146, 158, 170), FETCHED_AT, max_hr=189),
+        HeartRateZones("RUNNING", (112, 130, 147, 159, 171), FETCHED_AT, max_hr=189),
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ((401, "Unauthorized"), GarminKeyRejectedError),
+        ((500, "Server error"), GarminUnavailableError),
+        (requests.ConnectionError("no route"), GarminUnavailableError),
+    ],
+    ids=["rejected", "server error", "connection error"],
+)
+def test_a_failed_heart_rate_zone_fetch_raises_a_domain_error(
+    tmp_path: Path,
+    reply: Reply,
+    expected: type[Exception],
+) -> None:
+    transport = ReplayTransport(*TOKEN, then=[reply])
+
+    with pytest.raises(expected):
+        hr_zones_with(transport, tmp_path).fetch("key")
+
+
+def test_a_heart_rate_zone_body_of_another_shape_is_kept_with_no_zones(tmp_path: Path) -> None:
+    transport = ReplayTransport(*TOKEN, then=[(200, '{"not": "a list"}')])
+
+    fetched = hr_zones_with(transport, tmp_path).fetch("key")
+
+    assert fetched.zones == ()
+    assert json.loads(fetched.response.body) == {"not": "a list"}
