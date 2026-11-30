@@ -12,7 +12,15 @@ from run_app.errors import (
 )
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
-from run_app.models import Activity, ListedActivity, Route, RunReview, SyncStatus
+from run_app.models import (
+    Activity,
+    ChartPoint,
+    HrZoneTime,
+    ListedActivity,
+    Route,
+    RunReview,
+    SyncStatus,
+)
 
 router = APIRouter()
 
@@ -64,6 +72,15 @@ class RouteResponse(BaseModel):
     """The paces between the bands, faster first. None means an even pace: one band."""
 
 
+class HrZoneResponse(BaseModel):
+    zone: int
+    floor_bpm: int | None
+    """None for zone 1, which holds every heart rate below zone 2."""
+    ceiling_bpm: int | None
+    """None for zone 5."""
+    time_s: int
+
+
 class RunReviewResponse(BaseModel):
     activity: ActivityResponse
     file: Literal["read", "none", "unavailable"]
@@ -73,6 +90,10 @@ class RunReviewResponse(BaseModel):
     splits: list[SplitResponse]
     route: RouteResponse | None
     """None when the activity file holds no GPS positions."""
+    chart: list[tuple[float, float | None, int | None, float | None]]
+    """Distance in meters, pace in seconds per meter, heart rate and altitude in meters."""
+    hr_zones: list[HrZoneResponse] | None
+    """The time in each heart rate zone. None with no heart rate or no zones from Garmin."""
 
 
 class SyncStatusResponse(BaseModel):
@@ -165,6 +186,28 @@ def _review(review: RunReview) -> RunReviewResponse:
             for split in review.splits
         ],
         route=_route(review.route) if review.route is not None else None,
+        chart=[_chart_point(p) for p in review.chart],
+        hr_zones=[_hr_zone(z) for z in review.hr_zones] if review.hr_zones is not None else None,
+    )
+
+
+def _chart_point(point: ChartPoint) -> tuple[float, float | None, int | None, float | None]:
+    pace = point.pace_s_per_m
+    altitude = point.altitude_m
+    return (
+        round(point.distance_m, 1),
+        round(pace, 4) if pace is not None else None,
+        point.heart_rate,
+        round(altitude, 1) if altitude is not None else None,
+    )
+
+
+def _hr_zone(zone: HrZoneTime) -> HrZoneResponse:
+    return HrZoneResponse(
+        zone=zone.number,
+        floor_bpm=zone.floor_bpm,
+        ceiling_bpm=zone.ceiling_bpm,
+        time_s=zone.time_s,
     )
 
 

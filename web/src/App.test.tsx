@@ -696,6 +696,8 @@ describe("Run review", () => {
       },
     ],
     route: null,
+    chart: [],
+    hrZones: null,
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -818,6 +820,8 @@ describe("Run review", () => {
         laps: [],
         splits: [],
         route: null,
+        chart: [],
+        hrZones: null,
       }),
     });
 
@@ -847,6 +851,8 @@ describe("Run review", () => {
           laps: [],
           splits: [],
           route: null,
+          chart: [],
+          hrZones: null,
         }),
       });
 
