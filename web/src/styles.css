@@ -793,6 +793,97 @@ a.activity-name:hover {
   gap: 14px;
 }
 
+.run-charts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+}
+
+.run-charts .section-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.run-charts__readout {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-charts svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: pan-y;
+}
+
+.run-charts svg:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.run-charts__grid {
+  stroke: var(--border);
+}
+
+.run-charts__tick {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.run-charts__cursor {
+  stroke: var(--text);
+  stroke-dasharray: 3 3;
+}
+
+.hr-zones {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+
+.hr-zones__bar {
+  display: flex;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 4px;
+  gap: 2px;
+}
+
+.hr-zones__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  gap: 6px;
+  list-style: none;
+}
+
+.hr-zones__row {
+  display: grid;
+  grid-template-columns: 12px 30px minmax(0, 1fr) 56px 40px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hr-zones__row > :nth-child(n + 4) {
+  text-align: right;
+}
+
+.hr-zones__swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.hr-zones__name {
+  font-weight: 700;
+}
+
 .review-grid {
   display: grid;
   gap: 12px;
