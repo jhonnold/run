@@ -32,7 +32,7 @@ def route(samples: Sequence[Sample]) -> Route | None:
     distances = [s.distance_m for s in samples if s.distance_m is not None]
     timers = [s.timer_s for s in samples if s.distance_m is not None]
     kept = _every(fixes, max(POINT_SPACING_M, _span(fixes) / MAX_POINTS))
-    paces = [_pace(distances, timers, fix.distance_m) for fix in kept]
+    paces = [pace_at(distances, timers, fix.distance_m) for fix in kept]
     weights = [0.0] + [after.distance_m - before.distance_m for before, after in pairwise(kept)]
     faster = _quantile(paces, weights, 1 / 3)
     slower = _quantile(paces, weights, 2 / 3)
@@ -77,7 +77,7 @@ def _every(fixes: Sequence[_Fix], spacing_m: float) -> list[_Fix]:
     return kept
 
 
-def _pace(distances: Sequence[float], timers: Sequence[float], at_m: float) -> float:
+def pace_at(distances: Sequence[float], timers: Sequence[float], at_m: float) -> float:
     """Seconds per meter over the window around `at_m`, cut short at the ends of the run."""
     start = max(distances[0], at_m - PACE_WINDOW_M / 2)
     end = min(distances[-1], at_m + PACE_WINDOW_M / 2)

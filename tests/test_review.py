@@ -1,8 +1,10 @@
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
 from run_app.errors import ActivityNotFoundError, GarminUnavailableError
+from run_app.managers.charts import STOPPED_S_PER_M, chart_points, time_in_hr_zones
 from run_app.managers.review import ReviewManager
 from run_app.managers.route import EVEN_PACE_S_PER_M, THUMBNAIL_POINTS, route, thumbnail
 from run_app.managers.splits import METERS_PER_MILE, mile_splits
@@ -12,6 +14,8 @@ from run_app.models import (
     ActivityRoute,
     ActivityType,
     FileState,
+    HeartRateZones,
+    HrZoneTime,
     Lap,
     LapIntensity,
     LatLon,
@@ -30,6 +34,7 @@ from tests.fakes import (
     FakeActivityRouteStore,
     FakeClock,
     FakeGarminKeyStore,
+    FakeHeartRateZoneStore,
     FakeRecordingReader,
     a_run,
 )
@@ -52,12 +57,14 @@ LIFT = Activity(
 )
 
 
-def manager_with(
+def manager_with(  # noqa: PLR0913
     source: FakeActivityFileSource,
     files: FakeActivityFileStore | None = None,
     key: StoredGarminKey | None = KEY,
     recording: Recording | None = RECORDING,
     routes: FakeActivityRouteStore | None = None,
+    *,
+    hr_zones: FakeHeartRateZoneStore | None = None,
 ) -> ReviewManager:
     return ReviewManager(
         FakeActivityLookup(RUN, LIFT),
@@ -66,6 +73,7 @@ def manager_with(
         FakeRecordingReader(recording),
         FakeGarminKeyStore(key),
         routes=routes if routes is not None else FakeActivityRouteStore(),
+        hr_zones=hr_zones if hr_zones is not None else FakeHeartRateZoneStore(),
         now=FakeClock().now,
     )
 
@@ -86,6 +94,8 @@ def test_two_opens_download_the_file_once() -> None:
     assert first.totals == TOTALS
     assert sum(split.distance_m for split in first.splits) == pytest.approx(RUN.distance_m)
     assert first.route is None
+    assert [p.distance_m for p in first.chart] == [0.0, 1609.344]
+    assert first.hr_zones is None
 
 
 def test_a_file_with_gps_gives_the_route_and_stores_its_thumbnail() -> None:
@@ -274,6 +284,90 @@ def test_a_whole_number_of_miles_has_no_part_mile() -> None:
 
 def test_samples_with_no_distance_give_no_splits() -> None:
     assert mile_splits([Sample(0.0), Sample(10.0)], 1000.0, 10.0) == ()
+    assert chart_points([Sample(0.0), Sample(10.0)]) == ()
+
+
+FLOORS = (110, 130, 150, 160, 170)
+
+
+def zones_of(sport: str, floors: tuple[int, int, int, int, int] = FLOORS) -> HeartRateZones:
+    return HeartRateZones(sport, floors, FakeClock.START)
+
+
+def test_the_run_review_uses_the_running_zones_before_the_default() -> None:
+    recording = Recording((), tuple(even_run(1, 600)), TOTALS)
+    default = zones_of("DEFAULT", (100, 120, 140, 150, 155))
+
+    with_running = manager_with(
+        FakeActivityFileSource(),
+        recording=recording,
+        hr_zones=FakeHeartRateZoneStore(default, zones_of("RUNNING")),
+    ).review(1)
+    default_only = manager_with(
+        FakeActivityFileSource(), recording=recording, hr_zones=FakeHeartRateZoneStore(default)
+    ).review(1)
+    no_zones = manager_with(FakeActivityFileSource(), recording=recording).review(1)
+
+    assert with_running.hr_zones is not None
+    assert [z.time_s for z in with_running.hr_zones] == [0, 2227, 0, 0, 0]
+    assert default_only.hr_zones is not None
+    assert [z.time_s for z in default_only.hr_zones] == [0, 0, 2227, 0, 0]
+    assert [z.floor_bpm for z in default_only.hr_zones] == [None, 120, 140, 150, 155]
+    assert no_zones.hr_zones is None
+
+
+def test_the_times_in_heart_rate_zones_add_up_to_the_activity_time() -> None:
+    samples = [
+        Sample(5.0, 10.0, None),
+        Sample(10.0, 20.0, 120),
+        Sample(20.5, 40.0, None),
+        Sample(30.0, 60.0, 155),
+        Sample(40.0, 80.0, 175),
+    ]
+
+    zones = time_in_hr_zones(samples, FLOORS, 60.4)
+
+    assert zones is not None
+    assert zones == (
+        HrZoneTime(1, None, 130, 21),
+        HrZoneTime(2, 130, 150, 0),
+        HrZoneTime(3, 150, 160, 9),
+        HrZoneTime(4, 160, 170, 0),
+        HrZoneTime(5, 170, None, 30),
+    )
+    assert sum(z.time_s for z in zones) == round(60.4)
+
+
+def test_samples_past_the_activity_time_are_cut_and_no_hr_gives_no_zones() -> None:
+    samples = [Sample(0.0, 0.0, 165), Sample(50.0, 100.0, 165), Sample(80.0, 160.0, 175)]
+
+    zones = time_in_hr_zones(samples, FLOORS, 60.0)
+
+    assert zones is not None
+    assert [z.time_s for z in zones] == [0, 0, 0, 50, 10]
+    half = time_in_hr_zones(samples, FLOORS, 60.5)
+    assert half is not None
+    assert sum(z.time_s for z in half) == 61
+    assert time_in_hr_zones([Sample(0.0, 0.0), Sample(10.0, 20.0)], FLOORS, 10.0) is None
+
+
+def test_the_chart_has_a_point_every_10_m_and_a_stop_leaves_a_gap_in_pace() -> None:
+    samples = list(even_run(1, 480))
+    stop = samples[len(samples) // 2]
+    stopped = [
+        replace(s, timer_s=s.timer_s + (300 if s.timer_s > stop.timer_s else 0)) for s in samples
+    ]
+
+    points = chart_points(stopped)
+
+    # The samples are 33.5 m apart, so the chart keeps each one.
+    assert [p.distance_m for p in points] == [s.distance_m for s in stopped]
+    assert points[0].heart_rate == 140
+    assert points[0].altitude_m == 300
+    paces = [p.pace_s_per_m for p in points]
+    assert paces[0] == pytest.approx(480 / METERS_PER_MILE)
+    assert None in paces
+    assert all(p is None or p <= STOPPED_S_PER_M for p in paces)
 
 
 def gps_run(

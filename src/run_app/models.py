@@ -248,6 +248,29 @@ class Route:
 
 
 @dataclass(frozen=True)
+class ChartPoint:
+    """One point of the run charts. None means the activity file has no value there."""
+
+    distance_m: float
+    pace_s_per_m: float | None
+    heart_rate: int | None
+    altitude_m: float | None
+
+
+@dataclass(frozen=True)
+class HrZoneTime:
+    """The time of a run in one heart rate zone, in whole seconds.
+
+    Zone 1 has no floor and zone 5 has no ceiling, so every heart rate is in a zone.
+    """
+
+    number: int
+    floor_bpm: int | None
+    ceiling_bpm: int | None
+    time_s: int
+
+
+@dataclass(frozen=True)
 class RunReview:
     activity: Activity
     file: FileState
@@ -255,3 +278,6 @@ class RunReview:
     splits: tuple[Split, ...] = ()
     totals: SessionTotals | None = None
     route: Route | None = None
+    chart: tuple[ChartPoint, ...] = ()
+    hr_zones: tuple[HrZoneTime, ...] | None = None
+    """None when the run has no heart rate, or Garmin has sent no heart rate zones."""

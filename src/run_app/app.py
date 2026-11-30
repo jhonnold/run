@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         FitRecordingReader(),
         keys,
         routes=SqlActivityRouteStore(engine),
+        hr_zones=SqlHeartRateZoneStore(engine),
         now=now,
     )
     sync_manager = SyncManager(
