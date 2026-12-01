@@ -1,31 +1,37 @@
+import { useState } from "react";
 import type { ReactElement } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
+import type { Units } from "../api";
 import { useGarmin } from "../garmin";
+import { useSettings } from "../settings";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
+import { UnitsStep } from "./SetupSteps";
+import { StepActions } from "./StepActions";
+import type { StepMoves } from "./StepActions";
 
+/** Each step's name in the list, and its title on its page. */
 const STEPS = [
-  "Connect Garmin",
-  "Units",
-  "Weekly template",
-  "Home gym",
-  "Exercises",
-  "Baseline",
-  "Event or maintenance",
+  ["Connect Garmin", "Connect Garmin"],
+  ["Units", "Units"],
+  ["Weekly template", "Your normal week"],
+  ["Home gym", "Home gym"],
+  ["Exercises", "Approve exercises"],
+  ["Baseline", "Check your baseline"],
+  ["Event or maintenance", "What are you training for?"],
 ] as const;
 
 /** The steps that are built. The later ones come with their tickets. */
-const BUILT_STEPS = 1;
+const BUILT_STEPS = 2;
 
-/** Move to the step before, or to the next step once this one is done. */
-export interface StepMoves {
-  back?: (() => void) | undefined;
-  next: () => void;
-}
-
-/** The setup wizard. The step is kept in `?step=`, and every step after 1 needs Garmin. */
+/**
+ * The setup wizard. The step is kept in `?step=`, and every step after 1 needs Garmin.
+ * The wizard keeps the values of each step, so that Back and Continue do not lose them.
+ */
 export function Setup(): ReactElement {
   const { state } = useGarmin();
+  const settings = useSettings();
+  const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
   const connected = state.kind === "ready" && state.connection.connected;
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -63,7 +69,7 @@ export function Setup(): ReactElement {
       <div className="setup__body">
         <nav aria-label="Setup steps">
           <ol className="setup__steps">
-            {STEPS.map((label, index) => {
+            {STEPS.map(([label], index) => {
               const number = index + 1;
               return (
                 <li key={label}>
@@ -95,9 +101,16 @@ export function Setup(): ReactElement {
         <main className="setup__main">
           <div>
             <p className="label">Step {step}</p>
-            <h1 className="page-title">{STEPS[step - 1]}</h1>
+            <h1 className="page-title">{STEPS[step - 1]?.[1]}</h1>
           </div>
           {step === 1 && <GarminStep moves={moves} connected={connected} />}
+          {step === 2 && (
+            <UnitsStep
+              units={unitsDraft ?? settings.units}
+              onChange={setUnitsDraft}
+              moves={moves}
+            />
+          )}
         </main>
       </div>
     </div>
@@ -121,39 +134,5 @@ function GarminStep({
       <GarminKeyForm />
       <StepActions moves={moves} canContinue={connected} />
     </>
-  );
-}
-
-interface StepActionsProps {
-  moves: StepMoves;
-  canContinue: boolean;
-  busy?: boolean;
-}
-
-/** Back and Continue at the foot of a step. */
-export function StepActions({
-  moves,
-  canContinue,
-  busy = false,
-}: StepActionsProps): ReactElement {
-  return (
-    <div className="setup__actions">
-      <button
-        type="button"
-        className="button"
-        disabled={moves.back === undefined || busy}
-        onClick={moves.back}
-      >
-        Back
-      </button>
-      <button
-        type="button"
-        className="button button--primary"
-        disabled={!canContinue || busy}
-        onClick={moves.next}
-      >
-        {busy ? "Saving…" : "Continue"}
-      </button>
-    </div>
   );
 }

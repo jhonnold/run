@@ -456,20 +456,41 @@ describe("Setup", () => {
       "7Event or maintenance",
     ]);
     expect(steps[0]).toHaveAttribute("aria-current", "step");
-    expect(steps.slice(1).every((step) => step.hasAttribute("disabled"))).toBe(
+    expect(steps.map((step) => step.hasAttribute("disabled"))).toEqual([
+      false,
+      false,
       true,
-    );
+      true,
+      true,
+      true,
+      true,
+    ]);
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
   });
 
-  it("goes to Today after the last built step", async () => {
-    renderAt("/setup");
+  it("keeps the units with Back and Continue and saves them", async () => {
+    const settings = settingsWith();
+    renderAt("/setup?step=2", { settings });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(await screen.findByLabelText("Miles")).toBeChecked();
+    expect(screen.getByLabelText("Pounds")).toBeChecked();
+    fireEvent.click(screen.getByLabelText("Kilometers"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Connect Garmin" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByLabelText("Kilometers")).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(
       await screen.findByRole("heading", { level: 1, name: "Today" }),
     ).toBeInTheDocument();
+    await expect(settings.getUnits()).resolves.toEqual({
+      distance: "km",
+      weight: "lb",
+    });
   });
 });
 
