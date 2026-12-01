@@ -13,6 +13,8 @@ from run_app.models import (
     HeartRateZones,
     Recording,
     StoredGarminKey,
+    Units,
+    WeeklyTemplate,
 )
 
 
@@ -41,6 +43,24 @@ class FakeGarminKeyStore:
 
     def save(self, key: StoredGarminKey) -> None:
         self.key = key
+
+
+class FakeSettingsStore:
+    def __init__(self) -> None:
+        self.units: Units | None = None
+        self.template: WeeklyTemplate | None = None
+
+    def load_units(self) -> Units | None:
+        return self.units
+
+    def save_units(self, units: Units) -> None:
+        self.units = units
+
+    def load_weekly_template(self) -> WeeklyTemplate | None:
+        return self.template
+
+    def save_weekly_template(self, template: WeeklyTemplate) -> None:
+        self.template = template
 
 
 class FakeActivitySource:
