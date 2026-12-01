@@ -66,7 +66,7 @@ The relation between one activity and the session that it completes. An activity
 
 ## Weekly template
 
-Your normal week: the days that you run, the long run day, the lifting days and the maximum session length.
+Your normal week: the days that you run, the long run day, the lifting days, the maximum session length and the maximum long run length. The long run may last up to the maximum long run length. Every other session may last up to the maximum session length.
 
 ## Disruption
 

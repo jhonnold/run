@@ -401,6 +401,82 @@ describe("Settings", () => {
     expect(garminRow()).toHaveClass("row--warn");
   });
 
+  it("shows the saved units and weekly template", async () => {
+    renderAt("/settings", {
+      settings: settingsWith(
+        { distance: "km", weight: "kg" },
+        { ...TEMPLATE, longRunDay: "sunday", maxSessionMin: 45 },
+      ),
+    });
+
+    expect(await screen.findByLabelText("Kilometers")).toBeChecked();
+    expect(screen.getByLabelText("Kilograms")).toBeChecked();
+    expect(await screen.findByLabelText("Long run day")).toHaveValue("sunday");
+    expect(screen.getByLabelText("Max weekday session")).toHaveValue("45");
+    expect(
+      within(screen.getByRole("group", { name: "Tue" })).getByLabelText("Lift"),
+    ).toBeChecked();
+  });
+
+  it("saves a change, and Activities uses the new units", async () => {
+    const settings = settingsWith();
+    renderAt("/settings", { settings });
+
+    fireEvent.click(await screen.findByLabelText("Kilometers"));
+    fireEvent.click(
+      within(await screen.findByRole("group", { name: "Mon" })).getByLabelText(
+        "Run",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved");
+    await expect(settings.getUnits()).resolves.toEqual({
+      distance: "km",
+      weight: "lb",
+    });
+    await expect(settings.getWeeklyTemplate()).resolves.toEqual({
+      ...TEMPLATE,
+      runDays: [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+      ],
+    });
+    fireEvent.click(
+      within(nav("Main")).getByRole("link", { name: "Activities" }),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Weekly kilometers" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows why a weekly template with no run day does not save", async () => {
+    const settings = settingsWith();
+    renderAt("/settings", { settings });
+
+    for (const day of ["Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
+      const group = await screen.findByRole("group", { name: day });
+      fireEvent.click(within(group).getByLabelText("Run"));
+    }
+    fireEvent.click(screen.getByLabelText("Kilometers"));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(
+      await screen.findByText("Pick at least one run day."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await expect(settings.getWeeklyTemplate()).resolves.toEqual(TEMPLATE);
+    await expect(settings.getUnits()).resolves.toEqual({
+      distance: "mi",
+      weight: "lb",
+    });
+  });
+
   it("shows an error when the connection cannot be read", async () => {
     const garmin: GarminClient = {
       ...garminWith(NOT_CONNECTED),
