@@ -11,7 +11,6 @@ import {
   formatPace,
   formatShortDate,
 } from "../format";
-import { useGarmin } from "../garmin";
 import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import type { SyncState } from "../sync";
@@ -44,7 +43,6 @@ interface ActivitiesProps {
 export function Activities({ getActivities }: ActivitiesProps): ReactElement {
   const id = useId();
   const sync = useSync();
-  const garmin = useGarmin().state;
   const [range, setRange] = useState<Range>("weeks");
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
@@ -131,12 +129,6 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
         </div>
       </header>
 
-      {garmin.kind === "ready" && !garmin.connection.connected && (
-        <p className="banner">
-          Connect Garmin to see your activities.{" "}
-          <Link to="/setup">Connect Garmin</Link>
-        </p>
-      )}
       <SyncProblem state={sync.state} syncNowError={sync.syncNowError} />
 
       <div role="group" aria-label="Filter" className="filters">
