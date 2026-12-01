@@ -553,6 +553,29 @@ describe("Activities", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows distances and paces in kilometers when the runner picked them", async () => {
+    const earlier = { ...run, garminId: 3, startedAt: "2026-11-23T06:30:00" };
+    renderAt("/activities", {
+      activities: () => Promise.resolve([run, lift, earlier]),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    expect(
+      await screen.findByRole("img", { name: /Weekly kilometers/ }),
+    ).toHaveAccessibleName(
+      "Weekly kilometers for 12 weeks. This week 12.9 kilometers.",
+    );
+    expect(rows()[0]).toBe("Wed 11/25RunEasy run6.4737:075:44138");
+    expect(screen.getByText("November").nextSibling).toHaveTextContent(
+      "12.9 km",
+    );
+    const thisWeek = screen.getByRole("region", {
+      name: "This week · Nov 23–29",
+    });
+    expect(thisWeek).toHaveTextContent("12.9 km · 3 activities");
+    expect(thisWeek).toHaveTextContent("5:44 /km · 138 bpm");
+  });
+
   it.each([
     ["Runs", "Easy run"],
     ["Strength", "Lift A · legs + core"],

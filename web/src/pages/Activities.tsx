@@ -7,11 +7,12 @@ import { RouteThumbnail } from "../map/RouteThumbnail";
 import {
   formatClock,
   formatDuration,
-  formatMiles,
+  formatDistance,
   formatPace,
   formatShortDate,
 } from "../format";
 import { useGarmin } from "../garmin";
+import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import type { SyncState } from "../sync";
 import { useSync } from "../sync";
@@ -265,6 +266,7 @@ function ActivityTable({
 }
 
 function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
+  const { distance } = useSettings().units;
   const { distanceM, durationS } = activity;
   const run = activity.type === "run";
   return (
@@ -290,11 +292,13 @@ function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
         {!run && <span className="activity-sub">Garmin strength activity</span>}
       </td>
       <td className="num activity-dist">
-        {distanceM === null ? "—" : formatMiles(distanceM)}
+        {distanceM === null ? "—" : formatDistance(distanceM, distance)}
       </td>
       <td className="num">{formatDuration(durationS)}</td>
       <td className="num">
-        {run && distanceM !== null ? formatPace(durationS, distanceM) : "—"}
+        {run && distanceM !== null
+          ? formatPace(durationS, distanceM, distance)
+          : "—"}
       </td>
       <td className="num">{activity.averageHr ?? "—"}</td>
     </tr>
