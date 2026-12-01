@@ -12,7 +12,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { App } from "./App";
-import { GarminError, HealthError } from "./api";
+import { GarminError, HealthError, SettingsError } from "./api";
 import type {
   ActivitiesClient,
   Activity,
@@ -112,6 +112,9 @@ function settingsWith(
     },
     getWeeklyTemplate: () => Promise.resolve(savedTemplate),
     saveWeeklyTemplate: (next) => {
+      if (next.runDays.length === 0) {
+        return Promise.reject(new SettingsError("Pick at least one run day."));
+      }
       savedTemplate = next;
       return Promise.resolve(next);
     },
@@ -459,7 +462,7 @@ describe("Setup", () => {
     expect(steps.map((step) => step.hasAttribute("disabled"))).toEqual([
       false,
       false,
-      true,
+      false,
       true,
       true,
       true,
@@ -468,20 +471,39 @@ describe("Setup", () => {
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
   });
 
-  it("keeps the units with Back and Continue and saves them", async () => {
+  it("keeps the values with Back and Continue and saves each step", async () => {
     const settings = settingsWith();
     renderAt("/setup?step=2", { settings });
 
     expect(await screen.findByLabelText("Miles")).toBeChecked();
     expect(screen.getByLabelText("Pounds")).toBeChecked();
     fireEvent.click(screen.getByLabelText("Kilometers"));
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Connect Garmin" }),
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Your normal week",
+      }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const monday = screen.getByRole("group", { name: "Mon" });
+    expect(within(monday).getByLabelText("Run")).not.toBeChecked();
+    expect(within(monday).getByText("Rest")).toBeInTheDocument();
+    fireEvent.click(within(monday).getByLabelText("Lift"));
+    fireEvent.change(screen.getByLabelText("Long run day"), {
+      target: { value: "sunday" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
     expect(await screen.findByLabelText("Kilometers")).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const lift = within(
+      await screen.findByRole("group", { name: "Mon" }),
+    ).getByLabelText("Lift");
+    expect(lift).toBeChecked();
+    expect(screen.getByLabelText("Long run day")).toHaveValue("sunday");
+    expect(screen.getByLabelText("Max weekday session")).toHaveValue("60");
+    expect(screen.getByLabelText("Max long run")).toHaveValue("150");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(
@@ -491,6 +513,28 @@ describe("Setup", () => {
       distance: "km",
       weight: "lb",
     });
+    await expect(settings.getWeeklyTemplate()).resolves.toEqual({
+      ...TEMPLATE,
+      longRunDay: "sunday",
+      liftingDays: ["monday", "tuesday", "thursday"],
+    });
+  });
+
+  it("shows why a weekly template with no run day does not save", async () => {
+    renderAt("/setup?step=3");
+
+    for (const day of ["Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
+      const group = await screen.findByRole("group", { name: day });
+      fireEvent.click(within(group).getByLabelText("Run"));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Pick at least one run day.",
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Your normal week" }),
+    ).toBeInTheDocument();
   });
 });
 
