@@ -7,8 +7,10 @@ import {
   fetchActivities,
   fetchRunReview,
   fetchSyncStatus,
+  settingsClient,
   syncNow,
 } from "./api";
+import type { WeeklyTemplate } from "./api";
 
 function stubFetch(result: () => Promise<Response>): void {
   vi.stubGlobal("fetch", vi.fn(result));
@@ -436,5 +438,95 @@ describe("fetchRunReview", () => {
     );
 
     await expect(fetchRunReview(1)).rejects.toThrow("invalid response");
+  });
+});
+
+describe("the settings client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const body = {
+    run_days: ["tuesday", "sunday"],
+    long_run_day: "sunday",
+    lifting_days: [],
+    max_session_min: 45,
+    max_long_run_min: 120,
+  };
+  const template: WeeklyTemplate = {
+    runDays: ["tuesday", "sunday"],
+    longRunDay: "sunday",
+    liftingDays: [],
+    maxSessionMin: 45,
+    maxLongRunMin: 120,
+  };
+
+  it("reads the units", async () => {
+    stubFetch(() =>
+      Promise.resolve(Response.json({ distance: "km", weight: "lb" })),
+    );
+
+    await expect(settingsClient.getUnits()).resolves.toEqual({
+      distance: "km",
+      weight: "lb",
+    });
+  });
+
+  it("fails on units it does not know", async () => {
+    stubFetch(() =>
+      Promise.resolve(Response.json({ distance: "yd", weight: "lb" })),
+    );
+
+    await expect(settingsClient.getUnits()).rejects.toThrow("invalid response");
+  });
+
+  it("saves the units with a PUT", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ distance: "km", weight: "kg" })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await settingsClient.saveUnits({ distance: "km", weight: "kg" });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/settings/units",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ distance: "km", weight: "kg" }),
+      }),
+    );
+  });
+
+  it("reads the weekly template", async () => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(settingsClient.getWeeklyTemplate()).resolves.toEqual(template);
+  });
+
+  it("saves the weekly template in snake case", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(body)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await settingsClient.saveWeeklyTemplate(template);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/settings/weekly-template",
+      expect.objectContaining({ method: "PUT", body: JSON.stringify(body) }),
+    );
+  });
+
+  it("gives the reason when the template breaks a rule", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json(
+          { detail: "Pick at least one run day." },
+          { status: 422 },
+        ),
+      ),
+    );
+
+    await expect(
+      settingsClient.saveWeeklyTemplate({ ...template, runDays: [] }),
+    ).rejects.toThrow("Pick at least one run day.");
   });
 });

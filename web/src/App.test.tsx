@@ -23,8 +23,11 @@ import type {
   RunReview,
   Route,
   RunReviewClient,
+  SettingsClient,
   SyncClient,
   SyncStatus,
+  Units,
+  WeeklyTemplate,
 } from "./api";
 import { METERS_PER_MILE } from "./format";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
@@ -86,6 +89,35 @@ function syncWith(status: SyncStatus): SyncClient {
   };
 }
 
+const TEMPLATE: WeeklyTemplate = {
+  runDays: ["tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+  longRunDay: "saturday",
+  liftingDays: ["tuesday", "thursday"],
+  maxSessionMin: 60,
+  maxLongRunMin: 150,
+};
+
+/** Settings kept in memory, so that a save shows on the next read. */
+function settingsWith(
+  units: Units = { distance: "mi", weight: "lb" },
+  template: WeeklyTemplate = TEMPLATE,
+): SettingsClient {
+  let savedUnits = units;
+  let savedTemplate = template;
+  return {
+    getUnits: () => Promise.resolve(savedUnits),
+    saveUnits: (next) => {
+      savedUnits = next;
+      return Promise.resolve(next);
+    },
+    getWeeklyTemplate: () => Promise.resolve(savedTemplate),
+    saveWeeklyTemplate: (next) => {
+      savedTemplate = next;
+      return Promise.resolve(next);
+    },
+  };
+}
+
 /** A map that counts zooms, because jsdom has no WebGL and tests make no tile requests. */
 const zooms: string[] = [];
 
@@ -105,6 +137,7 @@ interface Clients {
   sync?: SyncClient;
   activities?: ActivitiesClient;
   review?: RunReviewClient;
+  settings?: SettingsClient;
   mapView?: MapViewComponent;
 }
 
@@ -116,6 +149,7 @@ function renderAt(
     sync = syncWith(NEVER_SYNCED),
     activities = () => Promise.resolve([]),
     review = () => Promise.reject(new Error("No such activity.")),
+    settings = settingsWith(),
     mapView = FakeMapView,
   }: Clients = {},
 ): void {
@@ -127,6 +161,7 @@ function renderAt(
         sync={sync}
         activities={activities}
         review={review}
+        settings={settings}
         mapView={mapView}
         clock={() => NOW}
       />
