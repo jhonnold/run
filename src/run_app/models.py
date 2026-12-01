@@ -21,6 +21,49 @@ class GarminConnection:
     expires_soon: bool = False
 
 
+class DistanceUnit(StrEnum):
+    MILES = "mi"
+    KILOMETERS = "km"
+
+
+class WeightUnit(StrEnum):
+    POUNDS = "lb"
+    KILOGRAMS = "kg"
+
+
+@dataclass(frozen=True)
+class Units:
+    """The units in which the app shows distances, paces and weights."""
+
+    distance: DistanceUnit
+    weight: WeightUnit
+
+
+class Weekday(StrEnum):
+    MONDAY = "monday"
+    TUESDAY = "tuesday"
+    WEDNESDAY = "wednesday"
+    THURSDAY = "thursday"
+    FRIDAY = "friday"
+    SATURDAY = "saturday"
+    SUNDAY = "sunday"
+
+
+@dataclass(frozen=True)
+class WeeklyTemplate:
+    """Your normal week: the run days, the long run day, the lifting days and the longest sessions.
+
+    The long run may last up to `max_long_run_min`. Every other session may last up to
+    `max_session_min`.
+    """
+
+    run_days: frozenset[Weekday]
+    long_run_day: Weekday
+    lifting_days: frozenset[Weekday]
+    max_session_min: int
+    max_long_run_min: int
+
+
 class ActivityType(StrEnum):
     RUN = "run"
     STRENGTH = "strength"
