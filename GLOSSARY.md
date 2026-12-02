@@ -100,7 +100,7 @@ One of five heart rate ranges that Garmin holds for you. The review shows the ti
 
 ## Baseline
 
-Your weekly volume and fitness at the start of a plan. The app proposes the baseline from Garmin history, and you confirm it.
+Your weekly volume and fitness at the start of a plan: the weekly volume, the runs per week, the longest run and the easy pace. The app proposes the baseline from about 12 weeks of Garmin history. You can correct each value, and a correction replaces the proposed value.
 
 ## Health signal
 

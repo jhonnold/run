@@ -28,12 +28,8 @@ test("setup steps 2 to 6 save the values that Settings shows and edits", async (
     page.getByRole("heading", { level: 1, name: "Approve exercises" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-  // The seed holds no runs, so step 6 asks for each value by hand.
-  await expect(page.getByRole("status")).toContainText("fewer than 4 weeks");
-  await page.getByLabel("Weekly volume (km)").fill("40");
-  await page.getByLabel("Runs per week").fill("4");
-  await page.getByLabel("Longest run (km)").fill("16");
-  await page.getByLabel("Easy pace (/km)").fill("5:45");
+  await expect(page.getByLabel("Weekly volume (km)")).toHaveValue("29.0");
+  await expect(page.getByLabel("Easy pace (/km)")).toHaveValue("5:30");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page).toHaveURL("/");
 
@@ -106,4 +102,31 @@ test("the gear decides the suggested exercises, and a removal stays", async ({
   await gear("Dead bug").check();
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved");
+});
+
+test("the baseline chart agrees with the Activities page, and a correction stays", async ({
+  page,
+}) => {
+  const chart = page.getByRole("region", { name: "Weekly miles" });
+  await page.goto("/activities");
+  await expect(chart).toContainText("18");
+  const weeks = (await chart.textContent()) ?? "";
+
+  await page.goto("/setup?step=6");
+  await expect(chart).toHaveText(weeks);
+  const runs = page.getByLabel("Runs per week");
+  await expect(runs).toHaveValue("3.0");
+  await expect(page.getByText("6-week average")).toHaveCount(2);
+  await runs.fill("4");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page).toHaveURL("/");
+
+  await page.goto("/setup?step=6");
+  await expect(runs).toHaveValue("4.0");
+  await expect(page.getByText("Your value · proposed 3.0")).toBeVisible();
+
+  // Both specs share one database, so put the proposal back.
+  await runs.fill("3.0");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page).toHaveURL("/");
 });
