@@ -145,7 +145,7 @@ function renderAt(
   path: string,
   {
     getHealth = healthy,
-    garmin = garminWith(NOT_CONNECTED),
+    garmin = garminWith(connectedFor(309)),
     sync = syncWith(NEVER_SYNCED),
     activities = () => Promise.resolve([]),
     review = () => Promise.reject(new Error("No such activity.")),
@@ -314,7 +314,7 @@ describe("Garmin sync status", () => {
     });
 
     expect(
-      await within(nav("Main")).findByText("Garmin sync failed"),
+      await within(nav("Main")).findByText(/Garmin sync failed/),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Garmin sync failed")).toHaveTextContent(
       "failed",
@@ -325,7 +325,7 @@ describe("Garmin sync status", () => {
     renderAt("/plan");
 
     expect(
-      await within(nav("Main")).findByText("Garmin not synced yet"),
+      await within(nav("Main")).findByText(/Garmin not synced yet/),
     ).toBeInTheDocument();
   });
 });
@@ -398,13 +398,6 @@ describe("Settings", () => {
     expect(garminRow()).toHaveClass("row--warn");
   });
 
-  it("shows that no key is stored", async () => {
-    renderAt("/settings");
-
-    expect(await screen.findByText("No API key yet.")).toBeInTheDocument();
-    expect(within(garminRow()).getByText("Not connected")).toBeInTheDocument();
-  });
-
   it("shows an error when the connection cannot be read", async () => {
     const garmin: GarminClient = {
       ...garminWith(NOT_CONNECTED),
@@ -419,6 +412,67 @@ describe("Settings", () => {
   });
 });
 
+describe("Setup", () => {
+  it("sends the runner to setup when no Garmin key is stored", async () => {
+    renderAt("/activities", { garmin: garminWith(NOT_CONNECTED) });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Connect Garmin" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Setup · step 1 of 7")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Main" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not send the runner to setup when Garmin cannot be read", async () => {
+    const garmin: GarminClient = {
+      ...garminWith(NOT_CONNECTED),
+      get: () => Promise.reject(new GarminError("Database unavailable")),
+    };
+    renderAt("/activities", { garmin });
+
+    expect(
+      await screen.findByText("No activities in this range."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Activities" }),
+    ).toBeInTheDocument();
+  });
+
+  it("lists the seven steps and opens only the built ones", async () => {
+    renderAt("/setup?step=5");
+
+    const steps = within(
+      await screen.findByRole("navigation", { name: "Setup steps" }),
+    ).getAllByRole("button");
+    expect(steps.map((step) => step.textContent)).toEqual([
+      "1Connect Garmin",
+      "2Units",
+      "3Weekly template",
+      "4Home gym",
+      "5Exercises",
+      "6Baseline",
+      "7Event or maintenance",
+    ]);
+    expect(steps[0]).toHaveAttribute("aria-current", "step");
+    expect(steps.slice(1).every((step) => step.hasAttribute("disabled"))).toBe(
+      true,
+    );
+    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+  });
+
+  it("goes to Today after the last built step", async () => {
+    renderAt("/setup");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Today" }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("Garmin key form", () => {
   it("connects in setup step 1 and shows the expiry date", async () => {
     const calls: [string, string][] = [];
@@ -430,6 +484,7 @@ describe("Garmin key form", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Connect Garmin" }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
 
     enterKey("my-key", "2027-10-03");
 
@@ -438,10 +493,11 @@ describe("Garmin key form", () => {
     );
     expect(calls).toEqual([["my-key", "2027-10-03"]]);
     expect(screen.getByLabelText("Personal API key")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
   it("shows the error text when Garmin rejects the key", async () => {
-    renderAt("/setup");
+    renderAt("/setup", { garmin: garminWith(NOT_CONNECTED) });
 
     enterKey("bad-key", "2027-10-03");
 
@@ -661,17 +717,6 @@ describe("Activities", () => {
       within(nav("Main")).getByText(/Garmin synced just now/),
     ).toBeInTheDocument();
     expect(activities.calls.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("asks to connect Garmin when no key is stored", async () => {
-    renderAt("/activities");
-
-    expect(
-      await screen.findByRole("link", { name: "Connect Garmin" }),
-    ).toHaveAttribute("href", "/setup");
-    expect(
-      await screen.findByText("No activities in this range."),
-    ).toBeInTheDocument();
   });
 
   it("shows the weekly run miles, this month and the weeks on the phone", async () => {

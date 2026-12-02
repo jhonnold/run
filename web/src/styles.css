@@ -1137,3 +1137,132 @@ a.activity-name:hover {
     font-size: 11px;
   }
 }
+
+/* Setup wizard */
+
+.button--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.button--primary:disabled {
+  border-color: var(--input-border);
+  background: transparent;
+}
+
+.setup__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.setup__progress {
+  height: 4px;
+  background: var(--line);
+}
+
+.setup__progress > div {
+  height: 100%;
+  background: var(--accent);
+}
+
+.setup__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 32px;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 24px 48px;
+}
+
+.setup__body > nav {
+  flex: 1 1 220px;
+  max-width: 100%;
+}
+
+.setup__steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup__step {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.setup__step:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.setup__step[aria-current="step"] {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.setup__dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1.5px solid #4a525e;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.setup__step[aria-current="step"] .setup__dot {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.setup__dot--done {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.setup__main {
+  display: flex;
+  flex: 999 1 520px;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.setup__main .page-title {
+  font-size: 44px;
+}
+
+.setup__actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}

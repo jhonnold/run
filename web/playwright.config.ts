@@ -15,7 +15,8 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
   },
   webServer: {
-    command: `uv run uvicorn --factory run_app.app:build_app --port ${String(port)}`,
+    // The seed stores a fake Garmin key, so that pages do not send the tests to setup.
+    command: `uv run python web/e2e/seed.py && uv run uvicorn --factory run_app.app:build_app --port ${String(port)}`,
     cwd: "..",
     url: `http://127.0.0.1:${String(port)}/api/health`,
     reuseExistingServer: false,

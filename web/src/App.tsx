@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import type { ReactElement } from "react";
-import { Route, Routes } from "react-router";
+import { Navigate, Outlet, Route, Routes } from "react-router";
 
 import {
   fetchActivities,
@@ -18,7 +18,7 @@ import type {
   SettingsClient,
   SyncClient,
 } from "./api";
-import { GarminProvider } from "./garmin";
+import { GarminProvider, useGarmin } from "./garmin";
 import { MapView } from "./map/MapView";
 import type { MapViewComponent } from "./map/MapView";
 import { NAV_ENTRIES } from "./nav";
@@ -63,55 +63,66 @@ export function App({
   mapView = MapView,
   clock = systemClock,
 }: AppProps): ReactElement {
+  return (
+    <GarminProvider client={garmin}>
+      <SettingsProvider client={settings}>
+        <SyncProvider client={sync} clock={clock}>
+          <Routes>
+            <Route path="/setup" element={<Setup />} />
+            <Route element={<Shell />}>
+              <Route index element={<Today getHealth={getHealth} />} />
+              <Route
+                path="/activities"
+                element={<Activities getActivities={activities} />}
+              />
+              <Route
+                path="/activities/:garminId"
+                element={<RunReviewPage getReview={review} MapView={mapView} />}
+              />
+              <Route path="/settings" element={<Settings />} />
+              {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
+                (entry) => (
+                  <Route
+                    key={entry.path}
+                    path={entry.path}
+                    element={<Placeholder title={entry.label} />}
+                  />
+                ),
+              )}
+              <Route path="*" element={<NotFound />} />
+            </Route>
+          </Routes>
+        </SyncProvider>
+      </SettingsProvider>
+    </GarminProvider>
+  );
+}
+
+/** The navigation around every page but setup. With no Garmin key, it sends the runner to setup. */
+function Shell(): ReactElement {
+  const { state } = useGarmin();
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
   }, []);
 
+  if (state.kind === "ready" && !state.connection.connected) {
+    return <Navigate to="/setup" replace />;
+  }
   return (
-    <GarminProvider client={garmin}>
-      <SettingsProvider client={settings}>
-        <SyncProvider client={sync} clock={clock}>
-          <div className="shell">
-            <PhoneHeader
-              menuOpen={menuOpen}
-              onOpenMenu={() => {
-                setMenuOpen(true);
-              }}
-            />
-            {menuOpen && <PhoneMenu onClose={closeMenu} />}
-            <DeskNav />
-            <main className="content">
-              <ExpiryBanner />
-              <Routes>
-                <Route index element={<Today getHealth={getHealth} />} />
-                <Route
-                  path="/activities"
-                  element={<Activities getActivities={activities} />}
-                />
-                <Route
-                  path="/activities/:garminId"
-                  element={
-                    <RunReviewPage getReview={review} MapView={mapView} />
-                  }
-                />
-                <Route path="/settings" element={<Settings />} />
-                <Route path="/setup" element={<Setup />} />
-                {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
-                  (entry) => (
-                    <Route
-                      key={entry.path}
-                      path={entry.path}
-                      element={<Placeholder title={entry.label} />}
-                    />
-                  ),
-                )}
-                <Route path="*" element={<NotFound />} />
-              </Routes>
-            </main>
-          </div>
-        </SyncProvider>
-      </SettingsProvider>
-    </GarminProvider>
+    <div className="shell">
+      <PhoneHeader
+        menuOpen={menuOpen}
+        onOpenMenu={() => {
+          setMenuOpen(true);
+        }}
+      />
+      {menuOpen && <PhoneMenu onClose={closeMenu} />}
+      <DeskNav />
+      <main className="content">
+        <ExpiryBanner />
+        <Outlet />
+      </main>
+    </div>
   );
 }
