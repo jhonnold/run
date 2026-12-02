@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
-import type { Units, WeeklyTemplate } from "../api";
+import type { HomeGym, Units, WeeklyTemplate } from "../api";
+import { HomeGymFields } from "../fields/HomeGymFields";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
 import { useSave, useSettings } from "../settings";
@@ -76,6 +77,51 @@ export function TemplateStep({
           next: () => {
             if (state.kind !== "ready") return;
             save(() => client.saveWeeklyTemplate(state.value), moves.next);
+          },
+        }}
+        canContinue={state.kind === "ready"}
+        busy={busy}
+      />
+    </>
+  );
+}
+
+interface HomeGymStepProps {
+  state: Draft<HomeGym>;
+  onChange: (homeGym: HomeGym) => void;
+  moves: StepMoves;
+}
+
+/** Step 4. Continue saves the gear of the home gym. */
+export function HomeGymStep({
+  state,
+  onChange,
+  moves,
+}: HomeGymStepProps): ReactElement {
+  const { client } = useSettings();
+  const { busy, error, save } = useSave();
+  const message = state.kind === "error" ? state.message : error;
+  return (
+    <>
+      <p className="intro">
+        Lifting sessions use only this gear by default. When you go to a
+        commercial gym, pick the gym profile for that session.
+      </p>
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "ready" && (
+        <HomeGymFields value={state.value} onChange={onChange} />
+      )}
+      {message !== null && (
+        <p role="alert" className="form-error">
+          {message}
+        </p>
+      )}
+      <StepActions
+        moves={{
+          back: moves.back,
+          next: () => {
+            if (state.kind !== "ready") return;
+            save(() => client.saveHomeGym(state.value), moves.next);
           },
         }}
         canContinue={state.kind === "ready"}

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("setup steps 2 and 3 save the values that Settings shows and edits", async ({
+test("setup steps 2 to 4 save the values that Settings shows and edits", async ({
   page,
 }) => {
   await page.goto("/setup?step=2");
@@ -19,6 +19,10 @@ test("setup steps 2 and 3 save the values that Settings shows and edits", async 
   await expect(
     page.getByRole("group", { name: "Mon" }).getByLabel("Lift"),
   ).toBeChecked();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Home gym" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page).toHaveURL("/");
 
