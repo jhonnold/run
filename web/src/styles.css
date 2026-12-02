@@ -1391,3 +1391,49 @@ a.activity-name:hover {
   flex-wrap: wrap;
   gap: 16px;
 }
+
+/* The home gym */
+
+.gear-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.gear {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.gear--on {
+  border-color: var(--input-border);
+}
+
+.gear input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.gear-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.gear-add .input {
+  width: min(280px, 100%);
+}
+
+.button--dashed {
+  border-style: dashed;
+  color: var(--text-2);
+}

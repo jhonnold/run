@@ -4,9 +4,13 @@ import { useNavigate, useSearchParams } from "react-router";
 
 import type { Units } from "../api";
 import { useGarmin } from "../garmin";
-import { useSettings, useWeeklyTemplateDraft } from "../settings";
+import {
+  useHomeGymDraft,
+  useSettings,
+  useWeeklyTemplateDraft,
+} from "../settings";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
-import { TemplateStep, UnitsStep } from "./SetupSteps";
+import { HomeGymStep, TemplateStep, UnitsStep } from "./SetupSteps";
 import { StepActions } from "./StepActions";
 import type { StepMoves } from "./StepActions";
 
@@ -22,7 +26,7 @@ const STEPS = [
 ] as const;
 
 /** The steps that are built. The later ones come with their tickets. */
-const BUILT_STEPS = 3;
+const BUILT_STEPS = 4;
 
 /**
  * The setup wizard. The step is kept in `?step=`, and every step after 1 needs Garmin.
@@ -33,6 +37,7 @@ export function Setup(): ReactElement {
   const settings = useSettings();
   const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
   const [template, setTemplate] = useWeeklyTemplateDraft();
+  const [homeGym, setHomeGym] = useHomeGymDraft();
   const connected = state.kind === "ready" && state.connection.connected;
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -118,6 +123,9 @@ export function Setup(): ReactElement {
               onChange={setTemplate}
               moves={moves}
             />
+          )}
+          {step === 4 && (
+            <HomeGymStep state={homeGym} onChange={setHomeGym} moves={moves} />
           )}
         </main>
       </div>

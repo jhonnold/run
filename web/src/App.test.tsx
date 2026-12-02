@@ -620,7 +620,7 @@ describe("Setup", () => {
       false,
       false,
       false,
-      true,
+      false,
       true,
       true,
       true,
@@ -663,6 +663,18 @@ describe("Setup", () => {
     expect(screen.getByLabelText("Max long run")).toHaveValue("150");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
+    fireEvent.click(await screen.findByLabelText("Kettlebell"));
+    fireEvent.change(screen.getByLabelText("Add equipment"), {
+      target: { value: " Sled " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByLabelText("Sled")).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(await screen.findByLabelText("Kettlebell")).toBeChecked();
+    expect(screen.getByLabelText("Dumbbells")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
     expect(
       await screen.findByRole("heading", { level: 1, name: "Today" }),
     ).toBeInTheDocument();
@@ -675,6 +687,23 @@ describe("Setup", () => {
       longRunDay: "sunday",
       liftingDays: ["monday", "tuesday", "thursday"],
     });
+    await expect(settings.getHomeGym()).resolves.toEqual({
+      catalog: GEAR,
+      gear: ["kettlebell"],
+      customGear: ["Sled"],
+    });
+  });
+
+  it("ticks gear from the catalog when the runner adds it by name", async () => {
+    renderAt("/setup?step=4");
+
+    fireEvent.change(await screen.findByLabelText("Add equipment"), {
+      target: { value: "flat BENCH" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    expect(screen.getByLabelText("Flat bench")).toBeChecked();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(GEAR.length);
   });
 
   it("shows why a weekly template with no run day does not save", async () => {
