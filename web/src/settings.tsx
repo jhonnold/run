@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { SettingsClient, Units, WeeklyTemplate } from "./api";
+import type { HomeGym, SettingsClient, Units, WeeklyTemplate } from "./api";
 
 export const DEFAULT_UNITS: Units = { distance: "mi", weight: "lb" };
 
@@ -73,24 +73,23 @@ export function useSettings(): SettingsContextValue {
   return value;
 }
 
-export type TemplateState =
+/** A value that the page loads once and can change before it saves. */
+export type Draft<T> =
   | { kind: "loading" }
-  | { kind: "ready"; template: WeeklyTemplate }
+  | { kind: "ready"; value: T }
   | { kind: "error"; message: string };
 
-/** Load the weekly template once, as a draft that the page can change before it saves. */
-export function useWeeklyTemplateDraft(): [
-  TemplateState,
-  (template: WeeklyTemplate) => void,
-] {
-  const { client } = useSettings();
-  const [state, setState] = useState<TemplateState>({ kind: "loading" });
+/** Load a value once, as a draft. `load` must keep its identity between renders. */
+export function useDraft<T>(
+  load: () => Promise<T>,
+): [Draft<T>, (value: T) => void] {
+  const [state, setState] = useState<Draft<T>>({ kind: "loading" });
 
   useEffect(() => {
     let active = true;
-    client.getWeeklyTemplate().then(
-      (template) => {
-        if (active) setState({ kind: "ready", template });
+    load().then(
+      (value) => {
+        if (active) setState({ kind: "ready", value });
       },
       (error: unknown) => {
         if (active) setState({ kind: "error", message: errorText(error) });
@@ -99,12 +98,28 @@ export function useWeeklyTemplateDraft(): [
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [load]);
 
-  const change = useCallback((template: WeeklyTemplate) => {
-    setState({ kind: "ready", template });
+  const change = useCallback((value: T) => {
+    setState({ kind: "ready", value });
   }, []);
   return [state, change];
+}
+
+export function useWeeklyTemplateDraft(): [
+  Draft<WeeklyTemplate>,
+  (template: WeeklyTemplate) => void,
+] {
+  const { client } = useSettings();
+  return useDraft(useCallback(() => client.getWeeklyTemplate(), [client]));
+}
+
+export function useHomeGymDraft(): [
+  Draft<HomeGym>,
+  (homeGym: HomeGym) => void,
+] {
+  const { client } = useSettings();
+  return useDraft(useCallback(() => client.getHomeGym(), [client]));
 }
 
 interface Save {
