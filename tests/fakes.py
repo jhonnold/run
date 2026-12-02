@@ -7,10 +7,12 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    ExerciseKey,
     GarminFetch,
     GarminResponse,
     HeartRateZoneFetch,
     HeartRateZones,
+    HomeGym,
     Recording,
     StoredGarminKey,
     Units,
@@ -49,6 +51,8 @@ class FakeSettingsStore:
     def __init__(self) -> None:
         self.units: Units | None = None
         self.template: WeeklyTemplate | None = None
+        self.home_gym: HomeGym | None = None
+        self.approved: frozenset[ExerciseKey] | None = None
 
     def load_units(self) -> Units | None:
         return self.units
@@ -61,6 +65,18 @@ class FakeSettingsStore:
 
     def save_weekly_template(self, template: WeeklyTemplate) -> None:
         self.template = template
+
+    def load_home_gym(self) -> HomeGym | None:
+        return self.home_gym
+
+    def save_home_gym(self, home_gym: HomeGym) -> None:
+        self.home_gym = home_gym
+
+    def load_approved_exercises(self) -> frozenset[ExerciseKey] | None:
+        return self.approved
+
+    def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> None:
+        self.approved = approved
 
 
 class FakeActivitySource:

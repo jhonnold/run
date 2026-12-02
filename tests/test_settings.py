@@ -8,7 +8,7 @@ from sqlalchemy import Engine
 from run_app.adapters.db import SqlSettingsStore
 from run_app.api.settings import settings_manager
 from run_app.app import build_app
-from run_app.errors import InvalidWeeklyTemplateError
+from run_app.errors import InvalidHomeGymError, InvalidWeeklyTemplateError
 from run_app.managers.settings import DEFAULT_WEEKLY_TEMPLATE, SettingsManager
 from run_app.models import (
     DistanceUnit,
@@ -90,6 +90,44 @@ def test_the_defaults_apply_before_the_first_save() -> None:
 
     assert manager.units() == Units(DistanceUnit.MILES, WeightUnit.POUNDS)
     assert manager.weekly_template() == DEFAULT_WEEKLY_TEMPLATE
+    assert manager.home_gym() == HomeGym(gear=frozenset())
+    choices = manager.exercise_list()
+    assert choices
+    assert all(choice.approved and choice.exercise.needs == () for choice in choices)
+
+
+def test_added_gear_is_trimmed_and_kept_once() -> None:
+    store = FakeSettingsStore()
+    home_gym = HomeGym(gear=frozenset(), custom_gear=(" Sled ", "sled", "Sandbag"))
+
+    saved = SettingsManager(store).save_home_gym(home_gym)
+
+    assert saved.custom_gear == ("Sled", "Sandbag")
+    assert store.home_gym == saved
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("  ", "Name the gear that you add."), ("kettlebell", "kettlebell is already in the list.")],
+)
+def test_added_gear_that_breaks_a_rule_is_not_saved(name: str, reason: str) -> None:
+    store = FakeSettingsStore()
+
+    with pytest.raises(InvalidHomeGymError, match=reason):
+        SettingsManager(store).save_home_gym(HomeGym(gear=frozenset(), custom_gear=(name,)))
+    assert store.home_gym is None
+
+
+def test_an_approved_exercise_that_the_gear_no_longer_allows_stays_approved() -> None:
+    store = FakeSettingsStore()
+    manager = SettingsManager(store)
+    manager.save_home_gym(HomeGym(gear=frozenset({GearKey.KETTLEBELL})))
+    manager.save_approved_exercises(frozenset({ExerciseKey.KETTLEBELL_SWING}))
+
+    manager.save_home_gym(HomeGym(gear=frozenset()))
+    manager.save_approved_exercises(frozenset({ExerciseKey.DEAD_BUG}))
+
+    assert store.approved == frozenset({ExerciseKey.KETTLEBELL_SWING, ExerciseKey.DEAD_BUG})
 
 
 @pytest.mark.parametrize(
@@ -175,3 +213,66 @@ def test_the_api_rejects_a_session_length_out_of_range(client: TestClient, minut
     body = {**TEMPLATE_JSON, "max_session_min": minutes}
 
     assert client.put("/api/settings/weekly-template", json=body).status_code == 422
+
+
+def _exercises(client: TestClient) -> dict[str, bool]:
+    body = client.get("/api/settings/exercises").json()
+    return {exercise["key"]: exercise["approved"] for exercise in body["exercises"]}
+
+
+def test_the_api_saves_the_home_gym(client: TestClient) -> None:
+    before = client.get("/api/settings/home-gym").json()
+    assert before["gear"] == []
+    assert before["custom_gear"] == []
+    assert {"key": "kettlebell", "name": "Kettlebell"} in before["catalog"]
+
+    body = {"gear": ["kettlebell", "dumbbells"], "custom_gear": ["Sled"]}
+    saved = client.put("/api/settings/home-gym", json=body).json()
+
+    assert saved["gear"] == ["dumbbells", "kettlebell"]
+    assert saved["custom_gear"] == ["Sled"]
+    assert client.get("/api/settings/home-gym").json() == saved
+
+
+def test_added_gear_with_no_name_shows_why(client: TestClient) -> None:
+    response = client.put("/api/settings/home-gym", json={"gear": [], "custom_gear": [" "]})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Name the gear that you add."}
+
+
+def test_the_api_suggests_only_exercises_that_the_gear_allows(client: TestClient) -> None:
+    client.put("/api/settings/home-gym", json={"gear": ["kettlebell"], "custom_gear": []})
+
+    body = client.get("/api/settings/exercises").json()
+    keys = [exercise["key"] for exercise in body["exercises"]]
+
+    assert "kettlebell_swing" in keys
+    assert "back_squat" not in keys
+    goblet = next(e for e in body["exercises"] if e["key"] == "goblet_squat")
+    assert goblet == {
+        "key": "goblet_squat",
+        "name": "Goblet squat",
+        "group": "legs",
+        "needs": [["Dumbbells", "Kettlebell"]],
+        "approved": True,
+    }
+
+
+def test_a_removed_exercise_stays_removed(client: TestClient) -> None:
+    approved = [key for key, on in _exercises(client).items() if key != "dead_bug" and on]
+
+    saved = client.put("/api/settings/exercises", json={"approved": approved})
+
+    assert {e["key"]: e["approved"] for e in saved.json()["exercises"]}["dead_bug"] is False
+    assert _exercises(client)["dead_bug"] is False
+    assert _exercises(client)["side_plank"] is True
+
+
+def test_a_new_suggestion_after_a_gear_change_is_not_approved(client: TestClient) -> None:
+    client.put("/api/settings/exercises", json={"approved": list(_exercises(client))})
+
+    client.put("/api/settings/home-gym", json={"gear": ["plyo_box"], "custom_gear": []})
+
+    assert _exercises(client)["box_jump"] is False
+    assert _exercises(client)["dead_bug"] is True
