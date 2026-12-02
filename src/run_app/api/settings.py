@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -5,12 +6,16 @@ from pydantic import BaseModel, Field
 
 from run_app.errors import (
     DatabaseUnavailableError,
+    InvalidBaselineError,
     InvalidHomeGymError,
     InvalidWeeklyTemplateError,
 )
 from run_app.lifting import GEAR_NAMES
+from run_app.managers.baseline import BaselineManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    Baseline,
+    BaselineCorrections,
     DistanceUnit,
     ExerciseChoice,
     ExerciseGroup,
@@ -29,6 +34,11 @@ MIN_SESSION_MIN = 15
 MAX_SESSION_MIN = 300
 MAX_GEAR_NAME = 60
 MAX_CUSTOM_GEAR = 50
+MAX_WEEKLY_DISTANCE_M = 500_000
+MAX_RUNS_PER_WEEK = 21
+MAX_LONGEST_RUN_M = 200_000
+MIN_PACE_S_PER_KM = 120
+MAX_PACE_S_PER_KM = 1200
 
 
 class UnitsBody(BaseModel):
@@ -82,6 +92,50 @@ class ApprovedExercisesBody(BaseModel):
     approved: list[ExerciseKey]
 
 
+class WeekBody(BaseModel):
+    """The run distance of the week that starts on the Monday `start`."""
+
+    start: date
+    meters: float
+
+
+class ProposalBody(BaseModel):
+    """The proposed baseline. Distances are in meters and the pace in seconds per kilometer.
+
+    The longest run was on `longest_run_on`. The easy pace is the median of `easy_runs` runs.
+    """
+
+    weekly_distance_m: float
+    runs_per_week: float
+    longest_run_m: float
+    easy_pace_s_per_km: float
+    longest_run_on: date
+    easy_runs: int
+
+
+class CorrectionsBody(BaseModel):
+    """The values that the runner entered. Null keeps the proposed value."""
+
+    weekly_distance_m: Annotated[float, Field(gt=0, le=MAX_WEEKLY_DISTANCE_M)] | None = None
+    runs_per_week: Annotated[float, Field(gt=0, le=MAX_RUNS_PER_WEEK)] | None = None
+    longest_run_m: Annotated[float, Field(gt=0, le=MAX_LONGEST_RUN_M)] | None = None
+    easy_pace_s_per_km: (
+        Annotated[float, Field(ge=MIN_PACE_S_PER_KM, le=MAX_PACE_S_PER_KM)] | None
+    ) = None
+
+
+class BaselineBody(BaseModel):
+    """The weekly distances of the chart, this week last, the proposal and the corrections.
+
+    `proposed` is null with fewer than 4 full weeks of runs (`history_weeks`).
+    """
+
+    weeks: list[WeekBody]
+    history_weeks: int
+    proposed: ProposalBody | None
+    corrections: CorrectionsBody
+
+
 def settings_manager(request: Request) -> SettingsManager:
     manager = request.app.state.settings_manager
     if not isinstance(manager, SettingsManager):
@@ -90,7 +144,16 @@ def settings_manager(request: Request) -> SettingsManager:
     return manager
 
 
+def baseline_manager(request: Request) -> BaselineManager:
+    manager = request.app.state.baseline_manager
+    if not isinstance(manager, BaselineManager):
+        msg = "BaselineManager is not configured"
+        raise TypeError(msg)
+    return manager
+
+
 Manager = Annotated[SettingsManager, Depends(settings_manager)]
+Baselines = Annotated[BaselineManager, Depends(baseline_manager)]
 
 
 def _units_body(units: Units) -> UnitsBody:
@@ -135,6 +198,32 @@ def _exercise_list_body(choices: list[ExerciseChoice]) -> ExerciseListBody:
             )
             for choice in choices
         ],
+    )
+
+
+def _baseline_body(baseline: Baseline) -> BaselineBody:
+    proposed = baseline.proposed
+    proposal = proposed.proposal
+    corrections = baseline.corrections
+    return BaselineBody(
+        weeks=[WeekBody(start=week.start, meters=week.meters) for week in proposed.weeks],
+        history_weeks=proposed.history_weeks,
+        proposed=None
+        if proposal is None
+        else ProposalBody(
+            weekly_distance_m=proposal.values.weekly_distance_m,
+            runs_per_week=proposal.values.runs_per_week,
+            longest_run_m=proposal.values.longest_run_m,
+            easy_pace_s_per_km=proposal.values.easy_pace_s_per_km,
+            longest_run_on=proposal.longest_run_on,
+            easy_runs=proposal.easy_runs,
+        ),
+        corrections=CorrectionsBody(
+            weekly_distance_m=corrections.weekly_distance_m,
+            runs_per_week=corrections.runs_per_week,
+            longest_run_m=corrections.longest_run_m,
+            easy_pace_s_per_km=corrections.easy_pace_s_per_km,
+        ),
     )
 
 
@@ -223,5 +312,32 @@ def get_exercises(manager: Manager) -> ExerciseListBody:
 def put_exercises(body: ApprovedExercisesBody, manager: Manager) -> ExerciseListBody:
     try:
         return _exercise_list_body(manager.save_approved_exercises(frozenset(body.approved)))
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+@router.get("/settings/baseline")
+def get_baseline(baselines: Baselines) -> BaselineBody:
+    try:
+        return _baseline_body(baselines.baseline())
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+@router.put("/settings/baseline")
+def put_baseline(body: CorrectionsBody, baselines: Baselines) -> BaselineBody:
+    corrections = BaselineCorrections(
+        weekly_distance_m=body.weekly_distance_m,
+        runs_per_week=body.runs_per_week,
+        longest_run_m=body.longest_run_m,
+        easy_pace_s_per_km=body.easy_pace_s_per_km,
+    )
+    try:
+        return _baseline_body(baselines.save_corrections(corrections))
+    except InvalidBaselineError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(error),
+        ) from error
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error

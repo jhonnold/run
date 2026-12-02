@@ -1,9 +1,18 @@
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
 
+from run_app.adapters.db import SqlActivityStore, SqlSettingsStore
+from run_app.api.settings import baseline_manager
+from run_app.app import build_app
 from run_app.baseline import propose_baseline
-from run_app.models import Activity, ActivityType, BaselineProposal
+from run_app.errors import InvalidBaselineError
+from run_app.managers.baseline import BaselineManager
+from run_app.models import Activity, ActivityType, BaselineCorrections, BaselineProposal
+from tests.fakes import FakeActivityLookup, FakeSettingsStore
 
 TODAY = date(2026, 12, 2)
 """A Wednesday. This week starts on Monday, November 30."""
@@ -143,3 +152,77 @@ def test_the_easy_pace_is_the_median_of_the_slower_half_of_the_runs() -> None:
 
     assert proposal.easy_runs == 3
     assert proposal.values.easy_pace_s_per_km == pytest.approx(360)
+
+
+def test_the_manager_reads_only_the_weeks_of_the_chart() -> None:
+    manager = BaselineManager(
+        FakeActivityLookup(*(_run(_weeks_back(weeks), 5) for weeks in range(1, 15))),
+        FakeSettingsStore(),
+        lambda: TODAY,
+    )
+
+    baseline = manager.baseline()
+
+    assert baseline.proposed.history_weeks == 11
+    assert baseline.corrections == BaselineCorrections()
+
+
+def test_with_no_proposal_the_runner_must_enter_each_value() -> None:
+    store = FakeSettingsStore()
+    manager = BaselineManager(FakeActivityLookup(), store, lambda: TODAY)
+
+    with pytest.raises(InvalidBaselineError, match="Enter each value"):
+        manager.save_corrections(BaselineCorrections(weekly_distance_m=30000))
+    assert store.baseline is None
+
+    corrections = BaselineCorrections(30000, 4, 12000, 360)
+    assert manager.save_corrections(corrections).corrections == corrections
+    assert store.baseline == corrections
+
+
+@pytest.fixture
+def client(migrated_engine: Engine) -> Iterator[TestClient]:
+    activities = SqlActivityStore(migrated_engine)
+    activities.upsert([_run(_weeks_back(weeks), 8, garmin_id=weeks) for weeks in range(1, 6)])
+    manager = BaselineManager(activities, SqlSettingsStore(migrated_engine), lambda: TODAY)
+    app = build_app()
+    app.dependency_overrides[baseline_manager] = lambda: manager
+    with TestClient(app) as client:
+        yield client
+
+
+def test_the_api_gives_the_weeks_and_the_proposal(client: TestClient) -> None:
+    body = client.get("/api/settings/baseline").json()
+
+    assert len(body["weeks"]) == 12
+    assert body["weeks"][-2] == {"start": "2026-11-23", "meters": 8000}
+    assert body["history_weeks"] == 5
+    assert body["proposed"] == {
+        "weekly_distance_m": 8000,
+        "runs_per_week": 1,
+        "longest_run_m": 8000,
+        "easy_pace_s_per_km": 330,
+        "longest_run_on": "2026-11-25",
+        "easy_runs": 3,
+    }
+    assert body["corrections"] == {
+        "weekly_distance_m": None,
+        "runs_per_week": None,
+        "longest_run_m": None,
+        "easy_pace_s_per_km": None,
+    }
+
+
+def test_the_api_keeps_a_correction(client: TestClient) -> None:
+    saved = client.put("/api/settings/baseline", json={"runs_per_week": 4.5}).json()
+
+    assert saved["corrections"]["runs_per_week"] == 4.5
+    assert client.get("/api/settings/baseline").json() == saved
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"weekly_distance_m": 0}, {"runs_per_week": 22}, {"easy_pace_s_per_km": 60}],
+)
+def test_the_api_rejects_a_value_out_of_range(client: TestClient, body: dict[str, float]) -> None:
+    assert client.put("/api/settings/baseline", json=body).status_code == 422
