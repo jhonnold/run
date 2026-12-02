@@ -7,6 +7,7 @@ import {
   fetchHealth,
   fetchRunReview,
   garminClient,
+  settingsClient,
   syncClient,
 } from "./api";
 import type {
@@ -14,6 +15,7 @@ import type {
   GarminClient,
   HealthClient,
   RunReviewClient,
+  SettingsClient,
   SyncClient,
 } from "./api";
 import { GarminProvider } from "./garmin";
@@ -26,6 +28,7 @@ import { Placeholder } from "./pages/Placeholder";
 import { RunReviewPage } from "./pages/RunReview";
 import { Settings } from "./pages/Settings";
 import { Setup } from "./pages/Setup";
+import { SettingsProvider } from "./settings";
 import { Today } from "./pages/Today";
 import { DeskNav } from "./shell/DeskNav";
 import { ExpiryBanner } from "./shell/ExpiryBanner";
@@ -39,6 +42,7 @@ interface AppProps {
   sync?: SyncClient;
   activities?: ActivitiesClient;
   review?: RunReviewClient;
+  settings?: SettingsClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
   clock?: () => Date;
@@ -55,6 +59,7 @@ export function App({
   sync = syncClient,
   activities = fetchActivities,
   review = fetchRunReview,
+  settings = settingsClient,
   mapView = MapView,
   clock = systemClock,
 }: AppProps): ReactElement {
@@ -65,44 +70,48 @@ export function App({
 
   return (
     <GarminProvider client={garmin}>
-      <SyncProvider client={sync} clock={clock}>
-        <div className="shell">
-          <PhoneHeader
-            menuOpen={menuOpen}
-            onOpenMenu={() => {
-              setMenuOpen(true);
-            }}
-          />
-          {menuOpen && <PhoneMenu onClose={closeMenu} />}
-          <DeskNav />
-          <main className="content">
-            <ExpiryBanner />
-            <Routes>
-              <Route index element={<Today getHealth={getHealth} />} />
-              <Route
-                path="/activities"
-                element={<Activities getActivities={activities} />}
-              />
-              <Route
-                path="/activities/:garminId"
-                element={<RunReviewPage getReview={review} MapView={mapView} />}
-              />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/setup" element={<Setup />} />
-              {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
-                (entry) => (
-                  <Route
-                    key={entry.path}
-                    path={entry.path}
-                    element={<Placeholder title={entry.label} />}
-                  />
-                ),
-              )}
-              <Route path="*" element={<NotFound />} />
-            </Routes>
-          </main>
-        </div>
-      </SyncProvider>
+      <SettingsProvider client={settings}>
+        <SyncProvider client={sync} clock={clock}>
+          <div className="shell">
+            <PhoneHeader
+              menuOpen={menuOpen}
+              onOpenMenu={() => {
+                setMenuOpen(true);
+              }}
+            />
+            {menuOpen && <PhoneMenu onClose={closeMenu} />}
+            <DeskNav />
+            <main className="content">
+              <ExpiryBanner />
+              <Routes>
+                <Route index element={<Today getHealth={getHealth} />} />
+                <Route
+                  path="/activities"
+                  element={<Activities getActivities={activities} />}
+                />
+                <Route
+                  path="/activities/:garminId"
+                  element={
+                    <RunReviewPage getReview={review} MapView={mapView} />
+                  }
+                />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/setup" element={<Setup />} />
+                {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
+                  (entry) => (
+                    <Route
+                      key={entry.path}
+                      path={entry.path}
+                      element={<Placeholder title={entry.label} />}
+                    />
+                  ),
+                )}
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </main>
+          </div>
+        </SyncProvider>
+      </SettingsProvider>
     </GarminProvider>
   );
 }

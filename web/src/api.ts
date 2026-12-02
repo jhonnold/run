@@ -567,3 +567,127 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
   }
   throw new RunReviewError(INVALID);
 }
+
+export type DistanceUnit = "mi" | "km";
+export type WeightUnit = "lb" | "kg";
+
+export interface Units {
+  distance: DistanceUnit;
+  weight: WeightUnit;
+}
+
+export const WEEKDAYS = [
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+] as const;
+
+export type Weekday = (typeof WEEKDAYS)[number];
+
+/** Your normal week. The long run may last up to `maxLongRunMin`, any other session `maxSessionMin`. */
+export interface WeeklyTemplate {
+  runDays: Weekday[];
+  longRunDay: Weekday;
+  liftingDays: Weekday[];
+  maxSessionMin: number;
+  maxLongRunMin: number;
+}
+
+export interface SettingsClient {
+  getUnits: () => Promise<Units>;
+  saveUnits: (units: Units) => Promise<Units>;
+  getWeeklyTemplate: () => Promise<WeeklyTemplate>;
+  /** Rejects with the reason when the template breaks a rule. */
+  saveWeeklyTemplate: (template: WeeklyTemplate) => Promise<WeeklyTemplate>;
+}
+
+export class SettingsError extends Error {
+  override name = "SettingsError";
+}
+
+function isWeekday(value: unknown): value is Weekday {
+  return WEEKDAYS.some((day) => day === value);
+}
+
+function isWeekdays(value: unknown): value is Weekday[] {
+  return Array.isArray(value) && value.every(isWeekday);
+}
+
+function parseUnits(body: unknown): Units {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "distance" in body &&
+    (body.distance === "mi" || body.distance === "km") &&
+    "weight" in body &&
+    (body.weight === "lb" || body.weight === "kg")
+  ) {
+    return { distance: body.distance, weight: body.weight };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseWeeklyTemplate(body: unknown): WeeklyTemplate {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "run_days" in body &&
+    isWeekdays(body.run_days) &&
+    "long_run_day" in body &&
+    isWeekday(body.long_run_day) &&
+    "lifting_days" in body &&
+    isWeekdays(body.lifting_days) &&
+    "max_session_min" in body &&
+    typeof body.max_session_min === "number" &&
+    "max_long_run_min" in body &&
+    typeof body.max_long_run_min === "number"
+  ) {
+    return {
+      runDays: body.run_days,
+      longRunDay: body.long_run_day,
+      liftingDays: body.lifting_days,
+      maxSessionMin: body.max_session_min,
+      maxLongRunMin: body.max_long_run_min,
+    };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function putJson(body: unknown): RequestInit {
+  return {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export const settingsClient: SettingsClient = {
+  getUnits: async () =>
+    parseUnits(await requestJson("/api/settings/units", SettingsError)),
+  saveUnits: async (units) =>
+    parseUnits(
+      await requestJson("/api/settings/units", SettingsError, putJson(units)),
+    ),
+  getWeeklyTemplate: async () =>
+    parseWeeklyTemplate(
+      await requestJson("/api/settings/weekly-template", SettingsError),
+    ),
+  saveWeeklyTemplate: async (template) =>
+    parseWeeklyTemplate(
+      await requestJson(
+        "/api/settings/weekly-template",
+        SettingsError,
+        putJson({
+          run_days: template.runDays,
+          long_run_day: template.longRunDay,
+          lifting_days: template.liftingDays,
+          max_session_min: template.maxSessionMin,
+          max_long_run_min: template.maxLongRunMin,
+        }),
+      ),
+    ),
+};
