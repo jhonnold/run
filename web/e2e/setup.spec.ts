@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("setup steps 2 to 5 save the values that Settings shows and edits", async ({
+test("setup steps 2 to 6 save the values that Settings shows and edits", async ({
   page,
 }) => {
   await page.goto("/setup?step=2");
@@ -27,6 +27,13 @@ test("setup steps 2 to 5 save the values that Settings shows and edits", async (
   await expect(
     page.getByRole("heading", { level: 1, name: "Approve exercises" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  // The seed holds no runs, so step 6 asks for each value by hand.
+  await expect(page.getByRole("status")).toContainText("fewer than 4 weeks");
+  await page.getByLabel("Weekly volume (km)").fill("40");
+  await page.getByLabel("Runs per week").fill("4");
+  await page.getByLabel("Longest run (km)").fill("16");
+  await page.getByLabel("Easy pace (/km)").fill("5:45");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page).toHaveURL("/");
 
@@ -77,7 +84,7 @@ test("the gear decides the suggested exercises, and a removal stays", async ({
   await expect(gear("Bulgarian split squat")).toHaveCount(0);
   await gear("Dead bug").uncheck();
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/setup?step=6");
   await page.goto("/setup?step=5");
   await expect(gear("Dead bug")).not.toBeChecked();
 
