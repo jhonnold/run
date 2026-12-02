@@ -28,3 +28,7 @@ class SyncInProgressError(Exception):
 
 class ActivityNotFoundError(Exception):
     """No activity has the Garmin id."""
+
+
+class InvalidWeeklyTemplateError(Exception):
+    """A weekly template breaks a rule. The message says which one, for the runner."""
