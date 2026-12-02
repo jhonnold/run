@@ -1,7 +1,17 @@
 from typing import Protocol
 
-from run_app.errors import InvalidWeeklyTemplateError
-from run_app.models import DistanceUnit, Units, Weekday, WeeklyTemplate, WeightUnit
+from run_app.errors import InvalidHomeGymError, InvalidWeeklyTemplateError
+from run_app.lifting import GEAR_NAMES, suggest
+from run_app.models import (
+    DistanceUnit,
+    ExerciseChoice,
+    ExerciseKey,
+    HomeGym,
+    Units,
+    Weekday,
+    WeeklyTemplate,
+    WeightUnit,
+)
 
 DEFAULT_UNITS = Units(distance=DistanceUnit.MILES, weight=WeightUnit.POUNDS)
 DEFAULT_WEEKLY_TEMPLATE = WeeklyTemplate(
@@ -11,6 +21,7 @@ DEFAULT_WEEKLY_TEMPLATE = WeeklyTemplate(
     max_session_min=60,
     max_long_run_min=150,
 )
+DEFAULT_HOME_GYM = HomeGym(gear=frozenset())
 
 
 class SettingsStore(Protocol):
@@ -30,9 +41,25 @@ class SettingsStore(Protocol):
         """Save the weekly template in place of the earlier one."""
         ...
 
+    def load_home_gym(self) -> HomeGym | None:
+        """Return the saved home gym, or None before the first save."""
+        ...
+
+    def save_home_gym(self, home_gym: HomeGym) -> None:
+        """Save the home gym in place of the earlier one."""
+        ...
+
+    def load_approved_exercises(self) -> frozenset[ExerciseKey] | None:
+        """Return the approved exercises, or None before the first save."""
+        ...
+
+    def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> None:
+        """Save the approved exercises in place of the earlier ones."""
+        ...
+
 
 class SettingsManager:
-    """Read and save the runner's units and weekly template. Before a save, the defaults apply."""
+    """Read and save the runner's settings. Before a save, the defaults apply."""
 
     def __init__(self, store: SettingsStore) -> None:
         self._store = store
@@ -56,3 +83,45 @@ class SettingsManager:
             raise InvalidWeeklyTemplateError(msg)
         self._store.save_weekly_template(template)
         return template
+
+    def home_gym(self) -> HomeGym:
+        return self._store.load_home_gym() or DEFAULT_HOME_GYM
+
+    def save_home_gym(self, home_gym: HomeGym) -> HomeGym:
+        """Save the home gym, with the names of added gear trimmed and each name kept once."""
+        catalog = {name.casefold() for name in GEAR_NAMES.values()}
+        custom: dict[str, str] = {}
+        for raw in home_gym.custom_gear:
+            name = raw.strip()
+            if not name:
+                msg = "Name the gear that you add."
+                raise InvalidHomeGymError(msg)
+            if name.casefold() in catalog:
+                msg = f"{name} is already in the list."
+                raise InvalidHomeGymError(msg)
+            custom.setdefault(name.casefold(), name)
+        saved = HomeGym(gear=home_gym.gear, custom_gear=tuple(custom.values()))
+        self._store.save_home_gym(saved)
+        return saved
+
+    def exercise_list(self) -> list[ExerciseChoice]:
+        """The exercises that the home gym gear allows, each with whether it is approved.
+
+        Before the first save, every suggested exercise is approved.
+        """
+        approved = self._store.load_approved_exercises()
+        return [
+            ExerciseChoice(exercise, approved=approved is None or exercise.key in approved)
+            for exercise in suggest(self.home_gym().gear)
+        ]
+
+    def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> list[ExerciseChoice]:
+        """Set which suggested exercises are approved.
+
+        An approved exercise that the gear no longer allows stays approved, so that it comes back
+        approved with the gear.
+        """
+        suggested = {exercise.key for exercise in suggest(self.home_gym().gear)}
+        earlier = self._store.load_approved_exercises() or frozenset()
+        self._store.save_approved_exercises((earlier - suggested) | (approved & suggested))
+        return self.exercise_list()

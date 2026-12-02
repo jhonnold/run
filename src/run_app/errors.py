@@ -32,3 +32,7 @@ class ActivityNotFoundError(Exception):
 
 class InvalidWeeklyTemplateError(Exception):
     """A weekly template breaks a rule. The message says which one, for the runner."""
+
+
+class InvalidHomeGymError(Exception):
+    """The home gym breaks a rule. The message says which one, for the runner."""
