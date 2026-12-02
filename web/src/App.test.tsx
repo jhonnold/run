@@ -16,6 +16,8 @@ import { GarminError, HealthError, SettingsError } from "./api";
 import type {
   ActivitiesClient,
   Activity,
+  Baseline,
+  BaselineCorrections,
   ExerciseChoice,
   GarminClient,
   GarminConnection,
@@ -34,6 +36,7 @@ import type {
 } from "./api";
 import { METERS_PER_MILE } from "./format";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
+import { isoDate, weekStart } from "./weeks";
 
 const healthy: HealthClient = () =>
   Promise.resolve({ status: "ok", schemaRevision: "0001" });
@@ -152,11 +155,38 @@ const EXERCISES: ExerciseChoice[] = [
   },
 ];
 
+const NO_CORRECTIONS: BaselineCorrections = {
+  weeklyDistanceM: null,
+  runsPerWeek: null,
+  longestRunM: null,
+  easyPaceSPerKm: null,
+};
+
+/** A proposal from 5 weeks of runs: 25 miles and 4 runs a week. */
+const BASELINE: Baseline = {
+  weeks: Array.from({ length: 12 }, (_, index) => ({
+    start: isoDate(weekStart(new Date(), 11 - index)),
+    meters: index < 6 ? 0 : 25 * METERS_PER_MILE,
+  })),
+  historyWeeks: 5,
+  proposed: {
+    weeklyDistanceM: 25 * METERS_PER_MILE,
+    runsPerWeek: 4,
+    longestRunM: 10.2 * METERS_PER_MILE,
+    easyPaceSPerKm: 555 / (METERS_PER_MILE / 1000),
+    longestRunOn: "2026-10-25",
+    easyRuns: 10,
+  },
+  corrections: NO_CORRECTIONS,
+};
+
 /** Settings kept in memory, so that a save shows on the next read. */
 function settingsWith(
   units: Units = { distance: "mi", weight: "lb" },
   template: WeeklyTemplate = TEMPLATE,
+  baseline: Baseline = BASELINE,
 ): SettingsClient {
+  let savedBaseline = baseline;
   let savedUnits = units;
   let savedTemplate = template;
   let savedHomeGym: HomeGym = { catalog: GEAR, gear: [], customGear: [] };
@@ -198,6 +228,17 @@ function settingsWith(
     saveApprovedExercises: (keys) => {
       approved = new Set(keys);
       return Promise.resolve(suggested());
+    },
+    getBaseline: () => Promise.resolve(savedBaseline),
+    saveBaselineCorrections: (corrections) => {
+      if (
+        savedBaseline.proposed === null &&
+        Object.values(corrections).includes(null)
+      ) {
+        return Promise.reject(new SettingsError("Enter each value."));
+      }
+      savedBaseline = { ...savedBaseline, corrections };
+      return Promise.resolve(savedBaseline);
     },
   };
 }

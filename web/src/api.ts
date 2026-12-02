@@ -623,6 +623,39 @@ export interface ExerciseChoice {
   approved: boolean;
 }
 
+/** The run distance of the week that starts on the Monday `start`, an ISO date. */
+export interface BaselineWeek {
+  start: string;
+  meters: number;
+}
+
+/** The weekly volume and fitness at the start of a plan, in meters and seconds per kilometer. */
+export interface BaselineValues {
+  weeklyDistanceM: number;
+  runsPerWeek: number;
+  longestRunM: number;
+  easyPaceSPerKm: number;
+}
+
+/** The proposed baseline. The easy pace is the median of `easyRuns` runs. */
+export interface BaselineProposal extends BaselineValues {
+  longestRunOn: string;
+  easyRuns: number;
+}
+
+/** The values that the runner entered. Null keeps the proposed value. */
+export type BaselineCorrections = {
+  [Key in keyof BaselineValues]: number | null;
+};
+
+/** The chart weeks, this week last, and the proposal, which is null with under 4 weeks of runs. */
+export interface Baseline {
+  weeks: BaselineWeek[];
+  historyWeeks: number;
+  proposed: BaselineProposal | null;
+  corrections: BaselineCorrections;
+}
+
 export interface SettingsClient {
   getUnits: () => Promise<Units>;
   saveUnits: (units: Units) => Promise<Units>;
@@ -636,6 +669,11 @@ export interface SettingsClient {
   getExercises: () => Promise<ExerciseChoice[]>;
   /** Approve these suggested exercises and remove the others. */
   saveApprovedExercises: (keys: string[]) => Promise<ExerciseChoice[]>;
+  getBaseline: () => Promise<Baseline>;
+  /** Rejects with the reason when a value is missing or out of range. */
+  saveBaselineCorrections: (
+    corrections: BaselineCorrections,
+  ) => Promise<Baseline>;
 }
 
 export class SettingsError extends Error {
@@ -773,6 +811,93 @@ function parseExercises(body: unknown): ExerciseChoice[] {
   throw new SettingsError(INVALID);
 }
 
+function parseWeek(item: unknown): BaselineWeek {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "start" in item &&
+    typeof item.start === "string" &&
+    "meters" in item &&
+    typeof item.meters === "number"
+  ) {
+    return { start: item.start, meters: item.meters };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseProposal(item: unknown): BaselineProposal | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "weekly_distance_m" in item &&
+    typeof item.weekly_distance_m === "number" &&
+    "runs_per_week" in item &&
+    typeof item.runs_per_week === "number" &&
+    "longest_run_m" in item &&
+    typeof item.longest_run_m === "number" &&
+    "easy_pace_s_per_km" in item &&
+    typeof item.easy_pace_s_per_km === "number" &&
+    "longest_run_on" in item &&
+    typeof item.longest_run_on === "string" &&
+    "easy_runs" in item &&
+    typeof item.easy_runs === "number"
+  ) {
+    return {
+      weeklyDistanceM: item.weekly_distance_m,
+      runsPerWeek: item.runs_per_week,
+      longestRunM: item.longest_run_m,
+      easyPaceSPerKm: item.easy_pace_s_per_km,
+      longestRunOn: item.longest_run_on,
+      easyRuns: item.easy_runs,
+    };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseCorrections(item: unknown): BaselineCorrections {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "weekly_distance_m" in item &&
+    isNumberOrNull(item.weekly_distance_m) &&
+    "runs_per_week" in item &&
+    isNumberOrNull(item.runs_per_week) &&
+    "longest_run_m" in item &&
+    isNumberOrNull(item.longest_run_m) &&
+    "easy_pace_s_per_km" in item &&
+    isNumberOrNull(item.easy_pace_s_per_km)
+  ) {
+    return {
+      weeklyDistanceM: item.weekly_distance_m,
+      runsPerWeek: item.runs_per_week,
+      longestRunM: item.longest_run_m,
+      easyPaceSPerKm: item.easy_pace_s_per_km,
+    };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseBaseline(body: unknown): Baseline {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "weeks" in body &&
+    Array.isArray(body.weeks) &&
+    "history_weeks" in body &&
+    typeof body.history_weeks === "number" &&
+    "proposed" in body &&
+    "corrections" in body
+  ) {
+    return {
+      weeks: body.weeks.map(parseWeek),
+      historyWeeks: body.history_weeks,
+      proposed: parseProposal(body.proposed),
+      corrections: parseCorrections(body.corrections),
+    };
+  }
+  throw new SettingsError(INVALID);
+}
+
 function putJson(body: unknown): RequestInit {
   return {
     method: "PUT",
@@ -824,6 +949,21 @@ export const settingsClient: SettingsClient = {
         "/api/settings/exercises",
         SettingsError,
         putJson({ approved: keys }),
+      ),
+    ),
+  getBaseline: async () =>
+    parseBaseline(await requestJson("/api/settings/baseline", SettingsError)),
+  saveBaselineCorrections: async (corrections) =>
+    parseBaseline(
+      await requestJson(
+        "/api/settings/baseline",
+        SettingsError,
+        putJson({
+          weekly_distance_m: corrections.weeklyDistanceM,
+          runs_per_week: corrections.runsPerWeek,
+          longest_run_m: corrections.longestRunM,
+          easy_pace_s_per_km: corrections.easyPaceSPerKm,
+        }),
       ),
     ),
 };

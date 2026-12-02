@@ -9,6 +9,7 @@ import {
 import type { ReactElement, ReactNode } from "react";
 
 import type {
+  Baseline,
   ExerciseChoice,
   HomeGym,
   SettingsClient,
@@ -134,6 +135,14 @@ export function useExerciseListDraft(): [
 ] {
   const { client } = useSettings();
   return useDraft(useCallback(() => client.getExercises(), [client]));
+}
+
+export function useBaselineDraft(): [
+  Draft<Baseline>,
+  (baseline: Baseline) => void,
+] {
+  const { client } = useSettings();
+  return useDraft(useCallback(() => client.getBaseline(), [client]));
 }
 
 interface Save {
