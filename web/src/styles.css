@@ -1266,3 +1266,68 @@ a.activity-name:hover {
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
+
+/* Units */
+
+.form-error {
+  margin: 0;
+  color: var(--error);
+  font-weight: 600;
+}
+
+.units-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+
+.segmented {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.segmented legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.segmented__options {
+  display: flex;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.segmented__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 22px;
+  border-radius: 9px;
+  color: var(--text-2);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented__option input {
+  position: absolute;
+  opacity: 0;
+}
+
+.segmented__option:has(input:checked) {
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.segmented__option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

@@ -72,3 +72,37 @@ export function useSettings(): SettingsContextValue {
   }
   return value;
 }
+
+interface Save {
+  busy: boolean;
+  error: string | null;
+  /** Run the work, then `done` when it succeeds. On a failure, keep its message. */
+  save: (work: () => Promise<unknown>, done?: () => void) => void;
+}
+
+export function useSave(): Save {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = useCallback(
+    (work: () => Promise<unknown>, done?: () => void) => {
+      setBusy(true);
+      setError(null);
+      work().then(
+        () => {
+          setBusy(false);
+          done?.();
+        },
+        (failure: unknown) => {
+          setBusy(false);
+          setError(errorText(failure));
+        },
+      );
+    },
+    [],
+  );
+  return { busy, error, save };
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error.";
+}
