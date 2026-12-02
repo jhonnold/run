@@ -8,7 +8,13 @@ import {
 } from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { HomeGym, SettingsClient, Units, WeeklyTemplate } from "./api";
+import type {
+  ExerciseChoice,
+  HomeGym,
+  SettingsClient,
+  Units,
+  WeeklyTemplate,
+} from "./api";
 
 export const DEFAULT_UNITS: Units = { distance: "mi", weight: "lb" };
 
@@ -120,6 +126,14 @@ export function useHomeGymDraft(): [
 ] {
   const { client } = useSettings();
   return useDraft(useCallback(() => client.getHomeGym(), [client]));
+}
+
+export function useExerciseListDraft(): [
+  Draft<ExerciseChoice[]>,
+  (exercises: ExerciseChoice[]) => void,
+] {
+  const { client } = useSettings();
+  return useDraft(useCallback(() => client.getExercises(), [client]));
 }
 
 interface Save {

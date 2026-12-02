@@ -7,8 +7,15 @@ import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
 import { formatDate } from "../format";
 import type { GarminState } from "../garmin";
 import { useGarmin } from "../garmin";
-import { useSave, useSettings, useWeeklyTemplateDraft } from "../settings";
+import {
+  useExerciseListDraft,
+  useHomeGymDraft,
+  useSave,
+  useSettings,
+  useWeeklyTemplateDraft,
+} from "../settings";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
+import { ExerciseListSection, HomeGymSection } from "./LiftingSettings";
 
 export function Settings(): ReactElement {
   const { state } = useGarmin();
@@ -16,16 +23,29 @@ export function Settings(): ReactElement {
   const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
   const units = unitsDraft ?? settings.units;
   const [template, setTemplate] = useWeeklyTemplateDraft();
+  const [homeGym, setHomeGym] = useHomeGymDraft();
+  const [exercises, setExercises] = useExerciseListDraft();
   const { busy, error, save } = useSave();
   const [saved, setSaved] = useState(false);
+  const ready =
+    template.kind === "ready" &&
+    homeGym.kind === "ready" &&
+    exercises.kind === "ready";
 
   function saveChanges(): void {
-    if (template.kind !== "ready") return;
+    if (!ready) return;
+    const { client } = settings;
     setSaved(false);
     save(
       async () => {
-        await settings.client.saveWeeklyTemplate(template.value);
+        await client.saveWeeklyTemplate(template.value);
         await settings.saveUnits(units);
+        setHomeGym(await client.saveHomeGym(homeGym.value));
+        const approved = exercises.value
+          .filter((exercise) => exercise.approved)
+          .map((exercise) => exercise.key);
+        // The new gear can change the suggestions, so show the list that comes back.
+        setExercises(await client.saveApprovedExercises(approved));
       },
       () => {
         setSaved(true);
@@ -46,7 +66,7 @@ export function Settings(): ReactElement {
           <button
             type="button"
             className="button button--primary"
-            disabled={busy || template.kind !== "ready"}
+            disabled={busy || !ready}
             onClick={saveChanges}
           >
             {busy ? "Saving…" : "Save changes"}
@@ -96,6 +116,20 @@ export function Settings(): ReactElement {
           />
         )}
       </section>
+      <HomeGymSection
+        state={homeGym}
+        onChange={(next) => {
+          setHomeGym(next);
+          setSaved(false);
+        }}
+      />
+      <ExerciseListSection
+        state={exercises}
+        onChange={(next) => {
+          setExercises(next);
+          setSaved(false);
+        }}
+      />
     </>
   );
 }
