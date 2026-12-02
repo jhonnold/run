@@ -44,6 +44,27 @@ class WeeklyTemplateRow(Base):
     max_long_run_min: Mapped[int]
 
 
+class HomeGymRow(Base):
+    """The gear of the home gym: catalog gear keys and the names of added gear. At most one row."""
+
+    __tablename__ = "home_gym"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_home_gym_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    gear: Mapped[list[str]] = mapped_column(JSON)
+    custom_gear: Mapped[list[str]] = mapped_column(JSON)
+
+
+class ExerciseListRow(Base):
+    """The keys of the approved exercises. The table holds at most one row, with id 1."""
+
+    __tablename__ = "exercise_list"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_exercise_list_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    approved: Mapped[list[str]] = mapped_column(JSON)
+
+
 class ActivityRow(Base):
     __tablename__ = "activity"
 

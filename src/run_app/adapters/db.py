@@ -13,10 +13,12 @@ from run_app.adapters.tables import (
     ActivityRouteRow,
     ActivityRow,
     Base,
+    ExerciseListRow,
     GarminConnectionRow,
     GarminResponseRow,
     GarminSyncRow,
     HeartRateZonesRow,
+    HomeGymRow,
     UnitsRow,
     WeeklyTemplateRow,
 )
@@ -27,8 +29,11 @@ from run_app.models import (
     ActivityRoute,
     ActivityType,
     DistanceUnit,
+    ExerciseKey,
     GarminResponse,
+    GearKey,
     HeartRateZones,
+    HomeGym,
     LatLon,
     StoredGarminKey,
     SyncAttempt,
@@ -103,7 +108,7 @@ class SqlGarminKeyStore:
 
 
 class SqlSettingsStore:
-    """Keep the runner's units and weekly template, one row each."""
+    """Keep the runner's units, weekly template, home gym and exercise list, one row each."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -151,6 +156,55 @@ class SqlSettingsStore:
             max_session_min=template.max_session_min,
             max_long_run_min=template.max_long_run_min,
         )
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_home_gym(self) -> HomeGym | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(HomeGymRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        known = {key.value for key in GearKey}
+        return HomeGym(
+            gear=frozenset(GearKey(key) for key in row.gear if key in known),
+            custom_gear=tuple(row.custom_gear),
+        )
+
+    def save_home_gym(self, home_gym: HomeGym) -> None:
+        row = HomeGymRow(
+            id=1,
+            gear=[key.value for key in GearKey if key in home_gym.gear],
+            custom_gear=list(home_gym.custom_gear),
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_approved_exercises(self) -> frozenset[ExerciseKey] | None:
+        """Return the approved exercises, or None before the first save.
+
+        Keys that are no longer in the catalog are left out.
+        """
+        try:
+            with Session(self._engine) as session:
+                row = session.get(ExerciseListRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        known = {key.value for key in ExerciseKey}
+        return frozenset(ExerciseKey(key) for key in row.approved if key in known)
+
+    def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> None:
+        row = ExerciseListRow(id=1, approved=[key.value for key in ExerciseKey if key in approved])
         try:
             with Session(self._engine) as session, session.begin():
                 session.merge(row)
