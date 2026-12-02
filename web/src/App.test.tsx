@@ -536,6 +536,49 @@ describe("Settings", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows the number of approved exercises and what each one needs", async () => {
+    const settings = settingsWith();
+    await settings.saveHomeGym({
+      catalog: GEAR,
+      gear: ["kettlebell"],
+      customGear: [],
+    });
+    await settings.saveApprovedExercises(["goblet_squat", "dead_bug"]);
+    renderAt("/settings", { settings });
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Exercise list · 2 approved",
+      }),
+    ).toBeInTheDocument();
+    const goblet = screen.getByLabelText("Goblet squat").closest("li");
+    if (goblet === null) throw new Error("No row.");
+    expect(goblet).toHaveTextContent("Dumbbells or Kettlebell");
+    expect(screen.getByLabelText("Kettlebell swing")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Suggest more" })).toBeDisabled();
+  });
+
+  it("saves the home gym and the exercise list, then shows the new suggestions", async () => {
+    const settings = settingsWith();
+    renderAt("/settings", { settings });
+
+    fireEvent.click(await screen.findByLabelText("Dead bug"));
+    expect(
+      screen.getByRole("heading", { name: "Exercise list · 2 approved" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Flat bench"));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved");
+    expect(screen.getByLabelText("Copenhagen plank")).not.toBeChecked();
+    expect(screen.getByLabelText("Dead bug")).not.toBeChecked();
+    await expect(settings.getHomeGym()).resolves.toEqual({
+      catalog: GEAR,
+      gear: ["bench"],
+      customGear: [],
+    });
+  });
+
   it("shows why a weekly template with no run day does not save", async () => {
     const settings = settingsWith();
     renderAt("/settings", { settings });

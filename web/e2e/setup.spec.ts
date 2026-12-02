@@ -62,3 +62,41 @@ test("setup steps 2 to 5 save the values that Settings shows and edits", async (
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByRole("status")).toHaveText("Saved");
 });
+
+test("the gear decides the suggested exercises, and a removal stays", async ({
+  page,
+}) => {
+  const gear = (name: string) => page.getByLabel(name, { exact: true });
+
+  await page.goto("/setup?step=4");
+  await gear("Kettlebell").check();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  await expect(gear("Kettlebell swing")).toBeVisible();
+  await expect(gear("Back squat")).toHaveCount(0);
+  await expect(gear("Bulgarian split squat")).toHaveCount(0);
+  await gear("Dead bug").uncheck();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page).toHaveURL("/");
+  await page.goto("/setup?step=5");
+  await expect(gear("Dead bug")).not.toBeChecked();
+
+  await page.goto("/settings");
+  await expect(
+    page.getByRole("heading", { name: /^Exercise list · \d+ approved$/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("listitem").filter({ has: gear("Goblet squat") }),
+  ).toContainText("Dumbbells or Kettlebell");
+  await gear("Pull-up bar").check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved");
+  await expect(gear("Hanging knee raise")).toBeVisible();
+
+  // Both specs share one database, so put the gear and the list back.
+  await gear("Kettlebell").uncheck();
+  await gear("Pull-up bar").uncheck();
+  await gear("Dead bug").check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved");
+});

@@ -120,7 +120,7 @@ The list of gear that a lifting session can use. The home gym profile holds the 
 
 ## Exercise list
 
-The exercises that you approved for lifting sessions.
+The exercises that you approved for lifting sessions. The app suggests exercises that the gear of the home gym profile allows. Each exercise has a group: legs, core or upper.
 
 ## Trigger
 
