@@ -3,7 +3,8 @@ import { Link } from "react-router";
 
 import type { ListedActivity } from "../api";
 import { RouteThumbnail } from "../map/RouteThumbnail";
-import { METERS_PER_MILE, formatMiles, formatPace } from "../format";
+import { formatDistance, formatPace, metersPer } from "../format";
+import { useSettings } from "../settings";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
 
 const DAY = new Intl.DateTimeFormat("en-US", {
@@ -59,6 +60,7 @@ interface WeekGroupsProps {
 
 /** The phone layout of the list: one group of cards per week. */
 export function WeekGroups({ activities, now }: WeekGroupsProps): ReactElement {
+  const { distance } = useSettings().units;
   return (
     <div className="week-groups">
       {byWeek(activities).map((week) => {
@@ -74,7 +76,7 @@ export function WeekGroups({ activities, now }: WeekGroupsProps): ReactElement {
             <div className="week-group__head">
               <span className="label">{title}</span>
               <span className="muted">
-                {(meters / METERS_PER_MILE).toFixed(1)} mi · {count}{" "}
+                {(meters / metersPer(distance)).toFixed(1)} {distance} · {count}{" "}
                 {count === 1 ? "activity" : "activities"}
               </span>
             </div>
@@ -93,16 +95,17 @@ function ActivityCard({
 }: {
   activity: ListedActivity;
 }): ReactElement {
+  const { distance } = useSettings().units;
   const { distanceM, durationS, averageHr } = activity;
   const run = activity.type === "run";
   const hr = averageHr === null ? "" : ` · ${String(averageHr)} bpm`;
   const meta =
     run && distanceM !== null
-      ? `${formatPace(durationS, distanceM)} /mi${hr}`
+      ? `${formatPace(durationS, distanceM, distance)} /${distance}${hr}`
       : `Garmin strength · ${String(Math.round(durationS / 60))} min`;
   const big =
     run && distanceM !== null
-      ? formatMiles(distanceM)
+      ? formatDistance(distanceM, distance)
       : `${String(Math.round(durationS / 60))}m`;
   return (
     <article className="activity-card">

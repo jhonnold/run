@@ -1,14 +1,15 @@
 import type { ReactElement } from "react";
 
 import type { Activity } from "../api";
-import { METERS_PER_MILE } from "../format";
-import { fromIsoDate, weeklyMiles } from "../weeks";
+import { metersPer, unitName } from "../format";
+import { useSettings } from "../settings";
+import { fromIsoDate, weeklyDistance } from "../weeks";
 
 const MONTH = new Intl.DateTimeFormat("en-US", { month: "long" });
 
-/** Miles with at most one decimal, for example "18" or "16.4". */
-function shortMiles(miles: number): string {
-  return String(Number(miles.toFixed(1)));
+/** A distance with at most one decimal, for example "18" or "16.4". */
+function shortDistance(distance: number): string {
+  return String(Number(distance.toFixed(1)));
 }
 
 interface SummaryProps {
@@ -16,8 +17,9 @@ interface SummaryProps {
   now: Date;
 }
 
-/** This month's miles, runs and lifting. Session KPIs come with links. */
+/** This month's distance, runs and lifting. Session KPIs come with links. */
 export function MonthKpis({ activities, now }: SummaryProps): ReactElement {
+  const { distance } = useSettings().units;
   const month = activities.filter((activity) => {
     const day = fromIsoDate(activity.startedAt);
     return (
@@ -28,7 +30,7 @@ export function MonthKpis({ activities, now }: SummaryProps): ReactElement {
   const runs = month.filter((activity) => activity.type === "run");
   const meters = runs.reduce((sum, run) => sum + (run.distanceM ?? 0), 0);
   const kpis: [string, string, string][] = [
-    [MONTH.format(now), (meters / METERS_PER_MILE).toFixed(1), "mi"],
+    [MONTH.format(now), (meters / metersPer(distance)).toFixed(1), distance],
     ["Runs", String(runs.length), ""],
     ["Lifting", String(month.length - runs.length), ""],
   ];
@@ -51,15 +53,20 @@ export function WeeklyMilesChart({
   activities,
   now,
 }: SummaryProps): ReactElement {
-  const weeks = weeklyMiles(activities, now);
-  const top = Math.max(...weeks.map((week) => week.miles), 1);
-  const thisWeek = weeks.at(-1)?.miles ?? 0;
+  const { distance } = useSettings().units;
+  const name = unitName(distance);
+  const weeks = weeklyDistance(activities, now).map((week) => ({
+    start: week.start,
+    value: week.meters / metersPer(distance),
+  }));
+  const top = Math.max(...weeks.map((week) => week.value), 1);
+  const thisWeek = weeks.at(-1)?.value ?? 0;
   return (
-    <section aria-label="Weekly miles" className="card chart">
-      <span className="label">Weekly miles · 12 weeks</span>
+    <section aria-label={`Weekly ${name}`} className="card chart">
+      <span className="label">Weekly {name} · 12 weeks</span>
       <div
         role="img"
-        aria-label={`Weekly miles for 12 weeks. This week ${shortMiles(thisWeek)} miles.`}
+        aria-label={`Weekly ${name} for 12 weeks. This week ${shortDistance(thisWeek)} ${name}.`}
         className="chart__bars"
       >
         {weeks.map((week, index) => (
@@ -71,10 +78,10 @@ export function WeeklyMilesChart({
                 : "chart__col"
             }
           >
-            <span className="chart__value">{shortMiles(week.miles)}</span>
+            <span className="chart__value">{shortDistance(week.value)}</span>
             <div
               className="chart__bar"
-              style={{ height: `${String((week.miles / top) * 100)}%` }}
+              style={{ height: `${String((week.value / top) * 100)}%` }}
             />
           </div>
         ))}

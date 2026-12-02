@@ -1,3 +1,5 @@
+import type { DistanceUnit } from "./api";
+
 const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
@@ -26,8 +28,23 @@ export function formatAge(isoTime: string, now: Date): string {
 
 export const METERS_PER_MILE = 1609.344;
 
+/** The meters in one mile or one kilometer. */
+export function metersPer(unit: DistanceUnit): number {
+  return unit === "mi" ? METERS_PER_MILE : 1000;
+}
+
+/** The plural name of the unit, for example "miles". */
+export function unitName(unit: DistanceUnit): string {
+  return unit === "mi" ? "miles" : "kilometers";
+}
+
+/** Format a distance with two decimals in the unit, for example "4.02". */
+export function formatDistance(meters: number, unit: DistanceUnit): string {
+  return (meters / metersPer(unit)).toFixed(2);
+}
+
 export function formatMiles(meters: number): string {
-  return (meters / METERS_PER_MILE).toFixed(2);
+  return formatDistance(meters, "mi");
 }
 
 function twoDigits(value: number): string {
@@ -44,9 +61,13 @@ export function formatDuration(seconds: number): string {
   return `${String(hours)}:${twoDigits(minutes)}:${rest}`;
 }
 
-/** Format the pace in minutes per mile, for example "9:14". */
-export function formatPace(seconds: number, meters: number): string {
-  return formatDuration((seconds / meters) * METERS_PER_MILE);
+/** Format the pace in minutes per mile or per kilometer, for example "9:14". */
+export function formatPace(
+  seconds: number,
+  meters: number,
+  unit: DistanceUnit = "mi",
+): string {
+  return formatDuration((seconds / meters) * metersPer(unit));
 }
 
 const WEEKDAY = new Intl.DateTimeFormat("en-US", {

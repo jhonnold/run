@@ -1,5 +1,4 @@
 import type { Activity } from "./api";
-import { METERS_PER_MILE } from "./format";
 
 /** Weeks run from Monday to Sunday. Dates are ISO dates (YYYY-MM-DD) in local time. */
 
@@ -27,18 +26,18 @@ export function fromIsoDate(iso: string): Date {
   return new Date(year ?? 0, (month ?? 1) - 1, day ?? 1);
 }
 
-export interface WeekMiles {
+export interface WeekDistance {
   /** The Monday, as an ISO date. */
   start: string;
-  miles: number;
+  meters: number;
 }
 
-/** Run miles in each of the last `weeks` weeks, oldest first, this week last. */
-export function weeklyMiles(
+/** Run meters in each of the last `weeks` weeks, oldest first, this week last. */
+export function weeklyDistance(
   activities: readonly Activity[],
   now: Date,
   weeks = RANGE_WEEKS,
-): WeekMiles[] {
+): WeekDistance[] {
   const totals = new Map<string, number>();
   for (const activity of activities) {
     if (activity.type !== "run" || activity.distanceM === null) continue;
@@ -47,6 +46,6 @@ export function weeklyMiles(
   }
   return Array.from({ length: weeks }, (_, index) => {
     const start = isoDate(weekStart(now, weeks - 1 - index));
-    return { start, miles: (totals.get(start) ?? 0) / METERS_PER_MILE };
+    return { start, meters: totals.get(start) ?? 0 };
   });
 }
