@@ -19,6 +19,31 @@ class GarminConnectionRow(Base):
     expires_on: Mapped[date]
 
 
+class UnitsRow(Base):
+    """The runner's units. The table holds at most one row, with id 1."""
+
+    __tablename__ = "units"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_units_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    distance_unit: Mapped[str] = mapped_column(Text)
+    weight_unit: Mapped[str] = mapped_column(Text)
+
+
+class WeeklyTemplateRow(Base):
+    """The runner's weekly template, with days as lists of weekday names. At most one row, id 1."""
+
+    __tablename__ = "weekly_template"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_weekly_template_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_days: Mapped[list[str]] = mapped_column(JSON)
+    long_run_day: Mapped[str] = mapped_column(Text)
+    lifting_days: Mapped[list[str]] = mapped_column(JSON)
+    max_session_min: Mapped[int]
+    max_long_run_min: Mapped[int]
+
+
 class ActivityRow(Base):
     __tablename__ = "activity"
 

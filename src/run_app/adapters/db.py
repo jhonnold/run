@@ -17,6 +17,8 @@ from run_app.adapters.tables import (
     GarminResponseRow,
     GarminSyncRow,
     HeartRateZonesRow,
+    UnitsRow,
+    WeeklyTemplateRow,
 )
 from run_app.errors import DatabaseUnavailableError
 from run_app.models import (
@@ -24,12 +26,17 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    DistanceUnit,
     GarminResponse,
     HeartRateZones,
     LatLon,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
+    Units,
+    Weekday,
+    WeeklyTemplate,
+    WeightUnit,
 )
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
@@ -93,6 +100,67 @@ class SqlGarminKeyStore:
                 session.merge(row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+
+class SqlSettingsStore:
+    """Keep the runner's units and weekly template, one row each."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def load_units(self) -> Units | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(UnitsRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return Units(distance=DistanceUnit(row.distance_unit), weight=WeightUnit(row.weight_unit))
+
+    def save_units(self, units: Units) -> None:
+        row = UnitsRow(id=1, distance_unit=units.distance.value, weight_unit=units.weight.value)
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_weekly_template(self) -> WeeklyTemplate | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(WeeklyTemplateRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return WeeklyTemplate(
+            run_days=frozenset(Weekday(day) for day in row.run_days),
+            long_run_day=Weekday(row.long_run_day),
+            lifting_days=frozenset(Weekday(day) for day in row.lifting_days),
+            max_session_min=row.max_session_min,
+            max_long_run_min=row.max_long_run_min,
+        )
+
+    def save_weekly_template(self, template: WeeklyTemplate) -> None:
+        row = WeeklyTemplateRow(
+            id=1,
+            run_days=_day_names(template.run_days),
+            long_run_day=template.long_run_day.value,
+            lifting_days=_day_names(template.lifting_days),
+            max_session_min=template.max_session_min,
+            max_long_run_min=template.max_long_run_min,
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _day_names(days: frozenset[Weekday]) -> list[str]:
+    """The days from Monday to Sunday."""
+    return [day.value for day in Weekday if day in days]
 
 
 def _to_db(moment: datetime) -> datetime:
