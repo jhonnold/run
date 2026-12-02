@@ -64,6 +64,86 @@ class WeeklyTemplate:
     max_long_run_min: int
 
 
+class GearKey(StrEnum):
+    """Gear from the catalog that the runner can select for the home gym."""
+
+    DUMBBELLS = "dumbbells"
+    KETTLEBELL = "kettlebell"
+    BENCH = "bench"
+    PULL_UP_BAR = "pull_up_bar"
+    RESISTANCE_BANDS = "resistance_bands"
+    PLYO_BOX = "plyo_box"
+    BARBELL = "barbell"
+    SQUAT_RACK = "squat_rack"
+    CABLE_MACHINE = "cable_machine"
+    LEG_PRESS = "leg_press"
+
+
+@dataclass(frozen=True)
+class HomeGym:
+    """The gear of the home gym profile: gear from the catalog and gear that the runner added."""
+
+    gear: frozenset[GearKey]
+    custom_gear: tuple[str, ...] = ()
+
+
+class ExerciseGroup(StrEnum):
+    LEGS = "legs"
+    CORE = "core"
+    UPPER = "upper"
+
+
+class ExerciseKey(StrEnum):
+    GOBLET_SQUAT = "goblet_squat"
+    ROMANIAN_DEADLIFT = "romanian_deadlift"
+    BULGARIAN_SPLIT_SQUAT = "bulgarian_split_squat"
+    REVERSE_LUNGE = "reverse_lunge"
+    STEP_UP = "step_up"
+    SINGLE_LEG_CALF_RAISE = "single_leg_calf_raise"
+    SINGLE_LEG_GLUTE_BRIDGE = "single_leg_glute_bridge"
+    KETTLEBELL_SWING = "kettlebell_swing"
+    BOX_JUMP = "box_jump"
+    BANDED_LATERAL_WALK = "banded_lateral_walk"
+    BACK_SQUAT = "back_squat"
+    LEG_PRESS = "leg_press"
+    DEAD_BUG = "dead_bug"
+    SIDE_PLANK = "side_plank"
+    BIRD_DOG = "bird_dog"
+    COPENHAGEN_PLANK = "copenhagen_plank"
+    SUITCASE_CARRY = "suitcase_carry"
+    HANGING_KNEE_RAISE = "hanging_knee_raise"
+    PALLOF_PRESS = "pallof_press"
+    PUSH_UP = "push_up"
+    DUMBBELL_ROW = "dumbbell_row"
+    BAND_PULL_APART = "band_pull_apart"
+    PULL_UP = "pull_up"
+    DUMBBELL_BENCH_PRESS = "dumbbell_bench_press"
+    OVERHEAD_PRESS = "overhead_press"
+    CABLE_ROW = "cable_row"
+
+
+@dataclass(frozen=True)
+class Exercise:
+    """An exercise from the catalog.
+
+    The gear allows the exercise when it holds, for every set in `needs`, at least one item of
+    that set. An exercise with no sets needs no gear.
+    """
+
+    key: ExerciseKey
+    name: str
+    group: ExerciseGroup
+    needs: tuple[frozenset[GearKey], ...] = ()
+
+
+@dataclass(frozen=True)
+class ExerciseChoice:
+    """A suggested exercise, and whether it is on the exercise list."""
+
+    exercise: Exercise
+    approved: bool
+
+
 class ActivityType(StrEnum):
     RUN = "run"
     STRENGTH = "strength"
