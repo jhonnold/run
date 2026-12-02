@@ -515,6 +515,70 @@ describe("the settings client", () => {
     );
   });
 
+  it("reads the home gym and saves it in snake case", async () => {
+    const homeGym = {
+      catalog: [{ key: "kettlebell", name: "Kettlebell" }],
+      gear: ["kettlebell"],
+      custom_gear: ["Sled"],
+    };
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(homeGym)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const read = await settingsClient.getHomeGym();
+    await settingsClient.saveHomeGym(read);
+
+    expect(read).toEqual({
+      catalog: [{ key: "kettlebell", name: "Kettlebell" }],
+      gear: ["kettlebell"],
+      customGear: ["Sled"],
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/settings/home-gym",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ gear: ["kettlebell"], custom_gear: ["Sled"] }),
+      }),
+    );
+  });
+
+  const exercise = {
+    key: "goblet_squat",
+    name: "Goblet squat",
+    group: "legs",
+    needs: [["Dumbbells", "Kettlebell"]],
+    approved: true,
+  };
+
+  it("reads the exercises and saves the approved ones", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ exercises: [exercise] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(settingsClient.getExercises()).resolves.toEqual([exercise]);
+    await settingsClient.saveApprovedExercises(["goblet_squat"]);
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/settings/exercises",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ approved: ["goblet_squat"] }),
+      }),
+    );
+  });
+
+  it("fails on an exercise group it does not know", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ exercises: [{ ...exercise, group: "arms" }] }),
+      ),
+    );
+
+    await expect(settingsClient.getExercises()).rejects.toThrow(
+      "invalid response",
+    );
+  });
+
   it("gives the reason when the template breaks a rule", async () => {
     stubFetch(() =>
       Promise.resolve(

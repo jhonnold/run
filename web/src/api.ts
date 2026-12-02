@@ -597,12 +597,45 @@ export interface WeeklyTemplate {
   maxLongRunMin: number;
 }
 
+/** An item of gear that the runner can select for the home gym. */
+export interface Gear {
+  key: string;
+  name: string;
+}
+
+/** The home gym: the selected `gear` from the `catalog`, and the gear that the runner added. */
+export interface HomeGym {
+  catalog: Gear[];
+  gear: string[];
+  customGear: string[];
+}
+
+export const EXERCISE_GROUPS = ["legs", "core", "upper"] as const;
+
+export type ExerciseGroup = (typeof EXERCISE_GROUPS)[number];
+
+/** A suggested exercise. Each list in `needs` names gear of which one item is enough. */
+export interface ExerciseChoice {
+  key: string;
+  name: string;
+  group: ExerciseGroup;
+  needs: string[][];
+  approved: boolean;
+}
+
 export interface SettingsClient {
   getUnits: () => Promise<Units>;
   saveUnits: (units: Units) => Promise<Units>;
   getWeeklyTemplate: () => Promise<WeeklyTemplate>;
   /** Rejects with the reason when the template breaks a rule. */
   saveWeeklyTemplate: (template: WeeklyTemplate) => Promise<WeeklyTemplate>;
+  getHomeGym: () => Promise<HomeGym>;
+  /** Rejects with the reason when added gear breaks a rule. */
+  saveHomeGym: (homeGym: HomeGym) => Promise<HomeGym>;
+  /** The exercises that the saved home gym gear allows. */
+  getExercises: () => Promise<ExerciseChoice[]>;
+  /** Approve these suggested exercises and remove the others. */
+  saveApprovedExercises: (keys: string[]) => Promise<ExerciseChoice[]>;
 }
 
 export class SettingsError extends Error {
@@ -657,6 +690,89 @@ function parseWeeklyTemplate(body: unknown): WeeklyTemplate {
   throw new SettingsError(INVALID);
 }
 
+function isStrings(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function parseGear(item: unknown): Gear {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "key" in item &&
+    typeof item.key === "string" &&
+    "name" in item &&
+    typeof item.name === "string"
+  ) {
+    return { key: item.key, name: item.name };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseHomeGym(body: unknown): HomeGym {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "catalog" in body &&
+    Array.isArray(body.catalog) &&
+    "gear" in body &&
+    isStrings(body.gear) &&
+    "custom_gear" in body &&
+    isStrings(body.custom_gear)
+  ) {
+    return {
+      catalog: body.catalog.map(parseGear),
+      gear: body.gear,
+      customGear: body.custom_gear,
+    };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function isExerciseGroup(value: unknown): value is ExerciseGroup {
+  return EXERCISE_GROUPS.some((group) => group === value);
+}
+
+function parseExercise(item: unknown): ExerciseChoice {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "key" in item &&
+    typeof item.key === "string" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "group" in item &&
+    isExerciseGroup(item.group) &&
+    "needs" in item &&
+    Array.isArray(item.needs) &&
+    item.needs.every(isStrings) &&
+    "approved" in item &&
+    typeof item.approved === "boolean"
+  ) {
+    return {
+      key: item.key,
+      name: item.name,
+      group: item.group,
+      needs: item.needs,
+      approved: item.approved,
+    };
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseExercises(body: unknown): ExerciseChoice[] {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "exercises" in body &&
+    Array.isArray(body.exercises)
+  ) {
+    return body.exercises.map(parseExercise);
+  }
+  throw new SettingsError(INVALID);
+}
+
 function putJson(body: unknown): RequestInit {
   return {
     method: "PUT",
@@ -688,6 +804,26 @@ export const settingsClient: SettingsClient = {
           max_session_min: template.maxSessionMin,
           max_long_run_min: template.maxLongRunMin,
         }),
+      ),
+    ),
+  getHomeGym: async () =>
+    parseHomeGym(await requestJson("/api/settings/home-gym", SettingsError)),
+  saveHomeGym: async (homeGym) =>
+    parseHomeGym(
+      await requestJson(
+        "/api/settings/home-gym",
+        SettingsError,
+        putJson({ gear: homeGym.gear, custom_gear: homeGym.customGear }),
+      ),
+    ),
+  getExercises: async () =>
+    parseExercises(await requestJson("/api/settings/exercises", SettingsError)),
+  saveApprovedExercises: async (keys) =>
+    parseExercises(
+      await requestJson(
+        "/api/settings/exercises",
+        SettingsError,
+        putJson({ approved: keys }),
       ),
     ),
 };

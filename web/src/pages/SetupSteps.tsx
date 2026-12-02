@@ -4,7 +4,7 @@ import type { Units, WeeklyTemplate } from "../api";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
 import { useSave, useSettings } from "../settings";
-import type { TemplateState } from "../settings";
+import type { Draft } from "../settings";
 import { StepActions } from "./StepActions";
 import type { StepMoves } from "./StepActions";
 
@@ -45,7 +45,7 @@ export function UnitsStep({
 }
 
 interface TemplateStepProps {
-  state: TemplateState;
+  state: Draft<WeeklyTemplate>;
   onChange: (template: WeeklyTemplate) => void;
   moves: StepMoves;
 }
@@ -63,7 +63,7 @@ export function TemplateStep({
     <>
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "ready" && (
-        <WeeklyTemplateFields value={state.template} onChange={onChange} />
+        <WeeklyTemplateFields value={state.value} onChange={onChange} />
       )}
       {message !== null && (
         <p role="alert" className="form-error">
@@ -75,7 +75,7 @@ export function TemplateStep({
           back: moves.back,
           next: () => {
             if (state.kind !== "ready") return;
-            save(() => client.saveWeeklyTemplate(state.template), moves.next);
+            save(() => client.saveWeeklyTemplate(state.value), moves.next);
           },
         }}
         canContinue={state.kind === "ready"}

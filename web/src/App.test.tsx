@@ -16,9 +16,12 @@ import { GarminError, HealthError, SettingsError } from "./api";
 import type {
   ActivitiesClient,
   Activity,
+  ExerciseChoice,
   GarminClient,
   GarminConnection,
+  Gear,
   HealthClient,
+  HomeGym,
   ListedActivity,
   RunReview,
   Route,
@@ -97,6 +100,58 @@ const TEMPLATE: WeeklyTemplate = {
   maxLongRunMin: 150,
 };
 
+const GEAR: Gear[] = [
+  { key: "dumbbells", name: "Dumbbells" },
+  { key: "kettlebell", name: "Kettlebell" },
+  { key: "bench", name: "Flat bench" },
+];
+
+/** A small catalog. The fake suggests the exercises that the saved gear allows. */
+const EXERCISES: ExerciseChoice[] = [
+  {
+    key: "goblet_squat",
+    name: "Goblet squat",
+    group: "legs",
+    needs: [["Dumbbells", "Kettlebell"]],
+    approved: true,
+  },
+  {
+    key: "reverse_lunge",
+    name: "Reverse lunge",
+    group: "legs",
+    needs: [],
+    approved: true,
+  },
+  {
+    key: "kettlebell_swing",
+    name: "Kettlebell swing",
+    group: "legs",
+    needs: [["Kettlebell"]],
+    approved: true,
+  },
+  {
+    key: "dead_bug",
+    name: "Dead bug",
+    group: "core",
+    needs: [],
+    approved: true,
+  },
+  {
+    key: "copenhagen_plank",
+    name: "Copenhagen plank",
+    group: "core",
+    needs: [["Flat bench"]],
+    approved: true,
+  },
+  {
+    key: "push_up",
+    name: "Push-up",
+    group: "upper",
+    needs: [],
+    approved: true,
+  },
+];
+
 /** Settings kept in memory, so that a save shows on the next read. */
 function settingsWith(
   units: Units = { distance: "mi", weight: "lb" },
@@ -104,6 +159,22 @@ function settingsWith(
 ): SettingsClient {
   let savedUnits = units;
   let savedTemplate = template;
+  let savedHomeGym: HomeGym = { catalog: GEAR, gear: [], customGear: [] };
+  let approved: Set<string> | null = null;
+  const suggested = (): ExerciseChoice[] =>
+    EXERCISES.filter(({ needs }) =>
+      needs.every((options) =>
+        options.some((name) =>
+          GEAR.some(
+            (gear) =>
+              gear.name === name && savedHomeGym.gear.includes(gear.key),
+          ),
+        ),
+      ),
+    ).map((exercise) => ({
+      ...exercise,
+      approved: approved === null || approved.has(exercise.key),
+    }));
   return {
     getUnits: () => Promise.resolve(savedUnits),
     saveUnits: (next) => {
@@ -117,6 +188,16 @@ function settingsWith(
       }
       savedTemplate = next;
       return Promise.resolve(next);
+    },
+    getHomeGym: () => Promise.resolve(savedHomeGym),
+    saveHomeGym: (next) => {
+      savedHomeGym = next;
+      return Promise.resolve(next);
+    },
+    getExercises: () => Promise.resolve(suggested()),
+    saveApprovedExercises: (keys) => {
+      approved = new Set(keys);
+      return Promise.resolve(suggested());
     },
   };
 }

@@ -24,7 +24,7 @@ export function Settings(): ReactElement {
     setSaved(false);
     save(
       async () => {
-        await settings.client.saveWeeklyTemplate(template.template);
+        await settings.client.saveWeeklyTemplate(template.value);
         await settings.saveUnits(units);
       },
       () => {
@@ -88,7 +88,7 @@ export function Settings(): ReactElement {
         )}
         {template.kind === "ready" && (
           <WeeklyTemplateFields
-            value={template.template}
+            value={template.value}
             onChange={(next) => {
               setTemplate(next);
               setSaved(false);
