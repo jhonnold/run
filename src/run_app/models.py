@@ -144,6 +144,51 @@ class ExerciseChoice:
     approved: bool
 
 
+@dataclass(frozen=True)
+class WeekDistance:
+    """The run distance of one week. Weeks run from Monday to Sunday."""
+
+    start: date
+    """The Monday."""
+    meters: float
+
+
+@dataclass(frozen=True)
+class BaselineValues:
+    """The weekly volume and fitness at the start of a plan.
+
+    Distances are in meters and the easy pace is in seconds per kilometer.
+    """
+
+    weekly_distance_m: float
+    runs_per_week: float
+    longest_run_m: float
+    easy_pace_s_per_km: float
+
+
+@dataclass(frozen=True)
+class BaselineProposal:
+    """The baseline that code proposes, and where each value comes from."""
+
+    values: BaselineValues
+    longest_run_on: date
+    easy_runs: int
+    """The runs of the slower half, from which the easy pace is the median."""
+
+
+@dataclass(frozen=True)
+class ProposedBaseline:
+    """The weekly distances that the proposal comes from, and the proposal.
+
+    `history_weeks` counts the full weeks from the first run in range to last week. With fewer
+    than 4, there is no proposal.
+    """
+
+    weeks: tuple[WeekDistance, ...]
+    history_weeks: int
+    proposal: BaselineProposal | None
+
+
 class ActivityType(StrEnum):
     RUN = "run"
     STRENGTH = "strength"
