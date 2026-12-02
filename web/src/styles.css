@@ -1267,7 +1267,7 @@ a.activity-name:hover {
   border-top: 1px solid var(--line);
 }
 
-/* Units */
+/* Units and the weekly template */
 
 .form-error {
   margin: 0;
@@ -1330,4 +1330,64 @@ a.activity-name:hover {
 .segmented__option:has(input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.week-days {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.week-day {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.week-day--on {
+  border-color: var(--input-border);
+}
+
+.week-day legend {
+  float: left;
+  padding: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.week-day label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 28px;
+  font-size: 13px;
+}
+
+.week-day input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.week-day span {
+  min-height: 16px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.week-day__note--long {
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.week-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
 }

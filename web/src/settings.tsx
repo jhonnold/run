@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { SettingsClient, Units } from "./api";
+import type { SettingsClient, Units, WeeklyTemplate } from "./api";
 
 export const DEFAULT_UNITS: Units = { distance: "mi", weight: "lb" };
 
@@ -71,6 +71,40 @@ export function useSettings(): SettingsContextValue {
     throw new Error("useSettings needs a SettingsProvider.");
   }
   return value;
+}
+
+export type TemplateState =
+  | { kind: "loading" }
+  | { kind: "ready"; template: WeeklyTemplate }
+  | { kind: "error"; message: string };
+
+/** Load the weekly template once, as a draft that the page can change before it saves. */
+export function useWeeklyTemplateDraft(): [
+  TemplateState,
+  (template: WeeklyTemplate) => void,
+] {
+  const { client } = useSettings();
+  const [state, setState] = useState<TemplateState>({ kind: "loading" });
+
+  useEffect(() => {
+    let active = true;
+    client.getWeeklyTemplate().then(
+      (template) => {
+        if (active) setState({ kind: "ready", template });
+      },
+      (error: unknown) => {
+        if (active) setState({ kind: "error", message: errorText(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  const change = useCallback((template: WeeklyTemplate) => {
+    setState({ kind: "ready", template });
+  }, []);
+  return [state, change];
 }
 
 interface Save {
