@@ -601,7 +601,7 @@ describe("Setup", () => {
   });
 
   it("lists the seven steps and opens only the built ones", async () => {
-    renderAt("/setup?step=5");
+    renderAt("/setup?step=6");
 
     const steps = within(
       await screen.findByRole("navigation", { name: "Setup steps" }),
@@ -621,7 +621,7 @@ describe("Setup", () => {
       false,
       false,
       false,
-      true,
+      false,
       true,
       true,
     ]);
@@ -675,6 +675,16 @@ describe("Setup", () => {
     expect(screen.getByLabelText("Dumbbells")).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
+    expect(await screen.findByLabelText("Kettlebell swing")).toBeChecked();
+    expect(screen.queryByLabelText("Copenhagen plank")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Dead bug"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(await screen.findByLabelText("Flat bench"));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByLabelText("Copenhagen plank")).toBeChecked();
+    expect(screen.getByLabelText("Dead bug")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
     expect(
       await screen.findByRole("heading", { level: 1, name: "Today" }),
     ).toBeInTheDocument();
@@ -689,9 +699,32 @@ describe("Setup", () => {
     });
     await expect(settings.getHomeGym()).resolves.toEqual({
       catalog: GEAR,
-      gear: ["kettlebell"],
+      gear: ["kettlebell", "bench"],
       customGear: ["Sled"],
     });
+    const approved = (await settings.getExercises())
+      .filter((exercise) => exercise.approved)
+      .map((exercise) => exercise.key);
+    expect(approved).toEqual([
+      "goblet_squat",
+      "reverse_lunge",
+      "kettlebell_swing",
+      "copenhagen_plank",
+      "push_up",
+    ]);
+  });
+
+  it("suggests only the exercises that the gear allows, with their groups", async () => {
+    renderAt("/setup?step=5");
+
+    const rows = within(
+      await screen.findByRole("list", { name: "Exercises" }),
+    ).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Reverse lungeLegs",
+      "Dead bugCore",
+      "Push-upUpper",
+    ]);
   });
 
   it("ticks gear from the catalog when the runner adds it by name", async () => {

@@ -1437,3 +1437,63 @@ a.activity-name:hover {
   border-style: dashed;
   color: var(--text-2);
 }
+
+/* The exercise list */
+
+.exercises {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 640px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.exercise {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.exercise--removed {
+  opacity: 0.55;
+}
+
+.exercise label {
+  display: flex;
+  flex: 1 1 160px;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.exercise input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.exercise__group {
+  width: 48px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.exercise__group--legs {
+  color: var(--accent);
+}
+
+.exercise__group--core {
+  color: #34d0e8;
+}
+
+.exercise__group--upper {
+  color: var(--text-2);
+}
