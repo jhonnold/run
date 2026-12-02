@@ -1,10 +1,12 @@
+import { useCallback } from "react";
 import type { ReactElement } from "react";
 
 import type { HomeGym, Units, WeeklyTemplate } from "../api";
+import { ExerciseListFields } from "../fields/ExerciseListFields";
 import { HomeGymFields } from "../fields/HomeGymFields";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
-import { useSave, useSettings } from "../settings";
+import { useDraft, useSave, useSettings } from "../settings";
 import type { Draft } from "../settings";
 import { StepActions } from "./StepActions";
 import type { StepMoves } from "./StepActions";
@@ -122,6 +124,65 @@ export function HomeGymStep({
           next: () => {
             if (state.kind !== "ready") return;
             save(() => client.saveHomeGym(state.value), moves.next);
+          },
+        }}
+        canContinue={state.kind === "ready"}
+        busy={busy}
+      />
+    </>
+  );
+}
+
+interface ExercisesStepProps {
+  /** The runner's ticks and unticks, by exercise key. They win over the saved list. */
+  changes: ReadonlyMap<string, boolean>;
+  onToggle: (key: string, approved: boolean) => void;
+  moves: StepMoves;
+}
+
+/**
+ * Step 5. The suggestions load each time the step opens, so that they follow the gear of
+ * step 4. Continue saves the ticked exercises as the exercise list.
+ */
+export function ExercisesStep({
+  changes,
+  onToggle,
+  moves,
+}: ExercisesStepProps): ReactElement {
+  const { client } = useSettings();
+  const [state] = useDraft(useCallback(() => client.getExercises(), [client]));
+  const { busy, error, save } = useSave();
+  const message = state.kind === "error" ? state.message : error;
+  const exercises =
+    state.kind === "ready"
+      ? state.value.map((exercise) => ({
+          ...exercise,
+          approved: changes.get(exercise.key) ?? exercise.approved,
+        }))
+      : [];
+  return (
+    <>
+      <p className="intro">
+        Suggested from your gear. Legs and core first, a little upper body.
+        Untick anything you won&apos;t do.
+      </p>
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "ready" && (
+        <ExerciseListFields exercises={exercises} onToggle={onToggle} />
+      )}
+      {message !== null && (
+        <p role="alert" className="form-error">
+          {message}
+        </p>
+      )}
+      <StepActions
+        moves={{
+          back: moves.back,
+          next: () => {
+            const approved = exercises
+              .filter((exercise) => exercise.approved)
+              .map((exercise) => exercise.key);
+            save(() => client.saveApprovedExercises(approved), moves.next);
           },
         }}
         canContinue={state.kind === "ready"}
