@@ -13,6 +13,7 @@ from run_app.adapters.tables import (
     ActivityRouteRow,
     ActivityRow,
     Base,
+    BaselineRow,
     ExerciseListRow,
     GarminConnectionRow,
     GarminResponseRow,
@@ -28,6 +29,7 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    BaselineCorrections,
     DistanceUnit,
     ExerciseKey,
     GarminResponse,
@@ -205,6 +207,35 @@ class SqlSettingsStore:
 
     def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> None:
         row = ExerciseListRow(id=1, approved=[key.value for key in ExerciseKey if key in approved])
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_baseline(self) -> BaselineCorrections | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(BaselineRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return BaselineCorrections(
+            weekly_distance_m=row.weekly_distance_m,
+            runs_per_week=row.runs_per_week,
+            longest_run_m=row.longest_run_m,
+            easy_pace_s_per_km=row.easy_pace_s_per_km,
+        )
+
+    def save_baseline(self, corrections: BaselineCorrections) -> None:
+        row = BaselineRow(
+            id=1,
+            weekly_distance_m=corrections.weekly_distance_m,
+            runs_per_week=corrections.runs_per_week,
+            longest_run_m=corrections.longest_run_m,
+            easy_pace_s_per_km=corrections.easy_pace_s_per_km,
+        )
         try:
             with Session(self._engine) as session, session.begin():
                 session.merge(row)

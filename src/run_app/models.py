@@ -177,6 +177,19 @@ class BaselineProposal:
 
 
 @dataclass(frozen=True)
+class BaselineCorrections:
+    """The values that the runner entered in place of the proposed ones. None keeps the proposal.
+
+    Units as in `BaselineValues`.
+    """
+
+    weekly_distance_m: float | None = None
+    runs_per_week: float | None = None
+    longest_run_m: float | None = None
+    easy_pace_s_per_km: float | None = None
+
+
+@dataclass(frozen=True)
 class ProposedBaseline:
     """The weekly distances that the proposal comes from, and the proposal.
 

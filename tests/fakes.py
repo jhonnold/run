@@ -7,6 +7,7 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    BaselineCorrections,
     ExerciseKey,
     GarminFetch,
     GarminResponse,
@@ -53,6 +54,7 @@ class FakeSettingsStore:
         self.template: WeeklyTemplate | None = None
         self.home_gym: HomeGym | None = None
         self.approved: frozenset[ExerciseKey] | None = None
+        self.baseline: BaselineCorrections | None = None
 
     def load_units(self) -> Units | None:
         return self.units
@@ -77,6 +79,12 @@ class FakeSettingsStore:
 
     def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> None:
         self.approved = approved
+
+    def load_baseline(self) -> BaselineCorrections | None:
+        return self.baseline
+
+    def save_baseline(self, corrections: BaselineCorrections) -> None:
+        self.baseline = corrections
 
 
 class FakeActivitySource:
