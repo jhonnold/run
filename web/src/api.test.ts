@@ -579,6 +579,88 @@ describe("the settings client", () => {
     );
   });
 
+  const corrections = {
+    weekly_distance_m: null,
+    runs_per_week: 4.5,
+    longest_run_m: null,
+    easy_pace_s_per_km: null,
+  };
+  const baseline = {
+    weeks: [{ start: "2026-11-30", meters: 8000 }],
+    history_weeks: 5,
+    proposed: {
+      weekly_distance_m: 40000,
+      runs_per_week: 4,
+      longest_run_m: 16000,
+      easy_pace_s_per_km: 330,
+      longest_run_on: "2026-11-14",
+      easy_runs: 10,
+    },
+    corrections,
+  };
+
+  it("reads the baseline and saves the corrections in snake case", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(baseline)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const read = await settingsClient.getBaseline();
+    await settingsClient.saveBaselineCorrections(read.corrections);
+
+    expect(read).toEqual({
+      weeks: [{ start: "2026-11-30", meters: 8000 }],
+      historyWeeks: 5,
+      proposed: {
+        weeklyDistanceM: 40000,
+        runsPerWeek: 4,
+        longestRunM: 16000,
+        easyPaceSPerKm: 330,
+        longestRunOn: "2026-11-14",
+        easyRuns: 10,
+      },
+      corrections: {
+        weeklyDistanceM: null,
+        runsPerWeek: 4.5,
+        longestRunM: null,
+        easyPaceSPerKm: null,
+      },
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/settings/baseline",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify(corrections),
+      }),
+    );
+  });
+
+  it("reads a baseline with no proposal", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ ...baseline, history_weeks: 2, proposed: null }),
+      ),
+    );
+
+    await expect(settingsClient.getBaseline()).resolves.toMatchObject({
+      historyWeeks: 2,
+      proposed: null,
+    });
+  });
+
+  it("fails on a correction that is not a number", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          ...baseline,
+          corrections: { ...corrections, runs_per_week: "4" },
+        }),
+      ),
+    );
+
+    await expect(settingsClient.getBaseline()).rejects.toThrow(
+      "invalid response",
+    );
+  });
+
   it("gives the reason when the template breaks a rule", async () => {
     stubFetch(() =>
       Promise.resolve(
