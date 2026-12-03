@@ -65,6 +65,22 @@ class ExerciseListRow(Base):
     approved: Mapped[list[str]] = mapped_column(JSON)
 
 
+class BaselineRow(Base):
+    """The runner's corrections to the proposed baseline. A null column keeps the proposed value.
+
+    The table holds at most one row, with id 1.
+    """
+
+    __tablename__ = "baseline"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_baseline_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    weekly_distance_m: Mapped[float | None]
+    runs_per_week: Mapped[float | None]
+    longest_run_m: Mapped[float | None]
+    easy_pace_s_per_km: Mapped[float | None]
+
+
 class ActivityRow(Base):
     __tablename__ = "activity"
 

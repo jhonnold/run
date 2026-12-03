@@ -11,6 +11,7 @@ from run_app.app import build_app
 from run_app.errors import InvalidHomeGymError, InvalidWeeklyTemplateError
 from run_app.managers.settings import DEFAULT_WEEKLY_TEMPLATE, SettingsManager
 from run_app.models import (
+    BaselineCorrections,
     DistanceUnit,
     ExerciseKey,
     GearKey,
@@ -38,6 +39,7 @@ def test_the_store_has_no_settings_before_the_first_save(migrated_engine: Engine
     assert store.load_weekly_template() is None
     assert store.load_home_gym() is None
     assert store.load_approved_exercises() is None
+    assert store.load_baseline() is None
 
 
 def test_the_store_keeps_the_last_units(migrated_engine: Engine) -> None:
@@ -83,6 +85,15 @@ def test_the_store_keeps_the_last_approved_exercises(migrated_engine: Engine) ->
     store.save_approved_exercises(frozenset())
 
     assert store.load_approved_exercises() == frozenset()
+
+
+def test_the_store_keeps_the_last_baseline_corrections(migrated_engine: Engine) -> None:
+    store = SqlSettingsStore(migrated_engine)
+    store.save_baseline(BaselineCorrections(weekly_distance_m=40000, longest_run_m=16000))
+    corrections = BaselineCorrections(runs_per_week=4.5, easy_pace_s_per_km=345)
+    store.save_baseline(corrections)
+
+    assert store.load_baseline() == corrections
 
 
 def test_the_defaults_apply_before_the_first_save() -> None:
