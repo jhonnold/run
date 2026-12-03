@@ -141,6 +141,13 @@ class FakeActivityLookup:
     def get(self, garmin_id: int) -> Activity | None:
         return self._activities.get(garmin_id)
 
+    def list(self, since: date | None = None) -> list[Activity]:
+        return [
+            activity
+            for activity in self._activities.values()
+            if since is None or activity.started_at_local.date() >= since
+        ]
+
 
 class FakeActivityFileStore:
     def __init__(self) -> None:

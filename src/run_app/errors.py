@@ -36,3 +36,7 @@ class InvalidWeeklyTemplateError(Exception):
 
 class InvalidHomeGymError(Exception):
     """The home gym breaks a rule. The message says which one, for the runner."""
+
+
+class InvalidBaselineError(Exception):
+    """The baseline breaks a rule. The message says which one, for the runner."""

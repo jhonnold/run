@@ -30,6 +30,7 @@ from run_app.adapters.garmin import (
 from run_app.api import activities, garmin, health, settings
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
+from run_app.managers.baseline import BaselineManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.poller import poll_garmin
@@ -54,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     now = partial(datetime.now, UTC)
     minutes = config.garmin_sync_minutes()
     activities = SqlActivityStore(engine)
+    app.state.baseline_manager = BaselineManager(activities, SqlSettingsStore(engine), date.today)
     review_manager = ReviewManager(
         activities,
         SqlActivityFileStore(engine),

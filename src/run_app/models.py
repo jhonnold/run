@@ -202,6 +202,14 @@ class ProposedBaseline:
     proposal: BaselineProposal | None
 
 
+@dataclass(frozen=True)
+class Baseline:
+    """The proposed baseline and the runner's corrections. A correction replaces its proposal."""
+
+    proposed: ProposedBaseline
+    corrections: BaselineCorrections
+
+
 class ActivityType(StrEnum):
     RUN = "run"
     STRENGTH = "strength"
