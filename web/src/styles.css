@@ -1269,6 +1269,21 @@ a.activity-name:hover {
 
 /* Units and the weekly template */
 
+.baseline-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.baseline-fields .input {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.hint--error {
+  color: var(--error);
+}
+
 .form-error {
   margin: 0;
   color: var(--error);

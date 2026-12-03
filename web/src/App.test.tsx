@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -685,7 +686,7 @@ describe("Setup", () => {
   });
 
   it("lists the seven steps and opens only the built ones", async () => {
-    renderAt("/setup?step=6");
+    renderAt("/setup?step=7");
 
     const steps = within(
       await screen.findByRole("navigation", { name: "Setup steps" }),
@@ -706,7 +707,7 @@ describe("Setup", () => {
       false,
       false,
       false,
-      true,
+      false,
       true,
     ]);
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
@@ -769,9 +770,21 @@ describe("Setup", () => {
     expect(screen.getByLabelText("Dead bug")).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
+    fireEvent.change(await screen.findByLabelText("Runs per week"), {
+      target: { value: "5" },
+    });
+    expect(screen.getByLabelText("Weekly volume (km)")).toHaveValue("40.2");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(await screen.findByLabelText("Runs per week")).toHaveValue("5");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
     expect(
       await screen.findByRole("heading", { level: 1, name: "Today" }),
     ).toBeInTheDocument();
+    await expect(settings.getBaseline()).resolves.toMatchObject({
+      corrections: { ...NO_CORRECTIONS, runsPerWeek: 5 },
+    });
     await expect(settings.getUnits()).resolves.toEqual({
       distance: "km",
       weight: "lb",
@@ -796,6 +809,101 @@ describe("Setup", () => {
       "copenhagen_plank",
       "push_up",
     ]);
+  });
+
+  it("shows where each proposed value comes from and keeps a correction", async () => {
+    const settings = settingsWith();
+    renderAt("/setup?step=6", { settings });
+
+    expect(
+      await screen.findByRole("region", { name: "Weekly miles" }),
+    ).toBeInTheDocument();
+    const value = (label: string): [string, string | null | undefined] => {
+      const input = screen.getByLabelText(label);
+      return [
+        (input as HTMLInputElement).value,
+        input.nextElementSibling?.textContent,
+      ];
+    };
+    expect(value("Weekly volume (mi)")).toEqual(["25.0", "5-week average"]);
+    expect(value("Runs per week")).toEqual(["4.0", "5-week average"]);
+    expect(value("Longest run (mi)")).toEqual(["10.2", "Oct 25, 2026"]);
+    expect(value("Easy pace (/mi)")).toEqual([
+      "9:15",
+      "Median of the slower half of your runs",
+    ]);
+
+    fireEvent.change(screen.getByLabelText("Longest run (mi)"), {
+      target: { value: "12" },
+    });
+    fireEvent.change(screen.getByLabelText("Easy pace (/mi)"), {
+      target: { value: "9.30" },
+    });
+    expect(value("Longest run (mi)")).toEqual([
+      "12",
+      "Your value · proposed 10.2",
+    ]);
+    expect(screen.getByLabelText("Easy pace (/mi)")).toBeInvalid();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Easy pace (/mi)"), {
+      target: { value: "9:30" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Today" }),
+    ).toBeInTheDocument();
+
+    cleanup();
+    renderAt("/setup?step=6", { settings });
+    await screen.findByRole("region", { name: "Weekly miles" });
+    expect(value("Longest run (mi)")).toEqual([
+      "12.0",
+      "Your value · proposed 10.2",
+    ]);
+    expect(value("Easy pace (/mi)")).toEqual([
+      "9:30",
+      "Your value · proposed 9:15",
+    ]);
+    expect(value("Weekly volume (mi)")).toEqual(["25.0", "5-week average"]);
+  });
+
+  it("asks for each value by hand with under 4 weeks of runs", async () => {
+    const settings = settingsWith(undefined, undefined, {
+      ...BASELINE,
+      historyWeeks: 2,
+      proposed: null,
+    });
+    renderAt("/setup?step=6", { settings });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "fewer than 4 weeks",
+    );
+    const values: [string, string][] = [
+      ["Weekly volume (mi)", "20"],
+      ["Runs per week", "3"],
+      ["Longest run (mi)", "8"],
+    ];
+    for (const [label, text] of values) {
+      expect(screen.getByLabelText(label)).toHaveValue("");
+      fireEvent.change(screen.getByLabelText(label), {
+        target: { value: text },
+      });
+    }
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Easy pace (/mi)"), {
+      target: { value: "10:00" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Today" }),
+    ).toBeInTheDocument();
+    const { corrections } = await settings.getBaseline();
+    expect(corrections.runsPerWeek).toBe(3);
+    expect(corrections.weeklyDistanceM).toBeCloseTo(20 * METERS_PER_MILE);
+    expect(corrections.easyPaceSPerKm).toBeCloseTo(
+      600 / (METERS_PER_MILE / 1000),
+    );
   });
 
   it("suggests only the exercises that the gear allows, with their groups", async () => {

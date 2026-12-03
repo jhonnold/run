@@ -2,6 +2,13 @@ import { useCallback } from "react";
 import type { ReactElement } from "react";
 
 import type { HomeGym, Units, WeeklyTemplate } from "../api";
+import { WeekBars } from "../charts/WeekBars";
+import {
+  BaselineFields,
+  baselineCorrections,
+  baselineEntries,
+} from "../fields/BaselineFields";
+import type { BaselineEdits, BaselineField } from "../fields/BaselineFields";
 import { ExerciseListFields } from "../fields/ExerciseListFields";
 import { HomeGymFields } from "../fields/HomeGymFields";
 import { UnitsFields } from "../fields/UnitsFields";
@@ -186,6 +193,74 @@ export function ExercisesStep({
           },
         }}
         canContinue={state.kind === "ready"}
+        busy={busy}
+      />
+    </>
+  );
+}
+
+interface BaselineStepProps {
+  edits: BaselineEdits;
+  onEdit: (key: BaselineField, text: string) => void;
+  moves: StepMoves;
+}
+
+/**
+ * Step 6. The baseline loads each time the step opens. Continue saves each value that differs
+ * from the proposal as a correction.
+ */
+export function BaselineStep({
+  edits,
+  onEdit,
+  moves,
+}: BaselineStepProps): ReactElement {
+  const { client, units } = useSettings();
+  const [state] = useDraft(useCallback(() => client.getBaseline(), [client]));
+  const { busy, error, save } = useSave();
+  const message = state.kind === "error" ? state.message : error;
+  const entries =
+    state.kind === "ready"
+      ? baselineEntries(state.value, edits, units.distance)
+      : [];
+  const corrections = baselineCorrections(entries);
+  return (
+    <>
+      {state.kind === "ready" && state.value.proposed === null ? (
+        <p className="intro" role="status">
+          Garmin has fewer than 4 weeks of your runs, so the app cannot propose
+          a baseline. Enter your values by hand.
+        </p>
+      ) : (
+        <p className="intro">
+          Proposed from your last 12 weeks on Garmin. Correct anything that
+          looks wrong; the plan starts from here.
+        </p>
+      )}
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "ready" && (
+        <>
+          <WeekBars weeks={state.value.weeks} />
+          <BaselineFields
+            entries={entries}
+            unit={units.distance}
+            onChange={onEdit}
+          />
+        </>
+      )}
+      {message !== null && (
+        <p role="alert" className="form-error">
+          {message}
+        </p>
+      )}
+      <StepActions
+        moves={{
+          back: moves.back,
+          next: () => {
+            if (corrections === null) return;
+            save(() => client.saveBaselineCorrections(corrections), moves.next);
+          },
+        }}
+        canContinue={state.kind === "ready" && corrections !== null}
         busy={busy}
       />
     </>

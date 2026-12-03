@@ -70,6 +70,22 @@ export function formatPace(
   return formatDuration((seconds / meters) * metersPer(unit));
 }
 
+/** Format a pace in seconds per kilometer as minutes per mile or per kilometer. */
+export function formatPacePerKm(
+  secondsPerKm: number,
+  unit: DistanceUnit,
+): string {
+  return formatDuration((secondsPerKm * metersPer(unit)) / 1000);
+}
+
+/** Read a pace such as "9:15" per mile or per kilometer as seconds per kilometer. */
+export function parsePace(text: string, unit: DistanceUnit): number | null {
+  const match = /^(\d{1,2}):([0-5]\d)$/.exec(text.trim());
+  if (match === null) return null;
+  const seconds = Number(match[1]) * 60 + Number(match[2]);
+  return seconds > 0 ? (seconds * 1000) / metersPer(unit) : null;
+}
+
 const WEEKDAY = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   timeZone: "UTC",

@@ -9,8 +9,10 @@ import {
   useSettings,
   useWeeklyTemplateDraft,
 } from "../settings";
+import type { BaselineEdits } from "../fields/BaselineFields";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
 import {
+  BaselineStep,
   ExercisesStep,
   HomeGymStep,
   TemplateStep,
@@ -31,7 +33,7 @@ const STEPS = [
 ] as const;
 
 /** The steps that are built. The later ones come with their tickets. */
-const BUILT_STEPS = 5;
+const BUILT_STEPS = 6;
 
 /**
  * The setup wizard. The step is kept in `?step=`, and every step after 1 needs Garmin.
@@ -46,6 +48,7 @@ export function Setup(): ReactElement {
   const [exerciseChanges, setExerciseChanges] = useState<
     ReadonlyMap<string, boolean>
   >(new Map());
+  const [baselineEdits, setBaselineEdits] = useState<BaselineEdits>({});
   const connected = state.kind === "ready" && state.connection.connected;
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -142,6 +145,15 @@ export function Setup(): ReactElement {
                 setExerciseChanges((changes) =>
                   new Map(changes).set(key, approved),
                 );
+              }}
+              moves={moves}
+            />
+          )}
+          {step === 6 && (
+            <BaselineStep
+              edits={baselineEdits}
+              onEdit={(key, text) => {
+                setBaselineEdits((edits) => ({ ...edits, [key]: text }));
               }}
               moves={moves}
             />
