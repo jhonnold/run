@@ -1,0 +1,139 @@
+from dataclasses import replace
+from datetime import date
+from typing import get_args
+
+from run_app.hevy import (
+    HEVY_TITLES,
+    ROUTINE_NOTE,
+    Equipment,
+    ExerciseType,
+    HevyTemplate,
+    MuscleGroup,
+    RoutineSet,
+    RoutineSlot,
+    StoredHevyKey,
+    custom_template,
+    removed_title,
+    routine_draft,
+    routine_title,
+    set_weight_kg,
+    slots,
+)
+from run_app.lifting import exercise_name
+from run_app.models import ExerciseKey, LiftExercise, LiftingSession
+
+TUESDAY = date(2026, 12, 8)
+_X = ExerciseKey
+TEMPLATES = {key: HevyTemplate(f"T-{key}", HEVY_TITLES[key], custom=False) for key in ExerciseKey}
+
+
+def _lift(session_id: int, on: date = TUESDAY, description: str = "Lift A") -> LiftingSession:
+    exercises = (
+        LiftExercise(_X.GOBLET_SQUAT, 3, 8, 22.6796),
+        LiftExercise(_X.SIDE_PLANK, 2, 30, 0),
+        LiftExercise(_X.PUSH_UP, 2, 10, 0),
+    )
+    return LiftingSession(on, exercises, description, id=session_id)
+
+
+def test_two_lifts_on_one_date_take_slots_by_session_id() -> None:
+    later, earlier, other = _lift(9), _lift(4), _lift(7, on=date(2026, 12, 10))
+
+    found = slots([later, other, earlier])
+
+    assert found == {
+        RoutineSlot(TUESDAY, 0): earlier,
+        RoutineSlot(TUESDAY, 1): later,
+        RoutineSlot(date(2026, 12, 10), 0): other,
+    }
+
+
+def test_a_renumbered_copy_of_the_plan_keeps_the_slots() -> None:
+    lifts = [_lift(4), _lift(9), _lift(7, on=date(2026, 12, 10))]
+    renumbered = [replace(lift, id=lift.id + 100) for lift in lifts if lift.id is not None]
+
+    assert slots(renumbered).keys() == slots(lifts).keys()
+    assert [lift.id for lift in slots(renumbered).values()] == [104, 109, 107]
+
+
+def test_the_title_holds_the_description_the_day_and_a_second_slot() -> None:
+    assert routine_title(_lift(1), 0) == "RUN · Lift A · Tue Dec 8"
+    assert routine_title(_lift(1), 1) == "RUN · Lift A · Tue Dec 8 (2)"
+    assert routine_title(_lift(1, description=""), 0) == "RUN · Lifting · Tue Dec 8"
+    assert removed_title(TUESDAY) == "RUN · not in the plan · Tue Dec 8"
+
+
+def test_the_draft_keeps_the_order_and_writes_one_set_for_each_set() -> None:
+    draft = routine_draft(_lift(1), 0, TEMPLATES, 42)
+
+    assert draft is not None
+    assert (draft.title, draft.notes, draft.folder_id) == (
+        "RUN · Lift A · Tue Dec 8",
+        ROUTINE_NOTE,
+        42,
+    )
+    assert [e.template_id for e in draft.exercises] == [
+        "T-goblet_squat",
+        "T-side_plank",
+        "T-push_up",
+    ]
+    squat, plank, push_up = draft.exercises
+    assert squat.sets == (RoutineSet(reps=8, duration_s=None, weight_kg=22.68),) * 3
+    assert plank.sets == (RoutineSet(reps=None, duration_s=30, weight_kg=None),) * 2
+    assert push_up.sets == (RoutineSet(reps=10, duration_s=None, weight_kg=None),) * 2
+
+
+def test_the_weight_is_the_load_per_implement_and_none_for_body_weight() -> None:
+    assert (set_weight_kg(0), set_weight_kg(22.6796)) == (None, 22.68)
+
+
+def test_an_exercise_with_no_template_gives_no_draft() -> None:
+    templates = {k: t for k, t in TEMPLATES.items() if k != _X.SIDE_PLANK}
+
+    assert routine_draft(_lift(1), 0, templates, 42) is None
+
+
+def test_drafts_of_equal_lifts_are_equal_and_a_changed_load_differs() -> None:
+    lift = _lift(1)
+    heavier = replace(lift, exercises=(replace(lift.exercises[0], load_kg=30), *lift.exercises[1:]))
+
+    assert routine_draft(lift, 0, TEMPLATES, 42) == routine_draft(_lift(2), 0, TEMPLATES, 42)
+    assert routine_draft(heavier, 0, TEMPLATES, 42) != routine_draft(lift, 0, TEMPLATES, 42)
+
+
+def test_every_exercise_has_a_hevy_title_and_a_valid_custom_template() -> None:
+    assert HEVY_TITLES.keys() == set(ExerciseKey)
+    for key in ExerciseKey:
+        template = custom_template(key)
+        assert template.title == exercise_name(key)
+        assert template.exercise_type in get_args(ExerciseType.__value__)
+        assert template.equipment in get_args(Equipment.__value__)
+        assert template.muscle_group in get_args(MuscleGroup.__value__)
+
+
+def test_the_custom_template_follows_the_gear_and_the_group() -> None:
+    carry, plank, swing = (
+        custom_template(k) for k in (_X.SUITCASE_CARRY, _X.SIDE_PLANK, _X.KETTLEBELL_SWING)
+    )
+    pallof, press, bridge = (
+        custom_template(k) for k in (_X.PALLOF_PRESS, _X.LEG_PRESS, _X.SINGLE_LEG_GLUTE_BRIDGE)
+    )
+
+    assert (carry.exercise_type, carry.equipment, carry.muscle_group) == (
+        "weight_duration",
+        "dumbbell",
+        "abdominals",
+    )
+    assert (plank.exercise_type, plank.equipment) == ("duration", "none")
+    assert (swing.exercise_type, swing.equipment, swing.muscle_group) == (
+        "weight_reps",
+        "kettlebell",
+        "quadriceps",
+    )
+    assert (pallof.exercise_type, pallof.equipment) == ("bodyweight_reps", "resistance_band")
+    assert (press.exercise_type, press.equipment) == ("weight_reps", "machine")
+    assert (bridge.exercise_type, bridge.equipment) == ("bodyweight_reps", "none")
+
+
+def test_the_stored_key_is_not_in_its_repr() -> None:
+    assert "secret-key" not in repr(StoredHevyKey("secret-key", "u1"))
