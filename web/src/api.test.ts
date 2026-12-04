@@ -1535,6 +1535,7 @@ describe("the adjustments client", () => {
     over_limit: ["pace"],
     fired: "pace",
     adjustment: { id: 2, status: "applied", kind: "minor" },
+    job_on: true,
   };
 
   it("reads the trigger check of an activity", async () => {
@@ -1563,6 +1564,7 @@ describe("the adjustments client", () => {
       overLimit: ["pace"],
       fired: "pace",
       adjustment: { id: 2, status: "applied", kind: "minor" },
+      jobOn: true,
     });
   });
 
@@ -1570,6 +1572,7 @@ describe("the adjustments client", () => {
     ["an unknown reason", { not_checked: "rain" }],
     ["an unknown trigger over its limit", { over_limit: ["rain"] }],
     ["an adjustment with no status", { adjustment: { id: 2, kind: null } }],
+    ["no job state", { job_on: undefined }],
   ])("fails on a check with %s", async (_, change) => {
     serve({ ...check, ...change });
 

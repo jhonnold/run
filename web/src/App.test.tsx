@@ -5542,6 +5542,7 @@ describe("Run review", () => {
     overLimit: [],
     fired: null,
     adjustment: null,
+    jobOn: true,
   };
   const tooFast: AdjustmentCheck = {
     ...onTarget,
@@ -5625,11 +5626,35 @@ describe("Run review", () => {
       ],
     ],
     [
+      "fired, with the trigger checks off",
+      { ...tooFast, jobOn: false },
+      [
+        "A trigger fired · Pace off target",
+        "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
+        "Average heart rate 150 bpm was at or under the top of zone 2 (151).",
+        "Trigger checks are off.",
+      ],
+    ],
+    [
       "not checked",
       { ...onTarget, notChecked: "unlinked", pace: null },
       [
         "No trigger fired",
         "No run session of the active plan links to this activity, so code checks no trigger on it.",
+      ],
+    ],
+    [
+      "handled, then unlinked",
+      {
+        ...onTarget,
+        notChecked: "unlinked",
+        pace: null,
+        adjustment: { id: 4, status: "applied", kind: "minor" },
+      },
+      [
+        "A trigger fired",
+        "No run session of the active plan links to this activity, so code checks no trigger on it.",
+        "Applied See the adjustment log",
       ],
     ],
     [
@@ -5765,6 +5790,9 @@ describe("Run review", () => {
     ],
   };
 
+  const TRIGGER_LINE =
+    "TriggerA missed hard session or long run is a trigger. Claude may propose an adjustment.";
+
   function lines(dialog: HTMLElement): string[] {
     return within(dialog)
       .getAllByRole("listitem")
@@ -5795,6 +5823,9 @@ describe("Run review", () => {
       preview: () => Promise.resolve(removal),
       save: () => Promise.resolve(saved),
     });
+    const adjustmentCheck = vi.fn<AdjustmentCheckClient>(() =>
+      Promise.reject(new Error("Down.")),
+    );
     const dialog = await openRemoval({
       review: vi
         .fn<RunReviewClient>()
@@ -5804,6 +5835,7 @@ describe("Run review", () => {
         })
         .mockResolvedValue({ ...linked, session: null, unplanned: true }),
       links,
+      adjustmentCheck,
     });
 
     expect(screen.getByText("Linked session · manual")).toBeInTheDocument();
@@ -5811,6 +5843,7 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
+        TRIGGER_LINE,
       ]);
     });
     expect(links.saves).toEqual([]);
@@ -5830,8 +5863,40 @@ describe("Run review", () => {
     const card = within(screen.getByRole("region", { name: "Linked session" }));
     expect(await card.findByText("Unplanned")).toBeInTheDocument();
     expect(card.getByRole("button")).toHaveTextContent("Link to a session");
+    // The trigger check reads again for the new link.
+    expect(adjustmentCheck).toHaveBeenCalledTimes(2);
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("names no trigger when an easy run becomes missed or a hard session stays missed", async () => {
+    const easy = {
+      ...cruise,
+      runType: "easy" as const,
+      state: "missed" as const,
+    };
+    const preview: LinkPreview = {
+      ...removal,
+      sessions: [
+        { before: "completed", session: easy, activityName: null },
+        {
+          before: "missed",
+          session: { ...cruise, state: "missed" },
+          activityName: null,
+        },
+      ],
+    };
+    const dialog = await openRemoval({
+      links: linksWith({ preview: () => Promise.resolve(preview) }),
+    });
+
+    await waitFor(() => {
+      expect(lines(dialog)).toEqual([
+        "ActivityBecomes unplanned. It still counts toward your load.",
+        "SessionTue · Cruise intervals becomes missed.",
+        "SessionTue · Cruise intervals stays missed.",
+      ]);
+    });
   });
 
   it.each(["Cancel", "Close", "Escape"])(
@@ -6090,6 +6155,7 @@ describe("Run review", () => {
         "ActivitySeeded run becomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
         "SessionSat · Long run stays completed.",
+        TRIGGER_LINE,
       ]);
     });
     fireEvent.click(within(dialog).getByRole("radio", { name: /No session/ }));
@@ -6097,6 +6163,7 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
+        TRIGGER_LINE,
       ]);
     });
     fireEvent.click(

@@ -304,6 +304,7 @@ test("removing the link of Thursday's run shows what it changes, then leaves the
   ).toHaveText([
     "ActivityBecomes unplanned. It still counts toward your load.",
     "SessionThu · Cruise intervals becomes missed.",
+    "TriggerA missed hard session or long run is a trigger. Claude may propose an adjustment.",
   ]);
   await dialog.getByRole("button", { name: "Remove link" }).click();
   await page

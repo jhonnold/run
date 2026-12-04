@@ -79,7 +79,9 @@ function checkText(
   if (adjustment !== null || fired !== null) {
     if (adjustment === null) {
       lines.push(
-        "Code adjusts the plan at its next check, after a sync or in the morning.",
+        check.jobOn
+          ? "Code adjusts the plan at its next check, after a sync or in the morning."
+          : "Trigger checks are off.",
       );
     }
     return [
