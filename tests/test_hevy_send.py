@@ -664,6 +664,7 @@ def test_a_create_that_was_cut_short_is_found_by_its_title_and_not_made_twice(
     assert len(_calls(hevy, "create_routine")) == creates
     sent = store.routines()[FUTURE[0]]
     assert (sent.state, sent.routine_id) == (RoutineState.SENT, (*made, "r1")[0])
+    assert (sent.error, sent.retry_at) == (None, None)
 
 
 @pytest.mark.parametrize(("before", "listed"), [(14, 15), (RECOVERY_PAGES, RECOVERY_PAGES)])
@@ -729,8 +730,37 @@ def test_send_again_updates_the_routine_of_the_session_on_the_next_run(
     manager = manager_with(migrated_engine, hevy, FakeClock())
     manager.send()
     hevy.calls.clear()
-
     manager.send_again(plan.lifts[2].id or 0)
     manager.send()
+    unchanged = list(hevy.calls)
+    hevy.fail["update_routine"] = HevyUnavailableError()
+    SqlPlanStore(migrated_engine).save_lift(_heavier(plan.lifts[2]))
+    manager.send()
 
-    assert [(name, args[1]) for name, args in hevy.calls] == [("update_routine", "r2")]
+    manager.send_again(plan.lifts[2].id or 0)
+    _, shown = manager.routines()
+
+    assert [(name, args[1]) for name, args in unchanged] == [("update_routine", "r2")]
+    assert [status.state for status in shown] == ["sent", "waiting", "sent"]
+
+
+def test_a_lift_is_shown_as_sent_only_while_its_routine_is_as_the_lift_is(
+    migrated_engine: Engine, hevy: FakeHevyClient
+) -> None:
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    unconnected = manager.routines()
+    SqlHevyStore(migrated_engine).save_key(KEY, FakeClock.START)
+    plan = approved(migrated_engine)
+    manager.send()
+    calls = len(hevy.calls)
+    connected, sent = manager.routines()
+    SqlPlanStore(migrated_engine).save_lift(_heavier(plan.lifts[3]))
+    _, changed = manager.routines()
+
+    assert unconnected == (False, [])
+    assert connected
+    assert [(s.session_id, s.state, s.sent_at) for s in sent] == [
+        (one.id, "sent", FakeClock.START) for one in plan.lifts[1:]
+    ]
+    assert [s.state for s in changed] == ["sent", "sent", "waiting"]
+    assert len(hevy.calls) == calls

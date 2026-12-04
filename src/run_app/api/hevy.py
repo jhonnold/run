@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, SecretStr
@@ -11,7 +11,7 @@ from run_app.errors import (
     HevyRateLimitedError,
     HevyUnavailableError,
 )
-from run_app.hevy import HevyConnection
+from run_app.hevy import HevyConnection, RoutineStatus
 from run_app.managers.hevy import HevyManager
 
 router = APIRouter()
@@ -22,6 +22,21 @@ class HevyConnectionResponse(BaseModel):
 
     connected: bool
     connected_at: datetime | None
+
+
+class RoutineStatusResponse(BaseModel):
+    """Whether the routine of one lifting session is in Hevy as the session is now."""
+
+    session_id: int
+    state: Literal["sent", "waiting", "failed"]
+    sent_at: datetime | None
+    error: str | None
+    retry_at: datetime | None
+
+
+class HevyRoutinesResponse(BaseModel):
+    connected: bool
+    routines: list[RoutineStatusResponse]
 
 
 class HevyKeyRequest(BaseModel):
@@ -88,3 +103,22 @@ def put_connection(body: HevyKeyRequest, manager: Manager) -> HevyConnectionResp
         ) from error
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
+
+
+def _routine(status: RoutineStatus) -> RoutineStatusResponse:
+    return RoutineStatusResponse(
+        session_id=status.session_id,
+        state=status.state,
+        sent_at=status.sent_at,
+        error=status.error,
+        retry_at=status.retry_at,
+    )
+
+
+@router.get("/hevy/routines")
+def get_routines(manager: Manager) -> HevyRoutinesResponse:
+    try:
+        connected, routines = manager.routines()
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+    return HevyRoutinesResponse(connected=connected, routines=[_routine(r) for r in routines])
