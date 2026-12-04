@@ -7,6 +7,7 @@ import pytest
 from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
+    EquipmentProfile,
     ExerciseKey,
     GearKey,
     Guardrail,
@@ -70,7 +71,9 @@ def _with_lift(proposal: Proposal, lift: LiftingSession) -> Proposal:
 
 
 def _lifts(
-    proposal: Proposal, day_of: date, **changes: date | tuple[LiftExercise, ...]
+    proposal: Proposal,
+    day_of: date,
+    **changes: date | tuple[LiftExercise, ...] | EquipmentProfile,
 ) -> Proposal:
     """The proposal with the lift on `day_of` changed."""
     lifts = tuple(
@@ -160,6 +163,11 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         ),
         # The dumbbells leave the home gym, so it no longer allows Friday's dumbbell row.
         _context(lambda c: replace(c, exercises=allowed(GEAR - {GearKey.DUMBBELLS}))),
+        # Monday's lift goes to the gym, but the runner turned down its goblet squat.
+        lambda p, c: (
+            _lifts(p, day(1, 0), profile=EquipmentProfile.GYM),
+            replace(c, gym_exercises=c.gym_exercises - {ExerciseKey.GOBLET_SQUAT}),
+        ),
     ],
     Guardrail.LIFTING_LOAD: [
         # Peak week 11 at 16 sets is over 75% of the 20 sets of the build weeks.
@@ -235,6 +243,18 @@ CASES = [
 def test_the_design_plan_passes() -> None:
     assert check(design_plan(), context()) == []
     assert check(without_lifts(design_plan()), context()) == []
+
+
+def test_each_lift_has_the_exercises_of_its_own_equipment_profile() -> None:
+    squat = _exercise(
+        design_plan(), day(1, 0), ExerciseKey.GOBLET_SQUAT, exercise=ExerciseKey.BACK_SQUAT
+    )
+
+    # The gym allows a back squat. The home gym gear does not.
+    assert check(_lifts(squat, day(1, 0), profile=EquipmentProfile.GYM), context()) == []
+    [failure] = check(squat, context())
+    assert failure.guardrail == Guardrail.EXERCISES
+    assert "not an approved exercise that the home gym gear allows" in failure.detail
 
 
 def test_build_weeks_without_lifting_do_not_set_the_lifting_load() -> None:

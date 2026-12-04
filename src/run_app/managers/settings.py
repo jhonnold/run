@@ -1,9 +1,10 @@
 from typing import Protocol
 
 from run_app.errors import InvalidHomeGymError, InvalidWeeklyTemplateError
-from run_app.lifting import GEAR_NAMES, suggest
+from run_app.lifting import GEAR_NAMES, gym_exercises, suggest
 from run_app.models import (
     DistanceUnit,
+    Exercise,
     ExerciseChoice,
     ExerciseKey,
     HomeGym,
@@ -114,6 +115,10 @@ class SettingsManager:
             ExerciseChoice(exercise, approved=approved is None or exercise.key in approved)
             for exercise in suggest(self.home_gym().gear)
         ]
+
+    def gym_exercises(self) -> list[Exercise]:
+        """The exercises that the gym profile allows: full gear, less those turned down at home."""
+        return gym_exercises(self.exercise_list())
 
     def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> list[ExerciseChoice]:
         """Set which suggested exercises are approved.

@@ -557,6 +557,7 @@ class RunType(StrEnum):
 
 class SessionState(StrEnum):
     PLANNED = "planned"
+    COMPLETED = "completed"
 
 
 @dataclass(frozen=True)
@@ -599,15 +600,38 @@ class LiftExercise:
     load_kg: float
 
 
+class EquipmentProfile(StrEnum):
+    """The home gym profile holds the runner's gear. The gym profile assumes every gear."""
+
+    HOME = "home"
+    GYM = "gym"
+
+
+@dataclass(frozen=True)
+class HandMark:
+    """The runner's statement that they did a lifting session, with its duration.
+
+    `at` is when they marked it, in UTC.
+    """
+
+    minutes: int
+    at: datetime
+
+
 @dataclass(frozen=True)
 class LiftingSession:
-    """A lifting session on one date, with its exercises in order."""
+    """A lifting session on one date, with its exercises in order.
+
+    A session with a hand mark is completed by the runner's mark, not by a link.
+    """
 
     on: date
     exercises: tuple[LiftExercise, ...]
     description: str = ""
     id: int | None = None
     state: SessionState = SessionState.PLANNED
+    profile: EquipmentProfile = EquipmentProfile.HOME
+    mark: HandMark | None = None
 
 
 @dataclass(frozen=True)
@@ -720,6 +744,9 @@ class GuardrailContext:
     exercises: frozenset[ExerciseKey] = frozenset()
     """The approved exercises that the home gym gear allows."""
     disruptions: tuple[Disruption, ...] = ()
+    gym_exercises: frozenset[ExerciseKey] = frozenset()
+    """The exercises that the gym profile allows: full gear, less those that the runner turned
+    down."""
 
 
 @dataclass(frozen=True)
