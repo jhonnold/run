@@ -685,6 +685,15 @@ def test_a_pending_plan_of_the_block_after_a_restart_is_approved_once(
     assert active.id == (pending.id if valid else block.id)
     assert len(setup.builds.builds) == 1
     assert [r.levelname for r in _records(caplog)] == ([] if valid else ["WARNING"])
+    if valid:
+        return
+
+    # The runner rejects it: code builds no other, and the runner can try again.
+    setup.plans.reject(pending.id)
+    setup.now = AT + timedelta(days=2)
+    setup.manager.advance()
+
+    assert (len(setup.builds.builds), setup.plans.active()) == (1, block)
 
 
 def test_with_a_missing_input_no_build_starts_and_it_is_logged_once(
