@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 
 // `seed_links.py` holds an event plan that started last Monday, and the startup link run links
-// its activities. The last test undoes the hand mark, so the tests run in order.
+// its activities. Later tests undo the hand mark and change links, so the tests run in order.
 test.describe.configure({ mode: "serial" });
 
 /** Today's day of the week: Monday is 0. */
@@ -165,4 +165,159 @@ test("undoing the hand mark of a linked lift keeps it done", async ({
   await expect(card).toContainText("Completed · Garmin strength · 40 min");
   await expect(card.getByText(/marked by you/)).toHaveCount(0);
   await expect(lift).toContainText("Done");
+});
+
+/** The rows of the activity table, and one row by the activity that it links to. */
+function activityTable(page: Page): {
+  rows: Locator;
+  row: (id: number) => Locator;
+  missed: Locator;
+} {
+  const rows = page
+    .getByRole("region", { name: "Activity list" })
+    .getByRole("table")
+    .getByRole("row");
+  return {
+    rows,
+    row: (id) =>
+      rows.filter({ has: page.locator(`a[href="/activities/${String(id)}"]`) }),
+    missed: rows.filter({ hasText: "No activity" }),
+  };
+}
+
+function filter(page: Page, name: string): Locator {
+  return page
+    .getByRole("group", { name: "Filter" })
+    .getByRole("button", { name });
+}
+
+test("Partial or missed shows the partial run and last Friday's missed run, which counts in no total", async ({
+  page,
+}) => {
+  await page.goto("/activities");
+  const { rows, row, missed } = activityTable(page);
+  await expect(row(5)).toBeVisible();
+
+  await filter(page, "Partial or missed").click();
+
+  await expect(rows).toHaveCount(3);
+  await expect(row(5)).toContainText("Partial");
+  await expect(missed).toHaveCount(1);
+  await expect(missed).toContainText(
+    /^Fri .*No activityDay ended with no activity/,
+  );
+  await expect(missed).toContainText("Easy run · 3.1 mi");
+  await expect(missed).toContainText("Missed");
+  // Last week's miles are still those of the activities: 5, 8, 16 and 6 km.
+  await expect(
+    page
+      .getByRole("region", { name: "Weekly miles" })
+      .locator(".chart__col:has(+ .chart__col--current) .chart__value"),
+  ).toHaveText("21.7");
+
+  await filter(page, "Unplanned").click();
+  await expect(rows).toHaveCount(3);
+  await expect(row(2002)).toBeVisible();
+  await expect(row(1000)).toBeVisible();
+});
+
+test("linking the unplanned Sunday run to Friday's session completes the session, and the link stays manual", async ({
+  page,
+}) => {
+  await page.goto("/activities/2002");
+  const card = page.getByRole("region", { name: "Linked session" });
+  await expect(card).toContainText("Unplanned");
+
+  await card.getByRole("button", { name: "Link to a session" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link to a session" });
+  await dialog.getByRole("radio", { name: /^Fri, .* · Easy run/ }).check();
+  const changes = dialog
+    .getByRole("list", { name: "Changes" })
+    .getByRole("listitem");
+  await expect(changes).toHaveText([
+    "ActivitySeeded run links to Fri · Easy run.",
+    "SessionFri · Easy run becomes completed.",
+  ]);
+  await dialog.getByRole("button", { name: "Save link" }).click();
+  await page
+    .getByRole("dialog", { name: "Link saved" })
+    .getByRole("button", { name: "Done" })
+    .click();
+
+  await expect(card).toContainText("Linked session · manual");
+  await expect(card).toContainText("Completed");
+  await page.reload();
+  await expect(card).toContainText("Linked session · manual");
+  await expect(card).toContainText("Completed");
+
+  await page.goto("/plan");
+  await expect(days(page, 1).nth(4)).toContainText("Done");
+  await page.goto("/activities");
+  await filter(page, "Partial or missed").click();
+  const { rows, row } = activityTable(page);
+  await expect(rows).toHaveCount(2);
+  await expect(row(5)).toBeVisible();
+});
+
+test("the preview of a move to Saturday's long run shows the run it unplans, and Cancel saves nothing", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/activities/2002");
+  await page
+    .getByRole("region", { name: "Linked session" })
+    .getByRole("button", { name: "Change link" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Link to a session" });
+  await dialog.getByRole("radio", { name: /^Sat, .* · Long run/ }).check();
+
+  const changes = dialog
+    .getByRole("list", { name: "Changes" })
+    .getByRole("listitem");
+  await expect(changes).toHaveText([
+    "ActivitySeeded run links to Sat · Long run.",
+    "ActivitySeeded run becomes unplanned. It still counts toward your load.",
+    "SessionFri · Easy run becomes missed.",
+    "SessionSat · Long run stays partial.",
+  ]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+
+  const response = await request.get("/api/plans");
+  const { sessions } = ((await response.json()) as PlansBody).active;
+  const linked = Object.fromEntries(
+    sessions.map((s) => [s.activity?.garmin_id ?? "none", s.state]),
+  );
+  expect([linked[2002], linked[5]]).toEqual(["completed", "partial"]);
+});
+
+test("removing the link of Thursday's run shows what it changes, then leaves the run unplanned and the session missed", async ({
+  page,
+}) => {
+  await page.goto("/activities/4");
+  const card = page.getByRole("region", { name: "Linked session" });
+  await card.getByRole("button", { name: "Remove link" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Remove this link?" });
+  await expect(
+    dialog.getByRole("list", { name: "Changes" }).getByRole("listitem"),
+  ).toHaveText([
+    "ActivityBecomes unplanned. It still counts toward your load.",
+    "SessionThu · Cruise intervals becomes missed.",
+  ]);
+  await dialog.getByRole("button", { name: "Remove link" }).click();
+  await page
+    .getByRole("dialog", { name: "Link removed" })
+    .getByRole("button", { name: "Done" })
+    .click();
+  await expect(card).toContainText("Unplanned");
+
+  await page.goto("/plan");
+  await expect(days(page, 1).nth(3)).toContainText("Missed");
+  await page.goto("/activities");
+  const { row, missed } = activityTable(page);
+  await expect(row(4)).toContainText("Unplanned");
+  await filter(page, "Partial or missed").click();
+  await expect(missed).toHaveCount(1);
+  await expect(missed).toContainText("Cruise intervals · 5.0 mi");
 });
