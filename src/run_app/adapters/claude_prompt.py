@@ -245,16 +245,18 @@ Weekly template: run days {_days(template.run_days)}; long run on \
 session {template.max_session_min} min; maximum long run {template.max_long_run_min} min.
 Distances are in {"miles" if unit == DistanceUnit.MILES else "kilometers"}.
 Give the skeleton for weeks 1 to {request.weeks} and sessions for weeks 1 to {DETAIL_WEEKS} only."""
-    if request.previous is None:
+    if request.previous is None and not request.failures:
         return prompt
-    previous = proposal_body(request.previous, request.starts_on, unit).model_dump_json()
+    previous = (
+        ""
+        if request.previous is None
+        else "\n\nYour previous proposal:\n"
+        + proposal_body(request.previous, request.starts_on, unit).model_dump_json()
+    )
     failures = "".join(
         f"\n- {f.guardrail}{'' if f.week is None else f' (week {f.week})'}: {f.detail}"
         for f in request.failures
     )
-    return f"""{prompt}
-
-Your previous proposal:
-{previous}
-It failed these rules:{failures}
+    return f"""{prompt}{previous}
+Your previous answer failed these rules:{failures}
 Return a corrected full proposal."""
