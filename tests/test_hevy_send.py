@@ -1,19 +1,49 @@
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 
 import pytest
 from sqlalchemy import Engine
 
-from run_app.adapters.db import SqlPlanStore
+from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.errors import HevyRequestRejectedError, HevyUnavailableError
-from run_app.hevy import FOLDER_TITLE, HevyFolder, HevyTemplate, StoredHevyKey, custom_template
-from run_app.managers.hevy import HevyManager
-from run_app.models import ExerciseKey
+from run_app.hevy import (
+    FOLDER_TITLE,
+    HEVY_TITLES,
+    HevyFolder,
+    HevyTemplate,
+    RoutineDraft,
+    RoutineSlot,
+    RoutineState,
+    StoredHevyKey,
+    custom_template,
+)
+from run_app.managers.hevy import RETRY, HevyManager
+from run_app.models import (
+    BuildState,
+    EquipmentProfile,
+    ExerciseKey,
+    HandMark,
+    LiftExercise,
+    LiftingSession,
+    Plan,
+    SessionState,
+)
 from tests.fakes import FakeClock, FakeHevyClient
+from tests.plans import HALF, MILE_M, STARTS_ON, day, design_plan, lift
 
 KEY = StoredHevyKey("secret-hevy-key", "u1")
-TODAY = date(2026, 12, 4)
+TODAY = date(2026, 12, 8)
 _X = ExerciseKey
+LIFTS = (
+    lift(day(1, 0), "Legs + core", [(_X.GOBLET_SQUAT, 3, 8, 25)]),
+    lift(day(1, 4), "Light legs", [(_X.REVERSE_LUNGE, 3, 10, 0), (_X.SIDE_PLANK, 2, 30, 0)]),
+    lift(day(2, 0), "Legs + core", [(_X.GOBLET_SQUAT, 3, 8, 25)]),
+    lift(day(2, 4), "Upper", [(_X.DUMBBELL_ROW, 2, 10, 20)]),
+)
+"""The first lift is before TODAY."""
+FUTURE = [RoutineSlot(day(1, 4), 0), RoutineSlot(day(2, 0), 0), RoutineSlot(day(2, 4), 0)]
 
 
 @pytest.fixture
@@ -29,7 +59,32 @@ def manager_with(engine: Engine, hevy: FakeHevyClient, clock: FakeClock) -> Hevy
     )
 
 
-def _creates(hevy: FakeHevyClient, method: str) -> list[tuple[object, ...]]:
+def approved(engine: Engine, lifts: tuple[LiftingSession, ...] = LIFTS) -> Plan:
+    """A new active plan with the lifts, as a build makes it. Its sessions have new ids."""
+    builds, plans = SqlPlanBuildStore(engine), SqlPlanStore(engine)
+    build = builds.start(HALF, FakeClock.START)
+    builds.finish(build.id, BuildState.READY, FakeClock.START)
+    proposal = replace(design_plan(), lifts=lifts)
+    pending = plans.add_pending(build.id, proposal, STARTS_ON, 24 * MILE_M, FakeClock.START)
+    return plans.approve(pending.id, FakeClock.START)
+
+
+@pytest.fixture
+def hevy() -> FakeHevyClient:
+    """Hevy with the folder of the app and a built-in template for every exercise."""
+    hevy = FakeHevyClient()
+    hevy.known_folders = [HevyFolder(9, FOLDER_TITLE)]
+    hevy.known_templates = [
+        HevyTemplate(f"h-{key.value}", title, custom=False) for key, title in HEVY_TITLES.items()
+    ]
+    return hevy
+
+
+def _sends(hevy: FakeHevyClient) -> list[tuple[str, tuple[object, ...]]]:
+    return [call for call in hevy.calls if call[0] in {"create_routine", "update_routine"}]
+
+
+def _calls(hevy: FakeHevyClient, method: str) -> list[tuple[object, ...]]:
     return [args for name, args in hevy.calls if name == method]
 
 
@@ -59,7 +114,7 @@ def test_a_custom_template_with_the_catalog_name_is_reused(
 
     manager_with(migrated_engine, hevy, FakeClock()).ensure_templates(KEY, [_X.COPENHAGEN_PLANK])
 
-    assert _creates(hevy, "create_template") == []
+    assert _calls(hevy, "create_template") == []
     assert store.templates()[_X.COPENHAGEN_PLANK].id == "C3"
 
 
@@ -73,7 +128,7 @@ def test_an_exercise_hevy_has_no_template_for_gets_one_custom_template_once(
     calls = len(hevy.calls)
     manager.ensure_templates(KEY, [_X.SUITCASE_CARRY])
 
-    assert _creates(hevy, "create_template") == [(KEY.api_key, custom_template(_X.SUITCASE_CARRY))]
+    assert _calls(hevy, "create_template") == [(KEY.api_key, custom_template(_X.SUITCASE_CARRY))]
     assert len(hevy.calls) == calls
     assert store.templates()[_X.SUITCASE_CARRY] == HevyTemplate("t1", "Suitcase carry", custom=True)
 
@@ -122,5 +177,178 @@ def test_with_no_folder_of_its_title_one_folder_is_made(
     folder_id = manager.ensure_folder(KEY)
     manager.ensure_folder(KEY)
 
-    assert _creates(hevy, "create_folder") == [(KEY.api_key, FOLDER_TITLE)]
+    assert _calls(hevy, "create_folder") == [(KEY.api_key, FOLDER_TITLE)]
     assert store.folder_id() == folder_id
+
+
+def test_each_planned_lift_from_today_on_is_sent_once_as_a_routine_in_the_folder(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    clock = FakeClock()
+    manager_with(migrated_engine, hevy, clock).send()
+    calls = len(hevy.calls)
+    clock.advance(10)
+    manager_with(migrated_engine, hevy, clock).send()
+
+    drafts = [args[1] for args in _calls(hevy, "create_routine")]
+    assert [draft.title for draft in drafts if isinstance(draft, RoutineDraft)] == [
+        "RUN · Light legs · Fri Dec 11",
+        "RUN · Legs + core · Mon Dec 14",
+        "RUN · Upper · Fri Dec 18",
+    ]
+    assert {draft.folder_id for draft in drafts if isinstance(draft, RoutineDraft)} == {9}
+    assert len(hevy.calls) == calls
+    routines = store.routines()
+    assert sorted(routines) == FUTURE
+    assert [routines[slot].routine_id for slot in FUTURE] == ["r1", "r2", "r3"]
+    assert {(r.state, r.sent_at) for r in routines.values()} == {(RoutineState.SENT, clock.START)}
+
+
+def test_a_pending_plan_is_not_sent(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    builds = SqlPlanBuildStore(migrated_engine)
+    build = builds.start(HALF, FakeClock.START)
+    proposal = replace(design_plan(), lifts=LIFTS)
+    SqlPlanStore(migrated_engine).add_pending(
+        build.id, proposal, STARTS_ON, 24 * MILE_M, FakeClock.START
+    )
+
+    manager_with(migrated_engine, hevy, FakeClock()).send()
+
+    assert hevy.calls == []
+    assert store.routines() == {}
+
+
+def test_with_no_key_hevy_is_never_called(migrated_engine: Engine, hevy: FakeHevyClient) -> None:
+    approved(migrated_engine)
+
+    manager_with(migrated_engine, hevy, FakeClock()).send()
+
+    assert hevy.calls == []
+
+
+def _heavier(one: LiftingSession) -> LiftingSession:
+    first = one.exercises[0]
+    return replace(one, exercises=(replace(first, load_kg=first.load_kg + 2),))
+
+
+def _at_the_gym(one: LiftingSession) -> LiftingSession:
+    return replace(
+        one,
+        profile=EquipmentProfile.GYM,
+        exercises=(LiftExercise(_X.BACK_SQUAT, 3, 5, 60), LiftExercise(_X.LEG_PRESS, 3, 10, 80)),
+    )
+
+
+@pytest.mark.parametrize("change", [_heavier, _at_the_gym])
+def test_a_changed_lift_updates_its_routine_and_makes_no_second_one(
+    migrated_engine: Engine,
+    store: SqlHevyStore,
+    hevy: FakeHevyClient,
+    change: Callable[[LiftingSession], LiftingSession],
+) -> None:
+    plan = approved(migrated_engine)
+    clock = FakeClock()
+    manager_with(migrated_engine, hevy, clock).send()
+    hevy.calls.clear()
+    SqlPlanStore(migrated_engine).save_lift(change(plan.lifts[2]))
+    clock.advance(1)
+
+    manager_with(migrated_engine, hevy, clock).send()
+
+    assert [(name, args[1]) for name, args in _sends(hevy)] == [("update_routine", "r2")]
+    assert store.routines()[FUTURE[1]].sent_at == clock.moment
+
+
+def test_a_new_plan_with_the_same_lifts_sends_only_the_changed_one(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.calls.clear()
+
+    approved(migrated_engine)
+    manager.send()
+    unchanged = list(hevy.calls)
+    approved(migrated_engine, (*LIFTS[:3], _heavier(LIFTS[3])))
+    manager.send()
+
+    assert unchanged == []
+    assert [(name, args[1]) for name, args in _sends(hevy)] == [("update_routine", "r3")]
+    assert len(store.routines()) == 3
+
+
+def test_a_lift_with_a_hand_mark_is_not_sent_and_keeps_the_slots_of_its_date(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    second = lift(day(1, 4), "Core", [(_X.DEAD_BUG, 2, 10, 0)])
+    plan = approved(migrated_engine, (*LIFTS, second))
+    first = min((one for one in plan.lifts if one.on == day(1, 4)), key=lambda one: one.id or 0)
+    mark = HandMark(40, FakeClock.START)
+    SqlPlanStore(migrated_engine).save_lift(replace(first, state=SessionState.COMPLETED, mark=mark))
+
+    manager_with(migrated_engine, hevy, FakeClock()).send()
+
+    routines = store.routines()
+    assert RoutineSlot(day(1, 4), 0) not in routines
+    assert routines[RoutineSlot(day(1, 4), 1)].title == "RUN · Core · Fri Dec 11 (2)"
+    assert len(_sends(hevy)) == 3
+
+
+def test_a_routine_hevy_refuses_is_failed_and_sent_again_after_the_retry_time(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyRequestRejectedError(400)
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    failed = store.routines()[FUTURE[0]]
+    clock.advance(1)
+    manager.send()
+    waited = len(_sends(hevy))
+    del hevy.fail["create_routine"]
+    clock.moment = failed.retry_at or clock.moment
+    manager.send()
+
+    assert (failed.state, failed.routine_id) == (RoutineState.FAILED, None)
+    assert failed.error == "Hevy refused the routine (400)."
+    assert failed.retry_at == FakeClock.START + RETRY
+    assert waited == 1
+    assert len(_sends(hevy)) == 2
+    assert store.routines()[FUTURE[0]].state == RoutineState.SENT
+
+
+def test_a_lift_whose_exercise_has_no_template_fails_and_the_others_are_sent(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    hevy.known_templates = [t for t in hevy.known_templates if t.id != "h-side_plank"]
+    hevy.fail["create_template"] = HevyRequestRejectedError(400)
+
+    manager_with(migrated_engine, hevy, FakeClock()).send()
+
+    routines = store.routines()
+    assert routines[FUTURE[0]].state == RoutineState.FAILED
+    assert routines[FUTURE[0]].error == "Hevy refused the exercise Side plank (400)."
+    assert routines[FUTURE[0]].title == "RUN · Light legs · Fri Dec 11"
+    assert [routines[slot].state for slot in FUTURE[1:]] == [RoutineState.SENT] * 2
+
+
+def test_an_update_hevy_cannot_take_is_failed_and_keeps_its_routine(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    plan = approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.fail["update_routine"] = HevyUnavailableError()
+    SqlPlanStore(migrated_engine).save_lift(_heavier(plan.lifts[3]))
+
+    manager.send()
+
+    failed = store.routines()[FUTURE[2]]
+    assert (failed.state, failed.routine_id) == (RoutineState.FAILED, "r3")
+    assert failed.error == "Hevy is not reachable."
