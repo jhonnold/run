@@ -158,3 +158,8 @@ class HevyNotFoundError(Exception):
 
 class HevyUnavailableError(Exception):
     """Hevy could not be reached or did not answer as expected."""
+
+
+class PlanChangedError(Exception):
+    """The plan changed while Claude answered: it is no longer the active plan, or a session to
+    move is linked, marked, not planned or on another date now. Nothing was written."""
