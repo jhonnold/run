@@ -970,3 +970,30 @@ class FakeHevyClient:
             HevyRoutine(r.id, draft.title, draft.folder_id) if r.id == routine_id else r
             for r in self.known_routines
         ]
+
+
+class FakeStoredActivities:
+    """The activities of a `FakePlanStore`, listed as the activity store lists them. So a late
+    upload reaches both the list and the event result."""
+
+    def __init__(self, plans: FakePlanStore) -> None:
+        self._plans = plans
+
+    def list(self, since: date | None = None) -> list[Activity]:
+        return [
+            activity
+            for activity in self._plans.activities.values()
+            if since is None or activity.started_at_local.date() >= since
+        ]
+
+
+class FakeResultLog(FakeResultStore):
+    """A result store that also keeps each result that it was asked to save."""
+
+    def __init__(self, *results: Result) -> None:
+        super().__init__(*results)
+        self.saved: list[Result] = []
+
+    def save(self, result: Result, logged_at: datetime) -> None:
+        self.saved.append(result)
+        super().save(result, logged_at)
