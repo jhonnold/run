@@ -24,6 +24,7 @@ export default defineConfig({
       RUN_WEB_DIR: resolve(import.meta.dirname, "dist"),
       RUN_DATABASE_URL: `sqlite:///${join(dataDir, "run.db")}`,
       RUN_GARMIN_SYNC_MINUTES: "0",
+      RUN_PROPOSER: "fake",
     },
   },
 });

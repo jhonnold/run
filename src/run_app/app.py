@@ -8,12 +8,16 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 
 from run_app import config
+from run_app.adapters.claude import ClaudeProposer
+from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adapters.db import (
     SqlActivityFileStore,
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
+    SqlPlanBuildStore,
+    SqlPlanStore,
     SqlResultStore,
     SqlSchemaProbe,
     SqlSettingsStore,
@@ -28,17 +32,31 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
-from run_app.api import activities, garmin, health, pace_zones, settings
+from run_app.api import activities, garmin, health, pace_zones, plans, settings
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.plans import PlanManager, Proposer
 from run_app.managers.poller import poll_garmin
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sync import SyncManager
+
+
+def _proposer() -> Proposer:
+    match config.proposer():
+        case "claude":
+            return ClaudeProposer(config.claude_cli(), config.claude_model(), config.claude_dir())
+        case "fake":
+            return GeneratedProposer()
+        case "fake-retry":
+            return GeneratedProposer(retry=True)
+        case other:
+            msg = f"RUN_PROPOSER must be claude, fake or fake-retry, not {other}"
+            raise ValueError(msg)
 
 
 @asynccontextmanager
@@ -53,14 +71,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         keys,
         date.today,
     )
-    app.state.settings_manager = SettingsManager(SqlSettingsStore(engine))
+    settings_manager = SettingsManager(SqlSettingsStore(engine))
+    app.state.settings_manager = settings_manager
     now = partial(datetime.now, UTC)
     minutes = config.garmin_sync_minutes()
     activities = SqlActivityStore(engine)
-    app.state.baseline_manager = BaselineManager(activities, SqlSettingsStore(engine), date.today)
-    app.state.pace_zone_manager = PaceZoneManager(
-        SqlResultStore(engine), activities, date.today, now
+    baseline_manager = BaselineManager(activities, SqlSettingsStore(engine), date.today)
+    app.state.baseline_manager = baseline_manager
+    pace_zone_manager = PaceZoneManager(SqlResultStore(engine), activities, date.today, now)
+    app.state.pace_zone_manager = pace_zone_manager
+    plan_manager = PlanManager(
+        _proposer(),
+        SqlPlanStore(engine),
+        SqlPlanBuildStore(engine),
+        baseline=baseline_manager,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        today=date.today,
+        now=now,
     )
+    plan_manager.abandon_running()
+    app.state.plan_manager = plan_manager
     review_manager = ReviewManager(
         activities,
         SqlActivityFileStore(engine),
@@ -102,6 +133,7 @@ def build_app() -> FastAPI:
     app.include_router(activities.router, prefix="/api")
     app.include_router(settings.router, prefix="/api")
     app.include_router(pace_zones.router, prefix="/api")
+    app.include_router(plans.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
