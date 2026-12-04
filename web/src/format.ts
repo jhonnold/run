@@ -102,6 +102,23 @@ export const RESULT_DISTANCES: readonly [string, number][] = [
   ["Marathon", 42_195],
 ];
 
+/** The name of a result distance within 1 m, for example "10K", else the distance in the unit. */
+export function distanceName(meters: number, unit: DistanceUnit): string {
+  const named = RESULT_DISTANCES.find(([, m]) => Math.abs(m - meters) <= 1);
+  return named?.[0] ?? `${(meters / metersPer(unit)).toFixed(1)} ${unit}`;
+}
+
+const MONTH_DAY = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/** Format an ISO date as, for example, "Feb 27". */
+export function formatMonthDay(isoDate: string): string {
+  return MONTH_DAY.format(new Date(`${isoDate}T00:00:00Z`));
+}
+
 const WEEKDAY = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   timeZone: "UTC",

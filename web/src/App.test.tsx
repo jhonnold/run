@@ -464,6 +464,31 @@ const CITY_10K: TuneUpRace = {
   runOn: "2027-02-20",
 };
 
+/** A tune-up race on Sunday of week 1. */
+const PARKRUN: TuneUpRace = {
+  name: "Parkrun",
+  distanceM: 5000,
+  runOn: "2026-12-06",
+};
+
+/** The fixed session of a tune-up race. */
+function raceOf(race: TuneUpRace): RunSession {
+  const session = run(race.runOn, "race", 0, "threshold", race.name);
+  return { ...session, distanceM: race.distanceM };
+}
+
+/** The active event plan with Parkrun in week 1 and City 10K in week 12. */
+const RACE_PLANS: Plans = {
+  active: {
+    ...PLAN,
+    state: "active",
+    event: { ...EVENT, tuneUps: [PARKRUN, CITY_10K] },
+    sessions: [...PLAN.sessions, raceOf(PARKRUN), raceOf(CITY_10K)],
+    approvedAt: "2026-11-29T17:00:00",
+  },
+  pending: null,
+};
+
 const PLAN_PLANS: Plans = {
   active: { ...PLAN, state: "active", approvedAt: "2026-11-29T17:00:00" },
   pending: null,
@@ -844,6 +869,42 @@ describe("Today", () => {
     });
     expect(await within(card).findByText("5:12–6:14 /km")).toBeInTheDocument();
     expect(card).toHaveTextContent("12.9 km");
+  });
+
+  it("shows a tune-up race today and this week with no pace, and a week with a race alone as not planned yet", async () => {
+    renderAt("/", {
+      plans: plansWith(RACE_PLANS),
+      paceZones: paceZonesWith(ZONES_10K),
+      now: new Date(2026, 11, 6, 7),
+    });
+    const week = await screen.findByRole("region", { name: "This week" });
+    expect(
+      await within(week).findByText(/^6\.0 mi · T \d/),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent(/^Today · Tune-up raceParkrun3\.1 miFixed session$/);
+    expect(within(week).getAllByRole("listitem")[6]).toHaveTextContent(
+      /^Sun6TodayRACE 3\.1Parkrun3\.1 mi · fixed session$/,
+    );
+    cleanup();
+
+    // Week 12 is past the detail window: its tune-up race is its only session.
+    renderAt("/", {
+      plans: plansWith(RACE_PLANS),
+      now: new Date(2027, 1, 17, 7),
+    });
+    expect(
+      await screen.findByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent(/^TodayThis week's sessions are not planned yet\.$/);
+    const strip = screen.getByRole("region", { name: "This week" });
+    expect(await within(strip).findByText("0.0")).toBeInTheDocument();
+    expect(strip).toHaveTextContent("0.0 / 42.0 mi");
+    expect(within(strip).queryByText("Rest")).toBeNull();
+    expect(within(strip).getAllByRole("listitem")[5]).toHaveTextContent(
+      "RACE 6.2City 10K6.2 mi · fixed session",
+    );
   });
 
   it("shows a run and a lifting session on one day, with the zone name alone before the pace zones", async () => {
@@ -1522,6 +1583,116 @@ describe("Plan", () => {
     expect(within(card).getAllByRole("listitem")[1]).toHaveTextContent(
       "Romanian deadlift3 × 818 kg",
     );
+  });
+
+  it("shows each tune-up race in the skeleton, the detail window and its card, with no pace", async () => {
+    renderAt("/plan", {
+      paceZones: paceZonesWith(ZONES_10K),
+      plans: plansWith(RACE_PLANS),
+    });
+    const detail = await screen.findByRole("region", { name: "Detail window" });
+    expect(
+      await within(detail).findByText("8.0 mi · E 8:23–10:02 /mi"),
+    ).toBeInTheDocument();
+
+    const weeks = within(detail).getAllByRole("region");
+    expect(weeks.map((week) => week.getAttribute("aria-label"))).toEqual([
+      "Week 1",
+      "Week 2",
+    ]);
+    expect(
+      within(weeks[0] ?? detail).getAllByRole("listitem")[6],
+    ).toHaveTextContent(/^Sun 12\/6RACEParkrun3\.1 mi · fixed session$/);
+    const rows = within(
+      screen.getByRole("region", { name: "Skeleton by week" }),
+    ).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent(
+      "1Mon 11/30Base268.0 · 5K Dec 6Detail window",
+    );
+    expect(rows[11]).toHaveTextContent("11Mon 2/8Build3310.0Skeleton");
+    expect(rows[12]).toHaveTextContent(
+      "12Mon 2/15Peak4214.0 · 10K Feb 20Skeleton",
+    );
+    const card = screen.getByRole("region", { name: "Tune-up races" });
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Parkrun · 5K · Sun Dec 6 · fixed sessionRemove",
+      "City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
+    ]);
+  });
+
+  it("removes a tune-up race once the runner confirms, and keeps it with Keep", async () => {
+    const saved: TuneUpRace[][] = [];
+    renderAt("/plan", {
+      plans: plansWith(RACE_PLANS),
+      builds: buildsWith([null], [], [], saved),
+    });
+    const card = await screen.findByRole("region", { name: "Tune-up races" });
+    const row = () => within(card).getAllByRole("listitem")[1] ?? card;
+
+    fireEvent.click(within(row()).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(row()).getByRole("button", { name: "Keep" }));
+    expect(
+      within(row()).queryByRole("button", { name: "Remove and rebuild" }),
+    ).toBeNull();
+    expect(saved).toEqual([]);
+    fireEvent.click(within(row()).getByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      within(row()).getByRole("button", { name: "Remove and rebuild" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(saved).toEqual([[PARKRUN]]);
+  });
+
+  it("shows why a tune-up race cannot be removed, and the rest of the page", async () => {
+    const reason = "A plan build is already running.";
+    renderAt("/plan", {
+      plans: plansWith(RACE_PLANS),
+      builds: {
+        ...buildsWith([null]),
+        saveTuneUps: () => Promise.reject(new PlansError(reason)),
+      },
+    });
+    const card = await screen.findByRole("region", { name: "Tune-up races" });
+
+    fireEvent.click(
+      within(card).getAllByRole("button", { name: "Remove" })[0] ?? card,
+    );
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Remove and rebuild" }),
+    );
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(reason);
+    expect(
+      screen.getByRole("region", { name: "Skeleton by week" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Detail window" }),
+    ).toBeInTheDocument();
+  });
+
+  it("lists no tune-up race, and offers no Remove beside a plan that waits", async () => {
+    renderAt("/plan", { plans: plansWith(PLAN_PLANS) });
+    expect(
+      await screen.findByRole("region", { name: "Tune-up races" }),
+    ).toHaveTextContent(/^Tune-up racesNo tune-up races\.$/);
+    cleanup();
+
+    renderAt("/plan", {
+      plans: plansWith({ active: RACE_PLANS.active, pending: PLAN }),
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Show the active plan" }),
+    );
+    const card = screen.getByRole("region", { name: "Tune-up races" });
+    expect(within(card).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(card).queryByRole("button")).toBeNull();
   });
 
   it("shows each lifting session on its day, and the exercises of the one picked", async () => {
@@ -2481,6 +2652,9 @@ describe("Maintenance plan", () => {
         screen.queryByRole("region", { name: "Skeleton by week" }),
       ).toBeNull();
       expect(screen.queryByRole("img", { name: /^Weekly miles/ })).toBeNull();
+      expect(
+        screen.queryByRole("region", { name: "Tune-up races" }),
+      ).toBeNull();
       const offer = screen.getByRole("region", { name: "Add an event" });
       expect(offer).toHaveTextContent("Training for something?");
       expect(await within(offer).findByText("25 mi/wk")).toBeInTheDocument();

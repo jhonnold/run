@@ -55,12 +55,16 @@ export function planWeek(plan: Plan, now: Date): SkeletonWeek | null {
   return plan.weeks.find((week) => week.startsOn === monday) ?? null;
 }
 
-/** Whether `now` falls in a week of the plan that has no sessions yet, past the detail window. */
+/**
+ * Whether `now` falls in a week of the plan that has no sessions yet, past the detail window. A
+ * tune-up race is a fixed session that code places in any week, so it does not count.
+ */
 export function sessionsPending(plan: Plan, now: Date): boolean {
   const week = planWeek(plan, now);
   if (week === null) return false;
   const days = weekDays(week.startsOn);
-  return ![...plan.sessions, ...plan.lifts].some((s) => days.includes(s.on));
+  const runs = plan.sessions.filter((s) => s.runType !== "race");
+  return ![...runs, ...plan.lifts].some((s) => days.includes(s.on));
 }
 
 export interface WeekDistance {

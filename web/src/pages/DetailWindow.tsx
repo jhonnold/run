@@ -38,12 +38,18 @@ export function paceRange(
   return zone === undefined ? null : `${formatZone(zone, unit)} /${unit}`;
 }
 
-/** The distance, zone code and pace range of a run session, for example "8.0 mi · E 9:05–9:35 /mi". */
+/**
+ * The distance, zone code and pace range of a run session, for example "8.0 mi · E 9:05–9:35 /mi".
+ * A tune-up race has no pace: "6.2 mi · fixed session".
+ */
 export function runDetail(
   session: RunSession,
   zones: PaceZones | null,
   unit: DistanceUnit,
 ): string {
+  if (session.runType === "race") {
+    return `${inUnit(session.distanceM, unit)} · fixed session`;
+  }
   const code = ZONE_LABELS[session.paceZone][0];
   const range = paceRange(session, zones, unit);
   return `${inUnit(session.distanceM, unit)} · ${code}${range === null ? "" : ` ${range}`}`;
@@ -64,7 +70,10 @@ interface DetailWindowProps {
   onSelect: (lift: LiftingSession) => void;
 }
 
-/** The weeks with full sessions. Each session's paces come from the pace zones now. */
+/**
+ * The weeks with full sessions. Each session's paces come from the pace zones now. A tune-up race
+ * alone, in a skeleton week, does not make a week of the detail window.
+ */
 export function DetailWindow({
   plan,
   zones,
@@ -75,7 +84,10 @@ export function DetailWindow({
   const weeks = plan.weeks
     .map((week) => ({ week, days: weekDays(week.startsOn) }))
     .filter(({ days }) =>
-      [...plan.sessions, ...plan.lifts].some((s) => days.includes(s.on)),
+      [
+        ...plan.sessions.filter((s) => s.runType !== "race"),
+        ...plan.lifts,
+      ].some((s) => days.includes(s.on)),
     );
 
   return (
