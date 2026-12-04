@@ -479,6 +479,7 @@ const PLAN: Plan = {
   lifts: LIFTS,
   createdAt: "2026-11-29T16:00:00",
   approvedAt: null,
+  mobility: [],
 };
 
 const NO_PLANS: Plans = { active: null, pending: null };
@@ -649,6 +650,7 @@ function plansWith(
     changeTarget: (weeklyTargetM) =>
       Promise.resolve({ weeklyTargetM, rebuild: "unchanged", build: null }),
     fitness: () => Promise.resolve(FITNESS),
+    eventResult: () => Promise.resolve(null),
     ...overrides,
   };
 }
@@ -7032,4 +7034,51 @@ describe("Edit the event", () => {
     ).toBeInTheDocument();
     expect(removed).toEqual([24 * METERS_PER_MILE]);
   });
+});
+
+describe("a recovery block", () => {
+  /** The active block after a goal event: 2 easy weeks from Mon Nov 30, mobility on Tuesday. */
+  const RECOVERY_PLANS: Plans = {
+    active: {
+      ...PLAN,
+      kind: "recovery",
+      state: "active",
+      event: null,
+      weeks: PLAN.weeks
+        .slice(0, 2)
+        .map((week) => ({ ...week, phase: "base", liftSets: 0 })),
+      sessions: [
+        run("2026-12-02", "easy", 4, "easy"),
+        run("2026-12-04", "easy", 4, "easy"),
+        run("2026-12-08", "easy", 5, "easy"),
+      ],
+      lifts: [],
+      mobility: [
+        {
+          id: 41,
+          on: "2026-12-01",
+          minutes: 20,
+          description: "Mobility: hips, calves and ankles",
+          state: "planned",
+          markedAt: null,
+        },
+      ],
+      approvedAt: "2026-11-30T05:00:00",
+    },
+    pending: null,
+  };
+
+  it.each(["/", "/plan"])(
+    "%s renders a recovery block with no event and mobility",
+    async (path) => {
+      renderAt(path, {
+        plans: plansWith(RECOVERY_PLANS),
+        now: new Date(2026, 11, 1, 7),
+      });
+
+      // The real layouts come later: the page parses the block and shows its runs.
+      expect(await screen.findAllByText("Easy run")).not.toHaveLength(0);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
 });
