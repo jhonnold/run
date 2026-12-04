@@ -5812,6 +5812,9 @@ describe("Run review", () => {
       preview: () => Promise.resolve(removal),
       save: () => Promise.resolve(saved),
     });
+    const adjustmentCheck = vi.fn<AdjustmentCheckClient>(() =>
+      Promise.reject(new Error("Down.")),
+    );
     const dialog = await openRemoval({
       review: vi
         .fn<RunReviewClient>()
@@ -5821,6 +5824,7 @@ describe("Run review", () => {
         })
         .mockResolvedValue({ ...linked, session: null, unplanned: true }),
       links,
+      adjustmentCheck,
     });
 
     expect(screen.getByText("Linked session · manual")).toBeInTheDocument();
@@ -5848,6 +5852,8 @@ describe("Run review", () => {
     const card = within(screen.getByRole("region", { name: "Linked session" }));
     expect(await card.findByText("Unplanned")).toBeInTheDocument();
     expect(card.getByRole("button")).toHaveTextContent("Link to a session");
+    // The trigger check reads again for the new link.
+    expect(adjustmentCheck).toHaveBeenCalledTimes(2);
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
