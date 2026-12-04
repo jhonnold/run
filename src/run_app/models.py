@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import IntEnum, StrEnum
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -578,6 +579,77 @@ class RunReview:
     """The pace zone that the reps are scored against. None when no lap has a score."""
     linkable: bool = False
     """The activity is in a week of the active plan, so the runner can change its link."""
+
+
+class TriggerKind(StrEnum):
+    """The condition that starts an adjustment."""
+
+    MISSED = "missed"
+    PARTIAL = "partial"
+    PACE = "pace"
+    HEART_RATE = "heart_rate"
+
+
+@dataclass(frozen=True)
+class PaceCheck:
+    """The pace of a run against its zone in s/km: the "average" of the activity, or the "reps"
+    of a hard session together. `off_s_per_km` is 0 in the zone, else the distance to the nearer
+    bound."""
+
+    basis: Literal["average", "reps"]
+    zone: PaceZoneName
+    pace_s_per_km: float
+    off_s_per_km: float
+    direction: RepVerdict
+    limit_s_per_km: float
+    fired: bool
+
+
+@dataclass(frozen=True)
+class HeartRateCheck:
+    """The average heart rate of a run against the top of heart rate zone 2. `over_bpm` is
+    negative under the top."""
+
+    average_bpm: int
+    ceiling_bpm: int
+    over_bpm: int
+    limit_bpm: int
+    fired: bool
+
+
+@dataclass(frozen=True)
+class SessionCheck:
+    """What code measured on the activity of a run session, and which triggers fired.
+
+    `partial` is True when the partial trigger fires. None means that the check did not run.
+    """
+
+    partial: bool
+    pace: PaceCheck | None
+    heart_rate: HeartRateCheck | None
+
+    @property
+    def fired(self) -> tuple[TriggerKind, ...]:
+        return tuple(
+            kind
+            for kind, fired in (
+                (TriggerKind.PARTIAL, self.partial),
+                (TriggerKind.PACE, self.pace is not None and self.pace.fired),
+                (TriggerKind.HEART_RATE, self.heart_rate is not None and self.heart_rate.fired),
+            )
+            if fired
+        )
+
+
+@dataclass(frozen=True)
+class Trigger:
+    """A trigger that fired for one cause. `key` names the cause, never by a database id, so that
+    each cause starts one adjustment at most. A missed session has no check."""
+
+    kind: TriggerKind
+    key: str
+    session: "RunSession"
+    check: SessionCheck | None = None
 
 
 @dataclass(frozen=True)
