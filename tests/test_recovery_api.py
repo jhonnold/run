@@ -75,10 +75,12 @@ def test_the_event_result_is_the_goal_event_of_the_last_block_and_its_race(
     }
 
 
+@pytest.mark.parametrize("sync_minutes", ["0", "30"])
 def test_with_the_job_on_the_app_starts_the_block_and_records_the_race_the_day_after_the_event(
-    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch, sync_minutes: str
 ) -> None:
-    """The real today: the event was yesterday. The Garmin poll is off, so the job runs at once."""
+    """The real today: the event was yesterday. With the Garmin poll off the job runs at once,
+    else after the first poll, which calls no one here: no Garmin key is stored."""
     yesterday = datetime.now().astimezone().date() - timedelta(days=1)
     first = yesterday - timedelta(days=yesterday.weekday(), weeks=11)
     weeks = tuple(
@@ -96,6 +98,7 @@ def test_with_the_job_on_the_app_starts_the_block_and_records_the_race_the_day_a
     race = replace(RACE, started_at_local=start, started_at_utc=start.replace(tzinfo=UTC))
     SqlActivityStore(migrated_engine).upsert([race])
     monkeypatch.setenv("RUN_RECOVERY_JOB", "1")
+    monkeypatch.setenv("RUN_GARMIN_SYNC_MINUTES", sync_minutes)
 
     with TestClient(build_app()) as client:
         deadline = time_now() + 10
