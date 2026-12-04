@@ -10996,6 +10996,29 @@ describe("Health page", () => {
     );
   });
 
+  it("shows the range that the runner picked last, whatever answers last", async () => {
+    let answer14: (signals: HealthSignals) => void = () => undefined;
+    renderAt("/health", {
+      healthSignals: (days) =>
+        days === 14
+          ? new Promise((resolve) => (answer14 = resolve))
+          : Promise.resolve(healthOf(days, {})),
+    });
+    await screen.findAllByRole("img", { name: /over 90 days$/ });
+
+    fireEvent.click(screen.getByRole("button", { name: "14 d" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 y" }));
+    await screen.findAllByRole("img", { name: /over 365 days$/ });
+    await act(async () => {
+      answer14(healthOf(14, {}));
+      await Promise.resolve();
+    });
+
+    expect(screen.getAllByRole("img", { name: /over 365 days$/ })).toHaveLength(
+      8,
+    );
+  });
+
   it("says when no health signals have synced yet", async () => {
     renderAt("/health", {
       healthSignals: healthSignalsWith({
