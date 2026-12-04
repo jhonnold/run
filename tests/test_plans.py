@@ -1007,29 +1007,50 @@ def test_a_change_to_the_event_needs_an_event_plan_and_open_weeks(
         assert build.event == replace(event, tune_ups=races)
 
 
-def test_an_edited_event_whose_taper_has_started_since_the_build_is_out_of_date() -> None:
-    """Built on Sunday of week 2 for an event in week 5, whose taper starts in week 3, and
-    approved on Monday of week 3."""
+@pytest.mark.parametrize(
+    ("edited", "weeks", "built_on", "approved_on", "error"),
+    [
+        # The taper of the event in week 5 starts in week 3.
+        pytest.param(
+            replace(HALF, run_on=day(5, 6)),
+            5,
+            day(2, 6),
+            day(3, 0),
+            "taper starts in a week that has started",
+            id="moved",
+        ),
+        pytest.param(replace(HALF, goal_s=6120), 16, day(14, 0), day(14, 1), None, id="goal"),
+    ],
+)
+def test_an_edited_event_whose_taper_has_started_since_the_build_is_out_of_date(
+    edited: Event, weeks: int, built_on: date, approved_on: date, error: str | None
+) -> None:
+    """A new date or distance whose taper starts in a week that started after the build is out
+    of date. A new goal keeps the taper, so it is approved in the taper."""
     setup = _event_plan_setup()
-    setup.today = day(2, 6)
+    setup.today = built_on
     active = setup.plans.plans[0]
-    edited = replace(HALF, run_on=day(5, 6))
     build = setup.builds.start(edited, NOW, base_plan_id=active.id)
-    weeks = design_plan().weeks[:5]
-    end = day(6, 0)
+    end = day(weeks + 1, 0)
     short = Proposal(
-        weeks,
+        design_plan().weeks[:weeks],
         tuple(s for s in active.sessions if s.on < end),
         tuple(lift for lift in active.lifts if lift.on < end),
     )
     pending = setup.plans.add_pending(build.id, short, STARTS_ON, 24 * MILE_M, NOW)
     setup.builds.finish(build.id, BuildState.READY, NOW, plan_id=pending.id)
-    setup.today = day(3, 0)
+    setup.today = approved_on
 
-    with pytest.raises(MissingPlanInputError, match="taper starts in a week that has started"):
+    if error is not None:
+        with pytest.raises(MissingPlanInputError, match=error):
+            setup.manager.approve(pending.id)
+        assert setup.manager.plans() == Plans(active, pending)
+    else:
         setup.manager.approve(pending.id)
-
-    assert setup.manager.plans() == Plans(active, pending)
+        plans = setup.manager.plans()
+        assert plans.pending is None
+        assert plans.active is not None
+        assert plans.active.event == edited
 
 
 def _weeks_of_runs(easy_mi: float) -> tuple[Activity, ...]:
