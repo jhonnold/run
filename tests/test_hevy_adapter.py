@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 import traceback
 from pathlib import Path
@@ -11,14 +12,34 @@ from requests.adapters import BaseAdapter
 from run_app.adapters.hevy import HevyApi
 from run_app.errors import (
     HevyKeyRejectedError,
+    HevyNotFoundError,
     HevyNotProError,
     HevyRateLimitedError,
+    HevyRequestRejectedError,
     HevyUnavailableError,
 )
-from run_app.hevy import HevyUser
+from run_app.hevy import (
+    CustomTemplate,
+    HevyFolder,
+    HevyRoutine,
+    HevyTemplate,
+    HevyUser,
+    RoutineDraft,
+    RoutineExercise,
+    RoutineSet,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hevy"
 KEY = "secret-hevy-key"
+DRAFT = RoutineDraft(
+    "RUN · Lift A · Tue Dec 8",
+    "Planned by run.",
+    42,
+    (
+        RoutineExercise("3BC06AD3", (RoutineSet(8, None, 22.68),)),
+        RoutineExercise("99", (RoutineSet(None, 30, None),)),
+    ),
+)
 
 type Reply = tuple[int, str] | Exception
 
@@ -133,3 +154,154 @@ def test_a_rejected_key_carries_its_status_and_logs_hevys_error(
 
     assert raised.value.status_code == 401
     assert "Hevy answered 401: bad key" in caplog.text
+
+
+def _body(request: requests.PreparedRequest) -> object:
+    assert isinstance(request.body, str)
+    return json.loads(request.body)
+
+
+def test_every_routine_call_sends_the_key_in_the_header_and_reads_its_answer() -> None:
+    transport = RouteTransport(
+        {
+            ("GET", "/v1/exercise_templates"): (200, fixture("exercise_templates_page1")),
+            ("POST", "/v1/exercise_templates"): (200, fixture("template_created")),
+            ("GET", "/v1/routine_folders"): (200, fixture("routine_folders")),
+            ("POST", "/v1/routine_folders"): (201, fixture("folder_created")),
+            ("GET", "/v1/routines"): (200, fixture("routines_page1")),
+            ("POST", "/v1/routines"): (201, fixture("routine_created")),
+            ("PUT", "/v1/routines/r1"): (200, fixture("routine_created")),
+        }
+    )
+    api = api_with(transport)
+    plank = CustomTemplate("Copenhagen plank", "duration", "none", "abdominals")
+
+    assert api.templates(KEY, 1) == (
+        [
+            HevyTemplate("D04AC939", "Squat (Barbell)", custom=False),
+            HevyTemplate("3BC06AD3", "Goblet Squat", custom=False),
+            HevyTemplate("99", "Copenhagen plank", custom=True),
+        ],
+        2,
+    )
+    assert api.create_template(KEY, plank) == "123"
+    assert api.folders(KEY, 1) == ([HevyFolder(42, "RUN")], 1)
+    assert api.create_folder(KEY, "RUN") == 43
+    assert api.routines(KEY, 2) == (
+        [
+            HevyRoutine("b459cba5-cd6d-463c-abd6-54f8eafcadcb", "RUN · Lift A · Tue Dec 8", 42),
+            HevyRoutine("0c8b2d4e-1111-4a2b-9c3d-123456789abc", "Push day", None),
+        ],
+        3,
+    )
+    assert api.create_routine(KEY, DRAFT) == "b459cba5-cd6d-463c-abd6-54f8eafcadcb"
+    api.update_routine(KEY, "r1", DRAFT)
+
+    assert len(transport.requests) == 7
+    for request in transport.requests:
+        assert request.headers["api-key"] == KEY
+        assert KEY not in str(request.url)
+    templates, routines = transport.requests[0], transport.requests[4]
+    assert urlsplit(str(templates.url)).query == "page=1&pageSize=100"
+    assert urlsplit(str(routines.url)).query == "page=2&pageSize=10"
+    assert _body(transport.requests[1]) == {
+        "exercise": {
+            "title": "Copenhagen plank",
+            "exercise_type": "duration",
+            "equipment_category": "none",
+            "muscle_group": "abdominals",
+            "other_muscles": [],
+        }
+    }
+    assert _body(transport.requests[3]) == {"routine_folder": {"title": "RUN"}}
+
+
+def test_a_routine_is_sent_in_the_documented_shape() -> None:
+    transport = RouteTransport({("POST", "/v1/routines"): (201, fixture("routine_created"))})
+
+    api_with(transport).create_routine(KEY, DRAFT)
+
+    def a_set(weight: float | None, reps: int | None, seconds: int | None) -> dict[str, object]:
+        return {
+            "type": "normal",
+            "weight_kg": weight,
+            "reps": reps,
+            "distance_meters": None,
+            "duration_seconds": seconds,
+            "custom_metric": None,
+            "rep_range": None,
+        }
+
+    def an_exercise(template_id: str, one: dict[str, object]) -> dict[str, object]:
+        return {
+            "exercise_template_id": template_id,
+            "superset_id": None,
+            "rest_seconds": None,
+            "notes": None,
+            "sets": [one],
+        }
+
+    assert _body(transport.requests[0]) == {
+        "routine": {
+            "title": "RUN · Lift A · Tue Dec 8",
+            "folder_id": 42,
+            "notes": "Planned by run.",
+            "exercises": [
+                an_exercise("3BC06AD3", a_set(22.68, 8, None)),
+                an_exercise("99", a_set(None, None, 30)),
+            ],
+        }
+    }
+
+
+def test_a_created_routine_in_a_list_gives_its_id() -> None:
+    created = json.loads(fixture("routine_created"))
+    body = json.dumps({"routine": [created["routine"]]})
+    transport = RouteTransport({("POST", "/v1/routines"): (201, body)})
+
+    empty = RouteTransport({("POST", "/v1/routines"): (201, '{"routine": []}')})
+
+    assert api_with(transport).create_routine(KEY, DRAFT) == created["routine"]["id"]
+    with pytest.raises(HevyUnavailableError):
+        api_with(empty).create_routine(KEY, DRAFT)
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        ((404, '{"error": "Routine doesn\'t exist"}'), HevyNotFoundError),
+        ((400, '{"error": "Invalid exercise template id"}'), HevyRequestRejectedError),
+        ((403, fixture("limit_exceeded")), HevyRequestRejectedError),
+        ((429, ""), HevyRateLimitedError),
+        ((502, ""), HevyUnavailableError),
+    ],
+)
+def test_a_routine_update_that_fails_raises_a_domain_error(
+    reply: Reply, error: type[Exception], caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = RouteTransport({("PUT", "/v1/routines/r1"): reply})
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(error) as raised:
+        api_with(transport).update_routine(KEY, "r1", DRAFT)
+
+    assert KEY not in str(raised.value)
+    assert KEY not in caplog.text
+
+
+def test_a_refused_routine_carries_its_status_and_logs_hevys_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transport = RouteTransport({("POST", "/v1/routines"): (400, '{"error": "bad set"}')})
+
+    with pytest.raises(HevyRequestRejectedError) as raised:
+        api_with(transport).create_routine(KEY, DRAFT)
+
+    assert raised.value.status_code == 400
+    assert "Hevy answered 400: bad set" in caplog.text
+
+
+def test_a_template_page_of_another_shape_is_unavailable() -> None:
+    transport = RouteTransport({("GET", "/v1/exercise_templates"): (200, '{"page": 1}')})
+
+    with pytest.raises(HevyUnavailableError):
+        api_with(transport).templates(KEY, 1)

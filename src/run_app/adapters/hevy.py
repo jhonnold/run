@@ -2,9 +2,12 @@
 
 The shapes come from Hevy's OpenAPI document (https://developers.hevy.com/openapi.json), read on
 2026-12-04. No response has been recorded yet. ASSUMED, until checked with a real key:
-- a wrong key gets a 4xx other than 429 (the document lists no 401).
+- a wrong key gets a 4xx other than 429 (the document lists no 401);
+- the integer id that a template create returns is the template's id, as a string;
+- the routine create returns the routine, or a list that holds it.
 """
 
+import json
 import logging
 
 import requests
@@ -18,12 +21,24 @@ from run_app.errors import (
     HevyRequestRejectedError,
     HevyUnavailableError,
 )
-from run_app.hevy import HevyUser
+from run_app.hevy import (
+    CustomTemplate,
+    HevyFolder,
+    HevyRoutine,
+    HevyTemplate,
+    HevyUser,
+    RoutineDraft,
+)
 
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.hevyapp.com"
 TIMEOUT_S = 30
+ROUTINES_PAGE_SIZE = 10
+"""The most routines or routine folders that Hevy gives on one page."""
+TEMPLATES_PAGE_SIZE = 100
+LIMIT_ERRORS = ("routine-limit-exceeded", "exceeds-custom-exercise-limit")
+"""The errors of a 403 that refuse one request over an account limit, not the key."""
 _REDIRECT = 300
 _BAD_REQUEST = 400
 _TOO_MANY = 429
@@ -42,8 +57,85 @@ class _UserInfo(BaseModel):
     data: _User
 
 
+class _Template(BaseModel):
+    id: str
+    title: str
+    is_custom: bool
+
+
+class _TemplatePage(BaseModel):
+    page_count: int
+    exercise_templates: list[_Template]
+
+
+class _TemplateCreated(BaseModel):
+    id: int | str
+
+
+class _Folder(BaseModel):
+    id: int
+    title: str
+
+
+class _FolderPage(BaseModel):
+    page_count: int
+    routine_folders: list[_Folder]
+
+
+class _Routine(BaseModel):
+    id: str
+    title: str
+    folder_id: int | None
+
+
+class _RoutinePage(BaseModel):
+    page_count: int
+    routines: list[_Routine]
+
+
+class _RoutineCreated(BaseModel):
+    routine: _Routine | list[_Routine]
+
+
 class _Error(BaseModel):
     error: str
+
+
+def _routine(routine: _Routine) -> HevyRoutine:
+    return HevyRoutine(routine.id, routine.title, routine.folder_id)
+
+
+def _body(draft: RoutineDraft) -> dict[str, object]:
+    """The routine as Hevy's POST and PUT take it. Every set is a normal set."""
+    exercises = [
+        {
+            "exercise_template_id": exercise.template_id,
+            "superset_id": None,
+            "rest_seconds": None,
+            "notes": None,
+            "sets": [
+                {
+                    "type": "normal",
+                    "weight_kg": one.weight_kg,
+                    "reps": one.reps,
+                    "distance_meters": None,
+                    "duration_seconds": one.duration_s,
+                    "custom_metric": None,
+                    "rep_range": None,
+                }
+                for one in exercise.sets
+            ],
+        }
+        for exercise in draft.exercises
+    ]
+    return {
+        "routine": {
+            "title": draft.title,
+            "folder_id": draft.folder_id,
+            "notes": draft.notes,
+            "exercises": exercises,
+        }
+    }
 
 
 def _error_text(response: requests.Response) -> str:
@@ -64,6 +156,8 @@ def _domain_error(response: requests.Response) -> Exception:
     logger.warning("Hevy answered %s: %s", status, error)
     if status == _NOT_FOUND:
         return HevyNotFoundError()
+    if status == _FORBIDDEN and error in LIMIT_ERRORS:
+        return HevyRequestRejectedError(status)
     if status in {_UNAUTHORIZED, _FORBIDDEN}:
         return HevyKeyRejectedError(status)
     return HevyRequestRejectedError(status)
@@ -83,12 +177,22 @@ class HevyApi:
     def __init__(self, session: requests.Session | None = None) -> None:
         self._session = session or requests.Session()
 
-    def _send(self, method: str, path: str, api_key: str) -> requests.Response:
+    def _send(
+        self,
+        method: str,
+        path: str,
+        api_key: str,
+        *,
+        params: dict[str, int] | None = None,
+        body: dict[str, object] | None = None,
+    ) -> requests.Response:
         try:
             response = self._session.request(
                 method,
                 f"{BASE_URL}{path}",
                 headers={"api-key": api_key, "content-type": "application/json"},
+                params=params,
+                data=None if body is None else json.dumps(body),
                 timeout=TIMEOUT_S,
                 allow_redirects=False,
             )
@@ -111,3 +215,54 @@ class HevyApi:
         if not info.data.is_pro:
             raise HevyNotProError
         return HevyUser(str(info.data.id), is_pro=True)
+
+    def templates(self, api_key: str, page: int) -> tuple[list[HevyTemplate], int]:
+        """One page of the built-in and custom exercise templates, and the number of pages."""
+        params = {"page": page, "pageSize": TEMPLATES_PAGE_SIZE}
+        found = _parse(
+            _TemplatePage, self._send("GET", "/v1/exercise_templates", api_key, params=params)
+        )
+        templates = [HevyTemplate(t.id, t.title, t.is_custom) for t in found.exercise_templates]
+        return templates, found.page_count
+
+    def create_template(self, api_key: str, template: CustomTemplate) -> str:
+        body: dict[str, object] = {
+            "exercise": {
+                "title": template.title,
+                "exercise_type": template.exercise_type,
+                "equipment_category": template.equipment,
+                "muscle_group": template.muscle_group,
+                "other_muscles": [],
+            }
+        }
+        response = self._send("POST", "/v1/exercise_templates", api_key, body=body)
+        return str(_parse(_TemplateCreated, response).id)
+
+    def folders(self, api_key: str, page: int) -> tuple[list[HevyFolder], int]:
+        params = {"page": page, "pageSize": ROUTINES_PAGE_SIZE}
+        found = _parse(
+            _FolderPage, self._send("GET", "/v1/routine_folders", api_key, params=params)
+        )
+        return [HevyFolder(f.id, f.title) for f in found.routine_folders], found.page_count
+
+    def create_folder(self, api_key: str, title: str) -> int:
+        body: dict[str, object] = {"routine_folder": {"title": title}}
+        return _parse(_Folder, self._send("POST", "/v1/routine_folders", api_key, body=body)).id
+
+    def routines(self, api_key: str, page: int) -> tuple[list[HevyRoutine], int]:
+        params = {"page": page, "pageSize": ROUTINES_PAGE_SIZE}
+        found = _parse(_RoutinePage, self._send("GET", "/v1/routines", api_key, params=params))
+        return [_routine(r) for r in found.routines], found.page_count
+
+    def create_routine(self, api_key: str, draft: RoutineDraft) -> str:
+        response = self._send("POST", "/v1/routines", api_key, body=_body(draft))
+        created = _parse(_RoutineCreated, response).routine
+        if isinstance(created, list):
+            if not created:
+                raise HevyUnavailableError
+            return created[0].id
+        return created.id
+
+    def update_routine(self, api_key: str, routine_id: str, draft: RoutineDraft) -> None:
+        """Replace the routine. A routine that is gone from the account raises HevyNotFoundError."""
+        self._send("PUT", f"/v1/routines/{routine_id}", api_key, body=_body(draft))
