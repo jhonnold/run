@@ -50,6 +50,7 @@ from run_app.models import (
     HomeGym,
     LiftRequest,
     PaceZoneName,
+    PlanKind,
     PlanState,
     ProposalRequest,
     Result,
@@ -93,12 +94,11 @@ async def _claude(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[
     yield ResultMessage("success", 2600, 2400, False, 2, "session", structured_output=answer)  # noqa: FBT003
 
 
-@contextmanager
-def _client(engine: Engine, tmp_path: Path) -> Generator[TestClient]:
+def _manager(engine: Engine, proposer: ClaudeProposer | GeneratedProposer) -> PlanManager:
     settings = SqlSettingsStore(engine)
     activities = SqlActivityStore(engine)
-    manager = PlanManager(
-        ClaudeProposer("claude", None, tmp_path, query=_claude),
+    return PlanManager(
+        proposer,
         SqlPlanStore(engine),
         SqlPlanBuildStore(engine),
         baseline=BaselineManager(activities, settings, lambda: TODAY),
@@ -107,6 +107,11 @@ def _client(engine: Engine, tmp_path: Path) -> Generator[TestClient]:
         today=lambda: TODAY,
         now=lambda: NOW,
     )
+
+
+@contextmanager
+def _client(engine: Engine, tmp_path: Path) -> Generator[TestClient]:
+    manager = _manager(engine, ClaudeProposer("claude", None, tmp_path, query=_claude))
     app = build_app()
     app.dependency_overrides[plan_manager] = lambda: manager
     with TestClient(app) as client:
@@ -218,6 +223,41 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
     old = SqlPlanStore(migrated_engine).get(first)
     assert old is not None
     assert old.state is PlanState.REPLACED
+
+
+def test_a_maintenance_plan_is_stored_with_4_full_weeks_and_replaces_the_event_plan(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    event_plan = _build(client)
+    client.post(f"/api/plans/{event_plan}/approve")
+    manager = _manager(migrated_engine, GeneratedProposer(retry=True))
+    target = 20 * MILE_M
+
+    build_id = manager.start_maintenance(target).id
+    manager.run(build_id)
+
+    build = SqlPlanBuildStore(migrated_engine).get(build_id)
+    assert build is not None
+    assert (build.kind, build.event, build.weekly_target_m) == (PlanKind.MAINTENANCE, None, target)
+    # The first try of `fake-retry` falls short of the target in week 4.
+    [first] = build.tries
+    assert {(f.guardrail, f.week) for f in first.failures} == {(Guardrail.WEEKLY_TARGET, 4)}
+    assert build.plan_id is not None
+    plan = SqlPlanStore(migrated_engine).get(build.plan_id)
+    assert plan is not None
+    assert (plan.kind, plan.event, plan.weekly_target_m) == (PlanKind.MAINTENANCE, None, target)
+    assert (plan.starts_on, [w.number for w in plan.weeks]) == (STARTS_ON, [1, 2, 3, 4])
+    assert {week_of(STARTS_ON, s.on) for s in (*plan.sessions, *plan.lifts)} == {1, 2, 3, 4}
+    # Below the 24 mi baseline, every week aims at the target.
+    assert all(abs(w.volume_m / target - 1) <= WEEKLY_TARGET_MATCH for w in plan.weeks)
+    assert all(w.phase == "base" for w in plan.weeks)
+
+    active = manager.approve(plan.id)
+
+    assert (active.id, active.state) == (plan.id, PlanState.ACTIVE)
+    replaced = SqlPlanStore(migrated_engine).get(event_plan)
+    assert replaced is not None
+    assert replaced.state is PlanState.REPLACED
 
 
 def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:

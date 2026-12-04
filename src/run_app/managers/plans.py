@@ -19,6 +19,7 @@ from run_app.guardrails import check
 from run_app.lifting import GEAR_NAMES
 from run_app.models import (
     Baseline,
+    BaselineValues,
     BuildState,
     Event,
     Exercise,
@@ -31,6 +32,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    PlanKind,
     Plans,
     PlanState,
     Proposal,
@@ -40,11 +42,14 @@ from run_app.models import (
 )
 from run_app.plan import (
     EVENT_DISTANCE,
+    MAINTENANCE_WEEKS,
     MAX_EVENT_M,
     MAX_PLAN_WEEKS,
     MAX_TRIES,
     MIN_EVENT_M,
     MIN_PLAN_WEEKS,
+    MIN_RUN_DAYS,
+    first_open_week,
     plan_start,
     week_count,
 )
@@ -147,9 +152,18 @@ class SettingsSource(Protocol):
         """The exercises that the gym profile allows."""
         ...
 
+    def maintenance_target(self) -> float | None: ...
+
+    def check_maintenance_target(self, weekly_m: float) -> None:
+        """Raise `InvalidTargetError` for a target out of its limits."""
+        ...
+
+    def save_maintenance_target(self, weekly_m: float) -> float: ...
+
 
 class PlanManager:
-    """Build an event plan: Claude proposes, the guardrails check, 3 tries at most.
+    """Build an event or a maintenance plan: Claude proposes, the guardrails check, 3 tries at
+    most.
 
     A proposal that passes becomes the pending plan. Nothing else changes until the runner
     approves it, and a build that fails changes nothing.
@@ -182,6 +196,15 @@ class PlanManager:
         self._request(event)
         return self._builds.start(event, self._now())
 
+    def start_maintenance(self, weekly_target_m: float) -> PlanBuild:
+        """Store a running maintenance build, then save the weekly volume target. `run` does the
+        build. A build that cannot start changes nothing."""
+        self._settings.check_maintenance_target(weekly_target_m)
+        self._maintenance_request(weekly_target_m)
+        build = self._builds.start_maintenance(weekly_target_m, None, self._now())
+        self._settings.save_maintenance_target(weekly_target_m)
+        return build
+
     def run(self, build_id: int) -> None:
         """Do the build. An unexpected error fails it, so that a new build can start."""
         try:
@@ -194,20 +217,19 @@ class PlanManager:
         build = self._builds.get(build_id)
         if build is None:
             return
-        if build.event is None:  # The maintenance build comes in a later change of #20.
-            self._builds.finish(build_id, BuildState.FAILED, self._now(), error=UNEXPECTED)
-            return
         try:
-            request = self._request(build.event)
+            request = self._build_request(build)
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
         context = guardrail_context(
             self._settings,
-            build.event,
+            request.event,
             request.starts_on,
             request.baseline.weekly_distance_m,
             request.zones,
+            weekly_target_m=request.weekly_target_m,
+            first_week=request.first_week,
         )
         for _ in range(MAX_TRIES):
             try:
@@ -246,18 +268,25 @@ class PlanManager:
     def approve(self, plan_id: int) -> Plan:
         """Check the pending plan with the guardrails again, then make it the active plan.
 
-        The baseline is the one of the build: the baseline window has moved since. A plan that
-        fails stays pending, and the active plan stays active.
+        The baseline and the weekly volume target are those of the build: the baseline window
+        and the setting may have moved since. In a maintenance plan, failures in the weeks that
+        have started do not count. A plan that fails stays pending, and the active plan stays
+        active.
         """
         plan = self._pending(plan_id)
         zones = self._zones.current()
         if zones is None:
             msg = "Log a race or time trial first. Your pace zones come from it."
             raise MissingPlanInputError(msg)
-        if plan.event is None:  # Every plan is an event plan until maintenance plans (#20).
-            raise PlanNotFoundError
+        maintenance = plan.kind is PlanKind.MAINTENANCE
         context = guardrail_context(
-            self._settings, plan.event, plan.starts_on, plan.baseline_weekly_m, zones
+            self._settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            weekly_target_m=plan.weekly_target_m,
+            first_week=first_open_week(plan.starts_on, self._today()) if maintenance else 1,
         )
         failures = check(Proposal(plan.weeks, plan.sessions, plan.lifts), context)
         if failures:
@@ -280,10 +309,32 @@ class PlanManager:
         """Fail a build that was running when the app stopped."""
         self._builds.abandon_running(self._now(), RESTARTED)
 
+    def _build_request(self, build: PlanBuild) -> ProposalRequest:
+        """The request for the build's kind: an event plan, or a maintenance plan."""
+        if build.event is not None:
+            return self._request(build.event)
+        if build.weekly_target_m is None:
+            msg = "Enter a weekly volume target first."
+            raise MissingPlanInputError(msg)
+        return self._maintenance_request(build.weekly_target_m)
+
     def _request(self, event: Event) -> ProposalRequest:
         starts_on = plan_start(self._today())
         weeks = week_count(starts_on, event.run_on)
         _check_event(event, starts_on, weeks)
+        return self._runner_request(event, starts_on, weeks, *self._inputs())
+
+    def _maintenance_request(self, weekly_target_m: float) -> ProposalRequest:
+        zones, baseline = self._inputs()
+        if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
+            msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
+            raise MissingPlanInputError(msg)
+        request = self._runner_request(
+            None, plan_start(self._today()), MAINTENANCE_WEEKS, zones, baseline
+        )
+        return replace(request, weekly_target_m=weekly_target_m)
+
+    def _inputs(self) -> tuple[PaceZones, BaselineValues]:
         zones = self._zones.current()
         if zones is None:
             msg = "Log a race or time trial first. Your pace zones come from it."
@@ -292,6 +343,17 @@ class PlanManager:
         if baseline is None:
             msg = "Enter your baseline first."
             raise MissingPlanInputError(msg)
+        return zones, baseline
+
+    def _runner_request(
+        self,
+        event: Event | None,
+        starts_on: date,
+        weeks: int,
+        zones: PaceZones,
+        baseline: BaselineValues,
+    ) -> ProposalRequest:
+        """The request with the runner's units, weekly template, exercise list and gear."""
         settings = self._settings
         units = settings.units()
         return ProposalRequest(
@@ -308,12 +370,15 @@ class PlanManager:
         )
 
 
-def guardrail_context(
+def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails check against
     settings: SettingsSource,
     event: Event | None,
     starts_on: date,
     baseline_weekly_m: float,
     zones: PaceZones,
+    *,
+    weekly_target_m: float | None = None,
+    first_week: int = 1,
 ) -> GuardrailContext:
     """The context with the weekly template and the exercises that each equipment profile
     allows now."""
@@ -325,6 +390,8 @@ def guardrail_context(
         zones,
         frozenset(e.key for e in home_exercises(settings)),
         gym_exercises=frozenset(e.key for e in settings.gym_exercises()),
+        weekly_target_m=weekly_target_m,
+        first_week=first_week,
     )
 
 

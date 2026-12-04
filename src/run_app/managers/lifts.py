@@ -162,12 +162,14 @@ class LiftManager:
         if zones is None:
             msg = "Log a race or time trial first. Your pace zones come from it."
             raise MissingPlanInputError(msg)
-        if plan.event is None:  # Every plan is an event plan until maintenance plans (#20).
-            msg = "This plan has no event."
-            raise LiftNotChangeableError(msg)
         settings = self._settings
         context = guardrail_context(
-            settings, plan.event, plan.starts_on, plan.baseline_weekly_m, zones
+            settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            weekly_target_m=plan.weekly_target_m,
         )
         before = Counter(check(_proposal(plan, lift), context))
         request = LiftRequest(

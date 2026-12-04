@@ -26,6 +26,9 @@ MIN_EVENT_M = 5000
 MAX_EVENT_M = 42_195
 EVENT_DISTANCE = "Enter a distance from 5K to the marathon."
 """The message for an event distance out of the limits."""
+MIN_RUN_DAYS = 3
+"""The fewest run days of a maintenance plan: the long run and the light quality session cannot
+hold a week alone."""
 MIN_TARGET_M = 8_000
 MAX_TARGET_M = 160_000
 """The limits of the weekly volume target of a maintenance plan, in meters."""
@@ -54,6 +57,11 @@ def week_count(starts_on: date, event_on: date) -> int:
 def week_of(starts_on: date, on: date) -> int:
     """The number of the plan week that holds `on`. Week 1 starts on `starts_on`."""
     return (on - starts_on).days // 7 + 1
+
+
+def first_open_week(starts_on: date, today: date) -> int:
+    """The first week of the plan that has not started: its Monday is after today."""
+    return max(1, week_of(starts_on, today) + 1)
 
 
 def plan_weeks(starts_on: date, event: Event | None) -> int:
