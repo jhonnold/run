@@ -46,6 +46,10 @@ MOBILITY_TEXT = "Mobility: hips, calves and ankles"
 RESULT_SHARE = (0.95, 1.10)
 """A run finishes the event when its distance is within these shares of the event distance,
 both included."""
+RESULT_DAYS = 28
+"""How many days after the event code still looks for its run, also after the maintenance plan
+has replaced the block: a sync or an upload can come late. The longest block, of 2 weeks after a
+Monday event, ends 20 days after it, and a week more allows for downtime."""
 _TEXTS = ("Optional · easy, by feel", "Easy")
 """The description of the runs of week 1 and of week 2."""
 _DAYS = list(Weekday)

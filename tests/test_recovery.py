@@ -708,3 +708,30 @@ def test_with_a_missing_input_no_build_starts_and_it_is_logged_once(
 
     assert setup.builds.builds == {}
     assert [r.levelname for r in _records(caplog)] == ["ERROR"]
+
+
+@pytest.mark.parametrize(("days", "logged"), [(28, True), (29, False)])
+def test_a_late_race_becomes_the_result_after_the_block_is_replaced_for_4_weeks(
+    days: int, *, logged: bool
+) -> None:
+    setup = _ended(maintenance_plan())
+    block = setup.block()
+    setup.today = STARTS_ON
+    setup.manager.advance()
+    active = setup.plans.active()
+    assert active is not None
+    assert active.kind is PlanKind.MAINTENANCE
+    run_on = date(2026, 11, 22)
+    race = _race(3001, 21_300, on=run_on)
+    setup.upload(race)
+    setup.today = run_on + timedelta(days=days)
+
+    setup.manager.advance()
+    setup.manager.advance()
+
+    result = Result(21_097.5, 5922, run_on, "Spring Half", 3001)
+    assert setup.results.saved == ([result] if logged else [])
+    assert setup.zones.current() == (pace_zones(result) if logged else ZONES)
+    event = replace(EVENT, run_on=run_on)
+    assert setup.manager.event_result() == EventResult(block.id, event, race if logged else None)
+    assert setup.plans.active() == active
