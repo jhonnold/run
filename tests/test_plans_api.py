@@ -1,8 +1,10 @@
 import json
+from collections import Counter
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,14 @@ from run_app.adapters.db import (
 )
 from run_app.api.plans import plan_manager
 from run_app.app import build_app
+from run_app.guardrail_limits import (
+    LIGHT_QUALITY_SHARE_MAX,
+    LONG_RUN_SHARE_MAX,
+    MAINTENANCE_LIFTS,
+    TOLERANCE,
+    WEEKLY_INCREASE_MAX,
+    WEEKLY_TARGET_MATCH,
+)
 from run_app.guardrails import check
 from run_app.lifting import FULL_GYM, heavy_legs, suggest
 from run_app.managers.baseline import BaselineManager
@@ -39,13 +49,23 @@ from run_app.models import (
     GuardrailContext,
     HomeGym,
     LiftRequest,
+    PaceZoneName,
     PlanState,
     ProposalRequest,
     Result,
+    RunType,
     Weekday,
+    WeeklyTemplate,
     WeightUnit,
 )
-from run_app.plan import DETAIL_WEEKS, plan_start
+from run_app.plan import (
+    DETAIL_WEEKS,
+    MAINTENANCE_WEEKS,
+    MAX_TARGET_M,
+    MIN_TARGET_M,
+    plan_start,
+    week_of,
+)
 from tests.plans import (
     GEAR,
     HALF,
@@ -365,3 +385,108 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
                 {e.exercise for e in switched.exercises}
             )
             switched = rebuilt
+
+
+def _capacity_m(template: WeeklyTemplate) -> float:
+    """The most volume that a week of the template holds by the guardrails, with one run a day:
+    a long run of a third at most, a threshold run of 20% at most, each run within its length."""
+
+    def limit_m(minutes: int, zone: PaceZoneName) -> float:
+        slow = next(z.slow_s_per_km for z in ZONES.zones if z.name == zone)
+        return minutes * 60 / slow * 1000
+
+    longest = limit_m(template.max_long_run_min, PaceZoneName.EASY)
+    session = limit_m(template.max_session_min, PaceZoneName.EASY)
+    quality = limit_m(template.max_session_min, PaceZoneName.THRESHOLD)
+    easy_runs = len(template.run_days) - 2
+    low, high = 0.0, 1e6
+    for _ in range(100):
+        volume = (low + high) / 2
+        rest = volume - min(volume * LONG_RUN_SHARE_MAX, longest)
+        rest -= min(volume * LIGHT_QUALITY_SHARE_MAX, quality)
+        low, high = (volume, high) if rest <= easy_runs * session else (low, volume)
+    return low
+
+
+_RUN_DAYS = (
+    Weekday.TUESDAY,
+    Weekday.THURSDAY,
+    Weekday.SATURDAY,
+    Weekday.WEDNESDAY,
+    Weekday.FRIDAY,
+    Weekday.MONDAY,
+)
+"""The run days besides Sunday, the long run day, in the order that the templates add them. The
+threshold run falls on Thursday."""
+
+
+@pytest.mark.parametrize("run_days", range(3, 8))
+@pytest.mark.parametrize(
+    "lifting_days",
+    [
+        (),
+        (Weekday.WEDNESDAY,),
+        # The days before the threshold run and the long run.
+        (Weekday.WEDNESDAY, Weekday.SATURDAY),
+        (Weekday.MONDAY, Weekday.WEDNESDAY, Weekday.SATURDAY),
+    ],
+)
+@pytest.mark.parametrize("gear", [None, frozenset[GearKey](), GEAR])
+@pytest.mark.parametrize(("session_min", "long_run_min"), [(45, 120), (75, 180)])
+def test_the_generated_maintenance_plan_passes_where_the_template_holds_it(
+    run_days: int,
+    lifting_days: tuple[Weekday, ...],
+    gear: frozenset[GearKey] | None,
+    session_min: int,
+    long_run_min: int,
+) -> None:
+    template = WeeklyTemplate(
+        frozenset({Weekday.SUNDAY, *_RUN_DAYS[: run_days - 1]}),
+        Weekday.SUNDAY,
+        frozenset(lifting_days),
+        session_min,
+        long_run_min,
+    )
+    exercises = () if gear is None else tuple(suggest(gear))
+    capacity = _capacity_m(template)
+    for baseline_mi, share in product((10, 18, 25, 50), (0.7, 1, 1.1, 1.4, 3)):
+        baseline = BaselineValues(baseline_mi * MILE_M, 5, 10 * MILE_M, 372.8)
+        target = min(max(baseline.weekly_distance_m * share, MIN_TARGET_M), MAX_TARGET_M)
+        request = ProposalRequest(
+            None,
+            STARTS_ON,
+            MAINTENANCE_WEEKS,
+            DistanceUnit.MILES,
+            baseline,
+            ZONES,
+            template,
+            exercises=exercises,
+            weekly_target_m=target,
+        )
+        context = GuardrailContext(
+            None,
+            STARTS_ON,
+            template,
+            baseline.weekly_distance_m,
+            ZONES,
+            frozenset(e.key for e in exercises),
+            gym_exercises=frozenset(e.key for e in suggest(FULL_GYM)),
+            weekly_target_m=target,
+        )
+
+        proposal = GeneratedProposer().propose(request)
+
+        failures = {f.guardrail for f in check(proposal, context)}
+        broken = check(GeneratedProposer(retry=True).propose(request), context)
+        # Week 4 has the highest aim: the ramp from the baseline, up to the target.
+        aim = min(target, baseline.weekly_distance_m * (1 + WEEKLY_INCREASE_MAX) ** 4)
+        if capacity * (1 + TOLERANCE) < aim * (1 - WEEKLY_TARGET_MATCH):
+            assert failures == {Guardrail.WEEKLY_TARGET}, (baseline_mi, share)
+            continue
+        assert failures == set(), (baseline_mi, share)
+        assert [(f.guardrail, f.week) for f in broken] == [(Guardrail.WEEKLY_TARGET, 4)]
+        lifts = Counter(week_of(STARTS_ON, lift.on) for lift in proposal.lifts)
+        expected = min(MAINTENANCE_LIFTS, len(lifting_days)) if exercises else 0
+        assert [lifts[n] for n in range(1, 5)] == [expected] * 4
+        runs = Counter((week_of(STARTS_ON, s.on), s.run_type) for s in proposal.sessions)
+        assert {runs[n, RunType.LONG] + runs[n, RunType.THRESHOLD] for n in range(1, 5)} == {2}
