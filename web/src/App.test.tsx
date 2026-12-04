@@ -25,6 +25,8 @@ import type {
   ActivitiesClient,
   Activity,
   Adjustment,
+  AdjustmentCheck,
+  AdjustmentCheckClient,
   AdjustmentsClient,
   BuildsClient,
   Baseline,
@@ -44,6 +46,7 @@ import type {
   LinkChoices,
   LinkClient,
   LinkPreview,
+  PaceFacts,
   ListedActivity,
   MissedSessionsClient,
   PaceZones,
@@ -727,6 +730,7 @@ interface Clients {
   now?: Date;
   hevy?: HevyClient;
   adjustments?: AdjustmentsClient;
+  adjustmentCheck?: AdjustmentCheckClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -785,6 +789,8 @@ function renderAt(
     now = NOW,
     hevy = hevyWith(HEVY_NOT_CONNECTED),
     adjustments = logWith(),
+    // By default the trigger check never answers, so the review shows none.
+    adjustmentCheck = () => new Promise<AdjustmentCheck>(() => undefined),
   }: Clients = {},
 ): void {
   render(
@@ -806,6 +812,7 @@ function renderAt(
         clock={() => now}
         hevy={hevy}
         adjustments={adjustments}
+        adjustmentCheck={adjustmentCheck}
       />
     </MemoryRouter>,
   );
@@ -5515,6 +5522,156 @@ describe("Run review", () => {
         .slice(1)
         .map((row) => row.lastChild?.textContent),
     ).toEqual(["—", "In zone", "—", "5 s fast", "6 s slow", "<1 s fast"]);
+  });
+
+  const inZone: PaceFacts = {
+    basis: "reps",
+    zone: "threshold",
+    paceSPerKm: 273,
+    offSPerKm: 0,
+    direction: "in_zone",
+    limitSPerKm: 10,
+    fired: false,
+  };
+  const onTarget: AdjustmentCheck = {
+    notChecked: null,
+    pace: inZone,
+    paceNotChecked: null,
+    heartRate: null,
+    heartRateNotChecked: "hard_session",
+    overLimit: [],
+    fired: null,
+    adjustment: null,
+  };
+  const tooFast: AdjustmentCheck = {
+    ...onTarget,
+    pace: {
+      basis: "average",
+      zone: "easy",
+      paceSPerKm: 300,
+      offSPerKm: 16.5,
+      direction: "fast",
+      limitSPerKm: 15,
+      fired: true,
+    },
+    heartRate: {
+      averageBpm: 150,
+      ceilingBpm: 151,
+      overBpm: -1,
+      limitBpm: 5,
+      fired: false,
+    },
+    heartRateNotChecked: null,
+    overLimit: ["pace"],
+    fired: "pace",
+  };
+
+  async function checkLines(check: AdjustmentCheck): Promise<string[]> {
+    renderAt("/activities/1", {
+      review: reviewOf(scored),
+      adjustmentCheck: () => Promise.resolve(check),
+    });
+    const box = await screen.findByRole("region", { name: "Adjustment check" });
+    return [
+      within(box).getByRole("heading").textContent,
+      ...within(box)
+        .getAllByRole("paragraph")
+        .map((line) => line.textContent),
+    ];
+  }
+
+  it.each<[string, AdjustmentCheck, string[]]>([
+    [
+      "on target",
+      onTarget,
+      [
+        "No trigger fired",
+        "The reps averaged 7:19/mi, in the threshold zone.",
+        "Heart rate is not checked on a hard session.",
+        "It is inside the far-from-target limits, so the plan is unchanged.",
+      ],
+    ],
+    [
+      "over its limit but older than 7 days",
+      {
+        ...onTarget,
+        pace: { ...inZone, paceSPerKm: 290, offSPerKm: 11, direction: "slow" },
+        overLimit: ["pace"],
+      },
+      [
+        "No trigger fired",
+        "The reps averaged 7:47/mi, 18 s/mi slow of the threshold zone (limit 16 s/mi).",
+        "Heart rate is not checked on a hard session.",
+        "Only sessions of the last 7 days count, so the plan is unchanged.",
+      ],
+    ],
+    [
+      "fired, not handled yet",
+      {
+        ...tooFast,
+        heartRate: {
+          averageBpm: 158,
+          ceilingBpm: 151,
+          overBpm: 7,
+          limitBpm: 5,
+          fired: true,
+        },
+      },
+      [
+        "A trigger fired · Pace off target",
+        "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
+        "Average heart rate 158 bpm was 7 bpm over the top of zone 2 (151; limit 5).",
+        "Code adjusts the plan at its next check, after a sync or in the morning.",
+      ],
+    ],
+    [
+      "not checked",
+      { ...onTarget, notChecked: "unlinked", pace: null },
+      [
+        "No trigger fired",
+        "No run session of the active plan links to this activity, so code checks no trigger on it.",
+      ],
+    ],
+    [
+      "a hard session with no stored file",
+      { ...onTarget, pace: null, paceNotChecked: "no_file" },
+      [
+        "No trigger fired",
+        "Pace not checked: the activity file is not stored yet.",
+        "Heart rate is not checked on a hard session.",
+        "It is inside the far-from-target limits, so the plan is unchanged.",
+      ],
+    ],
+  ])("says why a trigger fired or not: %s", async (_name, check, expected) => {
+    expect(await checkLines(check)).toEqual(expected);
+  });
+
+  it("links a fired trigger to its adjustment", async () => {
+    const lines = await checkLines({
+      ...tooFast,
+      adjustment: { id: 4, status: "applied", kind: "minor" },
+    });
+
+    expect(lines[0]).toBe("A trigger fired · Pace off target");
+    expect(lines.at(-1)).toBe("Applied See the adjustment log");
+    expect(
+      screen.getByRole("link", { name: "See the adjustment log" }),
+    ).toHaveAttribute("href", "/adjustments");
+  });
+
+  it("shows the rest of the review when the trigger check cannot load", async () => {
+    renderAt("/activities/1", {
+      review: reviewOf(scored),
+      adjustmentCheck: () => Promise.reject(new Error("Database unavailable")),
+    });
+
+    expect(
+      await screen.findByText("The trigger check could not load."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Linked session" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tablist")).toBeInTheDocument();
   });
 
   it("shows the seconds off the zone per kilometer when the runner picked them", async () => {

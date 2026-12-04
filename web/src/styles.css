@@ -2693,3 +2693,28 @@ a.activity-name:hover {
   cursor: pointer;
   color: var(--accent);
 }
+
+/* Review: whether a trigger fired for the activity, and why. */
+.adjustment-check {
+  display: flex;
+  gap: 12px;
+  padding: 14px;
+  border: 1px dashed var(--input-border);
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.adjustment-check h2,
+.adjustment-check p {
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.adjustment-check h2 {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
