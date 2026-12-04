@@ -55,6 +55,14 @@ export function planWeek(plan: Plan, now: Date): SkeletonWeek | null {
   return plan.weeks.find((week) => week.startsOn === monday) ?? null;
 }
 
+/** Whether `now` falls in a week of the plan that has no sessions yet, past the detail window. */
+export function sessionsPending(plan: Plan, now: Date): boolean {
+  const week = planWeek(plan, now);
+  if (week === null) return false;
+  const days = weekDays(week.startsOn);
+  return ![...plan.sessions, ...plan.lifts].some((s) => days.includes(s.on));
+}
+
 export interface WeekDistance {
   /** The Monday, as an ISO date. */
   start: string;

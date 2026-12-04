@@ -108,6 +108,7 @@ export function App({
                     builds={builds}
                     predictions={predictions}
                     paceZones={paceZones}
+                    activities={activities}
                   />
                 }
               />
