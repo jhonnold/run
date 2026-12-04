@@ -16,12 +16,14 @@ from run_app.errors import (
     PlanNotFoundError,
     PlanNotPendingError,
 )
+from run_app.fitness import current_fitness
 from run_app.guardrails import check
 from run_app.lifting import GEAR_NAMES
 from run_app.models import (
     Baseline,
     BaselineValues,
     BuildState,
+    CurrentFitness,
     Event,
     Exercise,
     ExerciseChoice,
@@ -223,6 +225,12 @@ class PlanManager:
     def maintenance_target(self) -> float | None:
         return self._settings.maintenance_target()
 
+    def current_fitness(self) -> CurrentFitness:
+        """The weekly volume and longest run of the last 4 full weeks of runs, or of the baseline
+        with too little history, and the threshold pace of the pace zones."""
+        zones, _, baseline = self._inputs()
+        return _fitness(baseline, zones)
+
     def change_target(self, weekly_target_m: float) -> TargetChange:
         """Save a new weekly volume target, and rebuild the weeks of the active maintenance plan
         that have not started. The new plan waits for approval like any new plan.
@@ -352,11 +360,12 @@ class PlanManager:
         """The first week that approval checks. A plan with no base plan keeps no week, so all
         its weeks count. A rebuild on a base plan skips the weeks that have started: they come
         from the active plan. A build after all 4 weeks of the base plan started made a new plan
-        from a later Monday, which keeps nothing."""
+        from a later Monday, and a base plan that is no longer active gives no weeks: both keep
+        nothing."""
         build = self._builds.of_plan(plan.id)
         if build is None or build.base_plan_id is None:
             return 1
-        if active is None or active.starts_on != plan.starts_on:
+        if active is None or active.id != build.base_plan_id or active.starts_on != plan.starts_on:
             return 1
         return first_open_week(plan.starts_on, self._today())
 
@@ -387,15 +396,26 @@ class PlanManager:
         return self._maintenance_request(build.weekly_target_m, base)
 
     def _request(self, event: Event) -> ProposalRequest:
+        """An event plan from next Monday. With an active maintenance plan, the baseline weekly
+        volume and longest run are those of current fitness."""
         starts_on = plan_start(self._today())
         weeks = week_count(starts_on, event.run_on)
         _check_event(event, starts_on, weeks)
-        return self._runner_request(event, starts_on, weeks, *self._inputs())
+        zones, values, baseline = self._inputs()
+        active = self._plans.active()
+        if active is not None and active.kind is PlanKind.MAINTENANCE:
+            fitness = _fitness(baseline, zones)
+            values = replace(
+                values,
+                weekly_distance_m=fitness.weekly_distance_m,
+                longest_run_m=fitness.longest_run_m,
+            )
+        return self._runner_request(event, starts_on, weeks, zones, values)
 
     def _maintenance_request(self, weekly_target_m: float, base: Plan | None) -> ProposalRequest:
         """A new plan from next Monday, or a rebuild of the `base` plan's weeks that have not
         started, with its start and its baseline. With all 4 started, a new plan."""
-        zones, baseline = self._inputs()
+        zones, baseline, _ = self._inputs()
         if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
             msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
             raise MissingPlanInputError(msg)
@@ -411,16 +431,18 @@ class PlanManager:
         kept = _split(base, first)[0] if first > 1 else None
         return replace(request, weekly_target_m=weekly_target_m, first_week=first, kept=kept)
 
-    def _inputs(self) -> tuple[PaceZones, BaselineValues]:
+    def _inputs(self) -> tuple[PaceZones, BaselineValues, Baseline]:
+        """The pace zones, the baseline with the runner's corrections, and the baseline."""
         zones = self._zones.current()
         if zones is None:
             msg = "Log a race or time trial first. Your pace zones come from it."
             raise MissingPlanInputError(msg)
-        baseline = effective_values(self._baseline.baseline())
-        if baseline is None:
+        baseline = self._baseline.baseline()
+        values = effective_values(baseline)
+        if values is None:
             msg = "Enter your baseline first."
             raise MissingPlanInputError(msg)
-        return zones, baseline
+        return zones, values, baseline
 
     def _runner_request(
         self,
@@ -508,6 +530,14 @@ def _merged(kept: Proposal | None, proposal: Proposal) -> Proposal:
         (*kept.sessions, *proposal.sessions),
         (*kept.lifts, *proposal.lifts),
     )
+
+
+def _fitness(baseline: Baseline, zones: PaceZones) -> CurrentFitness:
+    fitness = current_fitness(baseline, zones)
+    if fitness is None:
+        msg = "Enter your baseline first."
+        raise MissingPlanInputError(msg)
+    return fitness
 
 
 def _check_event(event: Event, starts_on: date, weeks: int) -> None:

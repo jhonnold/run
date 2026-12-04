@@ -70,6 +70,7 @@ from run_app.plan import (
     plan_start,
     week_of,
 )
+from tests.fakes import a_run
 from tests.plans import (
     GEAR,
     HALF,
@@ -346,7 +347,7 @@ def _approve_maintenance(client: TestClient, miles: float) -> dict[str, object]:
 
 
 def test_a_maintenance_build_runs_in_the_background_and_its_plan_has_4_full_weeks(
-    generated: TestClient,
+    generated: TestClient, migrated_engine: Engine
 ) -> None:
     assert generated.get("/api/maintenance-target").json() == {"weekly_target_m": None}
 
@@ -369,6 +370,21 @@ def test_a_maintenance_build_runs_in_the_background_and_its_plan_has_4_full_week
     for kind in ("sessions", "lifts"):
         weeks = {week_of(starts_on, date.fromisoformat(s["on"])) for s in active[kind]}
         assert weeks == {1, 2, 3, 4}
+    # An event plan added during maintenance waits, and the maintenance plan stays active.
+    assert generated.post("/api/plan-builds", json=HALF_BODY).status_code == 202
+    plans = generated.get("/api/plans").json()
+    assert plans["active"] == active
+    assert (plans["pending"]["kind"], plans["pending"]["state"]) == ("event", "pending")
+    approved = generated.post(f"/api/plans/{plans['pending']['id']}/approve").json()
+    # After approval, only the event plan is active.
+    assert (approved["active"]["id"], approved["active"]["kind"]) == (
+        plans["pending"]["id"],
+        "event",
+    )
+    assert approved["pending"] is None
+    maintenance = SqlPlanStore(migrated_engine).get(active["id"])
+    assert maintenance is not None
+    assert maintenance.state is PlanState.REPLACED
 
 
 @pytest.mark.parametrize("miles", [4, 100])
@@ -469,6 +485,31 @@ def test_a_plan_from_before_lifting_sessions_has_none(
 
     assert pending["lifts"] == []
     assert {w["lift_sets"] for w in pending["weeks"]} == {0}
+
+
+def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(
+    migrated_engine: Engine, tmp_path: Path
+) -> None:
+    SqlResultStore(migrated_engine).save(RESULT, NOW)
+    with _client(migrated_engine, tmp_path) as client:
+        missing = client.get("/api/fitness")
+        SqlSettingsStore(migrated_engine).save_baseline(CORRECTIONS)
+        # 5 runs of 6470 m from Monday, November 2: one in each of the 4 full weeks, and 2 in one.
+        runs = [a_run(day, day) for day in (3, 10, 17, 24, 25)]
+        SqlActivityStore(migrated_engine).upsert(runs)
+        fitness = client.get("/api/fitness")
+
+    assert (missing.status_code, missing.json()["detail"]) == (409, "Enter your baseline first.")
+    assert fitness.status_code == 200
+    threshold = next(z for z in ZONES.zones if z.name == "threshold")
+    assert fitness.json() == {
+        "weekly_distance_m": pytest.approx(6470 * 5 / 4),
+        "longest_run_m": 6470,
+        "threshold_s_per_km": pytest.approx(
+            (threshold.fast_s_per_km + threshold.slow_s_per_km) / 2
+        ),
+        "source": "runs",
+    }
 
 
 def test_the_guardrail_values(client: TestClient) -> None:

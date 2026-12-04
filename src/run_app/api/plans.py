@@ -24,6 +24,7 @@ from run_app.models import (
     Event,
     ExerciseGroup,
     ExerciseKey,
+    FitnessSource,
     Guardrail,
     LiftExercise,
     LiftingSession,
@@ -207,6 +208,16 @@ class TargetChangeBody(BaseModel):
     weekly_target_m: float
     rebuild: RebuildOutcome
     build: PlanBuildBody | None
+
+
+class FitnessBody(BaseModel):
+    """Current fitness: the weekly volume and longest run in meters, from the last 4 full weeks
+    of runs or from the baseline, and the threshold pace of the pace zones in seconds per km."""
+
+    weekly_distance_m: float
+    longest_run_m: float
+    threshold_s_per_km: float
+    source: FitnessSource
 
 
 def plan_manager(request: Request) -> PlanManager:
@@ -394,6 +405,20 @@ def put_maintenance_target(
         weekly_target_m=change.weekly_target_m,
         rebuild=change.outcome,
         build=None if change.build is None else _build_body(change.build),
+    )
+
+
+@router.get("/fitness")
+def get_fitness(manager: PlanManagerDep) -> FitnessBody:
+    """Current fitness, which an event plan added during maintenance starts from. 409 with no
+    pace zones or no baseline."""
+    with _http_errors():
+        fitness = manager.current_fitness()
+    return FitnessBody(
+        weekly_distance_m=fitness.weekly_distance_m,
+        longest_run_m=fitness.longest_run_m,
+        threshold_s_per_km=fitness.threshold_s_per_km,
+        source=fitness.source,
     )
 
 
