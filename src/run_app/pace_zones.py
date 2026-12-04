@@ -3,16 +3,34 @@
 Daniels VDOT (Daniels & Gilbert 1979; Daniels' Running Formula). The VDOT of a result is the
 oxygen cost of its speed, divided by the share of the maximum that a runner can hold for its
 time. Each zone is a range of shares of the VDOT, turned back into a pace.
+
+The predicted range of an event uses the Daniels VDOT equivalent time: the time at which a run of
+the event distance has the same VDOT as the result. The equivalent time assumes endurance for the
+distance, so a longest run that is short for the distance makes the prediction slower.
 """
 
 import math
 from collections.abc import Iterable
 
-from run_app.models import PaceZone, PaceZoneName, PaceZones, Result
+from run_app.models import BaselineValues, PaceZone, PaceZoneName, PaceZones, Prediction, Result
 
 METHOD = "Daniels VDOT"
+PREDICTION_METHOD = "Daniels VDOT equivalent time"
 MIN_DISTANCE_M = 1500
 MAX_DISTANCE_M = 42_195
+
+RANGE_SPREAD = 0.02
+"""The range is the centre time ±2%: course, weather and form on the day move a race this much."""
+MAX_SLOWDOWN = 0.08
+"""The most that a short longest run slows the prediction: 8% with no long run at all."""
+LONG_RUN_SHARE = 0.75
+"""A longest run of this share of the event distance gives no slowdown."""
+LONG_RUN_CAP_M = 32_000
+"""A longest run of this distance gives no slowdown at any event distance."""
+
+_MIN_TIME_S = 60.0
+_MAX_TIME_S = 12 * 3600.0
+_TIME_TOLERANCE_S = 0.01
 
 ZONE_FRACTIONS: dict[PaceZoneName, tuple[float, float]] = {
     PaceZoneName.EASY: (0.59, 0.74),
@@ -60,6 +78,46 @@ def pace_zones(result: Result) -> PaceZones:
         for name, (slow, fast) in ZONE_FRACTIONS.items()
     )
     return PaceZones(result, value, zones)
+
+
+def equivalent_time(vdot_value: float, distance_m: float) -> float:
+    """The time in seconds of a run of `distance_m` at `vdot_value`: `vdot` inverted for the time.
+
+    It has no closed form. The VDOT falls as the time grows, so a bisection finds it.
+    """
+    fast, slow = _MIN_TIME_S, _MAX_TIME_S
+    while slow - fast >= _TIME_TOLERANCE_S:
+        middle = (fast + slow) / 2
+        if vdot(distance_m, middle) > vdot_value:
+            fast = middle
+        else:
+            slow = middle
+    return (fast + slow) / 2
+
+
+def predict(result: Result, baseline: BaselineValues, distance_m: float) -> Prediction:
+    """The predicted range for an event of `distance_m` from a result and the baseline."""
+    time_s = equivalent_time(vdot(result.distance_m, result.duration_s), distance_m)
+    need_m = min(LONG_RUN_SHARE * distance_m, LONG_RUN_CAP_M)
+    shortfall = max(0.0, 1 - baseline.longest_run_m / need_m)
+    centre_s = time_s * (1 + MAX_SLOWDOWN * shortfall)
+    fast_s = round(centre_s * (1 - RANGE_SPREAD))
+    slow_s = round(centre_s * (1 + RANGE_SPREAD))
+    return Prediction(
+        distance_m,
+        centre_s,
+        fast_s,
+        slow_s,
+        _in_range_goal(fast_s, slow_s),
+        result,
+        baseline.longest_run_m,
+    )
+
+
+def _in_range_goal(fast_s: int, slow_s: int) -> int:
+    """A round goal in the range: the fast end up to the minute, else up to the next 10 s."""
+    goal_s = math.ceil(fast_s / 60) * 60
+    return goal_s if goal_s <= slow_s else math.ceil(fast_s / 10) * 10
 
 
 def latest(results: Iterable[Result]) -> Result | None:

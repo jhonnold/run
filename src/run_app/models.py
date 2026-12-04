@@ -246,6 +246,23 @@ class PaceZones:
     zones: tuple[PaceZone, ...]
 
 
+@dataclass(frozen=True)
+class Prediction:
+    """The predicted range of finish times for an event distance, in whole seconds.
+
+    `time_s` is the centre of the range: the equivalent time of the result, slowed down for a
+    longest run that is short for the distance. `goal_s` is a round goal time in the range.
+    """
+
+    distance_m: float
+    time_s: float
+    fast_s: int
+    slow_s: int
+    goal_s: int
+    result: Result
+    longest_run_m: float
+
+
 class ActivityType(StrEnum):
     RUN = "run"
     STRENGTH = "strength"

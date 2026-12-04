@@ -11,20 +11,81 @@ from run_app.api.pace_zones import pace_zone_manager
 from run_app.app import build_app
 from run_app.errors import ActivityNotFoundError, InvalidResultError
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.models import Activity, ActivityType, PaceZoneName, Result
-from run_app.pace_zones import latest, pace_zones, vdot
+from run_app.models import Activity, ActivityType, BaselineValues, PaceZoneName, Result
+from run_app.pace_zones import equivalent_time, latest, pace_zones, predict, vdot
 from tests.fakes import FakeActivityLookup, FakeResultStore, a_run
 
 TEN_K = Result(distance_m=10_000, duration_s=2650, run_on=date(2026, 11, 22), name="10K")
 FIVE_K = Result(distance_m=5000, duration_s=1200, run_on=date(2026, 11, 29), name="Park 5K")
+HALF_RESULT = Result(distance_m=21_097.5, duration_s=6000, run_on=date(2026, 11, 1), name="Half")
+HALF = 21_097.5
+MARATHON = 42_195
 TODAY = date(2026, 12, 2)
 NOW = datetime(2026, 12, 2, 18, tzinfo=UTC)
 
 
 def test_the_vdot_matches_the_daniels_tables() -> None:
-    # The tables put a 19:57 5K at VDOT 50 and a 3:29:22 marathon at VDOT 45.
+    # The tables put a 19:57 5K at VDOT 50 and a 3:28:26 marathon at VDOT 45. The formula gives
+    # 49.95 for the 5K, and 44.55 for a 3:30:00 marathon.
     assert vdot(5000, 1197) == pytest.approx(49.95, abs=0.01)
     assert vdot(42_195, 12_600) == pytest.approx(44.55, abs=0.01)
+
+
+def test_the_equivalent_time_inverts_the_vdot_and_matches_the_tables() -> None:
+    assert equivalent_time(vdot(10_000, 2650), 10_000) == pytest.approx(2650, abs=0.01)
+    # The tables give 3:10:49 at VDOT 50 and 3:28:26 at VDOT 45.
+    assert equivalent_time(50, MARATHON) == pytest.approx(11_449, abs=15)
+    assert equivalent_time(45, MARATHON) == pytest.approx(12_506, abs=15)
+
+
+def _baseline(longest_run_m: float) -> BaselineValues:
+    return BaselineValues(40_000, 5, longest_run_m, 360)
+
+
+@pytest.mark.parametrize(
+    ("result", "distance_m", "longest_run_m", "time_s", "range_and_goal"),
+    [
+        (TEN_K, HALF, 16_000, 5872, (5755, 5990, 5760)),
+        # A longest run of 10 km is 37% short of 0.75 of a half: 3% slower.
+        (TEN_K, HALF, 10_000, 6045, (5924, 6166, 5940)),
+        (HALF_RESULT, MARATHON, 32_000, 12_467, (12_218, 12_716, 12_240)),
+        (HALF_RESULT, MARATHON, 16_000, 12_960, (12_701, 13_219, 12_720)),
+        (FIVE_K, HALF, 16_000, 5510, (5399, 5620, 5400)),
+        (FIVE_K, 10_000, 16_000, 2488, (2438, 2538, 2460)),
+        (replace(FIVE_K, duration_s=1500), 5000, 8000, 1500, (1470, 1530, 1500)),
+        # 16:00 is slower than the range, so the goal is the next 10 s.
+        (replace(FIVE_K, duration_s=930), 5000, 10_000, 930, (911, 949, 920)),
+    ],
+)
+def test_the_predicted_range_of_known_inputs(
+    result: Result,
+    distance_m: float,
+    longest_run_m: float,
+    time_s: float,
+    range_and_goal: tuple[int, int, int],
+) -> None:
+    prediction = predict(result, _baseline(longest_run_m), distance_m)
+
+    assert prediction.time_s == pytest.approx(time_s, abs=1)
+    assert (prediction.fast_s, prediction.slow_s, prediction.goal_s) == range_and_goal
+    assert (prediction.distance_m, prediction.result) == (distance_m, result)
+    assert prediction.longest_run_m == longest_run_m
+
+
+def test_a_goal_inside_faster_or_slower_than_the_range() -> None:
+    prediction = predict(TEN_K, _baseline(10_000), HALF)
+
+    assert prediction.fast_s <= 6000 <= prediction.slow_s  # 1:40:00 is inside.
+    assert prediction.fast_s > 5520  # 1:32:00 is faster.
+    assert prediction.slow_s < 6300  # 1:45:00 is slower.
+
+
+def test_a_longest_run_of_the_share_or_more_does_not_slow_the_prediction() -> None:
+    need_m = 0.75 * HALF
+    at_share = predict(TEN_K, _baseline(need_m), HALF)
+
+    assert predict(TEN_K, _baseline(30_000), HALF) == replace(at_share, longest_run_m=30_000)
+    assert predict(TEN_K, _baseline(need_m - 1000), HALF).fast_s > at_share.fast_s
 
 
 @pytest.mark.parametrize(
