@@ -13,6 +13,7 @@ from run_app.errors import (
     GuardrailsFailedError,
     InvalidEventError,
     InvalidProposalError,
+    InvalidTargetError,
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
@@ -41,6 +42,8 @@ from run_app.models import (
     PlanState,
     Proposal,
     Result,
+    RunType,
+    Weekday,
     WeightUnit,
 )
 from tests.fakes import (
@@ -51,7 +54,21 @@ from tests.fakes import (
     FakeResultStore,
     FakeSettingsStore,
 )
-from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, allowed, design_plan
+from tests.plans import (
+    GEAR,
+    HALF,
+    MAINTENANCE_TEMPLATE,
+    MILE_M,
+    STARTS_ON,
+    TEMPLATE,
+    ZONES,
+    allowed,
+    day,
+    design_plan,
+    maintenance,
+    maintenance_plan,
+    with_run,
+)
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -63,6 +80,7 @@ INVALID = parse_proposal(
     WeightUnit.POUNDS,
 )
 SHAPE = InvalidProposalError("weeks: Field required")
+TARGET_M = 24 * MILE_M
 
 
 def _plan(plan_id: int, state: PlanState) -> Plan:
@@ -90,6 +108,7 @@ class Setup:
             BaselineCorrections(24 * MILE_M, 5, 10 * MILE_M, 372.8) if baseline else None
         )
         results = [Result(21_097.5, 6300, date(2026, 11, 1), "Half")] if result else []
+        self.today = TODAY
         self.manager = PlanManager(
             self.proposer,
             self.plans,
@@ -99,12 +118,19 @@ class Setup:
                 FakeResultStore(*results), FakeActivityLookup(), lambda: TODAY, lambda: NOW
             ),
             settings=SettingsManager(settings),
-            today=lambda: TODAY,
+            today=lambda: self.today,
             now=lambda: NOW,
         )
 
     def build(self, event: Event = HALF) -> int:
         build_id = self.manager.start(event).id
+        self.manager.run(build_id)
+        return build_id
+
+    def build_maintenance(self, target_m: float = TARGET_M) -> int:
+        """A maintenance build with the template of the maintenance plan."""
+        self.settings.template = MAINTENANCE_TEMPLATE
+        build_id = self.manager.start_maintenance(target_m).id
         self.manager.run(build_id)
         return build_id
 
@@ -227,13 +253,64 @@ def test_one_build_at_a_time_and_a_restart_ends_it() -> None:
     setup.manager.start(HALF)
 
 
+@pytest.mark.parametrize("maintenance", [False, True])
 @pytest.mark.parametrize(("result", "baseline"), [(False, True), (True, False)])
-def test_a_build_needs_pace_zones_and_a_baseline(*, result: bool, baseline: bool) -> None:
+def test_a_build_needs_pace_zones_and_a_baseline(
+    *, result: bool, baseline: bool, maintenance: bool
+) -> None:
     setup = Setup(result=result, baseline=baseline)
 
+    start = setup.build_maintenance if maintenance else lambda: setup.build(HALF)
+
     with pytest.raises(MissingPlanInputError):
-        setup.manager.start(HALF)
+        start()
     assert setup.builds.builds == {}
+    assert setup.settings.maintenance_target is None
+
+
+def test_a_maintenance_build_waits_for_approval_with_4_full_weeks() -> None:
+    setup = Setup(maintenance_plan())
+
+    build_id = setup.build_maintenance()
+
+    [request] = setup.proposer.requests
+    assert (request.event, request.starts_on, request.weeks) == (None, STARTS_ON, 4)
+    assert (request.weekly_target_m, request.first_week, request.kept) == (TARGET_M, 1, None)
+    assert (request.baseline, request.template) == (BASELINE, MAINTENANCE_TEMPLATE)
+    build = setup.builds.builds[build_id]
+    assert (build.kind, build.event, build.weekly_target_m) == (
+        PlanKind.MAINTENANCE,
+        None,
+        TARGET_M,
+    )
+    assert (build.state, build.tries) == (BuildState.READY, ())
+    pending = setup.plans.plans[-1]
+    assert (pending.id, pending.kind, pending.state) == (
+        build.plan_id,
+        PlanKind.MAINTENANCE,
+        PlanState.PENDING,
+    )
+    assert (pending.weekly_target_m, pending.weeks) == (TARGET_M, maintenance_plan().weeks)
+    assert setup.settings.maintenance_target == TARGET_M
+
+
+def test_a_maintenance_build_that_cannot_start_changes_nothing() -> None:
+    setup = Setup()
+    setup.settings.template = replace(
+        MAINTENANCE_TEMPLATE, run_days=frozenset({Weekday.WEDNESDAY, Weekday.SUNDAY})
+    )
+    with pytest.raises(MissingPlanInputError, match="at least 3 run days"):
+        setup.manager.start_maintenance(TARGET_M)
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    with pytest.raises(InvalidTargetError):
+        setup.manager.start_maintenance(7_999)
+    running = setup.manager.start(HALF)
+
+    with pytest.raises(BuildInProgressError):
+        setup.manager.start_maintenance(TARGET_M)
+
+    assert list(setup.builds.builds.values()) == [running]
+    assert setup.settings.maintenance_target is None
 
 
 @pytest.mark.parametrize(
@@ -270,6 +347,41 @@ def test_no_plan_is_active_until_the_runner_approves_it() -> None:
     assert setup.manager.plans() == Plans(active, None)
 
 
+def test_approval_checks_a_maintenance_plan_against_its_own_target_and_baseline() -> None:
+    # Week 1 has an interval run, of 3.7 mi as its threshold run. The plan ramps from its own
+    # baseline of 18 mi to 24 mi.
+    volumes = [19.8, 21.8, 24, 24]
+    plan = maintenance(with_run(maintenance_plan(volumes), day(1, 2), RunType.INTERVAL, 3.7125))
+    setup = Setup()
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.settings.maintenance_target = 12 * MILE_M
+    setup.today = STARTS_ON
+
+    def store(base_plan_id: int | None) -> Plan:
+        """Store the plan as if today had moved: a build stores only a plan that passes."""
+        build = setup.builds.start_maintenance(TARGET_M, base_plan_id, NOW)
+        stored = setup.plans.add_pending(build.id, plan, STARTS_ON, 18 * MILE_M, NOW)
+        setup.builds.finish(build.id, BuildState.READY, NOW, plan_id=stored.id)
+        return stored
+
+    # A first plan keeps no week: week 1 counts though it has started.
+    with pytest.raises(GuardrailsFailedError) as error:
+        setup.manager.approve(store(None).id)
+    assert {(f.guardrail, f.week) for f in error.value.failures} == {(Guardrail.LIGHT_QUALITY, 1)}
+    # A rebuild on a base plan skips the weeks that have started.
+    pending = store(1)
+
+    active = setup.manager.approve(pending.id)
+
+    # An approved maintenance plan replaces the active event plan.
+    assert (active.id, active.kind, active.state) == (
+        pending.id,
+        PlanKind.MAINTENANCE,
+        PlanState.ACTIVE,
+    )
+    assert setup.plans.plans[0].state is PlanState.REPLACED
+
+
 def test_an_approved_plan_replaces_the_active_plan() -> None:
     setup = Setup()
     # Monday's lift of the pending plan goes to the gym, for a back squat.
@@ -292,6 +404,8 @@ def test_a_plan_that_fails_the_guardrails_now_is_never_active() -> None:
     setup.manager.start(HALF)
     # A build stores only a plan that passes, so store the failing one as if the limits changed.
     plan = setup.plans.add_pending(1, INVALID, STARTS_ON, BASELINE.weekly_distance_m, NOW)
+    # Week 7 fails, and an event plan counts it after it has started.
+    setup.today = date(2027, 1, 30)
 
     with pytest.raises(GuardrailsFailedError) as error:
         setup.manager.approve(plan.id)

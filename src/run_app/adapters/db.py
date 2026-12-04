@@ -1021,6 +1021,15 @@ class SqlPlanBuildStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def of_plan(self, plan_id: int) -> PlanBuild | None:
+        try:
+            with Session(self._engine) as session:
+                query = select(PlanBuildRow).where(PlanBuildRow.plan_id == plan_id)
+                row = session.scalars(query).first()
+                return None if row is None else _build(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def latest(self) -> PlanBuild | None:
         try:
             with Session(self._engine) as session:

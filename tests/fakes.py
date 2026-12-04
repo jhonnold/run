@@ -361,6 +361,9 @@ class FakePlanBuildStore:
     def get(self, build_id: int) -> PlanBuild | None:
         return self.builds.get(build_id)
 
+    def of_plan(self, plan_id: int) -> PlanBuild | None:
+        return next((b for b in self.builds.values() if b.plan_id == plan_id), None)
+
     def latest(self) -> PlanBuild | None:
         return self.builds[max(self.builds)] if self.builds else None
 

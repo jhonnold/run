@@ -146,6 +146,12 @@ class SettingsManager:
         return self._store.load_maintenance_target()
 
     def save_maintenance_target(self, weekly_m: float) -> float:
+        self.check_maintenance_target(weekly_m)
+        self._store.save_maintenance_target(weekly_m)
+        return weekly_m
+
+    def check_maintenance_target(self, weekly_m: float) -> None:
+        """Raise `InvalidTargetError` for a target out of its limits."""
         if not MIN_TARGET_M <= weekly_m <= MAX_TARGET_M:
             unit = self.units().distance
             meters = meters_per(unit)
@@ -154,5 +160,3 @@ class SettingsManager:
                 f"{MAX_TARGET_M / meters:.0f} {unit}."
             )
             raise InvalidTargetError(msg)
-        self._store.save_maintenance_target(weekly_m)
-        return weekly_m

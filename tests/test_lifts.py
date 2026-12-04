@@ -36,6 +36,7 @@ from run_app.models import (
     SessionState,
     WeightUnit,
 )
+from run_app.plan import MAINTENANCE_WEEKS
 from tests.fakes import (
     FakeActivityLookup,
     FakeLiftProposer,
@@ -48,12 +49,14 @@ from tests.plans import (
     GEAR,
     HALF,
     LB_KG,
+    MILE_M,
     STARTS_ON,
     TEMPLATE,
     allowed,
     context,
     day,
     design_plan,
+    maintenance_plan,
     with_run,
 )
 
@@ -74,11 +77,17 @@ GYM_ANSWER = (
 
 
 def _plan(plan_id: int, state: PlanState, proposal: Proposal) -> Plan:
-    """The proposal as a stored plan. Runs have ids from `plan_id`00 and lifts from `plan_id`50."""
+    """The proposal as a stored plan. Runs have ids from `plan_id`00 and lifts from `plan_id`50.
+
+    A proposal of 4 weeks is a maintenance plan at 24 mi.
+    """
     weeks = proposal.weeks
     runs = tuple(replace(s, id=plan_id * 100 + i) for i, s in enumerate(proposal.sessions))
     lifts = tuple(replace(s, id=plan_id * 100 + 50 + i) for i, s in enumerate(proposal.lifts))
-    return Plan(plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, runs, NOW, lifts=lifts)
+    plan = Plan(plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, runs, NOW, lifts=lifts)
+    if len(weeks) == MAINTENANCE_WEEKS:
+        return replace(plan, kind=PlanKind.MAINTENANCE, event=None, weekly_target_m=24 * MILE_M)
+    return plan
 
 
 class Setup:
@@ -121,9 +130,12 @@ def _keys(lift: LiftingSession) -> set[ExerciseKey]:
     return {e.exercise for e in lift.exercises}
 
 
+@pytest.mark.parametrize(
+    "proposal", [design_plan(), maintenance_plan()], ids=["event", "maintenance"]
+)
 @pytest.mark.parametrize("session_id", [MONDAY, 250])
-def test_switch_to_gym_changes_that_session_only(session_id: int) -> None:
-    setup = Setup()
+def test_switch_to_gym_changes_that_session_only(session_id: int, proposal: Proposal) -> None:
+    setup = Setup(proposal=proposal)
     old = setup.lift(session_id)
 
     plans = setup.manager.switch_profile(session_id, GYM)
