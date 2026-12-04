@@ -12,6 +12,7 @@ from run_app.errors import (
     DatabaseUnavailableError,
     GuardrailsFailedError,
     InvalidEventError,
+    InvalidTargetError,
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
@@ -33,6 +34,7 @@ from run_app.models import (
     PlanKind,
     Plans,
     PlanState,
+    RebuildOutcome,
     RunType,
     SessionState,
 )
@@ -63,11 +65,15 @@ class BuildTryBody(BaseModel):
 
 
 class PlanBuildBody(BaseModel):
-    """A plan build. `tries` lists the failed tries; a ready build has the pending plan's id."""
+    """A plan build. `tries` lists the failed tries; a ready build has the pending plan's id.
+
+    An event build has an event; a maintenance build has a weekly volume target, in meters.
+    """
 
     id: int
     kind: PlanKind
     event: EventBody | None
+    weekly_target_m: float | None
     state: BuildState
     tries: list[BuildTryBody]
     error: str | None
@@ -133,10 +139,14 @@ class LiftingSessionBody(BaseModel):
 
 
 class PlanBody(BaseModel):
+    """An event plan has an event. A maintenance plan has a weekly volume target in meters, and
+    4 weeks with full sessions."""
+
     id: int
     kind: PlanKind
     state: PlanState
     event: EventBody | None
+    weekly_target_m: float | None
     starts_on: date
     baseline_weekly_m: float
     weeks: list[SkeletonWeekBody]
@@ -172,6 +182,29 @@ class GuardrailLimitsBody(BaseModel):
     heavy_leg_sets: int
     lifting_drop_max: float
     minutes_per_set: float
+    weekly_target_match: float
+    light_quality_share_max: float
+    maintenance_lifts: int
+
+
+class TargetBody(BaseModel):
+    """The weekly volume target of a maintenance plan, in meters. Null before the first one."""
+
+    weekly_target_m: float | None
+
+
+class TargetUpdate(BaseModel):
+    """A new weekly volume target in meters. The server checks the limits."""
+
+    weekly_target_m: float
+
+
+class TargetChangeBody(BaseModel):
+    """The saved target, and whether a rebuild of the weeks that have not started began."""
+
+    weekly_target_m: float
+    rebuild: RebuildOutcome
+    build: PlanBuildBody | None
 
 
 def plan_manager(request: Request) -> PlanManager:
@@ -228,6 +261,7 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
         kind=plan.kind,
         state=plan.state,
         event=None if plan.event is None else _event_body(plan.event),
+        weekly_target_m=plan.weekly_target_m,
         starts_on=plan.starts_on,
         baseline_weekly_m=plan.baseline_weekly_m,
         weeks=[
@@ -268,6 +302,7 @@ def _build_body(build: PlanBuild) -> PlanBuildBody:
         id=build.id,
         kind=build.kind,
         event=None if build.event is None else _event_body(build.event),
+        weekly_target_m=build.weekly_target_m,
         state=build.state,
         tries=[
             BuildTryBody(
@@ -290,7 +325,7 @@ def _build_body(build: PlanBuild) -> PlanBuildBody:
 def _http_errors() -> Generator[None]:
     try:
         yield
-    except InvalidEventError as error:
+    except (InvalidEventError, InvalidTargetError) as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
@@ -323,6 +358,41 @@ def post_plan_build(
         build = manager.start(Event(body.name, body.distance_m, body.run_on, body.goal_s))
     tasks.add_task(manager.run, build.id)
     return _build_body(build)
+
+
+@router.post("/plan-builds/maintenance", status_code=status.HTTP_202_ACCEPTED)
+def post_maintenance_build(
+    body: TargetUpdate, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> PlanBuildBody:
+    """Save the weekly volume target and start a maintenance plan build. It runs in the
+    background; poll the latest build."""
+    with _http_errors():
+        build = manager.start_maintenance(body.weekly_target_m)
+    tasks.add_task(manager.run, build.id)
+    return _build_body(build)
+
+
+@router.get("/maintenance-target")
+def get_maintenance_target(manager: PlanManagerDep) -> TargetBody:
+    with _http_errors():
+        return TargetBody(weekly_target_m=manager.maintenance_target())
+
+
+@router.put("/maintenance-target")
+def put_maintenance_target(
+    body: TargetUpdate, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> TargetChangeBody:
+    """Save the target. With an active maintenance plan, rebuild its weeks that have not
+    started; the new plan waits for approval. `rebuild` says whether a build started."""
+    with _http_errors():
+        change = manager.change_target(body.weekly_target_m)
+    if change.build is not None:
+        tasks.add_task(manager.run, change.build.id)
+    return TargetChangeBody(
+        weekly_target_m=change.weekly_target_m,
+        rebuild=change.outcome,
+        build=None if change.build is None else _build_body(change.build),
+    )
 
 
 @router.get("/plan-builds/latest")
@@ -375,4 +445,7 @@ def get_guardrails() -> GuardrailLimitsBody:
         heavy_leg_sets=guardrail_limits.HEAVY_LEG_SETS,
         lifting_drop_max=guardrail_limits.LIFTING_DROP_MAX,
         minutes_per_set=guardrail_limits.MINUTES_PER_SET,
+        weekly_target_match=guardrail_limits.WEEKLY_TARGET_MATCH,
+        light_quality_share_max=guardrail_limits.LIGHT_QUALITY_SHARE_MAX,
+        maintenance_lifts=guardrail_limits.MAINTENANCE_LIFTS,
     )

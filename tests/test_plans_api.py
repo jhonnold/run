@@ -116,21 +116,35 @@ def _manager(
 
 
 @contextmanager
-def _client(engine: Engine, tmp_path: Path) -> Generator[TestClient]:
-    manager = _manager(engine, ClaudeProposer("claude", None, tmp_path, query=_claude))
+def _client(
+    engine: Engine, tmp_path: Path, proposer: GeneratedProposer | None = None
+) -> Generator[TestClient]:
+    manager = _manager(engine, proposer or ClaudeProposer("claude", None, tmp_path, query=_claude))
     app = build_app()
     app.dependency_overrides[plan_manager] = lambda: manager
     with TestClient(app) as client:
         yield client
 
 
+def _save_inputs(engine: Engine) -> None:
+    SqlResultStore(engine).save(RESULT, NOW)
+    SqlSettingsStore(engine).save_weekly_template(TEMPLATE)
+    SqlSettingsStore(engine).save_baseline(CORRECTIONS)
+    SqlSettingsStore(engine).save_home_gym(HomeGym(GEAR))
+
+
 @pytest.fixture
 def client(migrated_engine: Engine, tmp_path: Path) -> Iterator[TestClient]:
-    SqlResultStore(migrated_engine).save(RESULT, NOW)
-    SqlSettingsStore(migrated_engine).save_weekly_template(TEMPLATE)
-    SqlSettingsStore(migrated_engine).save_baseline(CORRECTIONS)
-    SqlSettingsStore(migrated_engine).save_home_gym(HomeGym(GEAR))
+    _save_inputs(migrated_engine)
     with _client(migrated_engine, tmp_path) as client:
+        yield client
+
+
+@pytest.fixture
+def generated(migrated_engine: Engine, tmp_path: Path) -> Iterator[TestClient]:
+    """A client whose builds ask the fake proposer, which builds maintenance plans too."""
+    _save_inputs(migrated_engine)
+    with _client(migrated_engine, tmp_path, GeneratedProposer()) as client:
         yield client
 
 
@@ -166,9 +180,14 @@ def test_one_build_at_a_time(client: TestClient, migrated_engine: Engine) -> Non
 def test_a_build_needs_pace_zones(migrated_engine: Engine, tmp_path: Path) -> None:
     with _client(migrated_engine, tmp_path) as client:
         response = client.post("/api/plan-builds", json=HALF_BODY)
+        maintenance = client.post("/api/plan-builds/maintenance", json=_target(20))
 
     assert response.status_code == 409
     assert "race or time trial" in response.json()["detail"]
+    assert (maintenance.status_code, maintenance.json()["detail"]) == (
+        409,
+        response.json()["detail"],
+    )
 
 
 def test_an_event_out_of_range_is_rejected(client: TestClient) -> None:
@@ -315,6 +334,98 @@ def test_a_rebuild_is_stored_with_the_started_weeks_as_they_are(
     ]
 
 
+def _target(miles: float) -> dict[str, float]:
+    return {"weekly_target_m": miles * MILE_M}
+
+
+def _approve_maintenance(client: TestClient, miles: float) -> dict[str, object]:
+    client.post("/api/plan-builds/maintenance", json=_target(miles))
+    plan_id = client.get("/api/plan-builds/latest").json()["plan_id"]
+    active: dict[str, object] = client.post(f"/api/plans/{plan_id}/approve").json()["active"]
+    return active
+
+
+def test_a_maintenance_build_runs_in_the_background_and_its_plan_has_4_full_weeks(
+    generated: TestClient,
+) -> None:
+    assert generated.get("/api/maintenance-target").json() == {"weekly_target_m": None}
+
+    started = generated.post("/api/plan-builds/maintenance", json=_target(20))
+
+    assert started.status_code == 202
+    body = started.json()
+    assert (body["kind"], body["event"], body["state"]) == ("maintenance", None, "running")
+    assert body["weekly_target_m"] == pytest.approx(20 * MILE_M)
+    latest = generated.get("/api/plan-builds/latest").json()
+    assert (latest["kind"], latest["state"], latest["event"]) == ("maintenance", "ready", None)
+    assert generated.get("/api/maintenance-target").json() == _target(20)
+    approved = generated.post(f"/api/plans/{latest['plan_id']}/approve")
+    assert approved.status_code == 200
+    active = approved.json()["active"]
+    assert (active["kind"], active["event"], active["state"]) == ("maintenance", None, "active")
+    assert active["weekly_target_m"] == pytest.approx(20 * MILE_M)
+    assert [w["number"] for w in active["weeks"]] == [1, 2, 3, 4]
+    starts_on = date.fromisoformat(active["starts_on"])
+    for kind in ("sessions", "lifts"):
+        weeks = {week_of(starts_on, date.fromisoformat(s["on"])) for s in active[kind]}
+        assert weeks == {1, 2, 3, 4}
+
+
+@pytest.mark.parametrize("miles", [4, 100])
+def test_a_target_out_of_its_limits_is_rejected(generated: TestClient, miles: float) -> None:
+    detail = "Enter a weekly volume target from 5 to 99 mi."
+
+    started = generated.post("/api/plan-builds/maintenance", json=_target(miles))
+    changed = generated.put("/api/maintenance-target", json=_target(miles))
+
+    assert (started.status_code, started.json()["detail"]) == (422, detail)
+    assert (changed.status_code, changed.json()["detail"]) == (422, detail)
+    assert generated.get("/api/plan-builds/latest").json() is None
+
+
+def test_one_maintenance_build_at_a_time(generated: TestClient, migrated_engine: Engine) -> None:
+    SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+
+    running = generated.post("/api/plan-builds/maintenance", json=_target(20))
+
+    assert (running.status_code, running.json()["detail"]) == (
+        409,
+        "A plan build is already running.",
+    )
+    assert generated.get("/api/maintenance-target").json() == {"weekly_target_m": None}
+
+
+def test_a_target_change_rebuilds_the_active_maintenance_plan_or_says_why_not(
+    generated: TestClient, migrated_engine: Engine
+) -> None:
+    def change(miles: float) -> dict[str, object]:
+        response = generated.put("/api/maintenance-target", json=_target(miles))
+        assert response.status_code == 200
+        body: dict[str, object] = response.json()
+        assert body["weekly_target_m"] == pytest.approx(miles * MILE_M)
+        return body
+
+    assert change(22) == {**_target(22), "rebuild": "no_maintenance_plan", "build": None}
+    assert change(22) == {**_target(22), "rebuild": "unchanged", "build": None}
+    active = _approve_maintenance(generated, 20)
+
+    started = change(22)
+
+    assert started["rebuild"] == "started"
+    build = started["build"]
+    assert isinstance(build, dict)
+    assert (build["kind"], build["state"]) == ("maintenance", "running")
+    latest = generated.get("/api/plan-builds/latest").json()
+    assert (latest["id"], latest["state"]) == (build["id"], "ready")
+    plans = generated.get("/api/plans").json()
+    assert (plans["active"]["id"], plans["pending"]["kind"]) == (active["id"], "maintenance")
+    assert plans["pending"]["weekly_target_m"] == pytest.approx(22 * MILE_M)
+    assert change(23)["rebuild"] == "plan_pending"
+    generated.post(f"/api/plans/{plans['pending']['id']}/reject")
+    SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    assert change(24) == {**_target(24), "rebuild": "build_running", "build": None}
+
+
 def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:
     plan_id = _build(client)
 
@@ -368,6 +479,8 @@ def test_the_guardrail_values(client: TestClient) -> None:
     assert limits["minutes_per_set"] == 2.5
     assert limits["long_run_share_max"] == pytest.approx(1 / 3)
     assert limits["taper_weeks"][1] == {"max_distance_m": 21_100, "weeks": 3}
+    assert (limits["weekly_target_match"], limits["light_quality_share_max"]) == (0.1, 0.2)
+    assert limits["maintenance_lifts"] == MAINTENANCE_LIFTS
 
 
 def test_the_fake_retry_proposer_fails_once_then_passes(
