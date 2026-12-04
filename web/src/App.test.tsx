@@ -7760,10 +7760,20 @@ describe("a recovery block", () => {
     },
   );
 
-  it("during the block, Today says nothing of the next plan", async () => {
-    renderAt("/", { plans: plansWith(RECOVERY_PLANS), now: TUESDAY });
+  it.each([
+    ["during the block", TUESDAY, null],
+    ["after the block with a plan waiting", new Date(2026, 11, 14, 7), PLAN],
+  ])("%s, Today says nothing of the next plan", async (_, now, pending) => {
+    renderAt("/", { plans: plansWith({ active: BLOCK, pending }), now });
 
     await screen.findByRole("region", { name: "Today's session" });
+    await screen.findByRole("region", { name: "This week" });
     expect(screen.queryByRole("region", { name: "Next plan" })).toBeNull();
+    expect(screen.queryByText(/Code builds your maintenance plan/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Lifting session" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Lifting session|Hevy/)).toBeNull();
   });
 });
