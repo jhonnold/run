@@ -1,0 +1,220 @@
+import logging
+import threading
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import replace
+from datetime import date, datetime
+from typing import Protocol
+
+from run_app.adjustments import (
+    added_failures,
+    apply_moves,
+    changed_sessions,
+    classify,
+    movable_sessions,
+    move_possible,
+)
+from run_app.errors import (
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidProposalError,
+    PlanChangedError,
+)
+from run_app.managers.claude import CALLS_WINDOW, CallCounter
+from run_app.managers.plans import NOT_LOGGED_IN, PaceZoneSource, SettingsSource, guardrail_context
+from run_app.models import (
+    AdjustedSession,
+    Adjustment,
+    AdjustmentKind,
+    AdjustmentLog,
+    AdjustmentProposal,
+    AdjustmentRequest,
+    AdjustmentStatus,
+    Guardrail,
+    GuardrailFailure,
+    PaceZones,
+    Plan,
+    Proposal,
+    Trigger,
+)
+from run_app.plan import MAX_TRIES
+from run_app.triggers import fired_triggers
+
+NOTHING_MOVES = "No session can move to a later day of its week."
+NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not change."
+PLAN_CHANGED = "The plan changed while Claude answered. Nothing changed."
+MAJOR = "Claude proposed a major change. Only minor adjustments apply for now. Nothing changed."
+UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
+
+logger = logging.getLogger(__name__)
+
+
+class AdjustmentProposer(Protocol):
+    def propose_adjustment(self, request: AdjustmentRequest) -> AdjustmentProposal:
+        """Ask Claude for moves of the numbered sessions.
+
+        Raise `InvalidProposalError` when the answer does not fit the schema,
+        `ClaudeNotLoggedInError` when the CLI has no login, and `ClaudeUnavailableError` when
+        Claude cannot answer.
+        """
+        ...
+
+
+class AdjustmentStore(Protocol):
+    def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
+        """Store a running adjustment for the trigger's cause. None when the cause has one."""
+        ...
+
+    def taken(self, keys: Collection[str]) -> frozenset[str]: ...
+
+    def add_try(self, adjustment_id: int, failures: Sequence[GuardrailFailure]) -> None:
+        """Count one more call to Claude, and keep the failures of its answer."""
+        ...
+
+    def finish(
+        self,
+        adjustment_id: int,
+        status: AdjustmentStatus,
+        reason: str,
+        kind: AdjustmentKind | None = None,
+    ) -> None: ...
+
+    def apply(
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        changes: Sequence[AdjustedSession],
+        kind: AdjustmentKind,
+        reason: str,
+    ) -> None:
+        """Move the sessions in place and mark the adjustment applied, in one transaction.
+        Raise `PlanChangedError`, and write nothing, when the plan or a session changed."""
+        ...
+
+    def list(self) -> tuple[Adjustment, ...]: ...
+
+
+class PlanSource(Protocol):
+    def active(self) -> Plan | None: ...
+
+
+class AdjustmentManager:
+    """Check the triggers of the active plan, and adjust it when one fires.
+
+    Each cause starts one adjustment at most: its row is stored before the first call to Claude,
+    and a cause with a row never fires again. Claude proposes moves, 3 tries at most. A minor
+    result that adds no guardrail failure applies at once, with no approval. Any failure leaves
+    the plan as it was, and the log shows why.
+    """
+
+    def __init__(  # noqa: PLR0913 - a check reads from each of them
+        self,
+        proposer: AdjustmentProposer,
+        store: AdjustmentStore,
+        plans: PlanSource,
+        *,
+        zones: PaceZoneSource,
+        settings: SettingsSource,
+        calls: CallCounter,
+        local_now: Callable[[], datetime],
+        now: Callable[[], datetime],
+    ) -> None:
+        self._proposer = proposer
+        self._store = store
+        self._plans = plans
+        self._zones = zones
+        self._settings = settings
+        self._calls = calls
+        self._local_now = local_now
+        self._now = now
+        self._lock = threading.Lock()
+
+    def log(self) -> AdjustmentLog:
+        """The adjustments, newest first, and the calls to Claude in the last 7 days."""
+        calls = self._calls.calls_since(self._now() - CALLS_WINDOW)
+        return AdjustmentLog(self._store.list(), calls)
+
+    def check(self) -> None:
+        """Find the triggers that fire now, and adjust the plan for each new cause, in order."""
+        with self._lock:
+            plan, zones = self._plans.active(), self._zones.current()
+            if plan is None or zones is None:
+                return
+            local_now = self._local_now()
+            triggers = fired_triggers(plan, local_now, {})
+            taken = self._store.taken([t.key for t in triggers])
+            for trigger in triggers:
+                if trigger.key in taken:
+                    continue
+                # The adjustment before may have moved sessions.
+                plan = self._plans.active()
+                if plan is None:
+                    return
+                self._adjust(plan, trigger, zones, local_now.date())
+
+    def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> None:
+        adjustment_id = self._store.start(trigger, plan.id, self._now())
+        if adjustment_id is None:
+            return
+        try:
+            self._propose(adjustment_id, plan, trigger, zones, today)
+        except Exception:
+            logger.exception("The adjustment %s stopped on an unexpected error", adjustment_id)
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+
+    def _propose(
+        self, adjustment_id: int, plan: Plan, trigger: Trigger, zones: PaceZones, today: date
+    ) -> None:
+        movable = movable_sessions(plan, today, trigger)
+        if not move_possible(movable, today):
+            self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, NOTHING_MOVES)
+            return
+        settings = self._settings
+        context = guardrail_context(
+            settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            weekly_target_m=plan.weekly_target_m,
+        )
+        before = Proposal(plan.weeks, plan.sessions, plan.lifts)
+        unit, template = settings.units().distance, settings.weekly_template()
+        request = AdjustmentRequest(plan, trigger, movable, today, unit, template)
+        for _ in range(MAX_TRIES):
+            try:
+                answer = self._proposer.propose_adjustment(request)
+            except InvalidProposalError as error:
+                failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
+            except (ClaudeNotLoggedInError, ClaudeUnavailableError) as error:
+                # No retry: an outage must not call again for the same cause.
+                self._store.add_try(adjustment_id, ())
+                message = NOT_LOGGED_IN if isinstance(error, ClaudeNotLoggedInError) else str(error)
+                self._store.finish(adjustment_id, AdjustmentStatus.FAILED, message)
+                return
+            else:
+                try:
+                    after = apply_moves(plan, movable, answer, today)
+                except InvalidProposalError as error:
+                    failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
+                else:
+                    failures = added_failures(before, after, context)
+                    if not failures:
+                        self._store.add_try(adjustment_id, ())
+                        self._apply(adjustment_id, plan, after, answer.reason)
+                        return
+                request = replace(request, previous=answer)
+            self._store.add_try(adjustment_id, failures)
+            request = replace(request, failures=failures)
+        self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_VALID)
+
+    def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
+        """Apply a minor result at once. A major one is not applied: #26 makes it wait."""
+        kind = classify(plan, after)
+        if kind is AdjustmentKind.MAJOR:
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, MAJOR, kind)
+            return
+        changes = changed_sessions(plan, after)
+        try:
+            self._store.apply(adjustment_id, plan.id, changes, kind, reason)
+        except PlanChangedError:
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)

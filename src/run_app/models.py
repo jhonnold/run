@@ -1147,6 +1147,14 @@ class AdjustmentRequest:
 
 
 @dataclass(frozen=True)
+class AdjustmentLog:
+    """The adjustments, newest first, and the calls to Claude in the last 7 days."""
+
+    adjustments: tuple[Adjustment, ...]
+    calls_7_days: int
+
+
+@dataclass(frozen=True)
 class ClaudeLogin:
     """The login state of the Claude CLI on the host."""
 

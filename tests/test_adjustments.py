@@ -1,10 +1,11 @@
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 import pytest
 
+from run_app.adapters.claude_adjust_prompt import adjust_user_prompt
 from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adjustments import (
     added_failures,
@@ -14,14 +15,27 @@ from run_app.adjustments import (
     movable_sessions,
     move_possible,
 )
-from run_app.errors import InvalidProposalError
+from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
+from run_app.managers.adjustments import (
+    MAJOR,
+    NO_VALID,
+    PLAN_CHANGED,
+    UNEXPECTED,
+    AdjustmentManager,
+)
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.plans import NOT_LOGGED_IN
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityType,
     AdjustedSession,
+    Adjustment,
     AdjustmentKind,
+    AdjustmentLog,
     AdjustmentProposal,
     AdjustmentRequest,
+    AdjustmentStatus,
     DistanceUnit,
     Guardrail,
     HandMark,
@@ -29,6 +43,7 @@ from run_app.models import (
     PlanKind,
     PlanState,
     Proposal,
+    Result,
     RunSession,
     RunType,
     SessionMove,
@@ -38,6 +53,16 @@ from run_app.models import (
     Weekday,
 )
 from run_app.plan import ZONE_OF, maintenance_weeks
+from tests.fakes import (
+    FakeActivityLookup,
+    FakeAdjustmentProposer,
+    FakeAdjustmentStore,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeReplacedMeanwhilePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
+)
 from tests.plans import (
     HALF,
     MILE_M,
@@ -293,7 +318,8 @@ def _seed_plan() -> Plan:
         *sessions[2:],
     )
     weeks = maintenance_weeks(STARTS_ON, range(1, 5), sessions, ())
-    return replace(active(Proposal(weeks, sessions)), kind=PlanKind.MAINTENANCE, event=None)
+    plan = active(Proposal(weeks, sessions))
+    return replace(plan, kind=PlanKind.MAINTENANCE, event=None, weekly_target_m=29_000)
 
 
 def _seed_request(proposer: GeneratedProposer) -> tuple[Plan, Proposal, AdjustmentRequest]:
@@ -354,3 +380,228 @@ def test_the_fake_with_no_free_run_day_has_no_answer() -> None:
 
     with pytest.raises(InvalidProposalError, match="No easy run can move"):
         GeneratedProposer().propose_adjustment(request)
+
+
+SEED_NOW = datetime.combine(SEED_TODAY, time(7))
+REASON = "Moved Monday's easy run to Friday."
+VALID = AdjustmentProposal((SessionMove(1, FRI),), REASON)
+"""Week 3's Monday easy run to its free Friday."""
+OFF_DAY = AdjustmentProposal((SessionMove(1, Weekday.TUESDAY),), "-")
+"""A run on Tuesday, not a run day: it adds a `run_days` failure."""
+ON_A_RUN = AdjustmentProposal((SessionMove(1, Weekday.WEDNESDAY),), "-")
+
+
+class Adjust:
+    """The seed plan active, its week 1 threshold run missed, on Wednesday of week 2."""
+
+    def __init__(
+        self,
+        *answers: AdjustmentProposal | Exception,
+        plans: FakePlanStore | None = None,
+        local_now: datetime = SEED_NOW,
+    ) -> None:
+        self.proposer = FakeAdjustmentProposer(*answers)
+        self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
+        self.before = list(self.plans.plans)
+        self.store = FakeAdjustmentStore(self.plans)
+        settings = FakeSettingsStore()
+        settings.template = SEED_TEMPLATE
+        self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
+        today = local_now.date
+        self.manager = AdjustmentManager(
+            self.proposer,
+            self.store,
+            self.plans,
+            zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: AT),
+            settings=SettingsManager(settings),
+            calls=self.store,
+            local_now=lambda: local_now,
+            now=lambda: AT,
+        )
+
+    def row(self) -> Adjustment:
+        [row] = self.store.list()
+        return row
+
+
+WEEK_1_ONLY = replace(_seed_plan(), sessions=_seed_plan().sessions[:3])
+EASY_MISSED = replace(
+    _seed_plan(),
+    sessions=tuple(
+        replace(x, state=SessionState.SKIPPED) if x.run_type is RunType.THRESHOLD else x
+        for x in _seed_plan().sessions
+    ),
+)
+"""Only week 1's easy run is missed; the threshold runs are skipped or planned."""
+
+
+@pytest.mark.parametrize(
+    ("setup", "statuses"),
+    [
+        pytest.param(lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore())), [], id="no plan"),
+        pytest.param(
+            lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), EASY_MISSED)),
+            [],
+            id="missed easy run",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), WEEK_1_ONLY)),
+            [AdjustmentStatus.SKIPPED],
+            id="nothing can move",
+        ),
+    ],
+)
+def test_with_no_trigger_or_no_room_the_app_makes_no_claude_call(
+    setup: Callable[[], Adjust], statuses: list[AdjustmentStatus]
+) -> None:
+    adjust = setup()
+
+    adjust.manager.check()
+    adjust.manager.check()
+
+    assert adjust.proposer.requests == []
+    assert adjust.store.calls == 0
+    assert [row.status for row in adjust.store.list()] == statuses
+    assert adjust.plans.plans == adjust.before
+
+
+def test_with_no_pace_zones_the_check_waits_and_takes_no_cause() -> None:
+    adjust = Adjust(VALID)
+    adjust.results.results.clear()
+
+    adjust.manager.check()
+    assert (adjust.proposer.requests, adjust.store.list()) == ([], ())
+
+    adjust.results.save(Result(21_097.5, 6300, date(2026, 11, 1), "Half"), AT)
+    adjust.manager.check()
+    assert adjust.row().status is AdjustmentStatus.APPLIED
+
+
+def test_a_minor_adjustment_applies_at_once_and_its_cause_never_calls_again() -> None:
+    adjust = Adjust(VALID)
+    monday = adjust.before[0].sessions[3]
+
+    adjust.manager.check()
+    adjust.manager.check()
+
+    [request] = adjust.proposer.requests
+    assert (request.trigger.kind, request.trigger.session.on) == (TriggerKind.MISSED, day(1, 2))
+    assert request.movable[0] == monday
+    [plan] = adjust.plans.plans
+    assert plan.state is PlanState.ACTIVE
+    assert plan.sessions[3] == replace(monday, on=day(3, 4))
+    assert (
+        plan.sessions[:3] + plan.sessions[4:]
+        == adjust.before[0].sessions[:3] + (adjust.before[0].sessions[4:])
+    )
+    row = adjust.row()
+    assert (row.status, row.kind, row.trigger, row.reason, row.tries, len(row.changes)) == (
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        TriggerKind.MISSED,
+        REASON,
+        1,
+        1,
+    )
+    assert adjust.manager.log() == AdjustmentLog((row,), 1)
+
+
+@pytest.mark.parametrize(
+    ("answers", "tries", "reason", "failed"),
+    [
+        pytest.param([OFF_DAY] * 3, 3, NO_VALID, [Guardrail.RUN_DAYS] * 3, id="guardrail"),
+        pytest.param(
+            [InvalidProposalError("Off the schema.")] * 3,
+            3,
+            NO_VALID,
+            [Guardrail.PROPOSAL_SHAPE] * 3,
+            id="shape",
+        ),
+        pytest.param([ON_A_RUN] * 3, 3, NO_VALID, [Guardrail.PROPOSAL_SHAPE] * 3, id="refused"),
+        pytest.param(
+            [ClaudeUnavailableError("Claude is down.")], 1, "Claude is down.", [], id="unavailable"
+        ),
+        pytest.param([ClaudeNotLoggedInError()], 1, NOT_LOGGED_IN, [], id="not logged in"),
+        pytest.param([RuntimeError("bug")], 0, UNEXPECTED, [], id="unexpected"),
+    ],
+)
+def test_no_valid_result_fails_and_the_plan_stays(
+    answers: list[AdjustmentProposal | Exception],
+    tries: int,
+    reason: str,
+    failed: list[Guardrail],
+) -> None:
+    adjust = Adjust(*answers)
+
+    adjust.manager.check()
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.kind, row.tries, row.reason) == (
+        AdjustmentStatus.FAILED,
+        None,
+        tries,
+        reason,
+    )
+    assert [f.guardrail for t in row.failures for f in t.failures] == failed
+    assert (row.changes, adjust.plans.plans) == ((), adjust.before)
+    assert len(adjust.proposer.requests) == max(tries, 1)
+
+
+def test_a_refused_move_is_a_failed_try_and_the_retry_shows_why() -> None:
+    adjust = Adjust(ON_A_RUN, VALID)
+
+    adjust.manager.check()
+
+    first, second = adjust.proposer.requests
+    assert (second.previous, first.failures) == (ON_A_RUN, ())
+    sentence = "Wednesday already has a run. Move that run too, or pick a day with no run."
+    assert "- proposal_shape: " + sentence in adjust_user_prompt(second)
+    assert (adjust.row().status, adjust.row().tries) == (AdjustmentStatus.APPLIED, 2)
+
+
+def test_a_plan_changed_while_claude_answered_stays_and_fails() -> None:
+    replaced = replace(_seed_plan(), state=PlanState.REPLACED)
+    adjust = Adjust(VALID, plans=FakeReplacedMeanwhilePlanStore(FakePlanBuildStore(), replaced))
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_major_result_is_never_applied() -> None:
+    """A plan that starts on a Thursday: the move of a 1 m easy run to Friday crosses into the
+    next plan week with no guardrail failure, so only the classifier finds it."""
+    seed = _seed_plan()
+    tiny = replace(seed.sessions[3], distance_m=1)
+    sessions = (*seed.sessions[:3], tiny, *seed.sessions[4:])
+    plan = replace(seed, starts_on=STARTS_ON + timedelta(days=3), sessions=sessions)
+    adjust = Adjust(VALID, plans=FakePlanStore(FakePlanBuildStore(), plan))
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.kind, row.reason) == (
+        AdjustmentStatus.FAILED,
+        AdjustmentKind.MAJOR,
+        MAJOR,
+    )
+    assert adjust.plans.plans == adjust.before
+
+
+def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> None:
+    seed = _seed_plan()
+    long_run = replace(seed.sessions[2], state=SessionState.MISSED)
+    plan = replace(seed, sessions=(*seed.sessions[:2], long_run, *seed.sessions[3:]))
+    week_4 = AdjustmentProposal((SessionMove(4, FRI),), "Week 4 too.")
+    adjust = Adjust(VALID, week_4, plans=FakePlanStore(FakePlanBuildStore(), plan))
+
+    adjust.manager.check()
+
+    first, second = adjust.proposer.requests
+    assert (first.trigger.session.on, second.trigger.session.on) == (day(1, 2), day(1, 5))
+    assert second.plan.sessions[3].on == day(3, 4)
+    assert [s.on for s in adjust.plans.plans[0].sessions[3::3]] == [day(3, 4), day(4, 4)]
+    assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED] * 2

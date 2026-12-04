@@ -633,6 +633,9 @@ class FakeAdjustmentStore:
     def calls(self) -> int:
         return sum(row.tries for row in self.rows.values())
 
+    def calls_since(self, at: datetime) -> int:
+        return sum(row.tries for row in self.rows.values() if row.at >= at)
+
     def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
         if trigger.key in self._keys.values():
             return None
