@@ -87,6 +87,10 @@ class LiftNotChangeableError(Exception):
     """The lifting session cannot change now. The message says why, for the runner."""
 
 
+class InvalidHandMarkError(Exception):
+    """A hand mark breaks a rule. The message says which one, for the runner."""
+
+
 class PlanNotPendingError(Exception):
     """The plan is not waiting for approval: it is active, replaced or rejected."""
 

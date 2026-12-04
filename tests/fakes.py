@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -290,9 +290,12 @@ class FakeLiftProposer:
     def __init__(self, *answers: LiftingSession | Exception) -> None:
         self._answers = list(answers)
         self.requests: list[LiftRequest] = []
+        self.while_answering: Callable[[], object] | None = None
 
     def propose_lift(self, request: LiftRequest) -> LiftingSession:
         self.requests.append(request)
+        if self.while_answering is not None:
+            self.while_answering()
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):
             raise answer

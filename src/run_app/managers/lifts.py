@@ -7,6 +7,7 @@ from typing import Protocol
 from run_app.errors import (
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    InvalidHandMarkError,
     InvalidProposalError,
     LiftNotChangeableError,
     LiftRebuildFailedError,
@@ -26,6 +27,7 @@ from run_app.models import (
     Exercise,
     Guardrail,
     GuardrailFailure,
+    HandMark,
     LiftingSession,
     LiftRequest,
     Plan,
@@ -38,6 +40,8 @@ from run_app.models import (
 
 MAX_LIFT_TRIES = 2
 """The most calls to Claude for one rebuild of a lifting session (ADR 2)."""
+MAX_MARK_MIN = 300
+"""The longest duration of a hand mark, in minutes."""
 
 
 class LiftProposer(Protocol):
@@ -66,7 +70,7 @@ class LiftStore(Protocol):
 
 
 class LiftManager:
-    """Change one lifting session: switch its equipment profile.
+    """Change one lifting session: switch its equipment profile, or mark it by hand.
 
     A switch rebuilds the exercises with Claude, at most `MAX_LIFT_TRIES` tries. The rebuilt
     session replaces the old one only when the plan breaks no guardrail that it did not break
@@ -114,6 +118,28 @@ class LiftManager:
         self._rebuild(session_id, plan, lift, profile)
         return self.plans()
 
+    def mark(self, session_id: int, minutes: int) -> Plans:
+        """Complete a planned lifting session of the active plan by the runner's hand mark."""
+        if not 1 <= minutes <= MAX_MARK_MIN:
+            msg = f"Enter a duration of 1 to {MAX_MARK_MIN} min."
+            raise InvalidHandMarkError(msg)
+        lift = self._in_active(session_id)
+        if lift.state is not SessionState.PLANNED:
+            msg = "This lifting session is already completed."
+            raise LiftNotChangeableError(msg)
+        mark = HandMark(minutes, self._now())
+        self._plans.save_lift(replace(lift, state=SessionState.COMPLETED, mark=mark))
+        return self.plans()
+
+    def unmark(self, session_id: int) -> Plans:
+        """Undo the hand mark: the session is planned again."""
+        lift = self._in_active(session_id)
+        if lift.mark is None:
+            msg = "This lifting session has no hand mark."
+            raise LiftNotChangeableError(msg)
+        self._plans.save_lift(replace(lift, state=SessionState.PLANNED, mark=None))
+        return self.plans()
+
     def _find(self, session_id: int) -> tuple[Plan, LiftingSession]:
         """The plan and the lifting session with the id. A run session is not one."""
         plan = self._plans.plan_of_session(session_id)
@@ -121,6 +147,13 @@ class LiftManager:
         if plan is None or lift is None:
             raise SessionNotFoundError
         return plan, lift
+
+    def _in_active(self, session_id: int) -> LiftingSession:
+        plan, lift = self._find(session_id)
+        if plan.state is not PlanState.ACTIVE:
+            msg = "Only a lifting session of the active plan can be marked."
+            raise LiftNotChangeableError(msg)
+        return lift
 
     def _rebuild(
         self, session_id: int, plan: Plan, lift: LiftingSession, profile: EquipmentProfile
@@ -162,6 +195,10 @@ class LiftManager:
                 failures = tuple((after - before).elements())
                 if not failures:
                     self._plans.add_rebuild(session_id, tries, self._now())
+                    # The runner may have marked the session while Claude answered.
+                    if self._find(session_id)[1].state is not SessionState.PLANNED:
+                        msg = "This lifting session was completed during the rebuild."
+                        raise LiftNotChangeableError(msg)
                     self._plans.save_lift(rebuilt)
                     return
                 request = replace(request, previous=rebuilt)
