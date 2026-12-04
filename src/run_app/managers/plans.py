@@ -53,10 +53,12 @@ from run_app.plan import (
     MAINTENANCE_WEEKS,
     MAX_EVENT_M,
     MAX_PLAN_WEEKS,
+    MAX_TARGET_M,
     MAX_TRIES,
     MIN_EVENT_M,
     MIN_PLAN_WEEKS,
     MIN_RUN_DAYS,
+    MIN_TARGET_M,
     first_open_week,
     plan_start,
     week_count,
@@ -225,6 +227,22 @@ class PlanManager:
         base_id = None if base is None else base.id
         build = self._builds.start_maintenance(weekly_target_m, base_id, self._now())
         self._settings.save_maintenance_target(weekly_target_m)
+        return build
+
+    def start_after_recovery(self, recovery: Plan) -> PlanBuild:
+        """Store a running maintenance build to follow the recovery block, from current fitness.
+        It starts on the Monday after the block, or after downtime on the next Monday. The target
+        is the saved weekly volume target, else current fitness's weekly volume within the target
+        limits, and it is saved. `run` does the build. A build that cannot start changes nothing.
+        """
+        target = self._settings.maintenance_target()
+        if target is None:
+            zones, _, raw = self._inputs()
+            weekly_m = _fitness(raw, zones).weekly_distance_m
+            target = min(max(weekly_m, MIN_TARGET_M), MAX_TARGET_M)
+        self._maintenance_request(target, None, starts_on=_after_recovery(self._today()))
+        build = self._builds.start_maintenance(target, recovery.id, self._now())
+        self._settings.save_maintenance_target(target)
         return build
 
     def maintenance_target(self) -> float | None:
@@ -481,17 +499,20 @@ class PlanManager:
             msg = "Enter a weekly volume target first."
             raise MissingPlanInputError(msg)
         base = None if build.base_plan_id is None else self._plans.get(build.base_plan_id)
+        if base is not None and base.kind is PlanKind.RECOVERY:
+            starts_on = _after_recovery(self._today())
+            return self._maintenance_request(build.weekly_target_m, None, starts_on=starts_on)
         return self._maintenance_request(build.weekly_target_m, base)
 
     def _request(self, event: Event) -> ProposalRequest:
-        """An event plan from next Monday. With an active maintenance plan, the baseline weekly
-        volume and longest run are those of current fitness."""
+        """An event plan from next Monday. With an active maintenance plan or recovery block, the
+        baseline weekly volume and longest run are those of current fitness."""
         starts_on = plan_start(self._today())
         weeks = week_count(starts_on, event.run_on)
         _check_event(event, starts_on, weeks)
         zones, values, baseline = self._inputs()
         active = self._plans.active()
-        if active is not None and active.kind is PlanKind.MAINTENANCE:
+        if active is not None and active.kind in {PlanKind.MAINTENANCE, PlanKind.RECOVERY}:
             fitness = _fitness(baseline, zones)
             values = replace(
                 values,
@@ -512,10 +533,13 @@ class PlanManager:
         kept = _split(base, first)[0] if first > 1 else None
         return replace(request, first_week=first, kept=kept)
 
-    def _maintenance_request(self, weekly_target_m: float, base: Plan | None) -> ProposalRequest:
-        """A new plan from next Monday, or a rebuild of the `base` plan's weeks that have not
-        started, with its start and its baseline. With all 4 started, a new plan. A new plan in
-        place of an event plan starts from current fitness."""
+    def _maintenance_request(
+        self, weekly_target_m: float, base: Plan | None, *, starts_on: date | None = None
+    ) -> ProposalRequest:
+        """A new plan from next Monday, or from `starts_on`, or a rebuild of the `base` plan's
+        weeks that have not started, with its start and its baseline. With all 4 started, a new
+        plan. A new plan in place of an event plan or a recovery block starts from current
+        fitness."""
         zones, baseline, raw = self._inputs()
         if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
             msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
@@ -523,7 +547,11 @@ class PlanManager:
         today = self._today()
         first = 1 if base is None else first_open_week(base.starts_on, today)
         active = self._plans.active()
-        if base is None and active is not None and active.kind is PlanKind.EVENT:
+        if (
+            base is None
+            and active is not None
+            and active.kind in {PlanKind.EVENT, PlanKind.RECOVERY}
+        ):
             fitness = _fitness(raw, zones)
             baseline = replace(
                 baseline,
@@ -532,7 +560,7 @@ class PlanManager:
             )
         if base is None or first > MAINTENANCE_WEEKS:
             request = self._runner_request(
-                None, plan_start(today), MAINTENANCE_WEEKS, zones, baseline
+                None, starts_on or plan_start(today), MAINTENANCE_WEEKS, zones, baseline
             )
             return replace(request, weekly_target_m=weekly_target_m)
         baseline = replace(baseline, weekly_distance_m=base.baseline_weekly_m)
@@ -734,3 +762,9 @@ def _check_event_change(event: Event, plan: Plan, old: Event, today: date) -> No
         if race.run_on >= event_week:
             msg = f"Remove the tune-up race {race.name} first: it is not before the new event week."
             raise InvalidEventError(msg)
+
+
+def _after_recovery(today: date) -> date:
+    """The first day of the maintenance plan after a recovery block: today on a Monday, the day
+    after the block, else next Monday."""
+    return today if today.weekday() == 0 else plan_start(today)

@@ -1,23 +1,28 @@
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
+from run_app.errors import ClaudeUnavailableError
 from run_app.guardrails import check
+from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.recovery import RecoveryManager
+from run_app.managers.plans import RESTARTED, PlanManager
+from run_app.managers.recovery import RETRY, RecoveryManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityType,
+    BaselineCorrections,
     BuildState,
     EventResult,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
     HandMark,
+    HomeGym,
     PaceZoneName,
     Plan,
     PlanKind,
@@ -46,11 +51,13 @@ from tests.fakes import (
     FakeActivityLookup,
     FakePlanBuildStore,
     FakePlanStore,
+    FakeProposer,
     FakeResultLog,
     FakeSettingsStore,
     FakeStoredActivities,
 )
 from tests.plans import (
+    GEAR,
     HALF,
     MAINTENANCE_TEMPLATE,
     MILE_M,
@@ -61,6 +68,7 @@ from tests.plans import (
     day,
     design_plan,
     lift,
+    maintenance_plan,
     run,
 )
 
@@ -262,15 +270,29 @@ class Recovery:
         today: date = AFTER,
         zones: bool = True,
         checker: Callable[[Proposal, GuardrailContext], list[GuardrailFailure]] = check,
+        answers: Sequence[Proposal | Exception] = (),
     ) -> None:
         self.builds = FakePlanBuildStore()
         self.plans = FakePlanStore(self.builds, *(plans or (_event_plan(),)))
         self.settings = FakeSettingsStore()
         self.settings.template = TEMPLATE
         self.results = FakeResultLog(*([Result(21_097.5, 6300, date(2026, 11, 1), "Half")] * zones))
+        self.settings.baseline = BaselineCorrections(24 * MILE_M, 5, 10 * MILE_M, 372.8)
         self.today = today
+        self.now = AT
         self.zones = PaceZoneManager(
             self.results, FakeActivityLookup(), lambda: self.today, lambda: AT
+        )
+        self.proposer = FakeProposer(*answers)
+        planner = PlanManager(
+            self.proposer,
+            self.plans,
+            self.builds,
+            baseline=BaselineManager(FakeActivityLookup(), self.settings, lambda: self.today),
+            zones=self.zones,
+            settings=SettingsManager(self.settings),
+            today=lambda: self.today,
+            now=lambda: self.now,
         )
         self.manager = RecoveryManager(
             self.plans,
@@ -278,8 +300,9 @@ class Recovery:
             results=self.zones,
             settings=SettingsManager(self.settings),
             activities=FakeStoredActivities(self.plans),
+            maintenance=planner,
             today=lambda: self.today,
-            now=lambda: AT,
+            now=lambda: self.now,
             checker=checker,
         )
 
@@ -540,3 +563,139 @@ def test_with_no_finish_the_block_starts_and_a_late_upload_becomes_the_result() 
 
     assert setup.results.saved == [Result(21_097.5, 5922, HALF.run_on, "Spring Half", 3001)]
     assert setup.block() == block
+
+
+TARGET_M = 24 * MILE_M
+BLOCK_END = STARTS_ON - timedelta(days=1)
+
+
+def _ended(*answers: Proposal | Exception) -> Recovery:
+    """A block of 2 weeks from Monday, November 23, after a half on the Sunday before. Today is
+    its last day, and the runner saved a target."""
+    event_plan = replace(_event_plan(), event=replace(EVENT, run_on=date(2026, 11, 22)))
+    setup = Recovery(event_plan, today=date(2026, 11, 23), answers=answers)
+    setup.manager.advance()
+    assert block_end(setup.block()) == BLOCK_END
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.settings.maintenance_target = TARGET_M
+    setup.settings.home_gym = HomeGym(GEAR)
+    setup.today = BLOCK_END
+    return setup
+
+
+def test_on_the_day_after_the_block_code_starts_and_approves_the_maintenance_plan() -> None:
+    setup = _ended(maintenance_plan())
+    block = setup.block()
+
+    setup.manager.advance()
+
+    assert (setup.plans.active(), setup.builds.builds) == (block, {})
+
+    setup.today = STARTS_ON
+    setup.manager.advance()
+
+    active = setup.plans.active()
+    assert active is not None
+    assert (active.kind, active.starts_on, active.approved_at) == (
+        PlanKind.MAINTENANCE,
+        STARTS_ON,
+        AT,
+    )
+    assert (active.weekly_target_m, setup.plans.pending()) == (TARGET_M, None)
+    assert setup.plans.get(block.id) == replace(block, state=PlanState.REPLACED)
+    [build] = setup.builds.builds.values()
+    assert (build.base_plan_id, build.plan_id, build.state) == (
+        block.id,
+        active.id,
+        BuildState.READY,
+    )
+    [request] = setup.proposer.requests
+    assert (request.starts_on, request.first_week, request.kept) == (STARTS_ON, 1, None)
+
+    setup.manager.advance()
+
+    assert len(setup.builds.builds) == 1
+
+
+@pytest.mark.parametrize("waiting", ["runner's event plan", "running build"])
+def test_the_runners_pending_plan_or_a_running_build_waits(
+    caplog: pytest.LogCaptureFixture, waiting: str
+) -> None:
+    setup = _ended(maintenance_plan())
+    setup.today = STARTS_ON
+    if waiting == "running build":
+        setup.builds.start_maintenance(TARGET_M, None, AT)
+    else:
+        build = setup.builds.start(HALF, AT)
+        pending = setup.plans.add_pending(build.id, design_plan(), STARTS_ON, 0, AT)
+        setup.builds.finish(build.id, BuildState.READY, AT, plan_id=pending.id)
+    builds, plans = dict(setup.builds.builds), list(setup.plans.plans)
+
+    setup.manager.advance()
+    setup.manager.advance()
+
+    assert (setup.builds.builds, setup.plans.plans) == (builds, plans)
+    assert _records(caplog) == []
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_failed_build_is_tried_again_once_a_day(*, restarted: bool) -> None:
+    answers = () if restarted else (ClaudeUnavailableError("down"),)
+    setup = _ended(*answers, maintenance_plan())
+    setup.today = STARTS_ON
+    block = setup.block()
+    if restarted:
+        build = setup.builds.start_maintenance(TARGET_M, block.id, AT)
+        setup.builds.finish(build.id, BuildState.FAILED, AT, error=RESTARTED)
+    else:
+        setup.manager.advance()
+
+    setup.now = AT + RETRY - timedelta(minutes=1)
+    setup.manager.advance()
+
+    assert (len(setup.builds.builds), setup.plans.active()) == (1, block)
+
+    setup.now = AT + RETRY
+    setup.manager.advance()
+
+    assert len(setup.builds.builds) == 2
+    assert setup.manager.event_result() is not None
+    active = setup.plans.active()
+    assert active is not None
+    assert active.kind is PlanKind.MAINTENANCE
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_a_pending_plan_of_the_block_after_a_restart_is_approved_once(
+    caplog: pytest.LogCaptureFixture, *, valid: bool
+) -> None:
+    setup = _ended()
+    setup.today = STARTS_ON
+    block = setup.block()
+    build = setup.builds.start_maintenance(TARGET_M, block.id, AT)
+    proposal = maintenance_plan() if valid else maintenance_plan((24, 24, 24, 40))
+    pending = setup.plans.add_pending(build.id, proposal, STARTS_ON, TARGET_M, AT)
+    setup.builds.finish(build.id, BuildState.READY, AT, plan_id=pending.id)
+
+    setup.manager.advance()
+    setup.manager.advance()
+
+    active = setup.plans.active()
+    assert active is not None
+    assert active.id == (pending.id if valid else block.id)
+    assert len(setup.builds.builds) == 1
+    assert [r.levelname for r in _records(caplog)] == ([] if valid else ["WARNING"])
+
+
+def test_with_a_missing_input_no_build_starts_and_it_is_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    setup = _ended()
+    setup.today = STARTS_ON
+    setup.settings.baseline = None
+
+    setup.manager.advance()
+    setup.manager.advance()
+
+    assert setup.builds.builds == {}
+    assert [r.levelname for r in _records(caplog)] == ["ERROR"]

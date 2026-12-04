@@ -8,9 +8,10 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
+from run_app.errors import BuildInProgressError, GuardrailsFailedError, MissingPlanInputError
 from run_app.guardrails import check
 from run_app.models import (
     Activity,
@@ -31,16 +32,21 @@ from run_app.models import (
     SessionState,
     WeeklyTemplate,
 )
-from run_app.recovery import block_start, block_weeks, event_activity, recovery_block
+from run_app.recovery import block_end, block_start, block_weeks, event_activity, recovery_block
 
 logger = logging.getLogger(__name__)
 
+RETRY = timedelta(hours=24)
+"""How long after a failed maintenance build the next one starts. So one build, of 3 Claude calls
+at most, a day."""
 _OPEN = frozenset({SessionState.PLANNED, SessionState.MISSED})
 """The states of a session that the runner did not do: a hand mark completes it."""
 
 
 class RecoveryStore(Protocol):
     def active(self) -> Plan | None: ...
+
+    def pending(self) -> Plan | None: ...
 
     def save_links(
         self,
@@ -75,6 +81,16 @@ class RecoveryStore(Protocol):
 class BuildLookup(Protocol):
     def latest(self) -> PlanBuild | None: ...
 
+    def get(self, build_id: int) -> PlanBuild | None: ...
+
+    def of_plan(self, plan_id: int) -> PlanBuild | None:
+        """The build that stored the plan."""
+        ...
+
+    def latest_on(self, base_plan_id: int) -> PlanBuild | None:
+        """The latest build that rebuilds or follows the plan with the id."""
+        ...
+
 
 class ResultBook(Protocol):
     def current(self) -> PaceZones | None: ...
@@ -90,6 +106,20 @@ class RecoverySettings(Protocol):
 
 class ActivityList(Protocol):
     def list(self, since: date | None = None) -> list[Activity]: ...
+
+
+class MaintenanceBuilder(Protocol):
+    def start_after_recovery(self, recovery: Plan) -> PlanBuild:
+        """Store a running maintenance build to follow the block. Raise `MissingPlanInputError`
+        for a missing input and `BuildInProgressError` with a build running."""
+        ...
+
+    def run(self, build_id: int) -> None: ...
+
+    def approve(self, plan_id: int) -> Plan:
+        """Raise `GuardrailsFailedError` or `MissingPlanInputError` when the plan cannot be
+        active."""
+        ...
 
 
 class RecoveryManager:
@@ -108,6 +138,7 @@ class RecoveryManager:
         results: ResultBook,
         settings: RecoverySettings,
         activities: ActivityList,
+        maintenance: MaintenanceBuilder,
         today: Callable[[], date],
         now: Callable[[], datetime],
         checker: Callable[[Proposal, GuardrailContext], list[GuardrailFailure]] = check,
@@ -117,19 +148,24 @@ class RecoveryManager:
         self._results = results
         self._settings = settings
         self._activities = activities
+        self._maintenance = maintenance
         self._today = today
         self._now = now
         self._checker = checker
         self._lock = threading.Lock()
         self._logged: set[int] = set()
-        """The event plans whose block could not start, each logged once."""
+        """The plans whose next plan could not start, each logged once."""
+        self._approved: set[int] = set()
+        """The maintenance plans that code tried to approve, each once."""
 
     def advance(self) -> None:
-        """Start the block after the event day, then record the event result."""
+        """Start the block after the event day, record the event result, then start the
+        maintenance plan after the block."""
         with self._lock:
             today = self._today()
             self._start_block(today)
             self._record_result()
+            self._follow_block(today)
 
     def event_result(self) -> EventResult | None:
         return self._plans.event_result()
@@ -205,6 +241,50 @@ class RecoveryManager:
         # the two writes is safe.
         self._results.log(result)
         self._plans.save_event_activity(plan.id, activity.garmin_id)
+
+    def _follow_block(self, today: date) -> None:
+        """Build the maintenance plan once the active block has ended, and approve it.
+
+        A running build or any pending plan waits: the runner's own plan wins. A pending plan of
+        this build after a restart is approved. A failed build is tried again after `RETRY`, and
+        the ended block stays active meanwhile.
+        """
+        block = self._plans.active()
+        if block is None or block.kind is not PlanKind.RECOVERY or today <= block_end(block):
+            return
+        latest = self._builds.latest()
+        if latest is not None and latest.state is BuildState.RUNNING:
+            return
+        pending = self._plans.pending()
+        if pending is not None:
+            build = self._builds.of_plan(pending.id)
+            if build is not None and build.base_plan_id == block.id:
+                self._approve(pending.id)
+            return
+        last = self._builds.latest_on(block.id)
+        if last is not None and (
+            last.state is not BuildState.FAILED or self._now() - last.started_at < RETRY
+        ):
+            return
+        try:
+            build = self._maintenance.start_after_recovery(block)
+        except (BuildInProgressError, MissingPlanInputError) as error:
+            self._log_once(block.id, "No maintenance plan after the block %s: %s", error)
+            return
+        self._maintenance.run(build.id)
+        done = self._builds.get(build.id)
+        if done is not None and done.state is BuildState.READY and done.plan_id is not None:
+            self._approve(done.plan_id)
+
+    def _approve(self, plan_id: int) -> None:
+        """Approve the maintenance plan once. One that fails stays pending for the runner."""
+        if plan_id in self._approved:
+            return
+        self._approved.add(plan_id)
+        try:
+            self._maintenance.approve(plan_id)
+        except (GuardrailsFailedError, MissingPlanInputError) as error:
+            logger.warning("The maintenance plan %s stays pending: %s", plan_id, error)
 
     def _log_once(self, plan_id: int, message: str, *args: object) -> None:
         if plan_id not in self._logged:

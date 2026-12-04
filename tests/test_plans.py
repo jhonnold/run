@@ -53,7 +53,7 @@ from run_app.models import (
     Weekday,
     WeightUnit,
 )
-from run_app.plan import maintenance_weeks, week_of
+from run_app.plan import MAX_TARGET_M, maintenance_weeks, week_of
 from tests.fakes import (
     FakeActivityLookup,
     FakePlanBuildStore,
@@ -1063,17 +1063,20 @@ def _weeks_of_runs(easy_mi: float) -> tuple[Activity, ...]:
     )
 
 
-def _during_maintenance(easy_mi: float) -> tuple[Setup, Plan]:
-    """A 20 mi baseline, 4 full weeks of runs and an active maintenance plan."""
+def _during_maintenance(
+    easy_mi: float, kind: PlanKind = PlanKind.MAINTENANCE
+) -> tuple[Setup, Plan]:
+    """A 20 mi baseline, 4 full weeks of runs and an active maintenance plan, or recovery block."""
     setup = Setup(design_plan(), design_plan(), design_plan(), activities=_weeks_of_runs(easy_mi))
     setup.settings.baseline = BaselineCorrections(20 * MILE_M, 5, 8 * MILE_M, 372.8)
-    maintenance = _maintenance_plan(1)
+    maintenance = replace(_maintenance_plan(1), kind=kind)
     setup.plans.plans = [maintenance]
     return setup, maintenance
 
 
-def test_an_event_plan_added_during_maintenance_starts_from_current_fitness() -> None:
-    setup, maintenance = _during_maintenance(5)
+@pytest.mark.parametrize("kind", [PlanKind.MAINTENANCE, PlanKind.RECOVERY])
+def test_an_event_plan_added_during_maintenance_starts_from_current_fitness(kind: PlanKind) -> None:
+    setup, maintenance = _during_maintenance(5, kind)
 
     setup.build()
 
@@ -1183,3 +1186,47 @@ def test_removing_the_event_needs_an_event_plan_and_nothing_waiting(
 
     assert (setup.builds.builds, setup.plans.plans) == (builds, before)
     assert setup.settings.maintenance_target is None
+
+
+@pytest.mark.parametrize(
+    ("saved", "easy_mi", "today", "starts_on", "target_m"),
+    [
+        (TARGET_M, 5, STARTS_ON, STARTS_ON, TARGET_M),
+        (None, 5, date(2026, 12, 9), date(2026, 12, 14), 30 * MILE_M),
+        (None, 30, STARTS_ON, STARTS_ON, MAX_TARGET_M),
+    ],
+)
+def test_after_a_recovery_block_a_maintenance_plan_starts_from_current_fitness(
+    saved: float | None, easy_mi: float, today: date, starts_on: date, target_m: float
+) -> None:
+    """A block that ended on Sunday, December 6, 4 full weeks of runs and a 20 mi baseline."""
+    setup = Setup(maintenance_plan(), activities=_weeks_of_runs(easy_mi))
+    setup.settings.baseline = BaselineCorrections(20 * MILE_M, 5, 8 * MILE_M, 372.8)
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.settings.maintenance_target = saved
+    block = replace(_maintenance_plan(1), kind=PlanKind.RECOVERY, starts_on=date(2026, 11, 23))
+    setup.plans.plans = [block]
+    setup.today = today
+
+    build = setup.manager.start_after_recovery(block)
+    setup.manager.run(build.id)
+
+    assert (build.kind, build.base_plan_id, build.weekly_target_m) == (
+        PlanKind.MAINTENANCE,
+        block.id,
+        target_m,
+    )
+    assert setup.settings.maintenance_target == target_m
+    request = setup.proposer.requests[0]
+    assert (request.starts_on, request.first_week, request.kept) == (starts_on, 1, None)
+    fitness_mi = 4 * easy_mi + 10
+    assert request.baseline.weekly_distance_m == pytest.approx(fitness_mi * MILE_M)
+    if starts_on != STARTS_ON or target_m != TARGET_M:
+        return
+    pending = setup.manager.plans().pending
+    assert pending is not None
+
+    active = setup.manager.approve(pending.id)
+
+    assert (active.kind, active.starts_on) == (PlanKind.MAINTENANCE, STARTS_ON)
+    assert setup.plans.plans[0] == replace(block, state=PlanState.REPLACED)
