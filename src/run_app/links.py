@@ -143,9 +143,9 @@ def rep_score(lap: Lap, zone: PaceZone) -> RepScore | None:
 
     A pace from the fast bound to the slow bound, both included, is in the zone. There is no
     tolerance: the zone is already a range. Off the zone, `off_s_per_km` is the distance to the
-    nearer bound. A lap with no distance gets no score.
+    nearer bound. A lap with no distance or no time gets no score.
     """
-    if lap.distance_m <= 0:
+    if lap.distance_m <= 0 or lap.timer_s <= 0:
         return None
     pace = lap.timer_s * 1000 / lap.distance_m
     if pace < zone.fast_s_per_km:

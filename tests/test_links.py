@@ -273,8 +273,9 @@ def test_a_rep_is_in_zone_from_bound_to_bound_and_otherwise_off_by_the_nearer_bo
     assert rep_score(Lap(timer_s, 1000.0), THRESHOLD) == score
 
 
-def test_a_lap_with_no_distance_gets_no_score() -> None:
+def test_a_lap_with_no_distance_or_no_time_gets_no_score() -> None:
     assert rep_score(Lap(60.0, 0.0), THRESHOLD) is None
+    assert rep_score(Lap(0.0, 1000.0), THRESHOLD) is None
 
 
 def test_the_manager_links_and_saves_only_the_sessions_that_changed() -> None:
