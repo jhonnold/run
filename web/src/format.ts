@@ -1,4 +1,4 @@
-import type { DistanceUnit } from "./api";
+import type { DistanceUnit, WeightUnit } from "./api";
 
 const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -163,4 +163,14 @@ const LOCAL_CLOCK = new Intl.DateTimeFormat("en-US", {
 export function formatStart(localIso: string): string {
   const moment = new Date(`${localIso}Z`);
   return `${LONG_DATE.format(moment).replace(",", "")} · ${LOCAL_CLOCK.format(moment)}`;
+}
+
+export const KG_PER_LB = 0.45359237;
+
+/** Format a load in kilograms as whole pounds or half kilograms, for example "25 lb" or "11.5 kg". 0 is body weight. */
+export function formatLoad(kg: number, unit: WeightUnit): string {
+  if (kg === 0) return "body";
+  const value =
+    unit === "lb" ? Math.round(kg / KG_PER_LB) : Math.round(kg * 2) / 2;
+  return `${String(value)} ${unit}`;
 }
