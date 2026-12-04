@@ -83,6 +83,10 @@ class SessionNotFoundError(Exception):
     """No lifting session has the id."""
 
 
+class LiftNotChangeableError(Exception):
+    """The lifting session cannot change now. The message says why, for the runner."""
+
+
 class PlanNotPendingError(Exception):
     """The plan is not waiting for approval: it is active, replaced or rejected."""
 
@@ -93,4 +97,16 @@ class GuardrailsFailedError(Exception):
     def __init__(self, failures: Sequence[GuardrailFailure]) -> None:
         details = " ".join(failure.detail for failure in failures)
         super().__init__(f"The plan breaks the guardrails now. {details}")
+        self.failures = tuple(failures)
+
+
+class LiftRebuildFailedError(Exception):
+    """No rebuilt lifting session passed. The message gives the failures of the last try."""
+
+    def __init__(self, tries: int, failures: Sequence[GuardrailFailure]) -> None:
+        details = " ".join(failure.detail for failure in failures)
+        super().__init__(
+            f"No valid lifting session after {tries} tries. The exercises stay as they were. "
+            f"{details}"
+        )
         self.failures = tuple(failures)

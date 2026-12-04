@@ -21,6 +21,7 @@ from run_app.models import (
     HeartRateZones,
     HomeGym,
     LiftingSession,
+    LiftRequest,
     Plan,
     PlanBuild,
     PlanKind,
@@ -276,6 +277,21 @@ class FakeProposer:
         self.requests: list[ProposalRequest] = []
 
     def propose(self, request: ProposalRequest) -> Proposal:
+        self.requests.append(request)
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class FakeLiftProposer:
+    """Give the answers in order: a lifting session, or an error to raise. Record each request."""
+
+    def __init__(self, *answers: LiftingSession | Exception) -> None:
+        self._answers = list(answers)
+        self.requests: list[LiftRequest] = []
+
+    def propose_lift(self, request: LiftRequest) -> LiftingSession:
         self.requests.append(request)
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):

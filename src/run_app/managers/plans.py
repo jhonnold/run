@@ -193,10 +193,10 @@ class PlanManager:
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
-        context = self._context(
+        context = guardrail_context(
+            self._settings,
             build.event,
             request.starts_on,
-            request.template,
             request.baseline.weekly_distance_m,
             request.zones,
         )
@@ -247,8 +247,9 @@ class PlanManager:
             raise MissingPlanInputError(msg)
         if plan.event is None:  # Every plan is an event plan until maintenance plans (#20).
             raise PlanNotFoundError
-        template = self._settings.weekly_template()
-        context = self._context(plan.event, plan.starts_on, template, plan.baseline_weekly_m, zones)
+        context = guardrail_context(
+            self._settings, plan.event, plan.starts_on, plan.baseline_weekly_m, zones
+        )
         failures = check(Proposal(plan.weeks, plan.sessions, plan.lifts), context)
         if failures:
             raise GuardrailsFailedError(failures)
@@ -284,7 +285,6 @@ class PlanManager:
             raise MissingPlanInputError(msg)
         settings = self._settings
         units = settings.units()
-        home_gym = settings.home_gym()
         return ProposalRequest(
             event,
             starts_on,
@@ -294,35 +294,39 @@ class PlanManager:
             zones,
             settings.weekly_template(),
             weight=units.weight,
-            exercises=self._exercises(),
-            gear=(
-                *(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear),
-                *home_gym.custom_gear,
-            ),
+            exercises=home_exercises(settings),
+            gear=gear_names(settings.home_gym()),
         )
 
-    def _context(
-        self,
-        event: Event,
-        starts_on: date,
-        template: WeeklyTemplate,
-        baseline_weekly_m: float,
-        zones: PaceZones,
-    ) -> GuardrailContext:
-        """The context with the exercises that each equipment profile allows now."""
-        return GuardrailContext(
-            event,
-            starts_on,
-            template,
-            baseline_weekly_m,
-            zones,
-            frozenset(e.key for e in self._exercises()),
-            gym_exercises=frozenset(e.key for e in self._settings.gym_exercises()),
-        )
 
-    def _exercises(self) -> tuple[Exercise, ...]:
-        """The approved exercises that the home gym gear allows."""
-        return tuple(c.exercise for c in self._settings.exercise_list() if c.approved)
+def guardrail_context(
+    settings: SettingsSource,
+    event: Event,
+    starts_on: date,
+    baseline_weekly_m: float,
+    zones: PaceZones,
+) -> GuardrailContext:
+    """The context with the weekly template and the exercises that each equipment profile
+    allows now."""
+    return GuardrailContext(
+        event,
+        starts_on,
+        settings.weekly_template(),
+        baseline_weekly_m,
+        zones,
+        frozenset(e.key for e in home_exercises(settings)),
+        gym_exercises=frozenset(e.key for e in settings.gym_exercises()),
+    )
+
+
+def home_exercises(settings: SettingsSource) -> tuple[Exercise, ...]:
+    """The approved exercises that the home gym gear allows."""
+    return tuple(c.exercise for c in settings.exercise_list() if c.approved)
+
+
+def gear_names(home_gym: HomeGym) -> tuple[str, ...]:
+    """The names of the home gym gear, added gear included."""
+    return (*(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear), *home_gym.custom_gear)
 
 
 def _check_event(event: Event, starts_on: date, weeks: int) -> None:
