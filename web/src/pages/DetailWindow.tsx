@@ -10,7 +10,7 @@ import type {
 } from "../api";
 import { formatShortDate, metersPer } from "../format";
 import { fromIsoDate, isoDate } from "../weeks";
-import { liftSummary } from "./LiftingCard";
+import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 
 const RUN_TYPES: Record<RunType, [string, string]> = {
@@ -123,8 +123,12 @@ export function DetailWindow({
                         <b>{lift.description || "Lifting"}</b>
                         <span className="muted">
                           {liftSummary(lift)} ·{" "}
-                          {lift.heavyLegs ? "heavy legs" : "light"}
+                          {lift.heavyLegs ? "heavy legs" : "light"} ·{" "}
+                          {PROFILE_NAMES[lift.profile].toLowerCase()}
                         </span>
+                        {lift.state === "completed" && (
+                          <span className="chip">Done</span>
+                        )}
                       </button>
                     ))}
                 </li>

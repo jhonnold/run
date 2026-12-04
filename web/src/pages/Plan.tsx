@@ -187,7 +187,17 @@ export function Plan({
           onSaved={setZones}
         />
         <GuardrailCard client={plans} plan={shown} />
-        {lift !== undefined && <LiftingCard lift={lift} unit={units.weight} />}
+        {shown !== null && lift !== undefined && (
+          <LiftingCard
+            lift={lift}
+            plan={shown}
+            unit={units.weight}
+            client={plans}
+            onChanged={(next) => {
+              setState({ kind: "ready", plans: next });
+            }}
+          />
+        )}
       </div>
     </>
   );
