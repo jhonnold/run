@@ -1380,7 +1380,12 @@ describe("the adjustments client", () => {
   }
 
   it("reads the log, the calls of the last 7 days and the limits", async () => {
-    serve({ adjustments: [applied, failed], calls_7_days: 4, limits });
+    serve({
+      adjustments: [applied, failed],
+      calls_7_days: 4,
+      limits,
+      job_on: true,
+    });
 
     const log = await fetchAdjustments();
 
@@ -1422,7 +1427,7 @@ describe("the adjustments client", () => {
     const second = log.adjustments[1];
     expect([second?.kind, second?.facts?.pace]).toEqual([null, null]);
     expect(second?.failures[0]?.failures[0]?.detail).toBe("Hard days.");
-    expect(log.calls7Days).toBe(4);
+    expect([log.calls7Days, log.jobOn]).toEqual([4, true]);
     expect(log.limits).toEqual({
       lateUploadHour: 6,
       lookbackDays: 7,
@@ -1434,7 +1439,12 @@ describe("the adjustments client", () => {
   });
 
   it.each(ADJUSTMENT_STATUSES)("reads the status %s", async (status) => {
-    serve({ adjustments: [{ ...failed, status }], calls_7_days: 0, limits });
+    serve({
+      adjustments: [{ ...failed, status }],
+      calls_7_days: 0,
+      limits,
+      job_on: false,
+    });
 
     const log = await fetchAdjustments();
 
@@ -1490,8 +1500,15 @@ describe("the adjustments client", () => {
       { adjustments: [{ ...applied, changes: [{ before: session }] }] },
     ],
     ["no limits", { limits: undefined }],
+    ["no job state", { job_on: undefined }],
   ])("fails on %s", async (_, change) => {
-    serve({ adjustments: [], calls_7_days: 0, limits, ...change });
+    serve({
+      adjustments: [],
+      calls_7_days: 0,
+      limits,
+      job_on: true,
+      ...change,
+    });
 
     const result = fetchAdjustments();
 

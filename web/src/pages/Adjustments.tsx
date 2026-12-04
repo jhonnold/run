@@ -388,9 +388,11 @@ export function Adjustments({
         )}
         {state.kind === "ready" && shown.length === 0 && (
           <p className="list-note">
-            {all.length === 0
-              ? "No adjustments yet: no trigger has fired. Code checks the triggers after each sync and each morning."
-              : "No adjustments match the filters."}
+            {all.length > 0
+              ? "No adjustments match the filters."
+              : state.log.jobOn
+                ? "No adjustments yet: no trigger has fired. Code checks the triggers after each sync and each morning."
+                : "No adjustments yet. Trigger checks are off."}
           </p>
         )}
       </section>

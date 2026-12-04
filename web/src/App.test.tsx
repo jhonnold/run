@@ -758,7 +758,12 @@ const TRIGGER_LIMITS: TriggerLimits = {
 
 function logWith(...adjustments: Adjustment[]): AdjustmentsClient {
   return () =>
-    Promise.resolve({ adjustments, calls7Days: 3, limits: TRIGGER_LIMITS });
+    Promise.resolve({
+      adjustments,
+      calls7Days: 3,
+      limits: TRIGGER_LIMITS,
+      jobOn: true,
+    });
 }
 
 function renderAt(
@@ -3790,6 +3795,17 @@ describe("Adjustments", () => {
     expect(
       screen.queryByText("This page comes in a later ticket."),
     ).not.toBeInTheDocument();
+  });
+
+  it("says when the trigger checks are off", async () => {
+    const off = logWith();
+    renderAt("/adjustments", {
+      adjustments: async () => ({ ...(await off()), jobOn: false }),
+    });
+
+    expect(
+      await screen.findByText("No adjustments yet. Trigger checks are off."),
+    ).toBeInTheDocument();
   });
 
   it("keeps the navigation when the log cannot load", async () => {
