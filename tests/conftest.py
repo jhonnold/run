@@ -7,8 +7,9 @@ from sqlalchemy import Engine
 from run_app.adapters.db import create_db_engine, upgrade_to_head
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Give every test its own database, so that no test opens the developer's data/run.db."""
     path = tmp_path / "data" / "run.db"
     monkeypatch.setenv("RUN_DATABASE_URL", f"sqlite:///{path}")
     return path
