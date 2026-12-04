@@ -11,6 +11,7 @@ from run_app.models import (
     BaselineCorrections,
     BuildState,
     BuildTry,
+    ClaudeLogin,
     Event,
     ExerciseKey,
     GarminFetch,
@@ -384,3 +385,15 @@ class FakePlanStore:
         index = next(i for i, p in enumerate(self.plans) if p.id == plan_id)
         self.plans[index] = replace(self.plans[index], **changes)
         return self.plans[index]
+
+
+class StubLoginProbe:
+    """Give the login, or raise the error."""
+
+    def __init__(self, answer: ClaudeLogin | Exception) -> None:
+        self._answer = answer
+
+    def status(self) -> ClaudeLogin:
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        return self._answer
