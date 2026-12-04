@@ -210,6 +210,21 @@ class EventRow(Base):
     created_at: Mapped[datetime]
 
 
+class TuneUpRaceRow(Base):
+    """A tune-up race of one event row, written with it. One a day at most."""
+
+    __tablename__ = "tune_up_race"
+    __table_args__ = (
+        UniqueConstraint("event_id", "run_on", name="uq_tune_up_race_event_id_run_on"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("event.id"))
+    name: Mapped[str] = mapped_column(Text)
+    distance_m: Mapped[float]
+    run_on: Mapped[date]
+
+
 class PlanRow(Base):
     """A plan. `baseline_weekly_m` is the baseline weekly volume at the build, and
     `weekly_target_m` the weekly volume target of a maintenance plan. Times are UTC."""

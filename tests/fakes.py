@@ -315,8 +315,9 @@ class FakePlanBuildStore:
         self.builds: dict[int, PlanBuild] = {}
         self.calls: dict[int, int] = {}
 
-    def start(self, event: Event, at: datetime) -> PlanBuild:
-        return self._start(PlanBuild(0, event, BuildState.RUNNING, (), None, None, at, None))
+    def start(self, event: Event, at: datetime, base_plan_id: int | None = None) -> PlanBuild:
+        build = PlanBuild(0, event, BuildState.RUNNING, (), None, None, at, None)
+        return self._start(replace(build, base_plan_id=base_plan_id))
 
     def start_maintenance(
         self, weekly_target_m: float, base_plan_id: int | None, at: datetime

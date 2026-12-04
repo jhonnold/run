@@ -176,6 +176,8 @@ def test_an_event_plan_and_build_stored_before_maintenance_plans_load(database_p
         1,
     )
     assert (build.weekly_target_m, build.base_plan_id) == (None, None)
+    assert plan.event is not None
+    assert plan.event.tune_ups == ()
     assert _foreign_keys(engine, "plan_build") == {
         ("event_id", "event"),
         ("plan_id", "plan"),
@@ -218,4 +220,22 @@ def test_a_downgrade_deletes_the_maintenance_plans_and_keeps_the_event_plans(
         "finished_at",
     }
     assert _foreign_keys(engine, "plan_build") == {("event_id", "event"), ("plan_id", "plan")}
+    engine.dispose()
+
+
+def test_a_downgrade_drops_the_tune_up_races_and_keeps_the_event(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine, "0015", "INSERT INTO tune_up_race VALUES (1, 1, 'City 10K', 10000, '2027-02-28');"
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0014")
+        events = connection.execute(text("SELECT id, name FROM event")).all()
+
+    assert events == [(1, "Spring Half")]
+    assert "tune_up_race" not in inspect(engine).get_table_names()
     engine.dispose()

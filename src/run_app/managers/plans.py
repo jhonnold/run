@@ -106,8 +106,9 @@ class PlanStore(Protocol):
 
 
 class PlanBuildStore(Protocol):
-    def start(self, event: Event, at: datetime) -> PlanBuild:
-        """Store a running build. Raise `BuildInProgressError` when one is running."""
+    def start(self, event: Event, at: datetime, base_plan_id: int | None = None) -> PlanBuild:
+        """Store a running build with the event and its tune-up races. `base_plan_id` is the
+        event plan that it rebuilds, if one. Raise `BuildInProgressError` when one is running."""
         ...
 
     def start_maintenance(

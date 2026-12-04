@@ -23,7 +23,15 @@ from run_app.models import (
 )
 from run_app.plan import week_of
 from tests.fakes import FakePlanBuildStore
-from tests.plans import HALF, MILE_M, STARTS_ON, design_plan, maintenance_plan
+from tests.plans import (
+    HALF,
+    MILE_M,
+    RACE_A,
+    RACE_B,
+    STARTS_ON,
+    design_plan,
+    maintenance_plan,
+)
 
 if TYPE_CHECKING:
     from run_app.managers.plans import PlanBuildStore
@@ -131,15 +139,19 @@ def test_a_saved_lift_replaces_its_exercises_and_keeps_its_place(migrated_engine
 
 
 def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> None:
-    builds = SqlPlanBuildStore(migrated_engine)
-    build = builds.start(HALF, AT)
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    base = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    # The tune-up races come back in date order.
+    build = builds.start(replace(HALF, tune_ups=(RACE_B, RACE_A)), AT, base_plan_id=base.id)
+    half = replace(HALF, tune_ups=(RACE_A, RACE_B))
     assert builds.latest() == build
     assert (build.event, build.state, build.tries, build.started_at) == (
-        HALF,
+        half,
         BuildState.RUNNING,
         (),
         AT,
     )
+    assert build.base_plan_id == base.id
 
     share = GuardrailFailure(Guardrail.LONG_RUN_SHARE, "The long run is 36%.", 7)
     shape = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "weeks: Field required")
@@ -156,6 +168,8 @@ def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> 
     )
     assert builds.calls_since(AT) == 3
     assert builds.calls_since(AT + timedelta(seconds=1)) == 0
+    plan = plans.add_pending(build.id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    assert plan.event == half
 
 
 def test_a_restart_fails_the_running_build(migrated_engine: Engine) -> None:
