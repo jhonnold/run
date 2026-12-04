@@ -1288,6 +1288,22 @@ describe("Plan build", () => {
     expect(screen.getByRole("button", { name: "Add an event" })).toBeEnabled();
   });
 
+  it("titles the dialog with the build error, and closes it with Escape", async () => {
+    const error = "Claude is not logged in.";
+    renderAt("/plan", {
+      builds: buildsWith([buildOf(EVENT, { state: "failed", error })]),
+    });
+
+    const status = await screen.findByRole("region", { name: "Plan build" });
+    fireEvent.click(
+      within(status).getByRole("button", { name: "Show each try" }),
+    );
+    expect(screen.getByRole("dialog", { name: error })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("does not show a failed build older than the new plan", async () => {
     renderAt("/plan", {
       plans: plansWith({ active: null, pending: PLAN }),

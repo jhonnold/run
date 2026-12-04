@@ -163,6 +163,16 @@ export function PlanBuildDialog({
     };
   }, [plans, build.state]);
 
+  useEffect(() => {
+    function closeOnEscape(key: KeyboardEvent): void {
+      if (key.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [onClose]);
+
   function act<T>(work: () => Promise<T>, done: (value: T) => void): void {
     setBusy(true);
     setError(null);
