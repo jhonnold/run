@@ -216,7 +216,9 @@ class AdjustmentManager:
             plan = self._plans.active()
             if plan is None:
                 return
-            self._adjust(plan, trigger, zones, local_now.date())
+            if not self._adjust(plan, trigger, zones, local_now.date()):
+                # Claude is out: the other causes wait, with no row and no call, for a later check.
+                return
 
     def _checks(self, plan: Plan, zones: PaceZones, today: date) -> dict[int, SessionCheck]:
         """The check of each linked run of the last 7 days. Only a hard session reads its stored
@@ -232,23 +234,26 @@ class AdjustmentManager:
                 checks[s.activity.garmin_id] = session_check(s, reps, zones, floors)
         return checks
 
-    def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> None:
+    def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> bool:
+        """Adjust the plan for the trigger. False when Claude could not answer."""
         adjustment_id = self._store.start(trigger, plan.id, self._now())
         if adjustment_id is None:
-            return
+            return True
         try:
-            self._propose(adjustment_id, plan, trigger, zones, today)
+            return self._propose(adjustment_id, plan, trigger, zones, today)
         except Exception:
             logger.exception("The adjustment %s stopped on an unexpected error", adjustment_id)
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+            return True
 
     def _propose(
         self, adjustment_id: int, plan: Plan, trigger: Trigger, zones: PaceZones, today: date
-    ) -> None:
+    ) -> bool:
+        """False when Claude could not answer."""
         movable = movable_sessions(plan, today, trigger)
         if not move_possible(movable, today):
             self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, NOTHING_MOVES)
-            return
+            return True
         settings = self._settings
         context = guardrail_context(
             settings,
@@ -271,7 +276,7 @@ class AdjustmentManager:
                 self._store.add_try(adjustment_id, ())
                 message = NOT_LOGGED_IN if isinstance(error, ClaudeNotLoggedInError) else str(error)
                 self._store.finish(adjustment_id, AdjustmentStatus.FAILED, message)
-                return
+                return False
             else:
                 try:
                     after = apply_moves(plan, movable, answer, today)
@@ -282,11 +287,12 @@ class AdjustmentManager:
                     if not failures:
                         self._store.add_try(adjustment_id, ())
                         self._apply(adjustment_id, plan, after, answer.reason)
-                        return
+                        return True
                 request = replace(request, previous=answer)
             self._store.add_try(adjustment_id, failures)
             request = replace(request, failures=failures)
         self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_VALID)
+        return True
 
     def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
         """Apply a minor result at once. A major one is not applied: #26 makes it wait."""

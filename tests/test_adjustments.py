@@ -662,6 +662,35 @@ def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> No
     assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED] * 2
 
 
+def test_an_outage_stops_the_check_and_the_other_causes_wait_for_the_next() -> None:
+    """Three missed causes on Monday of week 2: week 1's easy run, made a long run, its threshold
+    run and its long run."""
+    seed = _seed_plan()
+    easy, threshold, long_run, *rest = seed.sessions
+    long_runs = (replace(easy, run_type=RunType.LONG), replace(long_run, state=SessionState.MISSED))
+    plan = replace(seed, sessions=(long_runs[0], threshold, long_runs[1], *rest))
+    week_4 = AdjustmentProposal((SessionMove(4, FRI),), "Week 4 too.")
+    down = ClaudeUnavailableError("Claude is down.")
+    adjust = Adjust(
+        down,
+        VALID,
+        week_4,
+        plans=FakePlanStore(FakePlanBuildStore(), plan),
+        local_now=SEED_NOW - timedelta(days=2),
+    )
+
+    adjust.manager.check()
+    assert (len(adjust.proposer.requests), len(adjust.store.list())) == (1, 1)
+
+    adjust.manager.check()
+    assert len(adjust.proposer.requests) == 3
+    assert sorted(r.status for r in adjust.store.list()) == [
+        AdjustmentStatus.APPLIED,
+        AdjustmentStatus.APPLIED,
+        AdjustmentStatus.FAILED,
+    ]
+
+
 def test_a_linked_run_far_from_target_fires_and_only_a_hard_session_reads_its_reps() -> None:
     adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=(IN_ZONE_REP,))
 
