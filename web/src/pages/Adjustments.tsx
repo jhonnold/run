@@ -76,7 +76,7 @@ export function triggerText(adjustment: Adjustment): string {
 }
 
 /** A pace difference in s/km as whole seconds per mile or per kilometer. */
-function seconds(sPerKm: number, unit: DistanceUnit): string {
+export function seconds(sPerKm: number, unit: DistanceUnit): string {
   return `${String(Math.round((sPerKm * metersPer(unit)) / 1000))} s/${unit}`;
 }
 

@@ -9,6 +9,7 @@ import {
   fetchGarminConnection,
   fetchHealth,
   fetchActivities,
+  fetchAdjustmentCheck,
   fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
@@ -1522,6 +1523,57 @@ describe("the adjustments client", () => {
 
     await expect(result).rejects.toThrow(AdjustmentsError);
     await expect(result).rejects.toThrow("invalid response");
+  });
+
+  const check = {
+    not_checked: null,
+    partial: false,
+    pace: applied.facts.pace,
+    pace_not_checked: null,
+    heart_rate: null,
+    heart_rate_not_checked: "no_heart_rate",
+    over_limit: ["pace"],
+    fired: "pace",
+    adjustment: { id: 2, status: "applied", kind: "minor" },
+  };
+
+  it("reads the trigger check of an activity", async () => {
+    serve(check);
+
+    const found = await fetchAdjustmentCheck(7);
+
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/adjustments/activities/7",
+      undefined,
+    );
+    expect(found).toEqual({
+      notChecked: null,
+      pace: {
+        basis: "average",
+        zone: "easy",
+        paceSPerKm: 290.5,
+        offSPerKm: 16.5,
+        direction: "fast",
+        limitSPerKm: 15,
+        fired: true,
+      },
+      paceNotChecked: null,
+      heartRate: null,
+      heartRateNotChecked: "no_heart_rate",
+      overLimit: ["pace"],
+      fired: "pace",
+      adjustment: { id: 2, status: "applied", kind: "minor" },
+    });
+  });
+
+  it.each([
+    ["an unknown reason", { not_checked: "rain" }],
+    ["an unknown trigger over its limit", { over_limit: ["rain"] }],
+    ["an adjustment with no status", { adjustment: { id: 2, kind: null } }],
+  ])("fails on a check with %s", async (_, change) => {
+    serve({ ...check, ...change });
+
+    await expect(fetchAdjustmentCheck(7)).rejects.toThrow(AdjustmentsError);
   });
 });
 

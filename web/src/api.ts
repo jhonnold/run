@@ -1867,6 +1867,105 @@ export async function fetchAdjustments(): Promise<AdjustmentLog> {
   );
 }
 
+const NO_CHECKS = [
+  "strength",
+  "unlinked",
+  "race",
+  "no_pace_zones",
+  "no_file",
+  "no_reps",
+  "no_pace",
+  "hard_session",
+  "no_hr_zones",
+  "no_heart_rate",
+] as const;
+/** Why code did not check an activity for a trigger, or did not measure its pace or heart rate. */
+export type NoCheck = (typeof NO_CHECKS)[number];
+
+/** The trigger check of one activity; `fired` counts only the last 7 days. */
+export interface AdjustmentCheck {
+  notChecked: NoCheck | null;
+  pace: PaceFacts | null;
+  paceNotChecked: NoCheck | null;
+  heartRate: HeartRateFacts | null;
+  heartRateNotChecked: NoCheck | null;
+  overLimit: TriggerKind[];
+  fired: TriggerKind | null;
+  adjustment: {
+    id: number;
+    status: AdjustmentStatus;
+    kind: AdjustmentKind | null;
+  } | null;
+}
+
+export type AdjustmentCheckClient = (
+  garminId: number,
+) => Promise<AdjustmentCheck>;
+
+function parseNoCheck(item: unknown): NoCheck | null {
+  if (item === null) return null;
+  if (isOneOf(NO_CHECKS, item)) return item;
+  throw new AdjustmentsError(INVALID);
+}
+
+function parseAdjustmentRef(item: unknown): AdjustmentCheck["adjustment"] {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "id" in item &&
+    typeof item.id === "number" &&
+    "status" in item &&
+    isOneOf(ADJUSTMENT_STATUSES, item.status) &&
+    "kind" in item &&
+    (item.kind === null || isOneOf(ADJUSTMENT_KINDS, item.kind))
+  ) {
+    return { id: item.id, status: item.status, kind: item.kind };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+/** The trigger check of an activity. A bad body throws `AdjustmentsError`. */
+export function parseAdjustmentCheck(body: unknown): AdjustmentCheck {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "not_checked" in body &&
+    "pace" in body &&
+    "pace_not_checked" in body &&
+    "heart_rate" in body &&
+    "heart_rate_not_checked" in body &&
+    "over_limit" in body &&
+    Array.isArray(body.over_limit) &&
+    body.over_limit.every((kind) => isOneOf(TRIGGER_KINDS, kind)) &&
+    "fired" in body &&
+    (body.fired === null || isOneOf(TRIGGER_KINDS, body.fired)) &&
+    "adjustment" in body
+  ) {
+    return {
+      notChecked: parseNoCheck(body.not_checked),
+      pace: parsePaceFacts(body.pace),
+      paceNotChecked: parseNoCheck(body.pace_not_checked),
+      heartRate: parseHeartRateFacts(body.heart_rate),
+      heartRateNotChecked: parseNoCheck(body.heart_rate_not_checked),
+      overLimit: body.over_limit,
+      fired: body.fired,
+      adjustment: parseAdjustmentRef(body.adjustment),
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+export async function fetchAdjustmentCheck(
+  garminId: number,
+): Promise<AdjustmentCheck> {
+  return parseAdjustmentCheck(
+    await requestJson(
+      `/api/adjustments/activities/${String(garminId)}`,
+      AdjustmentsError,
+    ),
+  );
+}
+
 /** A race with a distance, a date and a goal time. */
 export interface GoalEvent {
   name: string;

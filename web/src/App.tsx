@@ -6,6 +6,7 @@ import {
   buildsClient,
   claudeClient,
   fetchActivities,
+  fetchAdjustmentCheck,
   fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
@@ -19,6 +20,7 @@ import {
 } from "./api";
 import type {
   ActivitiesClient,
+  AdjustmentCheckClient,
   AdjustmentsClient,
   BuildsClient,
   ClaudeClient,
@@ -73,6 +75,7 @@ interface AppProps {
   mapView?: MapViewComponent;
   clock?: () => Date;
   adjustments?: AdjustmentsClient;
+  adjustmentCheck?: AdjustmentCheckClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -103,6 +106,7 @@ export function App({
   mapView = MapView,
   clock = systemClock,
   adjustments = fetchAdjustments,
+  adjustmentCheck = fetchAdjustmentCheck,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -149,6 +153,7 @@ export function App({
                     getReview={review}
                     links={links}
                     MapView={mapView}
+                    getCheck={adjustmentCheck}
                   />
                 }
               />
