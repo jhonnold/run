@@ -72,6 +72,12 @@ A day of a plan with no session.
 
 A threshold, interval or repetition run. A long run is not a hard session.
 
+## Rep
+
+One hard lap of a workout on the watch. The review scores each rep of a hard session against its pace zone: in zone, fast or slow.
+
+_Avoid:_ repetition (that is a run type).
+
 ## Heavy legs
 
 A lifting session with 6 or more sets of legs exercises under load. Code decides it from the exercises.
@@ -82,7 +88,7 @@ The sets of the lifting sessions of one week. The skeleton gives it for every we
 
 ## Session state
 
-The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption or your own choice excused the session. A hand mark or a link completes a session.
+The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption or your own choice excused the session. A hand mark or a link completes a session. A run session is partial when its activity covers less than 80% of the planned distance. A session is missed when its day ends with no activity and no hand mark.
 
 ## Activity
 

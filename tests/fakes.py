@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 from run_app.errors import BuildInProgressError, GarminKeyRejectedError, SessionNotFoundError
@@ -274,6 +274,18 @@ def a_run(garmin_id: int, day: int, name: str = "Easy run") -> Activity:
         duration_s=2227.0,
         distance_m=6470.0,
         average_hr=138,
+    )
+
+
+def a_strength(garmin_id: int, on: date, minutes: int) -> Activity:
+    """A strength activity at 18:00 local time on the date."""
+    return Activity(
+        garmin_id=garmin_id,
+        type=ActivityType.STRENGTH,
+        name="Strength",
+        started_at_local=datetime.combine(on, time(18)),
+        started_at_utc=datetime.combine(on, time(23), tzinfo=UTC),
+        duration_s=minutes * 60.0,
     )
 
 

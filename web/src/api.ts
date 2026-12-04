@@ -1299,6 +1299,17 @@ export interface SkeletonWeek {
   liftSets: number;
 }
 
+const SESSION_STATES = [
+  "planned",
+  "completed",
+  "partial",
+  "missed",
+  "skipped",
+] as const;
+
+/** A hand mark or a link completes a session. Partial: the linked run is well short of the plan. */
+export type SessionState = (typeof SESSION_STATES)[number];
+
 /** A run session of the detail window. Its paces come from the pace zones. */
 export interface RunSession {
   id: number | null;
@@ -1308,7 +1319,7 @@ export interface RunSession {
   distanceM: number;
   paceZone: PaceZoneName;
   description: string;
-  state: "planned";
+  state: SessionState;
 }
 
 /** One exercise of a lifting session. The repetitions of a timed exercise are seconds. */
@@ -1338,7 +1349,7 @@ export interface LiftingSession {
   minutes: number;
   groups: ExerciseGroup[];
   heavyLegs: boolean;
-  state: "planned" | "completed";
+  state: SessionState;
   profile: EquipmentProfile;
   /** The UTC time of the hand mark, with an offset; null with no hand mark. */
   markedAt: string | null;
@@ -1551,7 +1562,7 @@ function parseRunSession(item: unknown): RunSession {
     "description" in item &&
     typeof item.description === "string" &&
     "state" in item &&
-    item.state === "planned"
+    isOneOf(SESSION_STATES, item.state)
   ) {
     return {
       id: item.id,
@@ -1616,7 +1627,7 @@ function parseLiftingSession(item: unknown): LiftingSession {
     "heavy_legs" in item &&
     typeof item.heavy_legs === "boolean" &&
     "state" in item &&
-    (item.state === "planned" || item.state === "completed") &&
+    isOneOf(SESSION_STATES, item.state) &&
     "profile" in item &&
     isOneOf(EQUIPMENT_PROFILES, item.profile) &&
     "marked_at" in item &&

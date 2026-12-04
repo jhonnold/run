@@ -1074,8 +1074,22 @@ describe("the plans client", () => {
     });
   });
 
+  it("reads a partial run session and a missed lifting session", async () => {
+    const active = {
+      ...plan,
+      sessions: [{ ...session, state: "partial" }],
+      lifts: [{ ...lift, state: "missed" }],
+    };
+    stubFetch(() => Promise.resolve(Response.json({ active, pending: null })));
+
+    const plans = await plansClient.get();
+
+    expect(plans.active?.sessions[0]?.state).toBe("partial");
+    expect(plans.active?.lifts[0]?.state).toBe("missed");
+  });
+
   it.each([
-    ["a session state", { state: "missed" }],
+    ["a session state", { state: "done" }],
     ["an equipment profile", { profile: "garage" }],
     ["a hand mark with no minutes", { marked_min: "38" }],
   ])("fails on %s it does not know", async (_, change) => {
