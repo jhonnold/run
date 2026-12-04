@@ -993,6 +993,9 @@ export interface SettingsClient {
   saveBaselineCorrections: (
     corrections: BaselineCorrections,
   ) => Promise<Baseline>;
+  /** The length of the next recovery block. */
+  getRecoveryLength: () => Promise<RecoveryLength>;
+  saveRecoveryLength: (length: RecoveryLength) => Promise<RecoveryLength>;
 }
 
 export class SettingsError extends Error {
@@ -1283,6 +1286,18 @@ export const settingsClient: SettingsClient = {
           longest_run_m: corrections.longestRunM,
           easy_pace_s_per_km: corrections.easyPaceSPerKm,
         }),
+      ),
+    ),
+  getRecoveryLength: async () =>
+    parseRecoveryLength(
+      await requestJson("/api/settings/recovery-length", SettingsError),
+    ),
+  saveRecoveryLength: async (length) =>
+    parseRecoveryLength(
+      await requestJson(
+        "/api/settings/recovery-length",
+        SettingsError,
+        putJson({ length }),
       ),
     ),
 };
@@ -2823,3 +2838,24 @@ export const buildsClient: BuildsClient = {
       weekly_target_m: weeklyTargetM,
     }),
 };
+
+export const RECOVERY_LENGTHS = [
+  "by_distance",
+  "one_week",
+  "two_weeks",
+] as const;
+
+/** The length of the recovery block after a goal event: by the event distance, 1 or 2 weeks. */
+export type RecoveryLength = (typeof RECOVERY_LENGTHS)[number];
+
+function parseRecoveryLength(body: unknown): RecoveryLength {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "length" in body &&
+    isOneOf(RECOVERY_LENGTHS, body.length)
+  ) {
+    return body.length;
+  }
+  throw new SettingsError(INVALID);
+}

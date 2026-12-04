@@ -51,6 +51,7 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
     Recording,
+    RecoveryLength,
     Result,
     ReviewLap,
     RunSession,
@@ -99,6 +100,7 @@ class FakeSettingsStore:
         self.approved: frozenset[ExerciseKey] | None = None
         self.baseline: BaselineCorrections | None = None
         self.maintenance_target: float | None = None
+        self.recovery_length: RecoveryLength | None = None
 
     def load_units(self) -> Units | None:
         return self.units
@@ -135,6 +137,12 @@ class FakeSettingsStore:
 
     def save_maintenance_target(self, weekly_m: float) -> None:
         self.maintenance_target = weekly_m
+
+    def load_recovery_length(self) -> RecoveryLength | None:
+        return self.recovery_length
+
+    def save_recovery_length(self, length: RecoveryLength) -> None:
+        self.recovery_length = length
 
 
 class FakeActivitySource:

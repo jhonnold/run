@@ -1084,6 +1084,37 @@ describe("the settings client", () => {
     );
   });
 
+  it("reads the recovery block length and saves it with a PUT", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ length: "two_weeks" })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(settingsClient.getRecoveryLength()).resolves.toBe("two_weeks");
+    await settingsClient.saveRecoveryLength("one_week");
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/settings/recovery-length",
+      undefined,
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/settings/recovery-length",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ length: "one_week" }),
+      }),
+    );
+  });
+
+  it("fails on a recovery block length it does not know", async () => {
+    stubFetch(() => Promise.resolve(Response.json({ length: "three_weeks" })));
+
+    await expect(settingsClient.getRecoveryLength()).rejects.toThrow(
+      "invalid response",
+    );
+  });
+
   it("reads a baseline with no proposal", async () => {
     stubFetch(() =>
       Promise.resolve(

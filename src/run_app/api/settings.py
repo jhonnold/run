@@ -22,6 +22,7 @@ from run_app.models import (
     ExerciseKey,
     GearKey,
     HomeGym,
+    RecoveryLength,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -339,5 +340,25 @@ def put_baseline(body: CorrectionsBody, baselines: Baselines) -> BaselineBody:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(error),
         ) from error
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+class RecoveryLengthBody(BaseModel):
+    length: RecoveryLength
+
+
+@router.get("/settings/recovery-length")
+def get_recovery_length(manager: Manager) -> RecoveryLengthBody:
+    try:
+        return RecoveryLengthBody(length=manager.recovery_length())
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+@router.put("/settings/recovery-length")
+def put_recovery_length(body: RecoveryLengthBody, manager: Manager) -> RecoveryLengthBody:
+    try:
+        return RecoveryLengthBody(length=manager.save_recovery_length(body.length))
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
