@@ -44,6 +44,7 @@ from run_app.models import (
     AdjustmentStatus,
     BaselineCorrections,
     BaselineValues,
+    BuildState,
     DistanceUnit,
     EquipmentProfile,
     Event,
@@ -81,6 +82,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
+from run_app.recovery import block_start, recovery_block
 from tests.fakes import a_run, a_strength
 from tests.plans import (
     GEAR,
@@ -437,6 +439,34 @@ def test_a_maintenance_plan_is_stored_with_4_full_weeks_and_replaces_the_event_p
     replaced = SqlPlanStore(migrated_engine).get(event_plan)
     assert replaced is not None
     assert replaced.state is PlanState.REPLACED
+
+
+@pytest.mark.parametrize(
+    ("today", "starts_on"),
+    [(date(2027, 4, 12), date(2027, 4, 12)), (date(2027, 4, 14), date(2027, 4, 19))],
+)
+def test_after_a_recovery_block_the_generated_maintenance_plan_passes_approval(
+    client: TestClient, migrated_engine: Engine, today: date, starts_on: date
+) -> None:
+    event_plan = _build(client)
+    client.post(f"/api/plans/{event_plan}/approve")
+    plans = SqlPlanStore(migrated_engine)
+    first = block_start(HALF.run_on)
+    proposal = recovery_block(first, 2, TEMPLATE, ZONES, 64_000, today=first)
+    block = plans.add_recovery(event_plan, proposal, first, 64_000, NOW)
+    assert block is not None
+    manager = _manager(migrated_engine, GeneratedProposer(), today)
+
+    build = manager.start_after_recovery(block)
+    manager.run(build.id)
+
+    done = SqlPlanBuildStore(migrated_engine).get(build.id)
+    assert done is not None
+    assert (done.state, done.base_plan_id) == (BuildState.READY, block.id)
+    assert done.plan_id is not None
+    active = manager.approve(done.plan_id)
+    assert (active.kind, active.starts_on) == (PlanKind.MAINTENANCE, starts_on)
+    assert plans.get(block.id) == replace(block, state=PlanState.REPLACED)
 
 
 def test_a_rebuild_is_stored_with_the_started_weeks_as_they_are(
