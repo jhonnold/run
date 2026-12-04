@@ -310,3 +310,22 @@ def test_a_downgrade_to_0016_drops_manual_links_and_keeps_the_links(database_pat
     }
     assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
     engine.dispose()
+
+
+def test_a_downgrade_drops_the_hevy_tables(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(
+        engine,
+        "0018",
+        "INSERT INTO hevy_connection VALUES (1, 'key', 'u1', 7, '2026-12-04 18:00:00');",
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0017")
+
+    tables = set(inspect(engine).get_table_names())
+    assert {"hevy_connection", "hevy_exercise_template", "hevy_routine"}.isdisjoint(tables)
+    assert "unplanned_activity" in tables
+    engine.dispose()

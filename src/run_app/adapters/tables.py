@@ -351,3 +351,54 @@ class LiftRebuildRow(Base):
     session_id: Mapped[int] = mapped_column(ForeignKey("plan_session.id"))
     tries: Mapped[int]
     at: Mapped[datetime]
+
+
+class HevyConnectionRow(Base):
+    """The one stored Hevy API key, its Hevy user and the id of the app's routine folder.
+    At most one row, with id 1. `connected_at` is UTC with no offset."""
+
+    __tablename__ = "hevy_connection"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_hevy_connection_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    api_key: Mapped[str] = mapped_column(Text)
+    user_id: Mapped[str] = mapped_column(Text)
+    folder_id: Mapped[int | None]
+    connected_at: Mapped[datetime]
+
+
+class HevyExerciseTemplateRow(Base):
+    """The Hevy exercise template of one exercise of the catalog."""
+
+    __tablename__ = "hevy_exercise_template"
+    __table_args__ = (UniqueConstraint("exercise", name="uq_hevy_exercise_template_exercise"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    exercise: Mapped[str] = mapped_column(Text)
+    template_id: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    custom: Mapped[bool]
+
+
+class HevyRoutineRow(Base):
+    """The Hevy routine of one slot: a date and a position among the lifts on it.
+
+    `draft` is the app's own routine model, never a Hevy body. Times are UTC with no offset.
+    """
+
+    __tablename__ = "hevy_routine"
+    __table_args__ = (
+        UniqueConstraint("on_date", "slot", name="uq_hevy_routine_on_date_slot"),
+        UniqueConstraint("routine_id", name="uq_hevy_routine_routine_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    on_date: Mapped[date]
+    slot: Mapped[int]
+    routine_id: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text)
+    draft: Mapped[dict[str, object] | None] = mapped_column(JSON)
+    sent_at: Mapped[datetime | None]
+    error: Mapped[str | None] = mapped_column(Text)
+    retry_at: Mapped[datetime | None]
