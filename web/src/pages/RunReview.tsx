@@ -136,7 +136,7 @@ function reviewTabs(
         route === null ? (
           <p className="muted">This run has no GPS route.</p>
         ) : (
-          <RouteMap route={route} MapView={MapView} />
+          <RouteMap route={route} MapView={MapView} unit={unit} />
         ),
     },
     {
@@ -154,7 +154,7 @@ function reviewTabs(
     tabs.push({
       id: "charts",
       label: "Charts",
-      panel: <Charts chart={chart} hrZones={hrZones} />,
+      panel: <Charts chart={chart} hrZones={hrZones} unit={unit} />,
     });
   }
   return tabs;
@@ -163,11 +163,14 @@ function reviewTabs(
 function Charts({
   chart,
   hrZones,
-}: Pick<RunReview, "chart" | "hrZones">): ReactElement {
+  unit,
+}: Pick<RunReview, "chart" | "hrZones"> & {
+  unit: DistanceUnit;
+}): ReactElement {
   const hasHr = chart.some((point) => point.heartRate !== null);
   return (
     <>
-      <RunCharts points={chart} />
+      <RunCharts points={chart} unit={unit} />
       {hrZones !== null ? (
         <HrZones zones={hrZones} />
       ) : (

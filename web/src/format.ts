@@ -43,10 +43,6 @@ export function formatDistance(meters: number, unit: DistanceUnit): string {
   return (meters / metersPer(unit)).toFixed(2);
 }
 
-export function formatMiles(meters: number): string {
-  return formatDistance(meters, "mi");
-}
-
 function twoDigits(value: number): string {
   return String(value).padStart(2, "0");
 }

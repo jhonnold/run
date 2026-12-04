@@ -1,5 +1,5 @@
-import type { ChartPoint } from "../api";
-import { FEET_PER_METER, METERS_PER_MILE } from "../format";
+import type { ChartPoint, DistanceUnit } from "../api";
+import { elevationIn, metersPer } from "../format";
 
 export type PanelKey = "pace" | "hr" | "elevation";
 
@@ -22,6 +22,7 @@ export interface ChartLayout {
   left: number;
   right: number;
   totalM: number;
+  unit: DistanceUnit;
   panels: Panel[];
 }
 
@@ -33,13 +34,17 @@ const AXIS = 20;
 const HEIGHTS: Record<PanelKey, number> = { pace: 130, hr: 100, elevation: 70 };
 const SECONDS_PER_MINUTE = 60;
 
-/** The value of each panel at a point, in the units the chart shows: s/mi, bpm and ft. */
-export function valueOf(point: ChartPoint, key: PanelKey): number | null {
+/** The value of each panel at a point, in the units the chart shows: s/mi or s/km, bpm, and ft or m. */
+export function valueOf(
+  point: ChartPoint,
+  key: PanelKey,
+  unit: DistanceUnit,
+): number | null {
   if (key === "pace") {
-    return point.paceSPerM === null ? null : point.paceSPerM * METERS_PER_MILE;
+    return point.paceSPerM === null ? null : point.paceSPerM * metersPer(unit);
   }
   if (key === "hr") return point.heartRate;
-  return point.altitudeM === null ? null : point.altitudeM * FEET_PER_METER;
+  return point.altitudeM === null ? null : elevationIn(point.altitudeM, unit);
 }
 
 /** The value below which the share `q` of the values lies. */
@@ -80,12 +85,13 @@ function plainRange(
 export function chartLayout(
   points: readonly ChartPoint[],
   width: number,
+  unit: DistanceUnit,
 ): ChartLayout {
   const panels: Panel[] = [];
   let top = TOP;
   for (const key of ["pace", "hr", "elevation"] as const) {
     const values = points
-      .map((point) => valueOf(point, key))
+      .map((point) => valueOf(point, key, unit))
       .filter((value) => value !== null);
     if (values.length === 0) continue;
     const [min, max, ticks] =
@@ -109,6 +115,7 @@ export function chartLayout(
     left: LEFT,
     right: width - RIGHT_GAP,
     totalM: points.at(-1)?.distanceM ?? 0,
+    unit,
     panels,
   };
 }
@@ -140,7 +147,7 @@ export function linePath(
   const parts: string[] = [];
   let drawing = false;
   for (const point of points) {
-    const value = valueOf(point, panel.key);
+    const value = valueOf(point, panel.key, layout.unit);
     if (value === null) {
       drawing = false;
       continue;
@@ -158,7 +165,9 @@ export function areaPath(
   layout: ChartLayout,
   panel: Panel,
 ): string {
-  const line = points.filter((point) => valueOf(point, panel.key) !== null);
+  const line = points.filter(
+    (point) => valueOf(point, panel.key, layout.unit) !== null,
+  );
   const first = line[0];
   const last = line.at(-1);
   if (first === undefined || last === undefined) return "";
@@ -171,12 +180,12 @@ export function areaPath(
   ].join(" ");
 }
 
-/** Whole miles along the axis, every mile or fewer on a long run. */
-export function mileTicks(totalM: number): number[] {
-  const miles = Math.floor(totalM / METERS_PER_MILE);
-  const step = Math.max(1, Math.ceil(miles / 10));
+/** Whole miles or kilometers along the axis, every one or fewer on a long run. */
+export function distanceTicks(totalM: number, unit: DistanceUnit): number[] {
+  const whole = Math.floor(totalM / metersPer(unit));
+  const step = Math.max(1, Math.ceil(whole / 10));
   const ticks: number[] = [];
-  for (let mile = 0; mile <= miles; mile += step) ticks.push(mile);
+  for (let n = 0; n <= whole; n += step) ticks.push(n);
   return ticks;
 }
 
