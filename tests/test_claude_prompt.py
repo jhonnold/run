@@ -23,7 +23,16 @@ from run_app.models import (
     RunType,
     Weekday,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, context, design_plan
+from tests.plans import (
+    HALF,
+    MILE_M,
+    STARTS_ON,
+    TEMPLATE,
+    ZONES,
+    context,
+    design_plan,
+    without_lifts,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MILES = DistanceUnit.MILES
@@ -43,7 +52,7 @@ def _request() -> ProposalRequest:
 def test_the_valid_proposal_gets_dates_pace_zones_and_meters_from_code() -> None:
     proposal = parse_proposal(_fixture("proposal-valid.json"), STARTS_ON, MILES)
 
-    assert proposal == design_plan()
+    assert proposal == without_lifts(design_plan())
     intervals = next(s for s in proposal.sessions if s.run_type == RunType.INTERVAL)
     assert intervals.on.isoformat() == "2026-12-16"
     assert check(proposal, context()) == []
@@ -103,7 +112,7 @@ def test_the_schema_allows_sessions_in_the_detail_window_only() -> None:
 def test_a_proposal_turns_back_into_the_answer() -> None:
     body = proposal_body(design_plan(), STARTS_ON, MILES)
 
-    assert parse_proposal(body.model_dump(), STARTS_ON, MILES) == design_plan()
+    assert parse_proposal(body.model_dump(), STARTS_ON, MILES) == without_lifts(design_plan())
     assert body.model_dump(mode="json") == _fixture("proposal-valid.json")
 
 

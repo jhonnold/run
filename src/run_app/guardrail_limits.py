@@ -24,6 +24,12 @@ REDUCED_RUN_MAX_MIN = 30
 VOLUME_MATCH = 0.10
 """The sessions of a detail week add up to its skeleton volume, give or take this share."""
 
+HEAVY_LEG_SETS = 6
+"""A lifting session with at least this many sets of legs exercises under load is heavy legs."""
+
+MINUTES_PER_SET = 2.5
+"""Code takes this many minutes for each set of a lifting session, rest included."""
+
 LONG_RUN_MATCH = 0.05
 """The long run session matches its skeleton long run, give or take this share. The long run of
 the event week matches the event distance."""

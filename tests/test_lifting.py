@@ -1,5 +1,16 @@
-from run_app.lifting import EXERCISES, GEAR_NAMES, MAX_UPPER, allows, suggest
-from run_app.models import ExerciseGroup, ExerciseKey, GearKey
+from datetime import date
+
+from run_app.lifting import (
+    EXERCISES,
+    GEAR_NAMES,
+    MAX_UPPER,
+    allows,
+    groups,
+    heavy_legs,
+    minutes,
+    suggest,
+)
+from run_app.models import ExerciseGroup, ExerciseKey, GearKey, LiftExercise, LiftingSession
 
 EVERYTHING = frozenset(GearKey)
 
@@ -44,3 +55,30 @@ def test_the_catalog_has_each_exercise_once_with_a_group_and_uses_all_gear() -> 
     assert {exercise.group for exercise in EXERCISES} == set(ExerciseGroup)
     used = {gear for exercise in EXERCISES for options in exercise.needs for gear in options}
     assert used == set(GearKey) == set(GEAR_NAMES)
+
+
+def _session(*exercises: tuple[ExerciseKey, int, float]) -> LiftingSession:
+    return LiftingSession(
+        date(2026, 12, 7), tuple(LiftExercise(k, n, 8, kg) for k, n, kg in exercises)
+    )
+
+
+def test_heavy_legs_takes_6_sets_of_legs_under_load() -> None:
+    squat, lunge = ExerciseKey.GOBLET_SQUAT, ExerciseKey.REVERSE_LUNGE
+
+    assert not heavy_legs(_session((squat, 3, 12), (lunge, 2, 10)))
+    assert heavy_legs(_session((squat, 3, 12), (lunge, 3, 10)))
+    # Body weight legs and loaded core do not count.
+    assert not heavy_legs(
+        _session((squat, 3, 12), (lunge, 3, 0), (ExerciseKey.SUITCASE_CARRY, 3, 16))
+    )
+
+
+def test_a_session_takes_minutes_by_its_sets_and_lists_its_groups_in_order() -> None:
+    session = _session(
+        (ExerciseKey.PUSH_UP, 2, 0), (ExerciseKey.DEAD_BUG, 4, 0), (ExerciseKey.STEP_UP, 10, 0)
+    )
+
+    assert minutes(session) == 40
+    assert groups(session) == (ExerciseGroup.LEGS, ExerciseGroup.CORE, ExerciseGroup.UPPER)
+    assert groups(_session((ExerciseKey.DEAD_BUG, 2, 0))) == (ExerciseGroup.CORE,)

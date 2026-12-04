@@ -1,13 +1,18 @@
 """The design plan: a half marathon in 16 weeks that passes every guardrail, and its context."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 
+from run_app.lifting import suggest
 from run_app.models import (
     Disruption,
     DisruptionMode,
     Event,
+    ExerciseKey,
+    GearKey,
     GuardrailContext,
+    LiftExercise,
     LiftingSession,
     Phase,
     Proposal,
@@ -22,6 +27,7 @@ from run_app.pace_zones import pace_zones
 from run_app.plan import ZONE_OF
 
 MILE_M = 1609.344
+LB_KG = 0.45359237
 STARTS_ON = date(2026, 12, 7)
 """The Monday after Friday 2026-12-04."""
 HALF = Event(name="Spring Half", distance_m=21_097.5, run_on=date(2027, 3, 28), goal_s=6300)
@@ -34,12 +40,15 @@ TEMPLATE = WeeklyTemplate(
     max_session_min=75,
     max_long_run_min=180,
 )
+GEAR = frozenset({GearKey.DUMBBELLS, GearKey.KETTLEBELL, GearKey.BENCH})
 ZONES = pace_zones(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
 """VDOT 42.6: the easy zone is 8:57 to 10:42 per mile."""
 
 _PHASES = [Phase.BASE] * 5 + [Phase.BUILD] * 5 + [Phase.PEAK] * 3 + [Phase.TAPER] * 3
 _VOLUMES_MI = [26, 28, 30, 33, 28, 34, 36, 30, 38, 40, 33, 42, 40, 32, 26, 18]
 _LONG_RUNS_MI = [8, 9, 9, 10, 8, 11, 12, 9, 12, 13, 10, 14, 12, 10, 8, 13.1]
+_LIFT_SETS = [20, 0, 20, 20, 20, 20, 20, 20, 20, 20, 12, 12, 12, 12, 12, 12]
+"""Week 1 is the sum of its lifts. Week 2 has none: its Monday is off and its Friday reduced."""
 _SESSIONS = [
     (1, 1, RunType.EASY, 5, ""),
     (1, 2, RunType.THRESHOLD, 5, "2 x 2 mi at threshold"),
@@ -53,6 +62,31 @@ _SESSIONS = [
     (2, 6, RunType.LONG, 9, ""),
 ]
 """(week, day after Monday, run type, miles, description). No run on Monday or Friday."""
+_X = ExerciseKey
+_LIFTS = [
+    (
+        0,
+        "Legs + core",
+        [
+            (_X.GOBLET_SQUAT, 3, 8, 25),
+            (_X.ROMANIAN_DEADLIFT, 3, 8, 25),
+            (_X.DEAD_BUG, 2, 10, 0),
+            (_X.PUSH_UP, 2, 10, 0),
+        ],
+    ),
+    (
+        4,
+        "Light legs + core",
+        [
+            (_X.REVERSE_LUNGE, 3, 10, 0),
+            (_X.SINGLE_LEG_CALF_RAISE, 3, 12, 0),
+            (_X.SIDE_PLANK, 2, 30, 0),
+            (_X.DUMBBELL_ROW, 2, 10, 20),
+        ],
+    ),
+]
+"""(day after Monday, description, [(exercise, sets, reps, pounds)]) in week 1. Monday's lift is
+heavy legs, two days before the threshold run. Friday's is body weight legs."""
 
 
 def day(week: int, weekday: int) -> date:
@@ -63,29 +97,49 @@ def run(on: date, run_type: RunType, miles: float, description: str = "") -> Run
     return RunSession(on, run_type, miles * MILE_M, ZONE_OF[run_type], description)
 
 
+def lift(
+    on: date, description: str, exercises: Sequence[tuple[ExerciseKey, int, int, float]]
+) -> LiftingSession:
+    """A lifting session with loads in pounds."""
+    return LiftingSession(
+        on,
+        tuple(LiftExercise(key, sets, reps, lb * LB_KG) for key, sets, reps, lb in exercises),
+        description,
+    )
+
+
+def allowed(gear: frozenset[GearKey]) -> frozenset[ExerciseKey]:
+    """The suggested exercises for the gear, all approved."""
+    return frozenset(exercise.key for exercise in suggest(gear))
+
+
 def design_plan() -> Proposal:
     weeks = tuple(
-        SkeletonWeek(n, day(n, 0), phase, volume * MILE_M, long_run * MILE_M)
-        for n, (phase, volume, long_run) in enumerate(
-            zip(_PHASES, _VOLUMES_MI, _LONG_RUNS_MI, strict=True), start=1
+        SkeletonWeek(n, day(n, 0), phase, volume * MILE_M, long_run * MILE_M, lift_sets=sets)
+        for n, (phase, volume, long_run, sets) in enumerate(
+            zip(_PHASES, _VOLUMES_MI, _LONG_RUNS_MI, _LIFT_SETS, strict=True), start=1
         )
     )
     sessions = tuple(run(day(w, d), t, mi, text) for w, d, t, mi, text in _SESSIONS)
-    return Proposal(weeks, sessions)
+    lifts = tuple(lift(day(1, d), text, exercises) for d, text, exercises in _LIFTS)
+    return Proposal(weeks, sessions, lifts)
+
+
+def without_lifts(proposal: Proposal) -> Proposal:
+    """The proposal with no lifting sessions and no lifting load."""
+    weeks = tuple(replace(week, lift_sets=0) for week in proposal.weeks)
+    return Proposal(weeks, proposal.sessions)
 
 
 def context() -> GuardrailContext:
-    """A heavy legs lift two days before a hard session, an off day and a reduced weekend."""
+    """The exercises for the home gym gear, an off day and a reduced weekend."""
     return GuardrailContext(
         event=HALF,
         starts_on=STARTS_ON,
         template=TEMPLATE,
         baseline_weekly_m=24 * MILE_M,
         zones=ZONES,
-        lifts=(
-            LiftingSession(day(1, 0), heavy_legs=True),
-            LiftingSession(day(1, 4), heavy_legs=False),
-        ),
+        exercises=allowed(GEAR),
         disruptions=(
             Disruption(day(2, 0), day(2, 0), DisruptionMode.OFF),
             Disruption(day(2, 4), day(2, 5), DisruptionMode.REDUCED),
