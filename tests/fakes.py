@@ -14,6 +14,8 @@ from run_app.models import (
     HeartRateZoneFetch,
     HeartRateZones,
     HomeGym,
+    Proposal,
+    ProposalRequest,
     Recording,
     Result,
     StoredGarminKey,
@@ -158,7 +160,12 @@ class FakeResultStore:
         return list(self.results)
 
     def save(self, result: Result, logged_at: datetime) -> None:
+        """Add the result, or update the one from the same Garmin activity, as the store does."""
         del logged_at
+        for index, stored in enumerate(self.results):
+            if result.garmin_id is not None and stored.garmin_id == result.garmin_id:
+                self.results[index] = result
+                return
         self.results.append(result)
 
 
@@ -247,3 +254,18 @@ def a_run(garmin_id: int, day: int, name: str = "Easy run") -> Activity:
         distance_m=6470.0,
         average_hr=138,
     )
+
+
+class FakeProposer:
+    """Give the answers in order: a proposal, or an error to raise. Record each request."""
+
+    def __init__(self, *answers: Proposal | Exception) -> None:
+        self._answers = list(answers)
+        self.requests: list[ProposalRequest] = []
+
+    def propose(self, request: ProposalRequest) -> Proposal:
+        self.requests.append(request)
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer

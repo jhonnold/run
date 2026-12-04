@@ -1,0 +1,32 @@
+{
+  "weeks": [
+    {"week": 1, "phase": "base", "volume": 26, "long_run": 8},
+    {"week": 2, "phase": "base", "volume": 28, "long_run": 9},
+    {"week": 3, "phase": "base", "volume": 30, "long_run": 9},
+    {"week": 4, "phase": "base", "volume": 33, "long_run": 10},
+    {"week": 5, "phase": "base", "volume": 28, "long_run": 8},
+    {"week": 6, "phase": "build", "volume": 34, "long_run": 11},
+    {"week": 7, "phase": "build", "volume": 36, "long_run": 12},
+    {"week": 8, "phase": "build", "volume": 30, "long_run": 9},
+    {"week": 9, "phase": "build", "volume": 38, "long_run": 12},
+    {"week": 10, "phase": "build", "volume": 40, "long_run": 13},
+    {"week": 11, "phase": "peak", "volume": 33, "long_run": 10},
+    {"week": 12, "phase": "peak", "volume": 42, "long_run": 14},
+    {"week": 13, "phase": "peak", "volume": 40, "long_run": 12},
+    {"week": 14, "phase": "taper", "volume": 32, "long_run": 10},
+    {"week": 15, "phase": "taper", "volume": 26, "long_run": 8},
+    {"week": 16, "phase": "taper", "volume": 18, "long_run": 13.1}
+  ],
+  "sessions": [
+    {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""},
+    {"week": 1, "weekday": "wednesday", "run_type": "threshold", "distance": 5, "description": "2 x 2 mi at threshold"},
+    {"week": 1, "weekday": "thursday", "run_type": "easy", "distance": 4, "description": ""},
+    {"week": 1, "weekday": "saturday", "run_type": "easy", "distance": 4, "description": ""},
+    {"week": 1, "weekday": "sunday", "run_type": "long", "distance": 8, "description": ""},
+    {"week": 2, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""},
+    {"week": 2, "weekday": "wednesday", "run_type": "interval", "distance": 6, "description": "6 x 800 m"},
+    {"week": 2, "weekday": "thursday", "run_type": "easy", "distance": 5.5, "description": ""},
+    {"week": 2, "weekday": "saturday", "run_type": "easy", "distance": 2.5, "description": ""},
+    {"week": 2, "weekday": "sunday", "run_type": "long", "distance": 9, "description": ""}
+  ]
+}
