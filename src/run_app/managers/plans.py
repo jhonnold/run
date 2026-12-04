@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime
@@ -34,6 +35,9 @@ MIN_EVENT_M = 5000
 MAX_EVENT_M = 42_195
 NOT_LOGGED_IN = "Claude is not logged in on the host. Run `claude auth login` there."
 RESTARTED = "The app restarted during the build."
+UNEXPECTED = "Something went wrong during the build. Try again."
+
+logger = logging.getLogger(__name__)
 
 
 class Proposer(Protocol):
@@ -134,6 +138,14 @@ class PlanManager:
         return self._builds.start(event, self._now())
 
     def run(self, build_id: int) -> None:
+        """Do the build. An unexpected error fails it, so that a new build can start."""
+        try:
+            self._run(build_id)
+        except Exception:
+            logger.exception("The plan build %s stopped on an unexpected error", build_id)
+            self._builds.finish(build_id, BuildState.FAILED, self._now(), error=UNEXPECTED)
+
+    def _run(self, build_id: int) -> None:
         build = self._builds.get(build_id)
         if build is None:
             return

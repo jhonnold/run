@@ -16,7 +16,7 @@ from run_app.errors import (
 )
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import NOT_LOGGED_IN, RESTARTED, PlanManager
+from run_app.managers.plans import NOT_LOGGED_IN, RESTARTED, UNEXPECTED, PlanManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     BaselineCorrections,
@@ -177,9 +177,20 @@ def test_a_claude_error_ends_the_build_at_once(error: Exception, message: str) -
     build_id = setup.build()
 
     assert len(setup.proposer.requests) == 1
+    assert setup.builds.calls[build_id] == 1
     assert setup.plans.plans == old
     build = setup.builds.builds[build_id]
     assert (build.state, build.error, build.tries) == (BuildState.FAILED, message, ())
+
+
+def test_an_unexpected_error_fails_the_build_and_a_new_one_can_start() -> None:
+    setup = Setup(RuntimeError("database is locked"), design_plan())
+
+    failed = setup.build()
+
+    assert setup.builds.builds[failed].state is BuildState.FAILED
+    assert setup.builds.builds[failed].error == UNEXPECTED
+    assert setup.builds.builds[setup.build()].state is BuildState.READY
 
 
 def test_one_build_at_a_time_and_a_restart_ends_it() -> None:
