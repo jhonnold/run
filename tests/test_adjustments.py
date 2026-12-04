@@ -72,6 +72,7 @@ from run_app.models import (
     ReviewLap,
     RunSession,
     RunType,
+    SessionCheck,
     SessionEdit,
     SessionMove,
     SessionState,
@@ -696,6 +697,75 @@ def test_the_fake_with_no_free_run_day_has_no_answer() -> None:
 
     with pytest.raises(InvalidProposalError, match="No easy run can move"):
         GeneratedProposer().propose_adjustment(request)
+
+
+def _seed_plan_with_partial() -> Plan:
+    """The seed plan with a 20 km long run the day before `SEED_TODAY`, linked to a 15 km
+    activity: a partial long run, as in the e2e seed. Its weeks follow the sessions."""
+    seed = _seed_plan()
+    on = SEED_TODAY - timedelta(days=1)
+    start = datetime.combine(on, time(8))
+    done = Activity(9001, ActivityType.RUN, "Run", start, start.replace(tzinfo=UTC), 5400, 15e3)
+    partial = RunSession(
+        on, RunType.LONG, 20e3, ZONE_OF[RunType.LONG], "", 900, SessionState.PARTIAL, done
+    )
+    sessions = (*seed.sessions[:3], partial, *seed.sessions[3:])
+    weeks = maintenance_weeks(STARTS_ON, range(1, 5), sessions, ())
+    return replace(seed, weeks=weeks, sessions=sessions)
+
+
+def _partial_request() -> tuple[Plan, AdjustmentRequest]:
+    plan = _seed_plan_with_partial()
+    check = SessionCheck(partial=True, pace=None, heart_rate=None)
+    trigger = Trigger(TriggerKind.PARTIAL, "activity:9001", plan.sessions[3], check)
+    movable = movable_sessions(plan, SEED_TODAY, trigger)
+    return plan, AdjustmentRequest(plan, trigger, movable, SEED_TODAY, MILES, SEED_TEMPLATE)
+
+
+def test_the_fake_shortens_the_next_long_run_after_a_partial_long_run() -> None:
+    plan, request = _partial_request()
+    seed = replace(maintenance_context(), template=SEED_TEMPLATE)
+    answer = GeneratedProposer().propose_adjustment(request)
+
+    after = apply_proposal(plan, request.movable, answer, SEED_TODAY, MILES)
+
+    saturday = plan.sessions[6]
+    assert (saturday.on, saturday.distance_m) == (day(3, 5), 16e3)
+    assert answer.reason == (
+        "Shortened Saturday Dec 26's long run by a tenth after the partial long run, to hold the "
+        "long run progression."
+    )
+    assert changed_sessions(plan, after) == (
+        AdjustedSession(saturday, replace(saturday, distance_m=pytest.approx(14_400))),
+    )
+    assert added_failures(_proposal(plan), after, seed) == ()
+    assert classify(plan, after) is AdjustmentKind.MAJOR
+    assert major_rules(plan, after) == {VOLUME, LONG_RUN}
+
+
+def test_the_fake_retry_first_lengthens_the_long_run_which_code_refuses() -> None:
+    plan, request = _partial_request()
+    proposer = GeneratedProposer(retry=True)
+
+    with pytest.raises(InvalidProposalError, match="Session 3 may only get shorter"):
+        apply_proposal(
+            plan, request.movable, proposer.propose_adjustment(request), SEED_TODAY, MILES
+        )
+
+    failure = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "Session 3 may only get shorter.")
+    second = proposer.propose_adjustment(replace(request, failures=(failure,)))
+    after = apply_proposal(plan, request.movable, second, SEED_TODAY, MILES)
+    assert after.sessions[6].distance_m == pytest.approx(14_400)
+
+
+def test_the_fake_with_no_long_run_after_today_has_no_answer() -> None:
+    _, request = _partial_request()
+    movable = tuple(
+        s for s in request.movable if not isinstance(s, RunSession) or s.run_type is RunType.EASY
+    )
+
+    with pytest.raises(InvalidProposalError, match="No long run after today can get shorter"):
+        GeneratedProposer().propose_adjustment(replace(request, movable=movable))
 
 
 SEED_NOW = datetime.combine(SEED_TODAY, time(7))
