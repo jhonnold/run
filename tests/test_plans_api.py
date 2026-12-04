@@ -44,7 +44,17 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import DETAIL_WEEKS, plan_start
-from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
+from tests.plans import (
+    GEAR,
+    HALF,
+    LB_KG,
+    MILE_M,
+    STARTS_ON,
+    TEMPLATE,
+    ZONES,
+    design_plan,
+    without_lifts,
+)
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -155,6 +165,28 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
     assert (active["id"], active["state"], approved.json()["pending"]) == (first, "active", None)
     assert (len(active["weeks"]), active["weeks"][0]["phase"]) == (16, "base")
     assert active["sessions"][0]["pace_zone"] == "easy"
+    assert [w["lift_sets"] for w in active["weeks"][:3]] == [20, 0, 20]
+    monday, friday = active["lifts"]
+    assert {k: v for k, v in monday.items() if k not in {"id", "exercises"}} == {
+        "on": "2026-12-07",
+        "description": "Legs + core",
+        "minutes": 25.0,
+        "groups": ["legs", "core", "upper"],
+        "heavy_legs": True,
+        "state": "planned",
+    }
+    assert isinstance(monday["id"], int)
+    assert monday["exercises"][0] == {
+        "exercise": "goblet_squat",
+        "name": "Goblet squat",
+        "group": "legs",
+        "timed": False,
+        "sets": 3,
+        "reps": 8,
+        "load_kg": pytest.approx(25 * LB_KG),
+    }
+    assert friday["heavy_legs"] is False
+    assert (friday["exercises"][2]["name"], friday["exercises"][2]["timed"]) == ("Side plank", True)
     assert active["event"] == HALF_BODY
     second = _build(client)
     client.post(f"/api/plans/{second}/approve")
@@ -195,10 +227,25 @@ def test_a_plan_that_fails_the_guardrails_now_stays_pending(
     assert (plans["active"], plans["pending"]["id"]) == (None, plan.id)
 
 
+def test_a_plan_from_before_lifting_sessions_has_none(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    old = without_lifts(design_plan())
+    SqlPlanStore(migrated_engine).add_pending(build.id, old, STARTS_ON, 24 * MILE_M, NOW)
+
+    pending = client.get("/api/plans").json()["pending"]
+
+    assert pending["lifts"] == []
+    assert {w["lift_sets"] for w in pending["weeks"]} == {0}
+
+
 def test_the_guardrail_values(client: TestClient) -> None:
     limits = client.get("/api/guardrails").json()
 
     assert limits["weekly_increase_max"] == 0.1
+    assert (limits["heavy_leg_sets"], limits["lifting_drop_max"]) == (6, 0.75)
+    assert limits["minutes_per_set"] == 2.5
     assert limits["long_run_share_max"] == pytest.approx(1 / 3)
     assert limits["taper_weeks"][1] == {"max_distance_m": 21_100, "weeks": 3}
 

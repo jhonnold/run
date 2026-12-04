@@ -116,6 +116,11 @@ def exercise_name(key: ExerciseKey) -> str:
     return _BY_KEY[key].name
 
 
+def exercise(key: ExerciseKey) -> Exercise:
+    """The exercise of the catalog with this key."""
+    return _BY_KEY[key]
+
+
 def allows(gear: frozenset[GearKey], exercise: Exercise) -> bool:
     """Whether the gear holds at least one item of each set that the exercise needs."""
     return all(options & gear for options in exercise.needs)

@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
-from run_app import guardrail_limits
+from run_app import guardrail_limits, lifting
 from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
@@ -20,7 +20,11 @@ from run_app.managers.plans import PlanManager
 from run_app.models import (
     BuildState,
     Event,
+    ExerciseGroup,
+    ExerciseKey,
     Guardrail,
+    LiftExercise,
+    LiftingSession,
     PaceZoneName,
     Phase,
     Plan,
@@ -76,6 +80,8 @@ class SkeletonWeekBody(BaseModel):
     phase: Phase
     volume_m: float
     long_run_m: float
+    lift_sets: int
+    """The lifting load: the sets of the lifting sessions of the week."""
 
 
 class RunSessionBody(BaseModel):
@@ -90,6 +96,35 @@ class RunSessionBody(BaseModel):
     state: SessionState
 
 
+class LiftExerciseBody(BaseModel):
+    """One exercise of a lifting session. The repetitions of a timed exercise are seconds.
+
+    The load is in kilograms per dumbbell, kettlebell or bar; 0 is body weight.
+    """
+
+    exercise: ExerciseKey
+    name: str
+    group: ExerciseGroup
+    timed: bool
+    sets: int
+    reps: int
+    load_kg: float
+
+
+class LiftingSessionBody(BaseModel):
+    """A lifting session with its exercises in order. Code decides its minutes, its groups and
+    whether it is heavy legs."""
+
+    id: int | None
+    on: date
+    description: str
+    minutes: float
+    groups: list[ExerciseGroup]
+    heavy_legs: bool
+    state: SessionState
+    exercises: list[LiftExerciseBody]
+
+
 class PlanBody(BaseModel):
     id: int
     kind: PlanKind
@@ -99,6 +134,7 @@ class PlanBody(BaseModel):
     baseline_weekly_m: float
     weeks: list[SkeletonWeekBody]
     sessions: list[RunSessionBody]
+    lifts: list[LiftingSessionBody]
     created_at: datetime
     approved_at: datetime | None
 
@@ -126,6 +162,9 @@ class GuardrailLimitsBody(BaseModel):
     taper_weeks: list[TaperWeeksBody]
     taper_week_max: float
     reduced_run_max_min: int
+    heavy_leg_sets: int
+    lifting_drop_max: float
+    minutes_per_set: float
 
 
 def plan_manager(request: Request) -> PlanManager:
@@ -142,6 +181,32 @@ PlanManagerDep = Annotated[PlanManager, Depends(plan_manager)]
 def _event_body(event: Event) -> EventBody:
     return EventBody(
         name=event.name, distance_m=event.distance_m, run_on=event.run_on, goal_s=event.goal_s
+    )
+
+
+def _lift_exercise_body(e: LiftExercise) -> LiftExerciseBody:
+    exercise = lifting.exercise(e.exercise)
+    return LiftExerciseBody(
+        exercise=e.exercise,
+        name=exercise.name,
+        group=exercise.group,
+        timed=exercise.timed,
+        sets=e.sets,
+        reps=e.reps,
+        load_kg=e.load_kg,
+    )
+
+
+def _lift_body(lift: LiftingSession) -> LiftingSessionBody:
+    return LiftingSessionBody(
+        id=lift.id,
+        on=lift.on,
+        description=lift.description,
+        minutes=lifting.minutes(lift),
+        groups=list(lifting.groups(lift)),
+        heavy_legs=lifting.heavy_legs(lift),
+        state=lift.state,
+        exercises=[_lift_exercise_body(e) for e in lift.exercises],
     )
 
 
@@ -162,6 +227,7 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
                 phase=w.phase,
                 volume_m=w.volume_m,
                 long_run_m=w.long_run_m,
+                lift_sets=w.lift_sets,
             )
             for w in plan.weeks
         ],
@@ -177,6 +243,7 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
             )
             for s in plan.sessions
         ],
+        lifts=[_lift_body(lift) for lift in plan.lifts],
         created_at=plan.created_at,
         approved_at=plan.approved_at,
     )
@@ -294,4 +361,7 @@ def get_guardrails() -> GuardrailLimitsBody:
         ],
         taper_week_max=guardrail_limits.TAPER_WEEK_MAX,
         reduced_run_max_min=guardrail_limits.REDUCED_RUN_MAX_MIN,
+        heavy_leg_sets=guardrail_limits.HEAVY_LEG_SETS,
+        lifting_drop_max=guardrail_limits.LIFTING_DROP_MAX,
+        minutes_per_set=guardrail_limits.MINUTES_PER_SET,
     )
