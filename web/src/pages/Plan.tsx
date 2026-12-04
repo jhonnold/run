@@ -315,6 +315,17 @@ export function Plan({
           onSelect={(item) => {
             setLiftOn(item.on);
           }}
+          onMarkMobility={
+            shown.state === "active"
+              ? (sessionId, done) =>
+                  (done
+                    ? plans.markMobility(sessionId)
+                    : plans.unmarkMobility(sessionId)
+                  ).then((next) => {
+                    setState({ kind: "ready", plans: next });
+                  })
+              : undefined
+          }
         />
       )}
       {shown !== null && recovery && canAdd && (

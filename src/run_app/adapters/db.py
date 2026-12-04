@@ -1072,7 +1072,8 @@ def _write_links(
             row is not None
             and row.plan_id == plan_id
             and row.kind == "mobility"
-            and (row.marked_at is None or m.state is SessionState.COMPLETED)
+            # Only a mark completes it: a tick that read it before an undo leaves it open.
+            and (row.marked_at is None) is not (m.state is SessionState.COMPLETED)
         ):
             row.state = m.state.value
     return True

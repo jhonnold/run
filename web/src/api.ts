@@ -2232,6 +2232,10 @@ export interface PlansClient {
   fitness: () => Promise<CurrentFitness>;
   /** The goal event of the last recovery block and its finish; null before the first block. */
   eventResult: () => Promise<EventResult | null>;
+  /** Mark the mobility session done by hand, with its planned minutes. */
+  markMobility: (sessionId: number) => Promise<Plans>;
+  /** Undo the hand mark: the mobility session is planned, skipped or missed again. */
+  unmarkMobility: (sessionId: number) => Promise<Plans>;
 }
 
 export class PlansError extends Error {
@@ -2632,6 +2636,8 @@ export const plansClient: PlansClient = {
     parseFitness(await requestJson("/api/fitness", PlansError)),
   eventResult: async () =>
     parseEventResult(await requestJson("/api/event-result", PlansError)),
+  markMobility: (sessionId) => changeMobility(sessionId, "POST"),
+  unmarkMobility: (sessionId) => changeMobility(sessionId, "DELETE"),
 };
 
 function parseFitness(body: unknown): CurrentFitness {
@@ -2995,4 +3001,17 @@ function parseEventResult(body: unknown): EventResult | null {
     };
   }
   throw new PlansError(INVALID);
+}
+
+async function changeMobility(
+  sessionId: number,
+  method: "POST" | "DELETE",
+): Promise<Plans> {
+  return parsePlans(
+    await requestJson(
+      `/api/mobility-sessions/${String(sessionId)}/mark`,
+      PlansError,
+      { method },
+    ),
+  );
 }

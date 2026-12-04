@@ -561,7 +561,12 @@ class FakePlanStore:
 
     def plan_of_session(self, session_id: int) -> Plan | None:
         return next(
-            (p for p in self.plans if session_id in {s.id for s in (*p.sessions, *p.lifts)}), None
+            (
+                p
+                for p in self.plans
+                if session_id in {s.id for s in (*p.sessions, *p.lifts, *p.mobility)}
+            ),
+            None,
         )
 
     def save_lift(self, lift: LiftingSession) -> LiftingSession:
@@ -880,9 +885,9 @@ def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:
 
 def _mobility_state(old: MobilitySession, new: Sequence[MobilitySession]) -> MobilitySession:
     """The new state of the mobility session, as `save_links` stores it: a marked one stays
-    completed."""
+    completed, and only a marked one becomes completed."""
     s = next((m for m in new if m.id is not None and m.id == old.id), None)
-    if s is None or (old.mark is not None and s.state is not SessionState.COMPLETED):
+    if s is None or (old.mark is None) is (s.state is SessionState.COMPLETED):
         return old
     return replace(old, state=s.state)
 

@@ -2742,3 +2742,8 @@ a.activity-name:hover {
   background: var(--border);
   color: var(--text-2);
 }
+
+.session--mobility .button {
+  align-self: flex-start;
+  margin-top: 4px;
+}

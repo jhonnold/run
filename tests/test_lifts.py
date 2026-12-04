@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -27,6 +27,7 @@ from run_app.models import (
     HomeGym,
     LiftExercise,
     LiftingSession,
+    MobilitySession,
     Plan,
     PlanKind,
     PlanState,
@@ -37,6 +38,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import MAINTENANCE_WEEKS
+from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
     FakeLiftProposer,
@@ -53,6 +55,7 @@ from tests.plans import (
     MILE_M,
     STARTS_ON,
     TEMPLATE,
+    ZONES,
     allowed,
     context,
     day,
@@ -330,3 +333,98 @@ def test_only_a_planned_lift_of_the_active_plan_can_be_marked() -> None:
             setup.manager.mark(session_id, 40)
         with pytest.raises(SessionNotFoundError):
             setup.manager.unmark(session_id)
+
+
+MOBILITY_MONDAY, MOBILITY_FRIDAY, MOBILITY_WEEK_2 = 160, 161, 162
+"""The mobility sessions of the recovery block: Monday and Friday of week 1, Friday of week 2."""
+
+
+def _block(today: date) -> Setup:
+    """An active recovery block of 2 weeks from `STARTS_ON`. The template has no mobility in week
+    2, so that one is added by hand."""
+    setup = Setup(today=today)
+    block = recovery_block(STARTS_ON, 2, TEMPLATE, ZONES, 64_000, today=STARTS_ON)
+    runs = tuple(replace(s, id=100 + i) for i, s in enumerate(block.sessions))
+    week_2 = MobilitySession(day(2, 4), 20, "Mobility")
+    mobility = tuple(replace(m, id=160 + i) for i, m in enumerate((*block.mobility, week_2)))
+    setup.plans.plans = [
+        Plan(
+            1,
+            PlanKind.RECOVERY,
+            PlanState.ACTIVE,
+            None,
+            STARTS_ON,
+            64_000,
+            block.weeks,
+            runs,
+            NOW,
+            mobility=mobility,
+        )
+    ]
+    return setup
+
+
+def _mobility(setup: Setup, session_id: int) -> MobilitySession:
+    plan = setup.plans.plan_of_session(session_id)
+    assert plan is not None
+    return next(m for m in plan.mobility if m.id == session_id)
+
+
+@pytest.mark.parametrize("state", [SessionState.PLANNED, SessionState.SKIPPED, SessionState.MISSED])
+def test_mark_mobility(state: SessionState) -> None:
+    setup = _block(day(2, 0))
+    setup.plans.save_mobility(replace(_mobility(setup, MOBILITY_MONDAY), state=state))
+
+    plans = setup.manager.mark_mobility(MOBILITY_MONDAY)
+
+    marked = _mobility(setup, MOBILITY_MONDAY)
+    assert (marked.state, marked.mark) == (SessionState.COMPLETED, HandMark(20, NOW))
+    assert plans.active is not None
+    assert plans.active.mobility[0] == marked
+    assert plans.active.mobility[1:] == setup.plans.plans[0].mobility[1:]
+
+
+@pytest.mark.parametrize(
+    ("session_id", "today", "state"),
+    [
+        (MOBILITY_MONDAY, TODAY, SessionState.PLANNED),
+        (MOBILITY_MONDAY, day(1, 0), SessionState.PLANNED),
+        (MOBILITY_MONDAY, day(1, 1), SessionState.SKIPPED),
+        (MOBILITY_FRIDAY, day(2, 0), SessionState.SKIPPED),
+        (MOBILITY_WEEK_2, day(2, 4), SessionState.PLANNED),
+        (MOBILITY_WEEK_2, day(2, 4) + timedelta(days=1), SessionState.MISSED),
+    ],
+)
+def test_unmark_mobility(session_id: int, today: date, state: SessionState) -> None:
+    """A past session of week 1 is optional, so it is skipped, not missed."""
+    setup = _block(today)
+    setup.manager.mark_mobility(session_id)
+
+    setup.manager.unmark_mobility(session_id)
+
+    unmarked = _mobility(setup, session_id)
+    assert (unmarked.state, unmarked.mark) == (state, None)
+
+
+def test_only_a_mobility_session_of_the_active_plan_can_be_marked() -> None:
+    setup = _block(TODAY)
+    with pytest.raises(LiftNotChangeableError, match="no hand mark"):
+        setup.manager.unmark_mobility(MOBILITY_MONDAY)
+    setup.manager.mark_mobility(MOBILITY_MONDAY)
+    with pytest.raises(LiftNotChangeableError, match="already done"):
+        setup.manager.mark_mobility(MOBILITY_MONDAY)
+    for session_id in (999, 100):
+        with pytest.raises(SessionNotFoundError):
+            setup.manager.mark_mobility(session_id)
+        with pytest.raises(SessionNotFoundError):
+            setup.manager.unmark_mobility(session_id)
+    active = setup.plans.plans[0]
+    pending = replace(
+        active,
+        id=2,
+        state=PlanState.PENDING,
+        mobility=tuple(replace(m, id=m.id and m.id + 100) for m in active.mobility),
+    )
+    setup.plans.plans.append(pending)
+    with pytest.raises(LiftNotChangeableError, match="active plan"):
+        setup.manager.mark_mobility(MOBILITY_FRIDAY + 100)

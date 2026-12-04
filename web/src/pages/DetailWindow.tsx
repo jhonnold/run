@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ReactElement } from "react";
 
 import type {
@@ -5,6 +6,7 @@ import type {
   DistanceUnit,
   ListedActivity,
   LiftingSession,
+  MobilitySession,
   PaceZones,
   Plan,
   RunSession,
@@ -127,6 +129,60 @@ interface DetailWindowProps {
   /** The lifting session on view in the lifting card. */
   selected: LiftingSession | undefined;
   onSelect: (lift: LiftingSession) => void;
+  /** Mark a mobility session done, or undo the mark; with none, a session takes no mark. */
+  onMarkMobility?:
+    ((sessionId: number, done: boolean) => Promise<void>) | undefined;
+}
+
+/** A mobility session: its minutes and description, and the hand mark of the active plan. */
+function MobilityRow({
+  mobility,
+  onMark,
+}: {
+  mobility: MobilitySession;
+  onMark: DetailWindowProps["onMarkMobility"];
+}): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = mobility.id;
+  const marked = mobility.markedAt !== null;
+  return (
+    <div className="session session--mobility">
+      <span className="session__tag">MOB</span>
+      <b>Mobility · {mobility.minutes} min</b>
+      <span className="muted">{mobility.description}</span>
+      <SessionChip state={mobility.state} labels="plan" />
+      {onMark !== undefined && id !== null && (
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            setError(null);
+            onMark(id, !marked).then(
+              () => {
+                setBusy(false);
+              },
+              (failure: unknown) => {
+                setBusy(false);
+                setError(
+                  failure instanceof Error ? failure.message : "Unknown error.",
+                );
+              },
+            );
+          }}
+        >
+          {marked ? "Undo" : "Done"}
+        </button>
+      )}
+      {error !== null && (
+        <p role="alert" className="form-error plan-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -140,6 +196,7 @@ export function DetailWindow({
   unit,
   selected,
   onSelect,
+  onMarkMobility,
 }: DetailWindowProps): ReactElement {
   const weeks = plan.weeks
     .map((week) => ({ week, days: weekDays(week.startsOn) }))
@@ -225,15 +282,11 @@ export function DetailWindow({
                   {plan.mobility
                     .filter((mobility) => mobility.on === day)
                     .map((mobility) => (
-                      <div
+                      <MobilityRow
                         key={mobility.on}
-                        className="session session--mobility"
-                      >
-                        <span className="session__tag">MOB</span>
-                        <b>Mobility · {mobility.minutes} min</b>
-                        <span className="muted">{mobility.description}</span>
-                        <SessionChip state={mobility.state} labels="plan" />
-                      </div>
+                        mobility={mobility}
+                        onMark={onMarkMobility}
+                      />
                     ))}
                 </li>
               ))}
