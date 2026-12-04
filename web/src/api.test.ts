@@ -1774,6 +1774,7 @@ describe("the plans client", () => {
         ],
         createdAt: "2026-12-04T18:00:00",
         approvedAt: null,
+        mobility: [],
       },
     });
   });
@@ -2077,10 +2078,133 @@ describe("the plans client", () => {
     });
     stubFetch(() =>
       Promise.resolve(
-        Response.json({ active: { ...plan, kind: "recovery" }, pending: null }),
+        Response.json({ active: { ...plan, kind: "taper" }, pending: null }),
       ),
     );
     await expect(plansClient.get()).rejects.toThrow("invalid response");
+  });
+
+  const mobility = {
+    id: 41,
+    on: "2027-03-30",
+    minutes: 20,
+    description: "Mobility: hips, calves and ankles",
+    state: "skipped",
+    marked_at: null,
+  };
+
+  it("reads a recovery block with no event and its mobility sessions", async () => {
+    const block = {
+      ...plan,
+      kind: "recovery",
+      event: null,
+      lifts: [],
+      mobility: [mobility, { ...mobility, id: 42, marked_at: "x" }],
+    };
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: block, pending: null })),
+    );
+
+    const plans = await plansClient.get();
+
+    expect(plans.active).toMatchObject({ kind: "recovery", event: null });
+    expect(plans.active?.mobility).toEqual([
+      {
+        id: 41,
+        on: "2027-03-30",
+        minutes: 20,
+        description: "Mobility: hips, calves and ankles",
+        state: "skipped",
+        markedAt: null,
+      },
+      {
+        id: 42,
+        on: "2027-03-30",
+        minutes: 20,
+        description: "Mobility: hips, calves and ankles",
+        state: "skipped",
+        markedAt: "x",
+      },
+    ]);
+  });
+
+  it.each([
+    ["not a list", { mobility: null }],
+    ["no minutes", { mobility: [{ ...mobility, minutes: undefined }] }],
+    ["an unknown state", { mobility: [{ ...mobility, state: "done" }] }],
+    ["no mark", { mobility: [{ ...mobility, marked_at: undefined }] }],
+  ])("rejects a plan with mobility of %s", async (_, changes) => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ active: { ...plan, ...changes }, pending: null }),
+      ),
+    );
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
+  });
+
+  const eventResult = {
+    plan_id: 9,
+    event: {
+      name: "Spring Half",
+      distance_m: 21_097.5,
+      run_on: "2027-03-28",
+      goal_s: 5940,
+    },
+    activity: {
+      garmin_id: 3001,
+      name: "Spring Half",
+      distance_m: 21_300,
+      duration_s: 5922,
+      average_hr: 168,
+    },
+    met: true,
+  };
+
+  it("reads the event result, with or without its race, and none before a block", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(eventResult)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(plansClient.eventResult()).resolves.toEqual({
+      planId: 9,
+      event: {
+        name: "Spring Half",
+        distanceM: 21_097.5,
+        runOn: "2027-03-28",
+        goalS: 5940,
+      },
+      activity: {
+        garminId: 3001,
+        name: "Spring Half",
+        distanceM: 21_300,
+        durationS: 5922,
+        averageHr: 168,
+      },
+      met: true,
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/event-result", undefined);
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ ...eventResult, activity: null, met: null }),
+      ),
+    );
+    await expect(plansClient.eventResult()).resolves.toMatchObject({
+      activity: null,
+      met: null,
+    });
+    stubFetch(() => Promise.resolve(Response.json(null)));
+    await expect(plansClient.eventResult()).resolves.toBeNull();
+  });
+
+  it.each([
+    ["no plan id", { plan_id: undefined }],
+    ["no event", { event: null }],
+    ["a met of text", { met: "yes" }],
+    ["a race with no time", { activity: { garmin_id: 3001, name: "x" } }],
+  ])("rejects an event result with %s", async (_, changes) => {
+    stubFetch(() =>
+      Promise.resolve(Response.json({ ...eventResult, ...changes })),
+    );
+    await expect(plansClient.eventResult()).rejects.toThrow("invalid response");
   });
 
   it("reads the weekly volume target, and puts a new one", async () => {

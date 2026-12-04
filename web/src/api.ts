@@ -2022,9 +2022,12 @@ const RUN_TYPES = [
 
 export type RunType = (typeof RUN_TYPES)[number];
 
-const PLAN_KINDS = ["event", "maintenance"] as const;
+const PLAN_KINDS = ["event", "maintenance", "recovery"] as const;
 
-/** An event plan ends at a goal event; a maintenance plan holds a weekly volume target. */
+/**
+ * An event plan ends at a goal event; a maintenance plan holds a weekly volume target; a
+ * recovery block holds the easy weeks after a goal event.
+ */
 export type PlanKind = (typeof PLAN_KINDS)[number];
 
 const PLAN_STATES = ["pending", "active", "replaced", "rejected"] as const;
@@ -2131,6 +2134,8 @@ export interface Plan {
   /** UTC times with no offset. */
   createdAt: string;
   approvedAt: string | null;
+  /** The mobility sessions; only a recovery block has any. */
+  mobility: MobilitySession[];
 }
 
 /** The active plan, and the new plan that waits for approval. */
@@ -2225,6 +2230,8 @@ export interface PlansClient {
   changeTarget: (weeklyTargetM: number) => Promise<TargetChange>;
   /** Rejects with the reason when there are no pace zones or no baseline. */
   fitness: () => Promise<CurrentFitness>;
+  /** The goal event of the last recovery block and its finish; null before the first block. */
+  eventResult: () => Promise<EventResult | null>;
 }
 
 export class PlansError extends Error {
@@ -2463,7 +2470,8 @@ function parsePlan(item: unknown): Plan | null {
     "created_at" in item &&
     typeof item.created_at === "string" &&
     "approved_at" in item &&
-    isNullableString(item.approved_at)
+    isNullableString(item.approved_at) &&
+    (!("mobility" in item) || Array.isArray(item.mobility))
   ) {
     return {
       id: item.id,
@@ -2478,6 +2486,10 @@ function parsePlan(item: unknown): Plan | null {
       lifts: item.lifts.map(parseLiftingSession),
       createdAt: item.created_at,
       approvedAt: item.approved_at,
+      mobility:
+        "mobility" in item && Array.isArray(item.mobility)
+          ? item.mobility.map(parseMobilitySession)
+          : [],
     };
   }
   throw new PlansError(INVALID);
@@ -2618,6 +2630,8 @@ export const plansClient: PlansClient = {
     ),
   fitness: async () =>
     parseFitness(await requestJson("/api/fitness", PlansError)),
+  eventResult: async () =>
+    parseEventResult(await requestJson("/api/event-result", PlansError)),
 };
 
 function parseFitness(body: unknown): CurrentFitness {
@@ -2858,4 +2872,127 @@ function parseRecoveryLength(body: unknown): RecoveryLength {
     return body.length;
   }
   throw new SettingsError(INVALID);
+}
+
+/** A mobility session of a recovery block: a duration and no distance. A hand mark completes it. */
+export interface MobilitySession {
+  id: number | null;
+  /** The ISO date (YYYY-MM-DD) of the session. */
+  on: string;
+  minutes: number;
+  description: string;
+  state: SessionState;
+  /** The UTC time of the hand mark, with an offset; null with no hand mark. */
+  markedAt: string | null;
+}
+
+function parseMobilitySession(item: unknown): MobilitySession {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    isNumberOrNull(item.id) &&
+    "on" in item &&
+    typeof item.on === "string" &&
+    "minutes" in item &&
+    typeof item.minutes === "number" &&
+    "description" in item &&
+    typeof item.description === "string" &&
+    "state" in item &&
+    isOneOf(SESSION_STATES, item.state) &&
+    "marked_at" in item &&
+    isNullableString(item.marked_at)
+  ) {
+    return {
+      id: item.id,
+      on: item.on,
+      minutes: item.minutes,
+      description: item.description,
+      state: item.state,
+      markedAt: item.marked_at,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+/** The run that finished the goal event. */
+export interface RaceActivity {
+  garminId: number;
+  name: string;
+  distanceM: number | null;
+  durationS: number;
+  averageHr: number | null;
+}
+
+/**
+ * The goal event of the last recovery block and its finish. With no activity, no run of about
+ * the event distance was found on its date, and `met` is null.
+ */
+export interface EventResult {
+  planId: number;
+  event: { name: string; distanceM: number; runOn: string; goalS: number };
+  activity: RaceActivity | null;
+  met: boolean | null;
+}
+
+function parseRaceActivity(item: unknown): RaceActivity | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "garmin_id" in item &&
+    typeof item.garmin_id === "number" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "distance_m" in item &&
+    isNumberOrNull(item.distance_m) &&
+    "duration_s" in item &&
+    typeof item.duration_s === "number" &&
+    "average_hr" in item &&
+    isNumberOrNull(item.average_hr)
+  ) {
+    return {
+      garminId: item.garmin_id,
+      name: item.name,
+      distanceM: item.distance_m,
+      durationS: item.duration_s,
+      averageHr: item.average_hr,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseEventResult(body: unknown): EventResult | null {
+  if (body === null) return null;
+  if (
+    typeof body === "object" &&
+    "plan_id" in body &&
+    typeof body.plan_id === "number" &&
+    "event" in body &&
+    typeof body.event === "object" &&
+    body.event !== null &&
+    "name" in body.event &&
+    typeof body.event.name === "string" &&
+    "distance_m" in body.event &&
+    typeof body.event.distance_m === "number" &&
+    "run_on" in body.event &&
+    typeof body.event.run_on === "string" &&
+    "goal_s" in body.event &&
+    typeof body.event.goal_s === "number" &&
+    "activity" in body &&
+    "met" in body &&
+    (body.met === null || typeof body.met === "boolean")
+  ) {
+    return {
+      planId: body.plan_id,
+      event: {
+        name: body.event.name,
+        distanceM: body.event.distance_m,
+        runOn: body.event.run_on,
+        goalS: body.event.goal_s,
+      },
+      activity: parseRaceActivity(body.activity),
+      met: body.met,
+    };
+  }
+  throw new PlansError(INVALID);
 }
