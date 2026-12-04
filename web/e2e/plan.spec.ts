@@ -197,7 +197,7 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
     "Taper before the eventwk 14–16 · each ≤ 85%",
   );
   await expect(guardrails).toContainText(
-    "Lifting exercisesapproved, and the home gym gear allows them",
+    "Lifting exercisesthe session's equipment profile allows them",
   );
   await expect(guardrails).toContainText(
     "Lifting sessions on lifting daysat most 1 a day",
