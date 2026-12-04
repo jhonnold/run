@@ -284,6 +284,27 @@ def _lifting_days(*days: Weekday) -> Callable[[GuardrailContext], GuardrailConte
 
 
 MAINTENANCE_BREAKERS: dict[Guardrail, list[Breaker]] = {
+    # A 24 mi target from 20 mi: week 3 at 26.4 mi is 22% over the 21.6 mi of week 2.
+    Guardrail.WEEKLY_INCREASE: [_target(24, 20, [20, 21.6, 26.4, 26.4])],
+    # Tuesday's lift of week 2 takes Thursday's heavy legs, the day before the threshold run.
+    Guardrail.HEAVY_LEGS: [
+        _plan(
+            lambda p: _lifts(
+                p, day(2, 1), exercises=next(x for x in p.lifts if x.on == day(2, 3)).exercises
+            )
+        )
+    ],
+    # Thursday's easy run of week 2 moves to Friday, which is not a run day.
+    Guardrail.RUN_DAYS: [
+        _plan(
+            lambda p: replace(
+                p,
+                sessions=tuple(
+                    replace(s, on=day(2, 4)) if s.on == day(2, 3) else s for s in p.sessions
+                ),
+            )
+        )
+    ],
     Guardrail.WEEKLY_TARGET: [
         # A 20 mi target: 24 mi is over 22 mi, the target + 10%.
         _target(20, 24),
@@ -435,6 +456,16 @@ def test_failures_before_the_first_week_do_not_count() -> None:
     rebuild = replace(maintenance_context(30, 18), first_week=3)
     failures = check(maintenance_plan([19.8, 21.7, 20, 23.9]), rebuild)
     assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.WEEKLY_TARGET, 3)]
+    # A kept heavy lift on Sunday of week 2 fails with a threshold run on Monday of week 3.
+    plan = maintenance_plan()
+    heavy = next(lift for lift in plan.lifts if lift.on == day(2, 3))
+    seam = replace(
+        plan,
+        sessions=(*plan.sessions, run(day(3, 0), RunType.THRESHOLD, 3)),
+        lifts=(*plan.lifts, replace(heavy, on=day(2, 6))),
+    )
+    failures = check(maintenance(seam), replace(maintenance_context(), first_week=3))
+    assert (Guardrail.HEAVY_LEGS, 3) in {(f.guardrail, f.week) for f in failures}
 
 
 def test_each_lift_has_the_exercises_of_its_own_equipment_profile() -> None:
