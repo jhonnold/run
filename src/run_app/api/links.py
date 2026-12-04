@@ -55,6 +55,12 @@ class LinkPreviewBody(BaseModel):
     sessions: list[SessionChangeBody]
 
 
+class MissedSessionsBody(BaseModel):
+    """The missed sessions of the active plan, by date."""
+
+    sessions: list[ActivitySessionBody]
+
+
 class LinkBody(BaseModel):
     """The session to link the activity to by hand. Null removes the link."""
 
@@ -144,6 +150,13 @@ def get_link_preview(
     nothing."""
     with _http_errors():
         return _preview(manager.preview(garmin_id, session_id))
+
+
+@router.get("/sessions/missed")
+def get_missed_sessions(manager: LinkManagerDep, since: date | None = None) -> MissedSessionsBody:
+    """The missed sessions of the active plan on or after `since`, or all of them."""
+    with _http_errors():
+        return MissedSessionsBody(sessions=[session_body(s) for s in manager.missed(since)])
 
 
 @router.put("/activities/{garmin_id}/link")

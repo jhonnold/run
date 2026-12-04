@@ -667,3 +667,19 @@ def test_the_choices_are_the_sessions_of_the_week_that_fit_by_date() -> None:
     assert runs == LinkChoices(STARTS_ON, plan.sessions[:5], plan.sessions[1])
     assert lifts == LinkChoices(STARTS_ON, plan.lifts[:2], plan.lifts[1])
     assert [s.on for s in runs.sessions] == sorted(s.on for s in runs.sessions)
+
+
+def test_the_missed_sessions_are_those_of_the_active_plan_from_a_day_by_date() -> None:
+    plans = _store()
+    manager = _manager(plans)
+    manager.link()
+    plan = plans.get(1)
+    assert plan is not None
+
+    assert manager.missed() == (plan.lifts[0], plan.sessions[0], plan.sessions[1])
+    assert manager.missed(WED) == (plan.sessions[1],)
+    # A late upload completes Tuesday's run, and the next link takes it out of the missed ones.
+    late = _manager(plans, ran(1, TUE, 5 * MILE_M))
+    late.link()
+    assert [s.on for s in late.missed()] == [MON, WED]
+    assert _manager(_store(PlanState.PENDING)).missed() == ()

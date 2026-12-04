@@ -14,6 +14,7 @@ from run_app.models import (
     Plan,
     PlanSession,
     RunSession,
+    SessionState,
     SkeletonWeek,
 )
 from run_app.plan import week_of
@@ -130,6 +131,23 @@ class LinkManager:
             None,
         )
         return LinkChoices(week.starts_on, tuple(sessions), current)
+
+    def missed(self, since: date | None = None) -> tuple[PlanSession, ...]:
+        """The missed runs and lifts of the active plan on or after `since`, by date. It reads
+        the stored states, so a session that a late upload completes leaves at the next link."""
+        plan = self._plans.active()
+        if plan is None:
+            return ()
+        return tuple(
+            sorted(
+                (
+                    s
+                    for s in (*plan.sessions, *plan.lifts)
+                    if s.state is SessionState.MISSED and (since is None or s.on >= since)
+                ),
+                key=lambda s: s.on,
+            )
+        )
 
     def preview(self, garmin_id: int, session_id: int | None) -> LinkPreview:
         """What a manual link to the session, or with None a removal, would change. It writes
