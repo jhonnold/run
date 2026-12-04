@@ -179,9 +179,23 @@ class LiftingSessionBody(BaseModel):
     """The activity linked to the session. None: no link."""
 
 
+class MobilitySessionBody(BaseModel):
+    """A mobility session of a recovery block: a duration and no distance. A hand mark completes
+    it."""
+
+    id: int | None
+    on: date
+    minutes: int
+    description: str
+    state: SessionState
+    marked_at: datetime | None
+    """When the runner marked the session completed by hand. None: no hand mark."""
+
+
 class PlanBody(BaseModel):
     """An event plan has an event. A maintenance plan has a weekly volume target in meters, and
-    4 weeks with full sessions."""
+    4 weeks with full sessions. A recovery block has no event: `GET /api/event-result` gives
+    it. Only a recovery block has mobility sessions."""
 
     id: int
     kind: PlanKind
@@ -195,6 +209,7 @@ class PlanBody(BaseModel):
     lifts: list[LiftingSessionBody]
     created_at: datetime
     approved_at: datetime | None
+    mobility: list[MobilitySessionBody]
 
 
 class PlansBody(BaseModel):
@@ -365,6 +380,17 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
         lifts=[_lift_body(lift) for lift in plan.lifts],
         created_at=plan.created_at,
         approved_at=plan.approved_at,
+        mobility=[
+            MobilitySessionBody(
+                id=m.id,
+                on=m.on,
+                minutes=m.minutes,
+                description=m.description,
+                state=m.state,
+                marked_at=None if m.mark is None else m.mark.at,
+            )
+            for m in plan.mobility
+        ],
     )
 
 

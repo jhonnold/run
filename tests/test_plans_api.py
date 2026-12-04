@@ -1195,3 +1195,42 @@ def test_the_generated_maintenance_plan_passes_where_the_template_holds_it(
         assert [lifts[n] for n in range(1, 5)] == [expected] * 4
         runs = Counter((week_of(STARTS_ON, s.on), s.run_type) for s in proposal.sessions)
         assert {runs[n, RunType.LONG] + runs[n, RunType.THRESHOLD] for n in range(1, 5)} == {2}
+
+
+def test_a_recovery_block_has_no_event_and_its_mobility_sessions(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    event_plan = _build(client)
+    client.post(f"/api/plans/{event_plan}/approve")
+    # A rebuild of the event plan waits for approval when the block starts.
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    rebuild = builds.start(HALF, NOW, base_plan_id=event_plan)
+    stale = plans.add_pending(rebuild.id, design_plan(), STARTS_ON, 0, NOW)
+    builds.finish(rebuild.id, BuildState.READY, NOW, plan_id=stale.id)
+    first = block_start(HALF.run_on)
+    proposal = recovery_block(first, 1, TEMPLATE, ZONES, 64_000, today=first)
+    block = plans.add_recovery(event_plan, proposal, first, 64_000, NOW)
+    assert block is not None
+
+    refused = client.post(f"/api/plans/{stale.id}/approve")
+    active = client.get("/api/plans").json()["active"]
+
+    # The rebuild was rejected with the switch, so it can never replace the block.
+    assert refused.status_code == 409
+    assert refused.json() == {"detail": "This plan is not waiting for approval."}
+
+    assert (active["kind"], active["event"], active["weekly_target_m"]) == ("recovery", None, None)
+    assert {s["run_type"] for s in active["sessions"]} == {"easy"}
+    assert active["lifts"] == []
+    assert active["mobility"] == [
+        {
+            "id": m.id,
+            "on": m.on.isoformat(),
+            "minutes": 20,
+            "description": "Mobility: hips, calves and ankles",
+            "state": "planned",
+            "marked_at": None,
+        }
+        for m in block.mobility
+    ]
+    assert len(active["mobility"]) == len(TEMPLATE.lifting_days)

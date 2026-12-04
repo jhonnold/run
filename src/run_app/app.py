@@ -49,6 +49,7 @@ from run_app.api import (
     pace_zones,
     plans,
     predictions,
+    recovery,
     settings,
 )
 from run_app.api.validation import validation_error_without_input
@@ -65,6 +66,7 @@ from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
 from run_app.managers.poller import adjust_plan, link_once, link_sessions, poll_garmin, poll_hevy
 from run_app.managers.predictions import PredictionManager
+from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sync import SyncManager
@@ -174,6 +176,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
+    # Nothing calls `advance` yet: the job that does comes later.
+    app.state.recovery_manager = RecoveryManager(
+        SqlPlanStore(engine),
+        builds,
+        results=pace_zone_manager,
+        settings=settings_manager,
+        activities=activities,
+        maintenance=plan_manager,
+        today=date.today,
+        now=now,
+    )
     app.state.lift_manager = LiftManager(
         proposer,
         SqlPlanStore(engine),
@@ -265,6 +278,7 @@ def build_app() -> FastAPI:
     app.include_router(adjustments.router, prefix="/api")
     app.include_router(links.router, prefix="/api")
     app.include_router(hevy.router, prefix="/api")
+    app.include_router(recovery.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
