@@ -660,6 +660,32 @@ def test_a_create_that_was_cut_short_is_found_by_its_title_and_not_made_twice(
     assert (sent.state, sent.routine_id) == (RoutineState.SENT, (*made, "r1")[0])
 
 
+@pytest.mark.parametrize("made", [["r9"], []])
+def test_a_create_that_was_cut_short_and_then_left_the_plan_is_looked_for_and_retitled(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient, made: list[str]
+) -> None:
+    """Hevy made the routine before the cut, or it did not."""
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyUnavailableError()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    cut = store.routines()[FUTURE[0]]
+    del hevy.fail["create_routine"]
+    hevy.known_routines.extend(HevyRoutine(made_id, cut.title, 9) for made_id in made)
+    approved(migrated_engine, LIFTS[:1])
+    hevy.calls.clear()
+    clock.advance(5)
+    manager.send()
+
+    assert [name for name, _ in hevy.calls] == ["routines"] + ["update_routine"] * len(made)
+    removed = store.routines()[FUTURE[0]]
+    assert (removed.state, removed.routine_id) == (RoutineState.REMOVED, (*made, None)[0])
+    assert [r.title for r in hevy.known_routines] == ["RUN · not in the plan · Fri Dec 11"] * len(
+        made
+    )
+
+
 @pytest.mark.usefixtures("store")
 def test_send_again_updates_the_routine_of_the_session_on_the_next_run(
     migrated_engine: Engine, hevy: FakeHevyClient

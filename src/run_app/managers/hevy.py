@@ -305,6 +305,9 @@ class HevyManager:
         if not pending and not removed:
             return
         try:
+            self._recover(
+                key, [slot for slot, _ in pending] + [r.slot for r in removed], records, now
+            )
             if self._send_all(key, pending, records, now, current):
                 left = [records[record.slot] for record in removed if record.slot in records]
                 self._remove_all(key, left, now)
@@ -342,7 +345,6 @@ class HevyManager:
             key, {planned.exercise for _, lift in pending for planned in lift.exercises}
         )
         templates = self._store.templates()
-        self._recover(key, [slot for slot, _ in pending], records, folder_id, now)
         while pending:
             slot, lift = pending[0]
             record = records.get(slot)
@@ -363,11 +365,11 @@ class HevyManager:
         key: StoredHevyKey,
         pending: list[RoutineSlot],
         records: dict[RoutineSlot, RoutineRecord],
-        folder_id: int,
         now: datetime,
     ) -> None:
-        """Adopt the routine of each create that was cut short and that Hevy made after all. It
-        is found by its title, which holds the date and slot, in the folder of the app."""
+        """Adopt the routine of each create that was cut short and that Hevy made after all, for
+        a slot to send or to retitle. It is found by its title, which holds the date and slot, in
+        the folder of its draft."""
         unknown = [slot for slot in pending if _unknown_create(records.get(slot))]
         if not unknown:
             return
@@ -375,6 +377,7 @@ class HevyManager:
         found = {(routine.title, routine.folder_id): routine.id for routine in made}
         for slot in unknown:
             record = records[slot]
+            folder_id = None if record.draft is None else record.draft.folder_id
             routine_id = found.get((record.title, folder_id))
             if routine_id is not None:
                 state = RoutineState.SENT
