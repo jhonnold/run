@@ -1,34 +1,38 @@
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
+from run_app.adapters.db import SqlActivityStore, SqlPlanBuildStore, SqlPlanStore
 from run_app.adapters.tables import PlanExerciseRow, PlanSessionRow, PlanWeekRow
 from run_app.errors import BuildInProgressError, SessionNotFoundError
 from run_app.models import (
+    Activity,
+    ActivityType,
     BuildState,
     BuildTry,
     EquipmentProfile,
     Guardrail,
     GuardrailFailure,
     HandMark,
+    Plan,
     PlanKind,
     PlanState,
     Proposal,
     SessionState,
 )
 from run_app.plan import week_of
-from tests.fakes import FakePlanBuildStore
+from tests.fakes import FakePlanBuildStore, FakePlanStore, a_strength
 from tests.plans import (
     HALF,
     MILE_M,
     RACE_A,
     RACE_B,
     STARTS_ON,
+    day,
     design_plan,
     maintenance_plan,
 )
@@ -37,6 +41,7 @@ if TYPE_CHECKING:
     from run_app.managers.plans import PlanBuildStore
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
+MARK = HandMark(38, AT)
 BASELINE_M = 24 * MILE_M
 
 
@@ -52,23 +57,38 @@ def _shuffled(proposal: Proposal) -> Proposal:
     return Proposal(proposal.weeks[::-1], proposal.sessions[::-1], proposal.lifts[::-1])
 
 
-def _built(builds: SqlPlanBuildStore) -> int:
-    build = builds.start(HALF, AT)
+def _built(builds: SqlPlanBuildStore | FakePlanBuildStore, kind: PlanKind = PlanKind.EVENT) -> int:
+    if kind is PlanKind.EVENT:
+        build = builds.start(HALF, AT)
+    else:
+        build = builds.start_maintenance(BASELINE_M, None, AT)
     builds.finish(build.id, BuildState.READY, AT)
     return build.id
+
+
+def _ran(garmin_id: int, on: date, meters: float) -> Activity:
+    start = datetime.combine(on, time(6))
+    return Activity(
+        garmin_id, ActivityType.RUN, "Run", start, start.replace(tzinfo=UTC), 1800, meters
+    )
 
 
 def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     build = builds.start(HALF, AT)
+    # A linked run that was well short of the plan.
+    linked = _ran(1, day(1, 1), 6000)
+    SqlActivityStore(migrated_engine).upsert([linked])
+    short = replace(design_plan().sessions[0], state=SessionState.PARTIAL, activity=linked)
+    proposal = replace(design_plan(), sessions=(short, *design_plan().sessions[1:]))
 
-    plan = plans.add_pending(build.id, _shuffled(design_plan()), STARTS_ON, BASELINE_M, AT)
+    plan = plans.add_pending(build.id, _shuffled(proposal), STARTS_ON, BASELINE_M, AT)
 
     assert plan == plans.get(plan.id) == plans.pending()
     assert (plan.kind, plan.state, plan.event) == (PlanKind.EVENT, PlanState.PENDING, HALF)
     assert (plan.starts_on, plan.baseline_weekly_m) == (STARTS_ON, BASELINE_M)
     assert (plan.created_at, plan.approved_at) == (AT, None)
-    assert _without_ids(Proposal(plan.weeks, plan.sessions, plan.lifts)) == design_plan()
+    assert _without_ids(Proposal(plan.weeks, plan.sessions, plan.lifts)) == proposal
     assert all(item.id is not None for item in (*plan.weeks, *plan.sessions, *plan.lifts))
     with Session(migrated_engine) as session:
         query = select(
@@ -250,3 +270,101 @@ def test_one_build_of_any_kind_runs_at_a_time(migrated_engine: Engine, *, sql: b
     assert builds.get(event.id) == replace(
         event, state=BuildState.FAILED, finished_at=AT, kind=PlanKind.EVENT
     )
+
+
+@pytest.mark.parametrize("kind", [PlanKind.EVENT, PlanKind.MAINTENANCE])
+def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
+    migrated_engine: Engine, kind: PlanKind
+) -> None:
+    """The plan manager passes the kept weeks of the active plan, as they are, to `add_pending`
+    and `approve`. The store writes them as new rows, links and states too."""
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    proposal = design_plan() if kind is PlanKind.EVENT else maintenance_plan()
+    run, strength = _ran(1, proposal.sessions[0].on, 6000), a_strength(2, proposal.lifts[0].on, 40)
+    SqlActivityStore(migrated_engine).upsert([run, strength])
+    pending = plans.add_pending(_built(builds, kind), proposal, STARTS_ON, BASELINE_M, AT)
+    base = plans.approve(pending.id, AT)
+    marked = plans.save_lift(replace(base.lifts[0], state=SessionState.COMPLETED, mark=MARK))
+    plans.save_links(
+        base.id,
+        [
+            replace(base.sessions[0], state=SessionState.PARTIAL, activity=run),
+            replace(base.sessions[1], state=SessionState.MISSED),
+        ],
+        [replace(marked, activity=strength)],
+    )
+    # A profile switch saves the lift and never drops its link.
+    gym = replace(marked, profile=EquipmentProfile.GYM, activity=None)
+    assert plans.save_lift(gym).activity == strength
+    linked = plans.get(base.id)
+    assert linked is not None
+    assert (linked.sessions[0].activity, linked.lifts[0].activity) == (run, strength)
+    # The rebuild keeps every week. The pending plan holds the same links, as a copy.
+    kept = Proposal(linked.weeks, linked.sessions, linked.lifts)
+    rebuild = plans.add_pending(_built(builds, kind), kept, STARTS_ON, BASELINE_M, AT)
+
+    active = plans.approve(rebuild.id, AT, kept)
+
+    assert _without_ids(Proposal(active.weeks, active.sessions, active.lifts)) == _without_ids(kept)
+    assert not {s.id for s in (*active.sessions, *active.lifts)} & {
+        s.id for s in (*linked.sessions, *linked.lifts)
+    }
+    assert [(s.state, s.activity) for s in active.sessions[:2]] == [
+        (SessionState.PARTIAL, run),
+        (SessionState.MISSED, None),
+    ]
+    assert (active.lifts[0].state, active.lifts[0].mark, active.lifts[0].activity) == (
+        SessionState.COMPLETED,
+        MARK,
+        strength,
+    )
+    assert plans.get(base.id) == replace(linked, state=PlanState.REPLACED)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    fakes = FakePlanBuildStore()
+    builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
+    plans = SqlPlanStore(migrated_engine) if sql else FakePlanStore(fakes)
+    run = _ran(1, day(1, 1), 8000)
+    SqlActivityStore(migrated_engine).upsert([run])
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, design_plan())
+    a, b = plan.sessions[:2]
+    marked = plans.save_lift(replace(plan.lifts[0], state=SessionState.COMPLETED, mark=MARK))
+    plans.save_links(plan.id, [replace(b, state=SessionState.COMPLETED, activity=run)], [])
+
+    # The link moves from b to a in one call. An unknown id is skipped, and the marked lift
+    # stays completed.
+    plans.save_links(
+        plan.id,
+        [
+            replace(a, state=SessionState.COMPLETED, activity=run),
+            replace(b, state=SessionState.MISSED),
+            replace(a, id=9999, activity=run),
+        ],
+        [replace(marked, state=SessionState.MISSED)],
+    )
+
+    moved = _active(plans)
+    assert [(s.state, s.activity) for s in moved.sessions[:2]] == [
+        (SessionState.COMPLETED, run),
+        (SessionState.MISSED, None),
+    ]
+    assert moved.lifts[0] == marked
+    new = plans.approve(
+        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id, AT
+    )
+    plans.save_links(plan.id, [replace(a, state=SessionState.MISSED)], [])
+    # A session of another plan is skipped, even with the id of the active plan.
+    plans.save_links(new.id, [replace(a, state=SessionState.MISSED)], [])
+    assert plans.get(plan.id) == replace(moved, state=PlanState.REPLACED)
+    assert plans.get(new.id) == new
+
+
+def _active(plans: SqlPlanStore | FakePlanStore) -> Plan:
+    plan = plans.active()
+    assert plan is not None
+    return plan
