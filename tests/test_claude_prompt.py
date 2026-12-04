@@ -134,3 +134,11 @@ def test_a_retry_holds_the_previous_proposal_and_its_failures() -> None:
     assert '"run_type":"interval"' in prompt
     assert "- long_run_share (week 7): The long run is 36%." in prompt
     assert prompt.endswith("Return a corrected full proposal.")
+
+
+def test_a_retry_after_an_answer_off_the_schema_holds_the_failure() -> None:
+    failure = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "weeks: Field required")
+    prompt = user_prompt(replace(_request(), failures=(failure,)))
+
+    assert "previous proposal" not in prompt
+    assert "- proposal_shape: weeks: Field required" in prompt

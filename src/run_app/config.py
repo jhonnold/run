@@ -18,3 +18,23 @@ def garmin_token_cache_file() -> Path:
 def garmin_sync_minutes() -> int:
     """Minutes between Garmin syncs. Zero turns the poller off."""
     return int(os.environ.get("RUN_GARMIN_SYNC_MINUTES", "30"))
+
+
+def claude_cli() -> str:
+    """The Claude CLI that plan builds and the login check run."""
+    return os.environ.get("RUN_CLAUDE_CLI", "claude")
+
+
+def claude_model() -> str | None:
+    """The model of Claude calls. None leaves the choice to the CLI."""
+    return os.environ.get("RUN_CLAUDE_MODEL") or None
+
+
+def claude_dir() -> Path:
+    """The working directory of Claude calls: a folder with no project files for the CLI to read."""
+    return Path(os.environ.get("RUN_CLAUDE_DIR", "data/claude"))
+
+
+def proposer() -> str:
+    """What proposes plans: `claude`, or `fake` and `fake-retry` for tests, which call no one."""
+    return os.environ.get("RUN_PROPOSER", "claude")

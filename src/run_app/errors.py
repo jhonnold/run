@@ -48,3 +48,11 @@ class InvalidResultError(Exception):
 
 class InvalidProposalError(Exception):
     """Claude's answer does not fit the proposal schema. The message says why."""
+
+
+class ClaudeUnavailableError(Exception):
+    """The Claude CLI could not be run or did not answer. The message says why."""
+
+
+class ClaudeNotLoggedInError(Exception):
+    """The Claude CLI on the host has no login."""
