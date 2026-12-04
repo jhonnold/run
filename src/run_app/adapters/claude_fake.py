@@ -29,20 +29,16 @@ class GeneratedProposer:
     """Build a proposal that passes the guardrails: +8% a week up to what the template allows,
     a long run of a third of the week, one threshold run a week, and a taper.
 
-    With `retry`, a first try breaks `long_run_share` in one week, so a build takes 2 tries.
+    With `retry`, a first try breaks only `long_run_share`, in one week past the detail window, so
+    a build takes 2 tries.
     """
 
     def __init__(self, *, retry: bool = False) -> None:
         self._retry = retry
 
     def propose(self, request: ProposalRequest) -> Proposal:
-        weeks = _weeks(request)
-        if self._retry and request.previous is None and not request.failures:
-            broken = weeks[max(DETAIL_WEEKS, len(weeks) // 2)]
-            volume = broken.long_run_m / BROKEN_LONG_RUN_SHARE
-            weeks[broken.number - 1] = SkeletonWeek(
-                broken.number, broken.starts_on, broken.phase, volume, broken.long_run_m
-            )
+        first = self._retry and request.previous is None and not request.failures
+        weeks = _weeks(request, max(DETAIL_WEEKS, request.weeks // 2) + 1 if first else None)
         sessions = [s for week in weeks[:DETAIL_WEEKS] for s in _sessions(request, week)]
         return Proposal(tuple(weeks), tuple(sessions))
 
@@ -57,7 +53,10 @@ def _other_days(request: ProposalRequest) -> list[Weekday]:
     return [d for d in Weekday if d in template.run_days and d != template.long_run_day]
 
 
-def _weeks(request: ProposalRequest) -> list[SkeletonWeek]:
+def _weeks(request: ProposalRequest, broken: int | None) -> list[SkeletonWeek]:
+    """The skeleton. The volume of week `broken` drops so that its long run is too long a share,
+    and the weeks after it grow or taper from that volume, so that no other guardrail breaks.
+    """
     template = request.template
     longest = _meters(request, template.max_long_run_min, PaceZoneName.EASY)
     session = _meters(request, template.max_session_min, PaceZoneName.EASY)
@@ -77,6 +76,8 @@ def _weeks(request: ProposalRequest) -> list[SkeletonWeek]:
         # The long run of the event week is the event.
         last = number == request.weeks
         long_run = request.event.distance_m if last else min(volume / 3, longest)
+        if number == broken:
+            volume = long_run / BROKEN_LONG_RUN_SHARE
         starts_on = request.starts_on + timedelta(weeks=number - 1)
         weeks.append(SkeletonWeek(number, starts_on, phase, volume, long_run))
     return weeks

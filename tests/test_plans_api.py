@@ -30,13 +30,14 @@ from run_app.models import (
     BaselineValues,
     DistanceUnit,
     Event,
+    Guardrail,
     GuardrailContext,
     PlanState,
     ProposalRequest,
     Result,
 )
 from run_app.plan import plan_start
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES
+from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -97,6 +98,8 @@ def test_a_build_runs_in_the_background_and_the_plan_waits(
     plan = SqlPlanStore(migrated_engine).get(latest["plan_id"])
     assert plan is not None
     assert (plan.state, len(plan.weeks)) == (PlanState.PENDING, 16)
+    # The weeks of the valid proposal: the build asked the fake Claude, not the app's proposer.
+    assert [w.volume_m for w in plan.weeks] == [w.volume_m for w in design_plan().weeks]
 
 
 def test_one_build_at_a_time(client: TestClient, migrated_engine: Engine) -> None:
@@ -144,9 +147,16 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
 
 @pytest.mark.parametrize(
     ("distance_m", "weeks", "weekly_mi"),
-    [(5000, 4, 24), (HALF.distance_m, 16, 24), (42_195, 30, 24), (42_195, 4, 24), (5000, 16, 60)],
+    [
+        (5000, 4, 24),
+        (HALF.distance_m, 16, 24),
+        (HALF.distance_m, 16, 18),
+        (42_195, 30, 24),
+        (42_195, 4, 24),
+        (5000, 16, 60),
+    ],
 )
-def test_the_generated_proposal_passes_the_guardrails(
+def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_run(
     distance_m: float, weeks: int, weekly_mi: float
 ) -> None:
     event = Event("Race", distance_m, STARTS_ON + timedelta(weeks=weeks - 1, days=6), 3600 * 4)
@@ -160,3 +170,5 @@ def test_the_generated_proposal_passes_the_guardrails(
 
     assert check(proposal, context) == []
     assert len(proposal.weeks) == weeks
+    broken = GeneratedProposer(retry=True).propose(request)
+    assert [f.guardrail for f in check(broken, context)] == [Guardrail.LONG_RUN_SHARE]
