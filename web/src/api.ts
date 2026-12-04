@@ -315,7 +315,7 @@ export interface ReviewLap {
   averageHr: number | null;
 }
 
-/** One mile of a run, or the part mile at the end. */
+/** One mile or kilometer of a run, or the part at the end. */
 export interface Split {
   distanceM: number;
   timerS: number;
@@ -369,6 +369,7 @@ export interface RunReview {
   totals: SessionTotals | null;
   laps: ReviewLap[];
   splits: Split[];
+  kmSplits: Split[];
   route: Route | null;
   chart: ChartPoint[];
   /** Null when the run has no heart rate, or Garmin has sent no heart rate zones. */
@@ -548,6 +549,8 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     Array.isArray(body.laps) &&
     "splits" in body &&
     Array.isArray(body.splits) &&
+    "km_splits" in body &&
+    Array.isArray(body.km_splits) &&
     "route" in body &&
     "chart" in body &&
     Array.isArray(body.chart) &&
@@ -560,6 +563,7 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
       totals: parseTotals(body.totals),
       laps: body.laps.map(parseLap),
       splits: body.splits.map(parseSplit),
+      kmSplits: body.km_splits.map(parseSplit),
       route: parseRoute(body.route),
       chart: body.chart.map(parseChartPoint),
       hrZones: body.hr_zones === null ? null : body.hr_zones.map(parseHrZone),

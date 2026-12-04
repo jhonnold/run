@@ -5,12 +5,13 @@ from itertools import pairwise
 from run_app.models import Sample, Split
 
 METERS_PER_MILE = 1609.344
+METERS_PER_KM = 1000.0
 
 
-def mile_splits(
-    samples: Sequence[Sample], distance_m: float, duration_s: float
+def distance_splits(
+    samples: Sequence[Sample], distance_m: float, duration_s: float, split_m: float
 ) -> tuple[Split, ...]:
-    """Split a run into miles and the part mile at the end.
+    """Split a run into whole splits of `split_m` meters and the part split at the end.
 
     The splits end at the activity's distance and time, so they add up to both.
     """
@@ -19,13 +20,13 @@ def mile_splits(
         return ()
     distances = [s.distance_m or 0.0 for s in points]
     timers = [s.timer_s for s in points]
-    full_miles = int(distance_m // METERS_PER_MILE)
+    full_splits = int(distance_m // split_m)
     edges = [(0.0, 0.0)]
     edges += [
-        (mile * METERS_PER_MILE, interpolate(distances, timers, mile * METERS_PER_MILE))
-        for mile in range(1, full_miles + 1)
+        (n * split_m, interpolate(distances, timers, n * split_m))
+        for n in range(1, full_splits + 1)
     ]
-    if distance_m > full_miles * METERS_PER_MILE:
+    if distance_m > full_splits * split_m:
         edges.append((distance_m, duration_s))
     else:
         edges[-1] = (distance_m, duration_s)

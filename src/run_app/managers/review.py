@@ -7,7 +7,7 @@ from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, Garmin
 from run_app.managers.charts import chart_points, time_in_hr_zones
 from run_app.managers.garmin import GarminKeyStore
 from run_app.managers.route import route, thumbnail
-from run_app.managers.splits import mile_splits
+from run_app.managers.splits import METERS_PER_KM, METERS_PER_MILE, distance_splits
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -97,7 +97,7 @@ class ReviewManager:
         self._lock = threading.Lock()
 
     def review(self, garmin_id: int) -> RunReview:
-        """The activity with its laps and mile splits, when its file can be read."""
+        """The activity with its laps and mile and kilometer splits, when its file can be read."""
         activity = self._activities.get(garmin_id)
         if activity is None:
             raise ActivityNotFoundError
@@ -112,11 +112,17 @@ class ReviewManager:
             self._store_route(garmin_id, recording)
         if recording is None:
             return RunReview(activity, FileState.NONE)
+        distance_m = activity.distance_m or 0.0
         return RunReview(
             activity,
             FileState.READ,
             laps=_named_laps(recording.laps),
-            splits=mile_splits(recording.samples, activity.distance_m or 0.0, activity.duration_s),
+            splits=distance_splits(
+                recording.samples, distance_m, activity.duration_s, METERS_PER_MILE
+            ),
+            km_splits=distance_splits(
+                recording.samples, distance_m, activity.duration_s, METERS_PER_KM
+            ),
             totals=recording.totals,
             route=route(recording.samples),
             chart=chart_points(recording.samples),

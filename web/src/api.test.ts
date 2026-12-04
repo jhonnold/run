@@ -301,6 +301,7 @@ describe("fetchRunReview", () => {
           totals,
           laps: [lap],
           splits: [split],
+          km_splits: [split],
           route,
           chart: [
             [0, null, 130, 300.2],
@@ -332,6 +333,7 @@ describe("fetchRunReview", () => {
         elevationChangeM: -0.9,
       },
     ]);
+    expect(review.kmSplits).toEqual(review.splits);
     expect(review.route).toEqual({
       points: [
         { lat: 40, lon: -74, band: 0 },
@@ -359,6 +361,7 @@ describe("fetchRunReview", () => {
           totals,
           laps: [],
           splits: [],
+          km_splits: [],
           route: even,
           chart: [],
           hr_zones: null,
@@ -375,6 +378,7 @@ describe("fetchRunReview", () => {
           totals: null,
           laps: [],
           splits: [],
+          km_splits: [],
           route: null,
           chart: [],
           hr_zones: null,
@@ -394,6 +398,7 @@ describe("fetchRunReview", () => {
           totals,
           laps: [],
           splits: [],
+          km_splits: [],
           route: bad,
           chart: [],
           hr_zones: null,
@@ -413,6 +418,7 @@ describe("fetchRunReview", () => {
           totals,
           laps: [],
           splits: [],
+          km_splits: [],
           route: null,
           chart: [[0, null, 130]],
           hr_zones: null,
@@ -432,6 +438,7 @@ describe("fetchRunReview", () => {
           totals: null,
           laps: [],
           splits: [],
+          km_splits: [],
           route: null,
         }),
       ),

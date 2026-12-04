@@ -194,6 +194,9 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     assert len(body["splits"]) == 5
     assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
     assert sum(split["timer_s"] for split in body["splits"]) == 2227.0
+    assert len(body["km_splits"]) == 7
+    assert sum(split["distance_m"] for split in body["km_splits"]) == 6470.0
+    assert sum(split["timer_s"] for split in body["km_splits"]) == 2227.0
     route = body["route"]
     assert route["points"][0][:2] == pytest.approx([START_LAT, START_LON], abs=1e-3)
     assert route["points"][-1][0] == pytest.approx(north_of_start(6470.0), abs=1e-5)
@@ -225,8 +228,16 @@ def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
     with review_client_with(migrated_engine, files) as client:
         body = client.get("/api/activities/2").json()
 
-    assert (body["file"], body["laps"], body["splits"], body["totals"], body["route"]) == (
+    assert (
+        body["file"],
+        body["laps"],
+        body["splits"],
+        body["km_splits"],
+        body["totals"],
+        body["route"],
+    ) == (
         "none",
+        [],
         [],
         [],
         None,
