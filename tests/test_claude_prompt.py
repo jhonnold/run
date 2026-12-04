@@ -49,6 +49,7 @@ from tests.plans import (
     design_plan,
     maintenance_context,
     maintenance_plan,
+    tune_up_context,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -234,6 +235,7 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
 
 def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
     prompt = user_prompt(_request())
+    with_races = user_prompt(replace(_request(), event=tune_up_context().event))
 
     assert "Spring Half, 13.1 mi on Sunday 2027-03-28, goal time 1:45:00" in prompt
     assert "Week 16 is the event week. The last 3 weeks taper." in prompt
@@ -248,6 +250,12 @@ def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
     assert "Home gym gear: Dumbbells, Kettlebell, Flat bench, Sandbag." in prompt
     assert "Loads are in pounds." in prompt
     assert "previous proposal" not in prompt
+    assert "Tune-up races" not in prompt
+    assert (
+        "Tune-up races, fixed sessions that code places: City 10K, 6.2 mi on Sunday 2026-12-13 "
+        "(week 1); Winter Half, 13.1 mi on Friday 2027-02-26 (week 12). Give no session of your "
+        "own on the day of a tune-up race and no hard run in the 1 day before it."
+    ) in with_races
 
 
 def test_with_no_exercises_the_user_prompt_asks_for_no_lifts() -> None:

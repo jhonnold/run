@@ -2,6 +2,7 @@
 type."""
 
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date, timedelta
 
 from run_app.models import (
@@ -9,6 +10,7 @@ from run_app.models import (
     LiftingSession,
     PaceZoneName,
     Phase,
+    Proposal,
     RunSession,
     RunType,
     SkeletonWeek,
@@ -66,6 +68,29 @@ def week_of(starts_on: date, on: date) -> int:
 def first_open_week(starts_on: date, today: date) -> int:
     """The first week of the plan that has not started: its Monday is after today."""
     return max(1, week_of(starts_on, today) + 1)
+
+
+def tune_up_sessions(event: Event, starts_on: date, first_week: int) -> tuple[RunSession, ...]:
+    """A fixed race session for each tune-up race from week `first_week`. A tune-up race is
+    always before the event week."""
+    return tuple(
+        RunSession(race.run_on, RunType.RACE, race.distance_m, ZONE_OF[RunType.RACE], race.name)
+        for race in event.tune_ups
+        if week_of(starts_on, race.run_on) >= first_week
+    )
+
+
+def with_tune_ups(
+    proposal: Proposal, event: Event | None, starts_on: date, first_week: int
+) -> Proposal:
+    """The proposal with the fixed sessions of the event's tune-up races from week `first_week`,
+    in date order. Claude proposes none: code places them."""
+    if event is None:
+        return proposal
+    races = tune_up_sessions(event, starts_on, first_week)
+    return replace(
+        proposal, sessions=tuple(sorted((*proposal.sessions, *races), key=lambda s: s.on))
+    )
 
 
 def plan_weeks(starts_on: date, event: Event | None) -> int:

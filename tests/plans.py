@@ -158,7 +158,9 @@ maximum session length."""
 
 
 def race(tune_up: TuneUpRace) -> RunSession:
-    return RunSession(tune_up.run_on, RunType.RACE, tune_up.distance_m, ZONE_OF[RunType.RACE])
+    return RunSession(
+        tune_up.run_on, RunType.RACE, tune_up.distance_m, ZONE_OF[RunType.RACE], tune_up.name
+    )
 
 
 def tune_up_plan() -> Proposal:

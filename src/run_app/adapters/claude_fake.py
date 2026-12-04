@@ -4,6 +4,7 @@ Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fak
 a login probe that runs no CLI.
 """
 
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -33,9 +34,10 @@ from run_app.models import (
     RunSession,
     RunType,
     SkeletonWeek,
+    TuneUpRace,
     Weekday,
 )
-from run_app.plan import DETAIL_WEEKS, MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks
+from run_app.plan import DETAIL_WEEKS, MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks, week_of
 from run_app.units import KG_PER_LB
 
 WEEKLY_GROWTH = 1.08
@@ -58,6 +60,9 @@ TIMED_S = 30
 class GeneratedProposer:
     """Build a proposal that passes the guardrails: +8% a week up to what the template allows,
     a long run of a third of the week, one threshold run a week, and a taper.
+
+    A tune-up race takes its day and its distance from the run sessions of its week, as
+    `_sessions` says, and its day's lift in the detail window.
 
     It lifts on each lifting day: the first 2 legs, 1 core and 1 upper exercise of the exercise
     list. Legs get fewer sets on the day before a hard run or the long run, and every exercise
@@ -82,9 +87,14 @@ class GeneratedProposer:
             return _maintenance(request, broken=first)
         broken = max(DETAIL_WEEKS, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
-        sessions = [s for week in weeks[:DETAIL_WEEKS] for s in _sessions(request, week)]
+        races = event.tune_ups
+        sessions = [s for week in weeks[:DETAIL_WEEKS] for s in _sessions(request, week, races)]
         hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}
-        lifts = [_lifts(request, week, hard_or_long) for week in weeks]
+        race_days = {race.run_on for race in races}
+        lifts = [
+            _lifts(request, week, hard_or_long, race_days if week.number <= DETAIL_WEEKS else ())
+            for week in weeks
+        ]
         # The lifting load of each week is the sets of the lifts that it would hold.
         weeks = [
             replace(week, lift_sets=sum(e.sets for lift in week_lifts for e in lift.exercises))
@@ -158,20 +168,39 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
     return weeks
 
 
-def _sessions(request: ProposalRequest, week: SkeletonWeek) -> list[RunSession]:
-    days = _other_days(request)
-    each = (week.volume_m - week.long_run_m) / len(days)
-    hard = days[len(days) // 2] if len(days) > 1 else None
+def _sessions(
+    request: ProposalRequest, week: SkeletonWeek, races: Sequence[TuneUpRace]
+) -> list[RunSession]:
+    """The long run, one threshold run and easy runs that share the rest of the week's volume.
+
+    A tune-up race takes its day: the run of that day goes, the long run too on the long run
+    day, and the race's distance comes off the rest. The threshold run on the day before any
+    tune-up race is easy. A race that leaves the other runs past the session length is not
+    supported.
+    """
+
+    def on_day(day: Weekday) -> date:
+        return week.starts_on + timedelta(days=list(Weekday).index(day))
+
+    race_days = {race.run_on for race in races}
+    all_days = _other_days(request)
+    hard = all_days[len(all_days) // 2] if len(all_days) > 1 else None
+    days = [d for d in all_days if on_day(d) not in race_days]
+    long_day = on_day(request.template.long_run_day)
+    long_m = 0 if long_day in race_days else week.long_run_m
+    race_m = sum(r.distance_m for r in races if week_of(week.starts_on, r.run_on) == 1)
+    each = (week.volume_m - long_m - race_m) / len(days)
 
     def on(day: Weekday) -> RunSession:
-        run_type = RunType.THRESHOLD if day == hard else RunType.EASY
-        description = "Threshold run" if day == hard else ""
-        date = week.starts_on + timedelta(days=list(Weekday).index(day))
-        return RunSession(date, run_type, each, ZONE_OF[run_type], description)
+        threshold = day == hard and on_day(day) + timedelta(days=1) not in race_days
+        run_type = RunType.THRESHOLD if threshold else RunType.EASY
+        description = "Threshold run" if threshold else ""
+        return RunSession(on_day(day), run_type, each, ZONE_OF[run_type], description)
 
-    long_day = week.starts_on + timedelta(days=list(Weekday).index(request.template.long_run_day))
-    long_run = RunSession(long_day, RunType.LONG, week.long_run_m, ZONE_OF[RunType.LONG])
-    return sorted([*map(on, days), long_run], key=lambda s: s.on)
+    runs = list(map(on, days))
+    if long_m:
+        runs.append(RunSession(long_day, RunType.LONG, long_m, ZONE_OF[RunType.LONG]))
+    return sorted(runs, key=lambda s: s.on)
 
 
 def _maintenance(request: ProposalRequest, *, broken: bool) -> Proposal:
@@ -262,8 +291,12 @@ def _picks(exercises: tuple[Exercise, ...]) -> list[Exercise]:
 
 
 def _lifts(
-    request: ProposalRequest, week: SkeletonWeek, hard_or_long: set[date]
+    request: ProposalRequest,
+    week: SkeletonWeek,
+    hard_or_long: set[date],
+    race_days: Collection[date] = (),
 ) -> list[LiftingSession]:
+    """One lift on each lifting day, but none on the day of a tune-up race in `race_days`."""
     picks = _picks(request.exercises)
     if not picks:
         return []
@@ -291,7 +324,8 @@ def _lifts(
         )
         return LiftingSession(date, exercises, "Light lifting" if light or drop else "Lifting")
 
-    return [on(day) for day in Weekday if day in request.template.lifting_days]
+    lifts = [on(day) for day in Weekday if day in request.template.lifting_days]
+    return [lift for lift in lifts if lift.on not in race_days]
 
 
 class FakeLoginProbe:

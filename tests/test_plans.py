@@ -66,6 +66,7 @@ from tests.plans import (
     HALF,
     MAINTENANCE_TEMPLATE,
     MILE_M,
+    RACE_B,
     STARTS_ON,
     TEMPLATE,
     ZONES,
@@ -74,6 +75,7 @@ from tests.plans import (
     design_plan,
     maintenance,
     maintenance_plan,
+    race,
     with_run,
 )
 
@@ -182,7 +184,7 @@ def test_a_valid_proposal_waits_for_approval() -> None:
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:
     setup = Setup(INVALID, SHAPE, design_plan())
 
-    setup.build()
+    setup.build(replace(HALF, tune_ups=(RACE_B,)))
 
     first, second, third = setup.proposer.requests
     assert first.failures == ()
@@ -191,6 +193,8 @@ def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> N
     assert third.previous == INVALID
     assert third.failures == (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(SHAPE)),)
     assert setup.plans.plans[-1].weeks == design_plan().weeks
+    # Code places the tune-up race in the stored plan, and the retry shows Claude only its own.
+    assert setup.plans.plans[-1].sessions == (*design_plan().sessions, race(RACE_B))
     build = setup.manager.latest_build()
     assert build is not None
     assert build.state is BuildState.READY
