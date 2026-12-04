@@ -4,6 +4,8 @@ import { Link, useParams } from "react-router";
 
 import type {
   DistanceUnit,
+  PaceZone,
+  RepScore,
   ReviewLap,
   RunReview,
   RunReviewClient,
@@ -12,6 +14,7 @@ import type {
 import {
   elevationIn,
   elevationUnit,
+  formatDay,
   formatDistance,
   formatElevationChange,
   formatDuration,
@@ -23,9 +26,12 @@ import { HrZones } from "../charts/HrZones";
 import { RunCharts } from "../charts/RunCharts";
 import type { MapViewComponent } from "../map/MapView";
 import { useSettings } from "../settings";
+import { RUN_TYPES, inUnit } from "./DetailWindow";
+import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { ReviewTabs } from "./ReviewTabs";
 import type { ReviewTab } from "./ReviewTabs";
 import { RouteMap } from "./RouteMap";
+import { ActivityChip } from "./SessionChip";
 
 type ReviewState =
   | { kind: "loading" }
@@ -101,6 +107,7 @@ export function RunReviewPage({
           </div>
         ))}
       </dl>
+      <LinkedSession review={state.review} unit={distance} />
       {run && file === "none" && (
         <p className="muted">This activity has no lap data.</p>
       )}
@@ -123,20 +130,30 @@ export function RunReviewPage({
 }
 
 function reviewTabs(
-  { laps, splits, kmSplits, route, chart, hrZones }: RunReview,
+  { laps, splits, kmSplits, route, chart, hrZones, repZone }: RunReview,
   MapView: MapViewComponent,
   unit: DistanceUnit,
 ): ReviewTab[] {
   const unitSplits = unit === "km" ? kmSplits : splits;
+  const map =
+    route === null ? (
+      <p className="muted">This run has no GPS route.</p>
+    ) : (
+      <RouteMap route={route} MapView={MapView} unit={unit} />
+    );
   const tabs: ReviewTab[] = [
     {
       id: "overview",
       label: "Overview",
+      // On a wide screen the reps sit beside the map.
       panel:
-        route === null ? (
-          <p className="muted">This run has no GPS route.</p>
+        repZone === null ? (
+          map
         ) : (
-          <RouteMap route={route} MapView={MapView} unit={unit} />
+          <div className="review-grid">
+            {map}
+            <Reps laps={laps} zone={repZone} unit={unit} />
+          </div>
         ),
     },
     {
@@ -181,6 +198,101 @@ function Charts({
         </p>
       )}
     </>
+  );
+}
+
+/**
+ * The session the activity links to: "Plan 7.5 mi · did 7.42" for a run. An unplanned activity
+ * says so. An activity from before the first plan has no card.
+ */
+function LinkedSession({
+  review: { activity, session, unplanned },
+  unit,
+}: {
+  review: RunReview;
+  unit: DistanceUnit;
+}): ReactElement | null {
+  if (session === null && !unplanned) return null;
+  let name = "Lifting";
+  let detail = `did ${String(Math.round(activity.durationS / 60))} min`;
+  const runType = session?.runType ?? null;
+  const plannedM = session?.distanceM ?? null;
+  if (session !== null && runType !== null && plannedM !== null) {
+    name = session.description || RUN_TYPES[runType][1];
+    detail = `Plan ${inUnit(plannedM, unit)}`;
+    if (activity.distanceM !== null) {
+      detail += ` · did ${formatDistance(activity.distanceM, unit)}`;
+    }
+  }
+  return (
+    <section aria-label="Linked session" className="card linked-session">
+      <div className="section-head section-head--inset">
+        <h2 className="label">
+          {session === null ? "Linked session" : "Linked session · auto"}
+        </h2>
+        <ActivityChip session={session} unplanned={unplanned} />
+      </div>
+      {session === null ? (
+        <p className="muted">No session · counts toward load</p>
+      ) : (
+        <>
+          <p>
+            {formatDay(session.on)} · {name}
+          </p>
+          <p className="muted">{detail}</p>
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * "In zone", or how far off the zone a rep was in the runner's unit, such as "6 s slow". Under
+ * half a second off is "<1 s slow".
+ */
+function verdict(score: RepScore, unit: DistanceUnit): string {
+  if (score.verdict === "in_zone") return "In zone";
+  const seconds = Math.round((score.offSPerKm * metersPer(unit)) / 1000);
+  return `${seconds < 1 ? "<1" : String(seconds)} s ${score.verdict}`;
+}
+
+function Reps({
+  laps,
+  zone,
+  unit,
+}: {
+  laps: ReviewLap[];
+  zone: PaceZone;
+  unit: DistanceUnit;
+}): ReactElement {
+  return (
+    <section aria-label="Reps against the pace zone" className="card">
+      <div className="section-head section-head--inset">
+        <h2 className="label">Reps vs pace zone</h2>
+        <span className="muted">
+          {ZONE_LABELS[zone.name][0]} · {formatZone(zone, unit)} /{unit}
+        </span>
+      </div>
+      <ul className="reps">
+        {laps.map(
+          (lap, index) =>
+            lap.score !== null && (
+              // Lap names can repeat, so the position is the key.
+              <li key={index} className="rep">
+                <span className="rep__name">{lap.name}</span>
+                <span className="rep__pace">
+                  {formatPace(lap.timerS, lap.distanceM, unit)}
+                </span>
+                <span
+                  className={`rep__verdict rep__verdict--${lap.score.verdict}`}
+                >
+                  {verdict(lap.score, unit)}
+                </span>
+              </li>
+            ),
+        )}
+      </ul>
+    </section>
   );
 }
 
@@ -236,6 +348,7 @@ function LapTable({
   laps: ReviewLap[];
   unit: DistanceUnit;
 }): ReactElement {
+  const scored = laps.some((lap) => lap.score !== null);
   return (
     <section aria-label="Laps" className="card card--flush">
       <div className="section-head">
@@ -252,6 +365,7 @@ function LapTable({
             <th scope="col">Time</th>
             <th scope="col">Pace</th>
             <th scope="col">HR</th>
+            {scored && <th scope="col">Result</th>}
           </tr>
         </thead>
         <tbody>
@@ -267,6 +381,9 @@ function LapTable({
                   : "—"}
               </td>
               <td>{lap.averageHr ?? "—"}</td>
+              {scored && (
+                <td>{lap.score === null ? "—" : verdict(lap.score, unit)}</td>
+              )}
             </tr>
           ))}
         </tbody>

@@ -375,12 +375,21 @@ export async function fetchActivities(
   throw new ActivitiesError(INVALID);
 }
 
+/** Where the pace of a rep fell against the pace zone of its hard session. */
+export interface RepScore {
+  verdict: "in_zone" | "fast" | "slow";
+  /** The distance to the nearer bound of the zone. 0 in the zone. */
+  offSPerKm: number;
+}
+
 export interface ReviewLap {
   name: string;
   distanceM: number;
   /** Timer time, which leaves out pauses. */
   timerS: number;
   averageHr: number | null;
+  /** Only for a rep of an activity linked to a hard session. */
+  score: RepScore | null;
 }
 
 /** One mile or kilometer of a run, or the part at the end. */
@@ -442,6 +451,10 @@ export interface RunReview {
   chart: ChartPoint[];
   /** Null when the run has no heart rate, or Garmin has sent no heart rate zones. */
   hrZones: HrZoneTime[] | null;
+  session: ActivitySession | null;
+  unplanned: boolean;
+  /** The pace zone that the reps are scored against. Null when no lap has a score. */
+  repZone: PaceZone | null;
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -465,14 +478,32 @@ function parseLap(item: unknown): ReviewLap {
     "timer_s" in item &&
     typeof item.timer_s === "number" &&
     "average_hr" in item &&
-    isNumberOrNull(item.average_hr)
+    isNumberOrNull(item.average_hr) &&
+    "score" in item
   ) {
     return {
       name: item.name,
       distanceM: item.distance_m,
       timerS: item.timer_s,
       averageHr: item.average_hr,
+      score: item.score === null ? null : parseRepScore(item.score),
     };
+  }
+  throw new RunReviewError(INVALID);
+}
+
+function parseRepScore(item: unknown): RepScore {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "verdict" in item &&
+    (item.verdict === "in_zone" ||
+      item.verdict === "fast" ||
+      item.verdict === "slow") &&
+    "off_s_per_km" in item &&
+    typeof item.off_s_per_km === "number"
+  ) {
+    return { verdict: item.verdict, offSPerKm: item.off_s_per_km };
   }
   throw new RunReviewError(INVALID);
 }
@@ -623,7 +654,11 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     "chart" in body &&
     Array.isArray(body.chart) &&
     "hr_zones" in body &&
-    (body.hr_zones === null || Array.isArray(body.hr_zones))
+    (body.hr_zones === null || Array.isArray(body.hr_zones)) &&
+    "session" in body &&
+    "unplanned" in body &&
+    typeof body.unplanned === "boolean" &&
+    "rep_zone" in body
   ) {
     return {
       activity: parseActivity(body.activity),
@@ -635,6 +670,12 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
       route: parseRoute(body.route),
       chart: body.chart.map(parseChartPoint),
       hrZones: body.hr_zones === null ? null : body.hr_zones.map(parseHrZone),
+      session: parseActivitySession(body.session, RunReviewError),
+      unplanned: body.unplanned,
+      repZone:
+        body.rep_zone === null
+          ? null
+          : parsePaceZone(body.rep_zone, RunReviewError),
     };
   }
   throw new RunReviewError(INVALID);
@@ -1093,7 +1134,10 @@ function isPaceZoneName(value: unknown): value is PaceZoneName {
   return PACE_ZONE_NAMES.some((name) => name === value);
 }
 
-function parsePaceZone(item: unknown): PaceZone {
+function parsePaceZone(
+  item: unknown,
+  Failure: new (message: string) => Error = PaceZonesError,
+): PaceZone {
   if (
     typeof item === "object" &&
     item !== null &&
@@ -1110,7 +1154,7 @@ function parsePaceZone(item: unknown): PaceZone {
       fastSPerKm: item.fast_s_per_km,
     };
   }
-  throw new PaceZonesError(INVALID);
+  throw new Failure(INVALID);
 }
 
 function parseResult(item: unknown): Result {
@@ -1149,7 +1193,7 @@ function parsePaceZones(body: unknown): PaceZones {
   ) {
     return {
       result: parseResult(body.result),
-      zones: body.zones.map(parsePaceZone),
+      zones: body.zones.map((zone) => parsePaceZone(zone)),
     };
   }
   throw new PaceZonesError(INVALID);

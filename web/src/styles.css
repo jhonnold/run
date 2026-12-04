@@ -2520,3 +2520,40 @@ a.activity-name:hover {
 .activity-card__text .chip {
   align-self: flex-start;
 }
+
+/* Review: the linked session and each rep against the pace zone. */
+.linked-session p {
+  margin: 0;
+}
+
+.reps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rep {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 80px;
+  gap: 12px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+
+.rep__name {
+  font-weight: 600;
+}
+
+.rep__verdict {
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.rep__verdict--in_zone {
+  color: var(--accent);
+}

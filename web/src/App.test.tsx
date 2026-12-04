@@ -50,6 +50,7 @@ import type {
   RebuildOutcome,
   ResultEntry,
   RunReview,
+  ReviewLap,
   ActivitySession,
   RunSession,
   Route,
@@ -4391,9 +4392,27 @@ describe("Run review", () => {
     file: "read",
     totals: { maxHr: 175, ascentM: 26, cadenceSpm: 162 },
     laps: [
-      { name: "Warm-up", distanceM: 1609.34, timerS: 576, averageHr: 131 },
-      { name: "Rep 1", distanceM: 997.79, timerS: 286.7, averageHr: 161 },
-      { name: "Cool-down", distanceM: 0, timerS: 2, averageHr: null },
+      {
+        name: "Warm-up",
+        distanceM: 1609.34,
+        timerS: 576,
+        averageHr: 131,
+        score: null,
+      },
+      {
+        name: "Rep 1",
+        distanceM: 997.79,
+        timerS: 286.7,
+        averageHr: 161,
+        score: null,
+      },
+      {
+        name: "Cool-down",
+        distanceM: 0,
+        timerS: 2,
+        averageHr: null,
+        score: null,
+      },
     ],
     splits: [
       {
@@ -4428,6 +4447,9 @@ describe("Run review", () => {
     route: null,
     chart: [],
     hrZones: null,
+    session: null,
+    unplanned: false,
+    repZone: null,
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -4614,6 +4636,9 @@ describe("Run review", () => {
         route: null,
         chart: [],
         hrZones: null,
+        session: null,
+        unplanned: false,
+        repZone: null,
       }),
     });
 
@@ -4646,6 +4671,9 @@ describe("Run review", () => {
           route: null,
           chart: [],
           hrZones: null,
+          session: null,
+          unplanned: false,
+          repZone: null,
         }),
       });
 
@@ -4801,5 +4829,166 @@ describe("Run review", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "No such activity.",
     );
+  });
+
+  const cruise: ActivitySession = {
+    id: 7,
+    on: "2026-11-03",
+    kind: "run",
+    runType: "threshold",
+    description: "Cruise intervals",
+    distanceM: 5 * METERS_PER_MILE,
+    state: "completed",
+  };
+  /**
+   * Four 1 km reps: in zone, 5 s/mi (3.1 s/km) fast, 6 s/mi (3.7 s/km) slow and 0.3 s/mi
+   * (0.2 s/km) fast.
+   */
+  const scored: RunReview = {
+    ...intervals,
+    laps: [
+      { ...lap("Warm-up", 1609.34, 576), score: null },
+      {
+        ...lap("Rep 1", 1000, 275),
+        score: { verdict: "in_zone", offSPerKm: 0 },
+      },
+      { ...lap("Recovery", 400, 150), score: null },
+      {
+        ...lap("Rep 2", 1000, 266.9),
+        score: { verdict: "fast", offSPerKm: 3.107 },
+      },
+      {
+        ...lap("Rep 3", 1000, 283.7),
+        score: { verdict: "slow", offSPerKm: 3.728 },
+      },
+      {
+        ...lap("Rep 4", 1000, 269.8),
+        score: { verdict: "fast", offSPerKm: 0.2 },
+      },
+    ],
+    session: cruise,
+    repZone: { name: "threshold", slowSPerKm: 280, fastSPerKm: 270 },
+  };
+
+  function lap(name: string, distanceM: number, timerS: number): ReviewLap {
+    return { name, distanceM, timerS, averageHr: 160, score: null };
+  }
+
+  function reps(): string[] {
+    const region = screen.getByRole("region", {
+      name: "Reps against the pace zone",
+    });
+    return within(region)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+  }
+
+  it("shows the linked session and each rep in zone, fast or slow", async () => {
+    renderAt("/activities/1", { review: reviewOf(scored) });
+
+    const card = within(
+      await screen.findByRole("region", { name: "Linked session" }),
+    );
+    expect(card.getByText("Linked session · auto")).toBeInTheDocument();
+    expect(card.getByText("Completed")).toBeInTheDocument();
+    expect(card.getByText("Tue, Nov 3 · Cruise intervals")).toBeInTheDocument();
+    expect(card.getByText("Plan 5.0 mi · did 4.32")).toBeInTheDocument();
+    expect(screen.getByText("T · 7:15–7:31 /mi")).toBeInTheDocument();
+    expect(reps()).toEqual([
+      "Rep 17:23In zone",
+      "Rep 27:105 s fast",
+      "Rep 37:376 s slow",
+      "Rep 47:14<1 s fast",
+    ]);
+    fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
+    const table = within(screen.getByRole("table"));
+    expect(
+      table.getByRole("columnheader", { name: "Result" }),
+    ).toBeInTheDocument();
+    expect(
+      table
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => row.lastChild?.textContent),
+    ).toEqual(["—", "In zone", "—", "5 s fast", "6 s slow", "<1 s fast"]);
+  });
+
+  it("shows the seconds off the zone per kilometer when the runner picked them", async () => {
+    renderAt("/activities/1", {
+      review: reviewOf(scored),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("T · 4:30–4:40 /km")).toBeInTheDocument();
+    });
+    expect(reps()).toEqual([
+      "Rep 14:35In zone",
+      "Rep 24:273 s fast",
+      "Rep 34:444 s slow",
+      "Rep 44:30<1 s fast",
+    ]);
+    expect(screen.getByText("Plan 8.0 km · did 6.95")).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "an unplanned run",
+      { ...intervals, unplanned: true },
+      ["Linked session", "Unplanned", "No session · counts toward load"],
+    ],
+    [
+      "a run linked to an easy run",
+      {
+        ...intervals,
+        session: { ...cruise, runType: "easy", description: "" },
+      },
+      ["Linked session · auto", "Completed", "Tue, Nov 3 · Easy run"],
+    ],
+    [
+      "a run whose file Garmin could not send",
+      { ...intervals, file: "unavailable", laps: [], session: cruise },
+      ["Linked session · auto", "Completed", "Plan 5.0 mi · did 4.32"],
+    ],
+    [
+      "a strength activity linked to a lift",
+      {
+        ...intervals,
+        activity: { ...run, type: "strength", distanceM: null },
+        file: "none",
+        laps: [],
+        session: { ...cruise, kind: "lift", runType: null, distanceM: null },
+      },
+      ["Linked session · auto", "Completed", "did 38 min"],
+    ],
+  ] satisfies [string, RunReview, string[]][])(
+    "shows %s with no reps",
+    async (_name, review, texts) => {
+      renderAt("/activities/1", { review: reviewOf(review) });
+
+      const card = within(
+        await screen.findByRole("region", { name: "Linked session" }),
+      );
+      for (const text of texts) {
+        expect(card.getByText(text)).toBeInTheDocument();
+      }
+      expect(
+        screen.queryByRole("region", { name: "Reps against the pace zone" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("columnheader", { name: "Result" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("shows no linked session for a run from before the first plan", async () => {
+    renderAt("/activities/1", { review: reviewOf(intervals) });
+
+    expect(
+      await screen.findByRole("heading", { name: "1 km repeats" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Linked session" }),
+    ).not.toBeInTheDocument();
   });
 });
