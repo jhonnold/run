@@ -1189,17 +1189,26 @@ def test_removing_the_event_needs_an_event_plan_and_nothing_waiting(
 
 
 @pytest.mark.parametrize(
-    ("saved", "easy_mi", "today", "starts_on", "target_m"),
+    ("saved", "easy_mi", "today", "starts_on", "target_m", "runner"),
     [
-        (TARGET_M, 5, STARTS_ON, STARTS_ON, TARGET_M),
-        (None, 5, date(2026, 12, 9), date(2026, 12, 14), 30 * MILE_M),
-        (None, 30, STARTS_ON, STARTS_ON, MAX_TARGET_M),
+        (TARGET_M, 5, STARTS_ON, STARTS_ON, TARGET_M, False),
+        (None, 5, date(2026, 12, 9), date(2026, 12, 14), 30 * MILE_M, False),
+        (None, 30, STARTS_ON, STARTS_ON, MAX_TARGET_M, False),
+        (TARGET_M, 5, STARTS_ON, STARTS_ON, TARGET_M, True),
     ],
 )
-def test_after_a_recovery_block_a_maintenance_plan_starts_from_current_fitness(
-    saved: float | None, easy_mi: float, today: date, starts_on: date, target_m: float
+def test_after_a_recovery_block_a_maintenance_plan_starts_from_current_fitness(  # noqa: PLR0913
+    saved: float | None,
+    easy_mi: float,
+    today: date,
+    starts_on: date,
+    target_m: float,
+    *,
+    runner: bool,
 ) -> None:
-    """A block that ended on Sunday, December 6, 4 full weeks of runs and a 20 mi baseline."""
+    """A block that ended on Sunday, December 6, 4 full weeks of runs and a 20 mi baseline. The
+    runner's "Try again" starts on the same day as code's build; its plan has no base plan, so it
+    waits for the runner."""
     setup = Setup(maintenance_plan(), activities=_weeks_of_runs(easy_mi))
     setup.settings.baseline = BaselineCorrections(20 * MILE_M, 5, 8 * MILE_M, 372.8)
     setup.settings.template = MAINTENANCE_TEMPLATE
@@ -1208,12 +1217,15 @@ def test_after_a_recovery_block_a_maintenance_plan_starts_from_current_fitness(
     setup.plans.plans = [block]
     setup.today = today
 
-    build = setup.manager.start_after_recovery(block)
+    if runner:
+        build = setup.manager.start_maintenance(target_m)
+    else:
+        build = setup.manager.start_after_recovery(block)
     setup.manager.run(build.id)
 
     assert (build.kind, build.base_plan_id, build.weekly_target_m) == (
         PlanKind.MAINTENANCE,
-        block.id,
+        None if runner else block.id,
         target_m,
     )
     assert setup.settings.maintenance_target == target_m

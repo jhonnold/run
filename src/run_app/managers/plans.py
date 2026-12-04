@@ -539,7 +539,7 @@ class PlanManager:
         """A new plan from next Monday, or from `starts_on`, or a rebuild of the `base` plan's
         weeks that have not started, with its start and its baseline. With all 4 started, a new
         plan. A new plan in place of an event plan or a recovery block starts from current
-        fitness."""
+        fitness; in place of a recovery block, on the day `_after_recovery` gives."""
         zones, baseline, raw = self._inputs()
         if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
             msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
@@ -559,9 +559,9 @@ class PlanManager:
                 longest_run_m=fitness.longest_run_m,
             )
         if base is None or first > MAINTENANCE_WEEKS:
-            request = self._runner_request(
-                None, starts_on or plan_start(today), MAINTENANCE_WEEKS, zones, baseline
-            )
+            block = active is not None and active.kind is PlanKind.RECOVERY
+            starts_on = starts_on or (_after_recovery(today) if block else plan_start(today))
+            request = self._runner_request(None, starts_on, MAINTENANCE_WEEKS, zones, baseline)
             return replace(request, weekly_target_m=weekly_target_m)
         baseline = replace(baseline, weekly_distance_m=base.baseline_weekly_m)
         request = self._runner_request(None, base.starts_on, MAINTENANCE_WEEKS, zones, baseline)
