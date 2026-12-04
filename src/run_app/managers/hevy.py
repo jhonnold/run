@@ -1,10 +1,18 @@
+import threading
+from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Protocol
 
-from run_app.errors import HevyNotFoundError, HevyRequestRejectedError, HevyUnavailableError
+from run_app.errors import (
+    HevyKeyRejectedError,
+    HevyNotFoundError,
+    HevyRateLimitedError,
+    HevyRequestRejectedError,
+    HevyUnavailableError,
+)
 from run_app.hevy import (
     FOLDER_TITLE,
     HEVY_TITLES,
@@ -32,6 +40,20 @@ MAX_LIST_PAGES = 10
 UNREACHABLE = "Hevy is not reachable."
 RETRY = timedelta(minutes=5)
 """How long a slot that failed waits before the app sends it again."""
+CREATE_BUDGET = 30
+"""Routine creates in BUDGET_WINDOW. Hevy allows 40, shared by every app of the account, and a
+restart forgets the count."""
+UPDATE_BUDGET = 15
+"""Routine updates in BUDGET_WINDOW. Hevy allows 20."""
+BUDGET_WINDOW = timedelta(minutes=5)
+RATE_LIMITED = "Hevy's rate limit was reached (429)."
+_RUN_ERRORS = (
+    HevyKeyRejectedError,
+    HevyRateLimitedError,
+    HevyRequestRejectedError,
+    HevyUnavailableError,
+)
+"""The errors that stop a run. A rejected key and a rate limit also pause the next runs."""
 
 
 class HevyClient(Protocol):
@@ -147,10 +169,42 @@ def _retry(record: RoutineRecord, reason: str, now: datetime) -> RoutineRecord:
     return replace(record, state=state, sent_at=None, error=reason, retry_at=now + RETRY)
 
 
-def _send_failure(error: Exception) -> str:
-    if isinstance(error, HevyRequestRejectedError):
-        return f"Hevy refused the routine ({error.status_code})."
-    return UNREACHABLE
+def _reason(error: Exception) -> str:
+    match error:
+        case HevyKeyRejectedError():
+            return f"Hevy rejected the key ({error.status_code}). Replace it in Settings."
+        case HevyRateLimitedError():
+            return RATE_LIMITED
+        case HevyRequestRejectedError():
+            return f"Hevy refused the routine ({error.status_code})."
+        case _:
+            return UNREACHABLE
+
+
+def _base(record: RoutineRecord | None, slot: RoutineSlot, lift: LiftingSession) -> RoutineRecord:
+    return record or RoutineRecord(
+        slot, None, routine_title(lift, slot.slot), RoutineState.FAILED, None
+    )
+
+
+class RateBudget:
+    """At most `limit` calls in any window of time, counted in memory."""
+
+    def __init__(self, limit: int, window: timedelta, now: Callable[[], datetime]) -> None:
+        self._limit = limit
+        self._window = window
+        self._now = now
+        self._taken: deque[datetime] = deque()
+
+    def take(self) -> bool:
+        """Count one call, or return False when the budget of the window is spent."""
+        moment = self._now()
+        while self._taken and self._taken[0] <= moment - self._window:
+            self._taken.popleft()
+        if len(self._taken) >= self._limit:
+            return False
+        self._taken.append(moment)
+        return True
 
 
 class HevyManager:
@@ -170,6 +224,12 @@ class HevyManager:
         self._plans = plans
         self._today = today
         self._now = now
+        self._creates = RateBudget(CREATE_BUDGET, BUDGET_WINDOW, now)
+        self._updates = RateBudget(UPDATE_BUDGET, BUDGET_WINDOW, now)
+        self._paused_until: datetime | None = None
+        self._run = threading.Lock()
+        """Held by a send run, and by `connect` while it stores the key, so a run never saves the
+        routines of a key that was replaced while it ran."""
 
     def status(self) -> HevyConnection:
         return self._store.connection()
@@ -177,7 +237,8 @@ class HevyManager:
     def connect(self, api_key: str) -> HevyConnection:
         """Check the key with Hevy, and store it only when Hevy accepts it."""
         user = self._client.user(api_key)
-        self._store.save_key(StoredHevyKey(api_key, user.id), self._now())
+        with self._run:
+            self._store.save_key(StoredHevyKey(api_key, user.id), self._now())
         return self.status()
 
     def ensure_folder(self, key: StoredHevyKey) -> int:
@@ -224,29 +285,55 @@ class HevyManager:
         Hevy is called only for a slot whose routine is missing, changed or failed, and a failed
         slot only after its retry time. With no key, nothing is called.
         """
+        with self._run:
+            self._send()
+
+    def _send(self) -> None:
         key = self._store.load_key()
         if key is None:
             return
         now = self._now()
-        records = self._store.routines()
-        todo = self._todo(records, now)
-        if not todo:
+        if self._paused_until is not None and now < self._paused_until:
             return
+        records = self._store.routines()
+        pending = sorted(self._todo(records, now).items())
+        if not pending:
+            return
+        try:
+            self._send_all(key, pending, records, now)
+        except _RUN_ERRORS as error:
+            if isinstance(error, HevyKeyRejectedError | HevyRateLimitedError):
+                self._paused_until = now + RETRY
+            for slot, lift in pending:
+                self._store.save_routine(
+                    _retry(_base(records.get(slot), slot, lift), _reason(error), now)
+                )
+
+    def _send_all(
+        self,
+        key: StoredHevyKey,
+        pending: list[tuple[RoutineSlot, LiftingSession]],
+        records: dict[RoutineSlot, RoutineRecord],
+        now: datetime,
+    ) -> None:
+        """Send the slots in order, and take each one done off `pending`. Stop when a budget is
+        spent: the rest is sent by a later run."""
         folder_id = self.ensure_folder(key)
         failures = self.ensure_templates(
-            key, {planned.exercise for lift in todo.values() for planned in lift.exercises}
+            key, {planned.exercise for _, lift in pending for planned in lift.exercises}
         )
         templates = self._store.templates()
-        for slot, lift in sorted(todo.items()):
+        while pending:
+            slot, lift = pending[0]
             record = records.get(slot)
             draft = routine_draft(lift, slot.slot, templates, folder_id)
-            if draft is not None:
-                self._send_one(key, slot, draft, record, now)
-                continue
-            reasons = (failures[p.exercise] for p in lift.exercises if p.exercise in failures)
-            title = routine_title(lift, slot.slot)
-            base = record or RoutineRecord(slot, None, title, RoutineState.FAILED, None)
-            self._store.save_routine(_retry(base, next(reasons, UNREACHABLE), now))
+            if draft is None:
+                reasons = (failures[p.exercise] for p in lift.exercises if p.exercise in failures)
+                failed = _retry(_base(record, slot, lift), next(reasons, UNREACHABLE), now)
+                self._store.save_routine(failed)
+            elif not self._send_one(key, slot, draft, record, now):
+                return
+            pending.pop(0)
 
     def _slots(self) -> dict[RoutineSlot, LiftingSession]:
         """Every lift of the active plan from today on, by slot. The slots count every lift of the
@@ -277,11 +364,14 @@ class HevyManager:
         draft: RoutineDraft,
         record: RoutineRecord | None,
         now: datetime,
-    ) -> None:
-        """Update the routine of the slot, or make it. The slot is saved as sending before a
-        create, so a create that is cut short is not made twice."""
+    ) -> bool:
+        """Update the routine of the slot, or make it, or return False when the budget for it is
+        spent. The slot is saved as sending before a create, so a create that is cut short is
+        not made twice."""
         routine_id = None if record is None else record.routine_id
         base = RoutineRecord(slot, routine_id, draft.title, RoutineState.FAILED, draft)
+        if not (self._creates if routine_id is None else self._updates).take():
+            return False
         try:
             if routine_id is not None:
                 self._client.update_routine(key.api_key, routine_id, draft)
@@ -291,10 +381,11 @@ class HevyManager:
                 routine_id = self._client.create_routine(key.api_key, draft)
         except HevyUnavailableError:
             self._store.save_routine(_retry(base, UNREACHABLE, now))
-            return
+            return True
         except (HevyRequestRejectedError, HevyNotFoundError) as error:
             failed = replace(base, state=RoutineState.FAILED)
-            self._store.save_routine(_retry(failed, _send_failure(error), now))
-            return
+            self._store.save_routine(_retry(failed, _reason(error), now))
+            return True
         sent = RoutineRecord(slot, routine_id, draft.title, RoutineState.SENT, draft, sent_at=now)
         self._store.save_routine(sent)
+        return True
