@@ -19,6 +19,7 @@ import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
 import { GuardrailCard } from "./GuardrailCard";
+import { LiftingCard } from "./LiftingCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { Skeleton } from "./Skeleton";
@@ -71,11 +72,15 @@ export function Plan({
   // The build dialog is open, and the failed build that the runner closed.
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState<number | null>(null);
+  // The date of the lifting session on view; the first one until the runner picks another.
+  const [liftOn, setLiftOn] = useState<string | null>(null);
 
   useEffect(reload, [reload]);
 
   const shown =
     state.kind === "ready" ? (state.plans.pending ?? state.plans.active) : null;
+  const lift =
+    shown?.lifts.find((item) => item.on === liftOn) ?? shown?.lifts[0];
   const pending = state.kind === "ready" ? state.plans.pending : null;
   // A failed build stays on view until it is closed, or a newer plan waits for approval.
   const visible =
@@ -168,6 +173,10 @@ export function Plan({
           plan={shown}
           zones={zones.kind === "ready" ? zones.zones : null}
           unit={units.distance}
+          selected={lift}
+          onSelect={(item) => {
+            setLiftOn(item.on);
+          }}
         />
       )}
       <div className="plan-side">
@@ -178,6 +187,7 @@ export function Plan({
           onSaved={setZones}
         />
         <GuardrailCard client={plans} plan={shown} />
+        {lift !== undefined && <LiftingCard lift={lift} unit={units.weight} />}
       </div>
     </>
   );

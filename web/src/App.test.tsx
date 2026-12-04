@@ -36,6 +36,8 @@ import type {
   GuardrailLimits,
   HealthClient,
   HomeGym,
+  LiftExercise,
+  LiftingSession,
   ListedActivity,
   PaceZones,
   PaceZonesClient,
@@ -56,7 +58,7 @@ import type {
   Units,
   WeeklyTemplate,
 } from "./api";
-import { METERS_PER_MILE, parseDuration } from "./format";
+import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { isoDate, weekStart } from "./weeks";
 
@@ -367,6 +369,50 @@ function run(
   };
 }
 
+function exercise(
+  name: string,
+  group: LiftExercise["group"],
+  sets: number,
+  reps: number,
+  loadLb = 0,
+  timed = false,
+): LiftExercise {
+  const key = name.toLowerCase().replaceAll(" ", "_");
+  const loadKg = loadLb * KG_PER_LB;
+  return { exercise: key, name, group, timed, sets, reps, loadKg };
+}
+
+/** A light lift on the Tuesday before a threshold run, and heavy legs on Thursday. */
+const LIFTS: LiftingSession[] = [
+  {
+    id: null,
+    on: "2026-12-01",
+    description: "Lift B",
+    minutes: 10,
+    groups: ["legs", "core"],
+    heavyLegs: false,
+    state: "planned",
+    exercises: [
+      exercise("Reverse lunge", "legs", 2, 8),
+      exercise("Side plank", "core", 2, 30, 0, true),
+    ],
+  },
+  {
+    id: null,
+    on: "2026-12-03",
+    description: "Lift A",
+    minutes: 20,
+    groups: ["legs", "upper"],
+    heavyLegs: true,
+    state: "planned",
+    exercises: [
+      exercise("Goblet squat", "legs", 3, 10, 50),
+      exercise("Romanian deadlift", "legs", 3, 8, 40),
+      exercise("Push-up", "upper", 2, 12),
+    ],
+  },
+];
+
 const EVENT: GoalEvent = {
   name: "Spring Half",
   distanceM: 21_097.5,
@@ -389,7 +435,7 @@ const PLAN: Plan = {
       index < 5 ? "base" : index < 11 ? "build" : index < 13 ? "peak" : "taper",
     volumeM: miles * METERS_PER_MILE,
     longRunM: (LONG_RUNS_MI[index] ?? 0) * METERS_PER_MILE,
-    liftSets: 0,
+    liftSets: index === 0 ? 12 : 0,
   })),
   sessions: [
     run("2026-12-01", "easy", 5, "easy"),
@@ -398,7 +444,7 @@ const PLAN: Plan = {
     run("2026-12-09", "interval", 6, "interval", "6 x 800 m"),
     run("2026-12-12", "long", 9, "easy"),
   ],
-  lifts: [],
+  lifts: LIFTS,
   createdAt: "2026-11-29T16:00:00",
   approvedAt: null,
 };
@@ -1043,13 +1089,62 @@ describe("Plan", () => {
     expect(
       await within(detail).findByText("8.0 km · E 5:12–6:14 /km"),
     ).toBeInTheDocument();
+
+    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+    const card = screen.getByRole("region", { name: "Lifting session" });
+    expect(within(card).getAllByRole("listitem")[0]).toHaveTextContent(
+      "Goblet squat3 × 1022.5 kg",
+    );
+    expect(within(card).getAllByRole("listitem")[1]).toHaveTextContent(
+      "Romanian deadlift3 × 818 kg",
+    );
+  });
+
+  it("shows each lifting session on its day, and the exercises of the one picked", async () => {
+    renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
+    const detail = await screen.findByRole("region", { name: "Detail window" });
+    const days = within(
+      within(detail).getByRole("region", { name: "Week 1" }),
+    ).getAllByRole("listitem");
+
+    expect(days[0]).toHaveTextContent("Mon 11/30Rest");
+    expect(days[1]).toHaveTextContent(
+      "Tue 12/1EASYEasy run5.0 mi · ELIFTLift Blegs + core · 10 min · light",
+    );
+    expect(days[3]).toHaveTextContent(
+      "Thu 12/3LIFTLift Alegs + upper · 20 min · heavy legs",
+    );
+    const card = screen.getByRole("region", { name: "Lifting session" });
+    expect(card).toHaveTextContent("Tue 12/1 · LiftingLift B · legs + core");
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["Reverse lunge2 × 8body", "Side plank2 × 30 sbody"]);
+
+    const liftA = within(detail).getByRole("button", { name: /Lift A/ });
+    fireEvent.click(liftA);
+
+    expect(liftA).toHaveAttribute("aria-pressed", "true");
+    expect(card).toHaveTextContent(
+      "Thu 12/3 · LiftingLift A · legs + upper · 20 min",
+    );
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual([
+      "Goblet squat3 × 1050 lb",
+      "Romanian deadlift3 × 840 lb",
+      "Push-up2 × 12body",
+    ]);
   });
 
   it("shows the guardrail values, with the taper weeks of the event", async () => {
     renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
     const card = screen.getByRole("region", { name: "Guardrails" });
 
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(6);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(9);
     expect(card).toHaveTextContent(
       "Weekly increase limitmax +10% over the highest earlier week",
     );
@@ -1058,6 +1153,18 @@ describe("Plan", () => {
     );
     expect(card).toHaveTextContent(
       "Taper before the eventwk 14–16 · each ≤ 85%",
+    );
+    expect(card).toHaveTextContent(
+      "No heavy legs the day before a hard session or long runheavy = ≥ 6 loaded legs sets",
+    );
+    expect(card).toHaveTextContent(
+      "Lifting exercisesapproved, and the home gym gear allows them",
+    );
+    expect(card).toHaveTextContent(
+      "Lifting sessions on lifting daysat most 1 a day",
+    );
+    expect(card).toHaveTextContent(
+      "Lifting load in peak and taper≤ 75% of the lowest build week's sets",
     );
     expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
   });

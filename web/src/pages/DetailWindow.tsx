@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 
 import type {
   DistanceUnit,
+  LiftingSession,
   PaceZones,
   Plan,
   RunSession,
@@ -9,6 +10,7 @@ import type {
 } from "../api";
 import { formatShortDate, metersPer } from "../format";
 import { fromIsoDate, isoDate } from "../weeks";
+import { liftSummary } from "./LiftingCard";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 
 const RUN_TYPES: Record<RunType, [string, string]> = {
@@ -38,6 +40,9 @@ interface DetailWindowProps {
   /** The pace zones now, or null before the first result. */
   zones: PaceZones | null;
   unit: DistanceUnit;
+  /** The lifting session on view in the lifting card. */
+  selected: LiftingSession | undefined;
+  onSelect: (lift: LiftingSession) => void;
 }
 
 /** The weeks with full sessions. Each session's paces come from the pace zones now. */
@@ -45,10 +50,14 @@ export function DetailWindow({
   plan,
   zones,
   unit,
+  selected,
+  onSelect,
 }: DetailWindowProps): ReactElement {
   const weeks = plan.weeks
     .map((week) => ({ week, days: weekDays(week.startsOn) }))
-    .filter(({ days }) => plan.sessions.some((s) => days.includes(s.on)));
+    .filter(({ days }) =>
+      [...plan.sessions, ...plan.lifts].some((s) => days.includes(s.on)),
+    );
 
   function detail(session: RunSession): string {
     const zone = zones?.zones.find((item) => item.name === session.paceZone);
@@ -78,6 +87,10 @@ export function DetailWindow({
               {days.map((day) => (
                 <li key={day} className="detail-day">
                   <span className="label">{formatShortDate(day)}</span>
+                  {!plan.sessions.some((s) => s.on === day) &&
+                    !plan.lifts.some((l) => l.on === day) && (
+                      <span className="muted">Rest</span>
+                    )}
                   {sessions
                     .filter((session) => session.on === day)
                     .map((session, index) => (
@@ -93,6 +106,26 @@ export function DetailWindow({
                         </b>
                         <span className="muted">{detail(session)}</span>
                       </div>
+                    ))}
+                  {plan.lifts
+                    .filter((lift) => lift.on === day)
+                    .map((lift) => (
+                      <button
+                        key={lift.on}
+                        type="button"
+                        className="session session--lift"
+                        aria-pressed={lift === selected}
+                        onClick={() => {
+                          onSelect(lift);
+                        }}
+                      >
+                        <span className="session__tag">LIFT</span>
+                        <b>{lift.description || "Lifting"}</b>
+                        <span className="muted">
+                          {liftSummary(lift)} ·{" "}
+                          {lift.heavyLegs ? "heavy legs" : "light"}
+                        </span>
+                      </button>
                     ))}
                 </li>
               ))}

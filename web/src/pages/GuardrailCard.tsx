@@ -40,11 +40,20 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       `max ${percent(limits.longRunShareMax)} · event week exempt`,
     ],
     ["Hard days in a row", `max ${String(limits.maxHardDaysInARow)}`],
-    ["No heavy legs before a hard day or long run", "always"],
+    [
+      "No heavy legs the day before a hard session or long run",
+      `heavy = ≥ ${String(limits.heavyLegSets)} loaded legs sets`,
+    ],
     ["Taper before the event", taper(limits, plan)],
     [
       "Reduced disruption runs",
       `easy, ≤ ${String(limits.reducedRunMaxMin)} min`,
+    ],
+    ["Lifting exercises", "approved, and the home gym gear allows them"],
+    ["Lifting sessions on lifting days", "at most 1 a day"],
+    [
+      "Lifting load in peak and taper",
+      `≤ ${percent(limits.liftingDropMax)} of the lowest build week's sets`,
     ],
   ];
 }
