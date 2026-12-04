@@ -1,7 +1,9 @@
 import type { ReactElement } from "react";
 
 import type {
+  ActivitySession,
   DistanceUnit,
+  ListedActivity,
   LiftingSession,
   PaceZones,
   Plan,
@@ -41,6 +43,27 @@ export function shortOf(
   unit: DistanceUnit,
 ): string {
   return `${(doneM / metersPer(unit)).toFixed(1)} of ${inUnit(plannedM, unit)}`;
+}
+
+/** The session an activity links to, for example "Long run · 9.0 mi" or "Lifting". */
+export function linkedSessionName(
+  session: ActivitySession,
+  unit: DistanceUnit,
+): string {
+  if (session.runType === null || session.distanceM === null) return "Lifting";
+  const name = session.description || RUN_TYPES[session.runType][1];
+  return `${name} · ${inUnit(session.distanceM, unit)}`;
+}
+
+/** How far a partial activity went against its session, for example "7.1 of 9.0 mi". */
+export function partialOf(
+  activity: ListedActivity,
+  unit: DistanceUnit,
+): string | null {
+  const { session, distanceM } = activity;
+  if (session?.state !== "partial") return null;
+  if (distanceM === null || session.distanceM === null) return null;
+  return shortOf(distanceM, session.distanceM, unit);
 }
 
 /**

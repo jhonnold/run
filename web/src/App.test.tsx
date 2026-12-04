@@ -50,6 +50,7 @@ import type {
   RebuildOutcome,
   ResultEntry,
   RunReview,
+  ActivitySession,
   RunSession,
   Route,
   SessionActivity,
@@ -4245,6 +4246,133 @@ describe("Activities", () => {
     expect(
       screen.getByRole("region", { name: "Oct 26–Nov 1" }),
     ).toHaveTextContent("10.0 mi · 1 activity");
+  });
+
+  describe("with links to sessions", () => {
+    const longRun: ActivitySession = {
+      id: 7,
+      on: "2026-11-25",
+      kind: "run",
+      runType: "long",
+      description: "",
+      distanceM: 9 * METERS_PER_MILE,
+      state: "partial",
+    };
+    const activities: ListedActivity[] = [
+      {
+        ...run,
+        garminId: 6,
+        name: "Extra run",
+        startedAt: "2026-11-27T06:30:00",
+        distanceM: 3 * METERS_PER_MILE,
+        unplanned: true,
+      },
+      {
+        ...run,
+        garminId: 5,
+        name: "Steady run",
+        startedAt: "2026-11-26T06:30:00",
+        distanceM: 5 * METERS_PER_MILE,
+        session: {
+          ...longRun,
+          id: 8,
+          runType: "easy",
+          description: "Steady 5",
+          distanceM: 5 * METERS_PER_MILE,
+          state: "completed",
+        },
+      },
+      {
+        ...run,
+        name: "Long run",
+        distanceM: 7.1 * METERS_PER_MILE,
+        session: longRun,
+      },
+      // A strength activity with a distance, linked to a lift that the runner also marked.
+      {
+        ...lift,
+        distanceM: 1000,
+        session: {
+          ...longRun,
+          id: 9,
+          kind: "lift",
+          runType: null,
+          distanceM: null,
+          state: "completed",
+        },
+      },
+      // From before the first plan: no link, and not unplanned.
+      {
+        ...run,
+        garminId: 3,
+        name: "Old run",
+        startedAt: "2026-11-23T06:30:00",
+        distanceM: 2 * METERS_PER_MILE,
+      },
+    ];
+
+    function table(): HTMLElement[] {
+      return within(screen.getByRole("table")).getAllByRole("row").slice(1);
+    }
+
+    it("shows each activity's session and state, or that it is unplanned", async () => {
+      renderAt("/activities", {
+        activities: () => Promise.resolve(activities),
+      });
+      await screen.findByRole("table");
+
+      const [extra, steady, long, strength, old] = table();
+      expect(extra).toHaveTextContent(/Extra run.*Unplanned$/);
+      expect(steady).toHaveTextContent(/Steady 5 · 5\.0 miCompleted$/);
+      expect(long).toHaveTextContent(
+        /Long run7\.1 of 9\.0 mi.*Long run · 9\.0 miPartial$/,
+      );
+      expect(strength).toHaveTextContent(/LiftingCompleted$/);
+      expect(old).toHaveTextContent(/Old run.*138$/);
+      const thisWeek = screen.getByRole("region", {
+        name: "This week · Nov 23–29",
+      });
+      const cards = within(thisWeek).getAllByRole("article");
+      expect(cards[0]).toHaveTextContent("Unplanned");
+      expect(cards[2]).toHaveTextContent("7.1 of 9.0 miPartial");
+      expect(cards[3]).toHaveTextContent("Garmin strength · 41 minCompleted");
+      expect(cards[4]).not.toHaveTextContent(/Unplanned|Completed|Partial/);
+    });
+
+    it("counts each run once in the weekly miles, linked or unplanned, and no strength", async () => {
+      renderAt("/activities", {
+        activities: () => Promise.resolve(activities),
+      });
+
+      // 3 + 5 + 7.1 + 2 miles: the activities alone, not the 9 + 5 miles of their sessions.
+      expect(
+        await screen.findByRole("img", { name: /Weekly miles/ }),
+      ).toHaveAccessibleName(
+        "Weekly miles for 12 weeks. This week 17.1 miles.",
+      );
+      expect(
+        screen.getByRole("region", { name: "This week · Nov 23–29" }),
+      ).toHaveTextContent("17.1 mi · 5 activities");
+    });
+
+    it.each([
+      ["Unplanned", ["Extra run"]],
+      ["Strength", ["Lift A · legs + core"]],
+    ])(
+      "shows only the %s activities with that filter",
+      async (filter, names) => {
+        renderAt("/activities", {
+          activities: () => Promise.resolve(activities),
+        });
+        await screen.findByRole("table");
+
+        fireEvent.click(screen.getByRole("button", { name: filter }));
+
+        expect(
+          table().map((row) => within(row).getByRole("link").textContent),
+        ).toEqual(names);
+      },
+    );
   });
 });
 
