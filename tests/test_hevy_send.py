@@ -35,6 +35,7 @@ from run_app.managers.hevy import (
     RECOVERY_PAGES,
     RETRY,
     TOO_MANY_ROUTINES,
+    UNREACHABLE,
     HevyManager,
 )
 from run_app.models import (
@@ -764,3 +765,17 @@ def test_a_lift_is_shown_as_sent_only_while_its_routine_is_as_the_lift_is(
     ]
     assert [s.state for s in changed] == ["sent", "sent", "waiting"]
     assert len(hevy.calls) == calls
+
+
+@pytest.mark.parametrize("state", [RoutineState.FAILED, RoutineState.SENDING])
+def test_a_lift_that_is_not_planned_shows_no_routine_that_was_not_sent(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient, state: RoutineState
+) -> None:
+    plan = approved(migrated_engine)
+    done = replace(plan.lifts[1], state=SessionState.COMPLETED, mark=HandMark(40, FakeClock.START))
+    SqlPlanStore(migrated_engine).save_lift(done)
+    store.save_routine(RoutineRecord(FUTURE[0], "r1", "RUN", state, None, error=UNREACHABLE))
+
+    _, shown = manager_with(migrated_engine, hevy, FakeClock()).routines()
+
+    assert done.id not in [status.session_id for status in shown]
