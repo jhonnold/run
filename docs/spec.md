@@ -154,7 +154,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - a request from you
   - a change to the event or the goal
 - Code checks the triggers after each sync and each morning at 06:00. Each cause, a missed session or an activity, starts one adjustment at most, with 3 tries at most. Only sessions of the last 7 days count.
-- A minor adjustment moves sessions to other days of their own week. It keeps each session's type and distance, and it applies at once. Pace targets follow the pace zones, which code updates from the most recent result with no adjustment.
+- A minor adjustment moves sessions to other days of their own week. It keeps each session's type and distance, and it applies at once. Pace targets follow the pace zones, which code updates from the most recent result with no adjustment. When you approve a pending rebuild, the weeks that have started come from the active plan as it is then, so a move in the current week stays, and the rebuild replaces a move in a later week.
 - A major adjustment changes weekly volume, the long run progression or the chance of the goal. It waits for your approval.
 - The app logs every adjustment with its trigger, its reason and the sessions that changed.
 - An adjustment changes the detail window first. It changes the skeleton only when that is necessary.
