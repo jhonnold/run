@@ -2395,3 +2395,46 @@ a.activity-name:hover {
     transform: rotate(360deg);
   }
 }
+
+/* Setup step 7: a goal event or a maintenance plan */
+
+.plan-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.plan-choice {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px;
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgb(212 255 58 / 6%);
+}
+
+.plan-choice__title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.plan-choice__text {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.target-field {
+  max-width: 260px;
+}

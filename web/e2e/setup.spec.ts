@@ -34,6 +34,10 @@ test("setup steps 2 to 7 save the values that Settings shows and edits", async (
   await expect(
     page.getByRole("heading", { level: 1, name: "What are you training for?" }),
   ).toBeVisible();
+  // Just keep training starts from the baseline, in the runner's unit.
+  await page.getByRole("button", { name: /^Just keep training/ }).click();
+  await expect(page.getByLabel("Weekly volume target (km)")).toHaveValue("29");
+  await expect(page.getByText("Your baseline is 29 km/week")).toBeVisible();
   await page.getByRole("button", { name: "Skip for now" }).click();
   await expect(page).toHaveURL("/");
   // With no plan, Today leads to the event form.
