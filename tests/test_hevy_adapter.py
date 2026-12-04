@@ -33,11 +33,13 @@ class RouteTransport(BaseAdapter):
         super().__init__()
         self._routes = routes
         self.requests: list[requests.PreparedRequest] = []
+        self.timeouts: list[object] = []
 
     def send(
-        self, request: requests.PreparedRequest, *_args: object, **_kwargs: object
+        self, request: requests.PreparedRequest, *_args: object, **kwargs: object
     ) -> requests.Response:
         self.requests.append(request)
+        self.timeouts.append(kwargs.get("timeout"))
         reply = self._routes[(str(request.method), urlsplit(str(request.url)).path)]
         if isinstance(reply, Exception):
             raise reply
@@ -67,6 +69,7 @@ def test_the_key_check_sends_the_key_in_the_header_and_reads_the_user() -> None:
     (request,) = transport.requests
     assert request.url == "https://api.hevyapp.com/v1/user/info"
     assert request.headers["api-key"] == KEY
+    assert transport.timeouts == [30]
 
 
 @pytest.mark.parametrize(
