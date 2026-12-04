@@ -30,6 +30,9 @@ from run_app.adapters.claude_lift_prompt import (
 )
 from run_app.adapters.claude_prompt import (
     PROPOSAL_SCHEMA,
+    maintenance_schema,
+    maintenance_system_prompt,
+    parse_maintenance,
     parse_proposal,
     system_prompt,
     user_prompt,
@@ -59,6 +62,11 @@ class ClaudeProposer:
         self._query = query
 
     def propose(self, request: ProposalRequest) -> Proposal:
+        """Ask for an event plan, or a maintenance plan when the request has no event."""
+        if request.event is None:
+            schema = maintenance_schema(request.first_week)
+            answer = self._ask(user_prompt(request), maintenance_system_prompt(), schema)
+            return parse_maintenance(answer, request)
         answer = self._ask(user_prompt(request), system_prompt(), PROPOSAL_SCHEMA)
         return parse_proposal(answer, request.starts_on, request.unit, request.weight)
 

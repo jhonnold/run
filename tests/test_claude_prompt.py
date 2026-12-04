@@ -8,6 +8,10 @@ from pydantic import JsonValue
 from run_app.adapters.claude_lift_prompt import lift_system_prompt, lift_user_prompt, parse_lift
 from run_app.adapters.claude_prompt import (
     PROPOSAL_SCHEMA,
+    maintenance_body,
+    maintenance_schema,
+    maintenance_system_prompt,
+    parse_maintenance,
     parse_proposal,
     proposal_body,
     system_prompt,
@@ -25,21 +29,26 @@ from run_app.models import (
     GuardrailFailure,
     LiftExercise,
     LiftRequest,
+    Proposal,
     ProposalRequest,
     RunType,
     Weekday,
     WeightUnit,
 )
+from run_app.plan import week_of
 from tests.plans import (
     GEAR,
     HALF,
     LB_KG,
+    MAINTENANCE_TEMPLATE,
     MILE_M,
     STARTS_ON,
     TEMPLATE,
     ZONES,
     context,
     design_plan,
+    maintenance_context,
+    maintenance_plan,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -67,6 +76,24 @@ def _request() -> ProposalRequest:
         TEMPLATE,
         exercises=tuple(suggest(GEAR)),
         gear=("Dumbbells", "Kettlebell", "Flat bench", "Sandbag"),
+    )
+
+
+def _maintenance_request(first_week: int = 1) -> ProposalRequest:
+    """A maintenance plan at 24 mi a week. A rebuild from `first_week` keeps the weeks before."""
+    plan = maintenance_plan()
+    kept = Proposal(
+        tuple(w for w in plan.weeks if w.number < first_week),
+        tuple(s for s in plan.sessions if week_of(STARTS_ON, s.on) < first_week),
+    )
+    return replace(
+        _request(),
+        event=None,
+        weeks=4,
+        template=MAINTENANCE_TEMPLATE,
+        weekly_target_m=24 * MILE_M,
+        first_week=first_week,
+        kept=kept if first_week > 1 else None,
     )
 
 
@@ -323,3 +350,82 @@ def test_a_lift_retry_holds_the_previous_session_and_its_failures() -> None:
     assert 'Your previous session:\n{"description":"Light legs + core"' in prompt
     assert "- heavy_legs: Heavy legs lifting on Monday." in prompt
     assert prompt.endswith("Return a corrected session.")
+
+
+def test_a_maintenance_answer_has_sessions_and_code_derives_its_4_weeks() -> None:
+    request = _maintenance_request()
+    body = maintenance_body(maintenance_plan(), request).model_dump()
+
+    proposal = parse_maintenance(body, request)
+
+    assert "weeks" not in body
+    assert proposal == maintenance_plan()
+    assert [w.number for w in proposal.weeks] == [1, 2, 3, 4]
+    assert check(proposal, maintenance_context()) == []
+
+
+def test_a_maintenance_rebuild_parses_the_weeks_that_have_not_started() -> None:
+    request = _maintenance_request(first_week=3)
+    plan = maintenance_plan()
+    later = Proposal((), plan.sessions[10:], plan.lifts[4:])
+
+    proposal = parse_maintenance(maintenance_body(later, request).model_dump(), request)
+
+    assert (proposal.sessions, proposal.lifts) == (later.sessions, later.lifts)
+    assert proposal.weeks == plan.weeks[2:]
+
+
+@pytest.mark.parametrize(
+    ("data", "first_week"),
+    [
+        ({"weeks": [], "sessions": [], "lifts": []}, 1),
+        ({"sessions": []}, 1),
+        ({"sessions": [{**SESSION, "week": 5}], "lifts": []}, 1),
+        ({"sessions": [], "lifts": [{**LIFT, "week": 0}]}, 1),
+        ({"sessions": [{**SESSION, "week": 2}], "lifts": []}, 3),
+        ({"sessions": [], "lifts": [{**LIFT, "week": 2}]}, 3),
+    ],
+)
+def test_a_maintenance_answer_off_the_schema_is_invalid(data: JsonValue, first_week: int) -> None:
+    with pytest.raises(InvalidProposalError):
+        parse_maintenance(data, _maintenance_request(first_week))
+
+
+def test_the_maintenance_schema_has_no_weeks_and_asks_for_the_weeks_not_started() -> None:
+    assert "weeks" not in json.dumps(maintenance_schema(1))
+    assert json.dumps(maintenance_schema(1)).count('"week": {"enum": [1, 2, 3, 4]}') == 2
+    assert json.dumps(maintenance_schema(3)).count('"week": {"enum": [3, 4]}') == 2
+
+
+def test_the_maintenance_prompts_quote_the_target_and_the_rules() -> None:
+    system = maintenance_system_prompt()
+    prompt = user_prompt(_maintenance_request())
+
+    for value in ("+10%", "33%", "90% of its aim", "110%", "at most 20%", "30 min"):
+        assert value in system
+    assert "2 lifting sessions in each week" in system
+    assert "There is no taper and no lifting load rule." in system
+    assert "lift_sets" not in system
+    assert "Weekly volume target: 24.0 mi per week." in prompt
+    assert "lifting days Tuesday, Thursday" in prompt
+    assert "Give sessions for weeks 1 to 4 only." in prompt
+    assert "Goal event" not in prompt
+
+
+def test_a_maintenance_rebuild_asks_for_the_weeks_that_have_not_started() -> None:
+    prompt = user_prompt(_maintenance_request(first_week=3))
+
+    assert "Week 1 has started and stays as it is: 24.0 mi." in prompt
+    assert "Week 2 has started and stays as it is: 24.0 mi." in prompt
+    assert "Give sessions for weeks 3 to 4 only." in prompt
+
+
+def test_a_maintenance_retry_holds_the_previous_sessions_and_no_weeks() -> None:
+    failure = GuardrailFailure(Guardrail.LIGHT_QUALITY, "Week 4 has an interval run.", 4)
+    request = replace(_maintenance_request(), previous=maintenance_plan(), failures=(failure,))
+
+    prompt = user_prompt(request)
+
+    assert '"run_type":"threshold"' in prompt
+    assert '"weeks"' not in prompt
+    assert "- light_quality (week 4): Week 4 has an interval run." in prompt
