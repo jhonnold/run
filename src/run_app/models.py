@@ -1178,6 +1178,44 @@ class AdjustmentLog:
     calls_7_days: int
 
 
+class NoCheck(StrEnum):
+    """Why code did not check an activity for a trigger, or did not measure its pace or its heart
+    rate."""
+
+    STRENGTH = "strength"
+    UNLINKED = "unlinked"
+    """No run session of the active plan links to the activity."""
+    RACE = "race"
+    NO_PACE_ZONES = "no_pace_zones"
+    NO_FILE = "no_file"
+    """A hard session's reps come from the stored activity file, and none is stored."""
+    NO_REPS = "no_reps"
+    """The activity file has no workout reps."""
+    NO_PACE = "no_pace"
+    """The activity has no distance or no duration."""
+    HARD_SESSION = "hard_session"
+    """A hard session has no heart rate target."""
+    NO_HR_ZONES = "no_hr_zones"
+    NO_HEART_RATE = "no_heart_rate"
+
+
+@dataclass(frozen=True)
+class ActivityCheck:
+    """The trigger check of one activity, with the code and limits of the trigger job.
+
+    `not_checked` says why there is no check at all. `fired` is the trigger that the job fires
+    for the activity now, None when the check is inside the limits or the session is older than
+    the last 7 days. `adjustment` is the adjustment of the activity, once code has handled it.
+    """
+
+    not_checked: NoCheck | None
+    check: SessionCheck | None = None
+    pace_not_checked: NoCheck | None = None
+    heart_rate_not_checked: NoCheck | None = None
+    fired: TriggerKind | None = None
+    adjustment: Adjustment | None = None
+
+
 @dataclass(frozen=True)
 class ClaudeLogin:
     """The login state of the Claude CLI on the host."""

@@ -13,6 +13,7 @@ from run_app.models import (
     Activity,
     HeartRateCheck,
     Lap,
+    NoCheck,
     PaceCheck,
     PaceZone,
     PaceZones,
@@ -97,6 +98,42 @@ def _heart_rate(activity: Activity, hr_floors: Sequence[int] | None) -> HeartRat
     return HeartRateCheck(activity.average_hr, ceiling, over, HR_LIMIT_BPM, over > HR_LIMIT_BPM)
 
 
+def not_measured(
+    session: RunSession,
+    reps: Sequence[ReviewLap] | None,
+    zones: PaceZones,
+    hr_floors: Sequence[int] | None,
+    check: SessionCheck,
+) -> tuple[NoCheck | None, NoCheck | None]:
+    """Why `session_check` measured no pace and no heart rate on a linked run, when it did not.
+    The pace zones are known, but they may lack the session's zone."""
+    hard = session.run_type not in AVERAGE_RUNS
+    pace = None
+    if check.pace is None:
+        if all(z.name != session.pace_zone for z in zones.zones):
+            pace = NoCheck.NO_PACE_ZONES
+        elif hard and reps is None:
+            pace = NoCheck.NO_FILE
+        elif hard and all(lap.score is None for lap in reps or ()):
+            pace = NoCheck.NO_REPS
+        else:
+            pace = NoCheck.NO_PACE
+    heart_rate = None
+    if check.heart_rate is None:
+        if hard:
+            heart_rate = NoCheck.HARD_SESSION
+        elif hr_floors is None:
+            heart_rate = NoCheck.NO_HR_ZONES
+        else:
+            heart_rate = NoCheck.NO_HEART_RATE
+    return pace, heart_rate
+
+
+def activity_key(garmin_id: int) -> str:
+    """The cause of a trigger on a linked activity."""
+    return f"activity:{garmin_id}"
+
+
 def fired_triggers(
     plan: Plan, local_now: datetime, checks: Mapping[int, SessionCheck]
 ) -> tuple[Trigger, ...]:
@@ -119,6 +156,6 @@ def fired_triggers(
         elif s.activity is not None:
             check = checks.get(s.activity.garmin_id, NO_CHECK)
             if check.fired:
-                key = f"activity:{s.activity.garmin_id}"
+                key = activity_key(s.activity.garmin_id)
                 triggers.append(Trigger(check.fired[0], key, s, check))
     return tuple(sorted(triggers, key=lambda t: (t.session.on, kinds.index(t.kind))))

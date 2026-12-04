@@ -140,9 +140,12 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
     with TestClient(build_app()) as client:
         with migrated_engine.begin() as connection:
             connection.execute(text("DROP TABLE adjustment"))
+            connection.execute(text("DROP TABLE activity"))
         response = client.get("/api/adjustments")
+        check = client.get("/api/adjustments/activities/1")
 
     assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
+    assert (check.status_code, check.json()) == (503, {"detail": "Database unavailable"})
 
 
 @pytest.mark.usefixtures("migrated_engine")

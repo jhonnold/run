@@ -117,6 +117,7 @@ def _adjustment_manager(
         builds=builds,
         syncs=SqlSyncLog(engine),
         reps=reviews,
+        activities=SqlActivityStore(engine),
         hr_zones=SqlHeartRateZoneStore(engine),
         zones=zones,
         settings=settings,

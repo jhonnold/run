@@ -704,6 +704,9 @@ class FakeAdjustmentStore:
         row = self.rows[adjustment_id]
         self.rows[adjustment_id] = replace(row, status=status, reason=reason, kind=kind)
 
+    def by_key(self, key: str) -> Adjustment | None:
+        return next((self.rows[i] for i, k in self._keys.items() if k == key), None)
+
     def list(self) -> tuple[Adjustment, ...]:
         return tuple(sorted(self.rows.values(), key=lambda a: (a.at, a.id), reverse=True))
 
