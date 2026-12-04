@@ -900,6 +900,7 @@ describe("the plans client", () => {
     phase: "base",
     volume_m: 41_843,
     long_run_m: 12_875,
+    lift_sets: 14,
   };
   const session = {
     id: 7,
@@ -909,6 +910,35 @@ describe("the plans client", () => {
     pace_zone: "threshold",
     description: "2 x 2 mi",
     state: "planned",
+  };
+  const lift = {
+    id: 8,
+    on: "2026-12-09",
+    description: "Lift A",
+    minutes: 17.5,
+    groups: ["legs", "core"],
+    heavy_legs: true,
+    state: "planned",
+    exercises: [
+      {
+        exercise: "goblet_squat",
+        name: "Goblet squat",
+        group: "legs",
+        timed: false,
+        sets: 3,
+        reps: 10,
+        load_kg: 11.34,
+      },
+      {
+        exercise: "side_plank",
+        name: "Side plank",
+        group: "core",
+        timed: true,
+        sets: 2,
+        reps: 30,
+        load_kg: 0,
+      },
+    ],
   };
   const plan = {
     id: 3,
@@ -924,6 +954,7 @@ describe("the plans client", () => {
     baseline_weekly_m: 38_624,
     weeks: [week],
     sessions: [session],
+    lifts: [lift],
     created_at: "2026-12-04T18:00:00",
     approved_at: null,
   };
@@ -954,6 +985,7 @@ describe("the plans client", () => {
             phase: "base",
             volumeM: 41_843,
             longRunM: 12_875,
+            liftSets: 14,
           },
         ],
         sessions: [
@@ -967,16 +999,55 @@ describe("the plans client", () => {
             state: "planned",
           },
         ],
+        lifts: [
+          {
+            id: 8,
+            on: "2026-12-09",
+            description: "Lift A",
+            minutes: 17.5,
+            groups: ["legs", "core"],
+            heavyLegs: true,
+            state: "planned",
+            exercises: [
+              {
+                exercise: "goblet_squat",
+                name: "Goblet squat",
+                group: "legs",
+                timed: false,
+                sets: 3,
+                reps: 10,
+                loadKg: 11.34,
+              },
+              {
+                exercise: "side_plank",
+                name: "Side plank",
+                group: "core",
+                timed: true,
+                sets: 2,
+                reps: 30,
+                loadKg: 0,
+              },
+            ],
+          },
+        ],
         createdAt: "2026-12-04T18:00:00",
         approvedAt: null,
       },
     });
   });
 
-  it("fails on a run type it does not know", async () => {
+  it("fails on a run type or an exercise group it does not know", async () => {
     const odd = { ...plan, sessions: [{ ...session, run_type: "tempo" }] };
     stubFetch(() =>
       Promise.resolve(Response.json({ active: odd, pending: null })),
+    );
+
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
+
+    const exercise = { ...lift.exercises[0], group: "arms" };
+    const oddLift = { ...plan, lifts: [{ ...lift, exercises: [exercise] }] };
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: oddLift, pending: null })),
     );
 
     await expect(plansClient.get()).rejects.toThrow("invalid response");
@@ -986,6 +1057,7 @@ describe("the plans client", () => {
     const active = {
       ...plan,
       state: "active",
+      lifts: [],
       approved_at: "2026-12-04T19:00:00",
     };
     const fetchMock = vi.fn(() =>
@@ -997,6 +1069,7 @@ describe("the plans client", () => {
     await plansClient.reject(4);
 
     expect(plans.active?.approvedAt).toBe("2026-12-04T19:00:00");
+    expect(plans.active?.lifts).toEqual([]);
     expect(fetchMock).toHaveBeenCalledWith("/api/plans/3/approve", {
       method: "POST",
     });
@@ -1025,6 +1098,9 @@ describe("the plans client", () => {
           taper_weeks: [{ max_distance_m: 10_000, weeks: 2 }],
           taper_week_max: 0.85,
           reduced_run_max_min: 30,
+          heavy_leg_sets: 6,
+          lifting_drop_max: 0.75,
+          minutes_per_set: 2.5,
         }),
       ),
     );
@@ -1036,6 +1112,9 @@ describe("the plans client", () => {
       taperWeeks: [{ maxDistanceM: 10_000, weeks: 2 }],
       taperWeekMax: 0.85,
       reducedRunMaxMin: 30,
+      heavyLegSets: 6,
+      liftingDropMax: 0.75,
+      minutesPerSet: 2.5,
     });
   });
 });

@@ -1278,6 +1278,8 @@ export interface SkeletonWeek {
   phase: Phase;
   volumeM: number;
   longRunM: number;
+  /** The lifting load: the sets of the lifting sessions of the week. */
+  liftSets: number;
 }
 
 /** A run session of the detail window. Its paces come from the pace zones. */
@@ -1292,6 +1294,32 @@ export interface RunSession {
   state: "planned";
 }
 
+/** One exercise of a lifting session. The repetitions of a timed exercise are seconds. */
+export interface LiftExercise {
+  /** The catalog key of the exercise. */
+  exercise: string;
+  name: string;
+  group: ExerciseGroup;
+  timed: boolean;
+  sets: number;
+  reps: number;
+  /** Kilograms per dumbbell, kettlebell or bar; 0 is body weight. */
+  loadKg: number;
+}
+
+/** A lifting session of the detail window, with its exercises in order. */
+export interface LiftingSession {
+  id: number | null;
+  /** The ISO date (YYYY-MM-DD) of the session. */
+  on: string;
+  description: string;
+  minutes: number;
+  groups: ExerciseGroup[];
+  heavyLegs: boolean;
+  state: "planned";
+  exercises: LiftExercise[];
+}
+
 export interface Plan {
   id: number;
   kind: "event";
@@ -1302,6 +1330,7 @@ export interface Plan {
   baselineWeeklyM: number;
   weeks: SkeletonWeek[];
   sessions: RunSession[];
+  lifts: LiftingSession[];
   /** UTC times with no offset. */
   createdAt: string;
   approvedAt: string | null;
@@ -1327,6 +1356,14 @@ export interface GuardrailLimits {
   taperWeeks: TaperWeeks[];
   taperWeekMax: number;
   reducedRunMaxMin: number;
+  /** The loaded legs sets that make a lifting session heavy legs. */
+  heavyLegSets: number;
+  /**
+   * The most lifting load of a peak or taper week, as a share of the lowest build week with
+   * lifting.
+   */
+  liftingDropMax: number;
+  minutesPerSet: number;
 }
 
 export interface PlansClient {
@@ -1384,7 +1421,9 @@ function parseSkeletonWeek(item: unknown): SkeletonWeek {
     "volume_m" in item &&
     typeof item.volume_m === "number" &&
     "long_run_m" in item &&
-    typeof item.long_run_m === "number"
+    typeof item.long_run_m === "number" &&
+    "lift_sets" in item &&
+    typeof item.lift_sets === "number"
   ) {
     return {
       number: item.number,
@@ -1392,6 +1431,7 @@ function parseSkeletonWeek(item: unknown): SkeletonWeek {
       phase: item.phase,
       volumeM: item.volume_m,
       longRunM: item.long_run_m,
+      liftSets: item.lift_sets,
     };
   }
   throw new PlansError(INVALID);
@@ -1429,6 +1469,74 @@ function parseRunSession(item: unknown): RunSession {
   throw new PlansError(INVALID);
 }
 
+function parseLiftExercise(item: unknown): LiftExercise {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "exercise" in item &&
+    typeof item.exercise === "string" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "group" in item &&
+    isExerciseGroup(item.group) &&
+    "timed" in item &&
+    typeof item.timed === "boolean" &&
+    "sets" in item &&
+    typeof item.sets === "number" &&
+    "reps" in item &&
+    typeof item.reps === "number" &&
+    "load_kg" in item &&
+    typeof item.load_kg === "number"
+  ) {
+    return {
+      exercise: item.exercise,
+      name: item.name,
+      group: item.group,
+      timed: item.timed,
+      sets: item.sets,
+      reps: item.reps,
+      loadKg: item.load_kg,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseLiftingSession(item: unknown): LiftingSession {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    isNumberOrNull(item.id) &&
+    "on" in item &&
+    typeof item.on === "string" &&
+    "description" in item &&
+    typeof item.description === "string" &&
+    "minutes" in item &&
+    typeof item.minutes === "number" &&
+    "groups" in item &&
+    Array.isArray(item.groups) &&
+    item.groups.every(isExerciseGroup) &&
+    "heavy_legs" in item &&
+    typeof item.heavy_legs === "boolean" &&
+    "state" in item &&
+    item.state === "planned" &&
+    "exercises" in item &&
+    Array.isArray(item.exercises)
+  ) {
+    return {
+      id: item.id,
+      on: item.on,
+      description: item.description,
+      minutes: item.minutes,
+      groups: item.groups,
+      heavyLegs: item.heavy_legs,
+      state: item.state,
+      exercises: item.exercises.map(parseLiftExercise),
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
 function parsePlan(item: unknown): Plan | null {
   if (item === null) return null;
   if (
@@ -1448,6 +1556,8 @@ function parsePlan(item: unknown): Plan | null {
     Array.isArray(item.weeks) &&
     "sessions" in item &&
     Array.isArray(item.sessions) &&
+    "lifts" in item &&
+    Array.isArray(item.lifts) &&
     "created_at" in item &&
     typeof item.created_at === "string" &&
     "approved_at" in item &&
@@ -1462,6 +1572,7 @@ function parsePlan(item: unknown): Plan | null {
       baselineWeeklyM: item.baseline_weekly_m,
       weeks: item.weeks.map(parseSkeletonWeek),
       sessions: item.sessions.map(parseRunSession),
+      lifts: item.lifts.map(parseLiftingSession),
       createdAt: item.created_at,
       approvedAt: item.approved_at,
     };
@@ -1510,7 +1621,13 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     "taper_week_max" in body &&
     typeof body.taper_week_max === "number" &&
     "reduced_run_max_min" in body &&
-    typeof body.reduced_run_max_min === "number"
+    typeof body.reduced_run_max_min === "number" &&
+    "heavy_leg_sets" in body &&
+    typeof body.heavy_leg_sets === "number" &&
+    "lifting_drop_max" in body &&
+    typeof body.lifting_drop_max === "number" &&
+    "minutes_per_set" in body &&
+    typeof body.minutes_per_set === "number"
   ) {
     return {
       weeklyIncreaseMax: body.weekly_increase_max,
@@ -1519,6 +1636,9 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
       taperWeeks: body.taper_weeks.map(parseTaperWeeks),
       taperWeekMax: body.taper_week_max,
       reducedRunMaxMin: body.reduced_run_max_min,
+      heavyLegSets: body.heavy_leg_sets,
+      liftingDropMax: body.lifting_drop_max,
+      minutesPerSet: body.minutes_per_set,
     };
   }
   throw new PlansError(INVALID);

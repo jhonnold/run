@@ -389,6 +389,7 @@ const PLAN: Plan = {
       index < 5 ? "base" : index < 11 ? "build" : index < 13 ? "peak" : "taper",
     volumeM: miles * METERS_PER_MILE,
     longRunM: (LONG_RUNS_MI[index] ?? 0) * METERS_PER_MILE,
+    liftSets: 0,
   })),
   sessions: [
     run("2026-12-01", "easy", 5, "easy"),
@@ -397,6 +398,7 @@ const PLAN: Plan = {
     run("2026-12-09", "interval", 6, "interval", "6 x 800 m"),
     run("2026-12-12", "long", 9, "easy"),
   ],
+  lifts: [],
   createdAt: "2026-11-29T16:00:00",
   approvedAt: null,
 };
@@ -414,6 +416,9 @@ const LIMITS: GuardrailLimits = {
   ],
   taperWeekMax: 0.85,
   reducedRunMaxMin: 30,
+  heavyLegSets: 6,
+  liftingDropMax: 0.75,
+  minutesPerSet: 2.5,
 };
 
 /** The predicted range of a half marathon from a 10K in 44:10 and a longest run of 10 km. */
