@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -86,12 +87,26 @@ def test_a_key_that_hevy_does_not_accept_is_not_stored(
     assert SqlHevyStore(migrated_engine).load_key() is None
 
 
-def test_a_blank_key_is_not_sent_to_hevy(migrated_engine: Engine) -> None:
+@pytest.mark.parametrize(
+    ("api_key", "detail"),
+    [
+        ("  ", "Paste the Hevy API key."),
+        ("secret\nhevy-key", "That does not look like a Hevy API key."),
+        ("secret hevy-key", "That does not look like a Hevy API key."),
+        ("secret\x00hevy-key", "That does not look like a Hevy API key."),
+        ("secret-hévy-key", "That does not look like a Hevy API key."),
+    ],
+)
+def test_a_blank_or_malformed_key_is_not_sent_to_hevy(
+    migrated_engine: Engine, api_key: str, detail: str, caplog: pytest.LogCaptureFixture
+) -> None:
     hevy = FakeHevyClient()
-    with _client(migrated_engine, hevy) as client:
-        response = client.put("/api/hevy/connection", json={"api_key": "  "})
+    with caplog.at_level(logging.DEBUG), _client(migrated_engine, hevy) as client:
+        response = client.put("/api/hevy/connection", json={"api_key": api_key})
 
-    assert (response.status_code, response.json()["detail"]) == (422, "Paste the Hevy API key.")
+    assert (response.status_code, response.json()["detail"]) == (422, detail)
+    assert "secret" not in response.text
+    assert "secret" not in caplog.text
     assert hevy.calls == []
 
 

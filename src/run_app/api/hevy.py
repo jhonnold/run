@@ -70,6 +70,9 @@ def put_connection(body: HevyKeyRequest, manager: Manager) -> HevyConnectionResp
     if not api_key:
         detail = "Paste the Hevy API key."
         raise _unprocessable(detail)
+    if not (api_key.isascii() and api_key.isprintable()) or any(c.isspace() for c in api_key):
+        detail = "That does not look like a Hevy API key."  # never echo the key
+        raise _unprocessable(detail)
     try:
         return _response(manager.connect(api_key))
     except HevyKeyRejectedError as error:
