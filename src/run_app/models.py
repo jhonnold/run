@@ -593,8 +593,18 @@ class RunType(StrEnum):
 
 
 class SessionState(StrEnum):
+    """The state of a session: planned, completed, partial, missed or skipped.
+
+    Skipped means that a disruption or your own choice excused the session. A hand mark or a link
+    completes a session. A run session is partial when its activity covers less than 80% of the
+    planned distance. A session is missed when its day ends with no activity and no hand mark.
+    """
+
     PLANNED = "planned"
     COMPLETED = "completed"
+    PARTIAL = "partial"
+    MISSED = "missed"
+    SKIPPED = "skipped"
 
 
 @dataclass(frozen=True)
@@ -622,6 +632,8 @@ class RunSession:
     description: str = ""
     id: int | None = None
     state: SessionState = SessionState.PLANNED
+    activity: Activity | None = None
+    """The activity linked to the session."""
 
 
 @dataclass(frozen=True)
@@ -669,6 +681,8 @@ class LiftingSession:
     state: SessionState = SessionState.PLANNED
     profile: EquipmentProfile = EquipmentProfile.HOME
     mark: HandMark | None = None
+    activity: Activity | None = None
+    """The activity linked to the session."""
 
 
 @dataclass(frozen=True)

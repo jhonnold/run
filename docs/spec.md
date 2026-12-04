@@ -135,8 +135,10 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 ### Links
 
-- The app links an activity to the session with the same date and type and the nearest distance or duration.
-- A session becomes partial when the activity is well short of the plan. It becomes missed when the day ends with no activity.
+- The app links an activity to the session with the same date and type and the nearest distance or duration. The date is the local date where the activity started. A run links to a run session and a strength activity to a lifting session. Each activity links to one session at most, and each session to one activity at most.
+- A session becomes partial when its activity covers less than 80% of the planned distance. It becomes missed when its day ends with no activity and no hand mark. An activity that syncs later completes it.
+- After each sync, and every minute, code links the activities of the active plan again from the start, so links and states survive a restart and a late upload. Completed sessions and their links stay when the plan is rebuilt.
+- Code scores each rep of a hard session against the pace zone of the session: in zone, fast or slow.
 - A manual link takes priority over an automatic link.
 
 ### Adjustments
@@ -168,7 +170,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - A switch of one lifting session to another profile rebuilds its exercises with one small Claude call, at most 2 tries. The guardrails check it before it replaces them, and it needs no approval.
 - Lifting load decreases in the peak and taper weeks of an event plan.
 - Code decides heavy legs and the length of a lifting session from its exercises.
-- In the first build, a Garmin strength activity or a manual mark completes a lifting session.
+- In the first build, a Garmin strength activity or a manual mark completes a lifting session. A strength activity on the day of a marked lifting session links to it, so the session counts one time.
 - In version 1.1, the app sends each planned lifting session to Hevy as a routine and reads completed Hevy workouts by polling. This needs a Hevy Pro API key. Hevy webhooks need a public address, so the app does not use them.
 - When Garmin and Hevy both record the same lifting session, the app counts it one time.
 
@@ -203,7 +205,7 @@ Tests for the plan flow use the fake Claude adapter with fixed proposals, valid 
 
 ## Open questions
 
-- The thresholds for partial, and for a pace or heart rate that is far from the target.
+- The thresholds for a pace or heart rate that is far from the target.
 - The Hevy Pro price. Hevy's own pages did not confirm it.
 - If Garmin returns BMI with weight for this account.
 - The rate limits of the Garmin Personal API. Garmin does not publish them.
