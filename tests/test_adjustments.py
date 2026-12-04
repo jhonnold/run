@@ -720,7 +720,7 @@ def test_a_pending_plan_or_a_running_build_waits_and_takes_no_cause() -> None:
 
 
 def test_the_job_checks_at_start_after_each_sync_and_from_six_each_morning() -> None:
-    """Each check reads the reps of the linked threshold run once, while it is in the last 7 days."""
+    """Each check reads the reps of the linked threshold run, while it is 7 days old at most."""
     plans = _linked_plan(EASY_FAST + 1)
     adjust = Adjust(plans=plans, reps=(), local_now=datetime.combine(day(2, 1), time(5)))
 
