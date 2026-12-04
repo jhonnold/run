@@ -7,25 +7,18 @@ import { useSettings } from "../settings";
 import { LogResultDialog } from "./LogResultDialog";
 import { ZONE_LABELS, ZoneCode, formatZone } from "./PaceZone";
 
-type ZonesState =
+export type ZonesState =
   | { kind: "loading" }
   | { kind: "ready"; zones: PaceZones | null }
   | { kind: "error"; message: string };
 
-interface PaceZonesPanelProps {
-  client: PaceZonesClient;
-  activities: ActivitiesClient;
-}
-
-export function PaceZonesPanel({
-  client,
-  activities,
-}: PaceZonesPanelProps): ReactElement {
-  const { units } = useSettings();
+/** Load the pace zones once. The setter shows the zones after a new result. */
+export function usePaceZones(
+  client: PaceZonesClient,
+): [ZonesState, (zones: PaceZones) => void] {
   const [state, setState] = useState<ZonesState>({ kind: "loading" });
-  const [logging, setLogging] = useState(false);
-  const closeDialog = useCallback(() => {
-    setLogging(false);
+  const setZones = useCallback((zones: PaceZones) => {
+    setState({ kind: "ready", zones });
   }, []);
 
   useEffect(() => {
@@ -46,6 +39,27 @@ export function PaceZonesPanel({
       active = false;
     };
   }, [client]);
+  return [state, setZones];
+}
+
+interface PaceZonesPanelProps {
+  client: PaceZonesClient;
+  activities: ActivitiesClient;
+  state: ZonesState;
+  onSaved: (zones: PaceZones) => void;
+}
+
+export function PaceZonesPanel({
+  client,
+  activities,
+  state,
+  onSaved,
+}: PaceZonesPanelProps): ReactElement {
+  const { units } = useSettings();
+  const [logging, setLogging] = useState(false);
+  const closeDialog = useCallback(() => {
+    setLogging(false);
+  }, []);
 
   return (
     <section className="card zones" aria-label="Pace zones">
@@ -97,7 +111,7 @@ export function PaceZonesPanel({
           current={state.zones}
           onClose={closeDialog}
           onSaved={(zones) => {
-            setState({ kind: "ready", zones });
+            onSaved(zones);
             setLogging(false);
           }}
         />

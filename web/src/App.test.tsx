@@ -42,6 +42,7 @@ import type {
   PlansClient,
   ResultEntry,
   RunReview,
+  RunSession,
   Route,
   RunReviewClient,
   SettingsClient,
@@ -342,6 +343,25 @@ const LONG_RUNS_MI = [
   8, 9, 9, 10, 8, 11, 12, 9, 12, 13, 10, 14, 12, 10, 8, 13.1,
 ];
 
+function run(
+  on: string,
+  runType: RunSession["runType"],
+  miles: number,
+  paceZone: RunSession["paceZone"],
+  description = "",
+): RunSession {
+  const distanceM = miles * METERS_PER_MILE;
+  return {
+    id: null,
+    on,
+    runType,
+    distanceM,
+    paceZone,
+    description,
+    state: "planned",
+  };
+}
+
 /** The design's 16-week half marathon plan, from Mon Nov 30, the day after `NOW`. */
 const PLAN: Plan = {
   id: 3,
@@ -363,7 +383,13 @@ const PLAN: Plan = {
     volumeM: miles * METERS_PER_MILE,
     longRunM: (LONG_RUNS_MI[index] ?? 0) * METERS_PER_MILE,
   })),
-  sessions: [],
+  sessions: [
+    run("2026-12-01", "easy", 5, "easy"),
+    run("2026-12-02", "threshold", 6, "threshold", "2 x 2 mi"),
+    run("2026-12-05", "long", 8, "easy"),
+    run("2026-12-09", "interval", 6, "interval", "6 x 800 m"),
+    run("2026-12-12", "long", 9, "easy"),
+  ],
   createdAt: "2026-11-29T16:00:00",
   approvedAt: null,
 };
@@ -750,11 +776,17 @@ describe("Pace zones", () => {
       thumbnail: null,
     };
     const strides = { ...park, garminId: 7, name: "Strides", distanceM: 800 };
+    const lift = {
+      ...park,
+      garminId: 8,
+      name: "Lift",
+      type: "strength" as const,
+    };
     renderAt("/plan", {
       paceZones: paceZonesWith(ZONES_10K, logged),
       activities: (since) => {
         sinces.push(since);
-        return Promise.resolve([park, strides]);
+        return Promise.resolve([park, strides, lift]);
       },
     });
     await openDialog();
@@ -776,6 +808,7 @@ describe("Pace zones", () => {
     expect(logged).toEqual([{ garminId: 1000 }]);
     expect(sinces).toEqual([isoDate(weekStart(NOW, 11))]);
     expect(screen.queryByText("Strides")).not.toBeInTheDocument();
+    expect(screen.queryByText("Lift")).not.toBeInTheDocument();
   });
 
   it("keeps the save off for a time of zero or no distance", async () => {
@@ -786,11 +819,41 @@ describe("Pace zones", () => {
 
     enterResult("10K", "0:00", "2026-11-20");
     expect(save).toBeDisabled();
+    enterResult("10K", "44:10", "2026-11-20");
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
     enterResult("", "44:10", "2026-11-20");
     expect(save).toBeDisabled();
     fireEvent.click(save);
 
     expect(logged).toEqual([]);
+  });
+
+  it("gives each session of the detail window the paces of its zone now", async () => {
+    renderAt("/plan", {
+      paceZones: paceZonesWith(ZONES_10K),
+      plans: plansWith({ active: PLAN, pending: null }),
+    });
+    const wednesday = (): HTMLElement =>
+      within(screen.getByRole("region", { name: "Week 1" })).getAllByRole(
+        "listitem",
+      )[2] ?? document.body;
+    await openDialog();
+    expect(wednesday()).toHaveTextContent(
+      "Wed 12/2T2 x 2 mi6.0 mi · T 7:17–7:38 /mi",
+    );
+
+    enterResult("5K", "20:00", "2026-11-20");
+    const save = screen.getByRole("button", { name: "Update pace zones" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(wednesday()).toHaveTextContent("6.0 mi · T 6:52–7:12 /mi");
+    });
   });
 
   it("shows why a log fails", async () => {
@@ -890,6 +953,26 @@ describe("Plan", () => {
       screen.getByRole("img", {
         name: "Weekly miles across 16 weeks, peaking at 42 in week 12.",
       }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the sessions of the detail weeks alone, in kilometers", async () => {
+    renderAt("/plan", {
+      paceZones: paceZonesWith(ZONES_10K),
+      plans: plansWith({ active: PLAN, pending: null }),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+    const detail = await screen.findByRole("region", { name: "Detail window" });
+
+    const weeks = within(detail).getAllByRole("region");
+    expect(weeks.map((week) => week.getAttribute("aria-label"))).toEqual([
+      "Week 1",
+      "Week 2",
+    ]);
+    expect(within(weeks[0] ?? detail).getAllByRole("listitem")).toHaveLength(7);
+    expect(weeks[0]).toHaveTextContent("Week 130.6 km");
+    expect(
+      await within(detail).findByText("8.0 km · E 5:12–6:14 /km"),
     ).toBeInTheDocument();
   });
 
