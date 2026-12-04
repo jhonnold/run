@@ -48,7 +48,7 @@ RUN_TYPE_KEYS = frozenset(
 STRENGTH_TYPE_KEYS = frozenset({"strength_training"})
 
 
-def _domain_error(error: Exception) -> Exception:
+def domain_error(error: Exception) -> Exception:
     """Translate a library or HTTP error into a domain error."""
     if isinstance(error, HttpError):
         rejected = 400 <= error.status_code < 500 and error.status_code != 429  # noqa: PLR2004
@@ -72,7 +72,7 @@ class GarminKeyChecker:
             try:
                 authenticator.obtain_token(api_key, force_refresh=True)
             except (GarminPersonalApiError, requests.RequestException) as error:
-                raise _domain_error(error) from error
+                raise domain_error(error) from error
 
 
 class _GarminActivityType(BaseModel):
@@ -122,7 +122,7 @@ def _activity(raw: dict[str, object]) -> Activity | None:
     )
 
 
-def _bearer_token(api_key: str, token_cache_file: Path, session: requests.Session | None) -> str:
+def bearer_token(api_key: str, token_cache_file: Path, session: requests.Session | None) -> str:
     """Exchange the key for a bearer token, or reuse the cached one."""
     with PersonalApiAuthenticator(
         session=session,
@@ -147,11 +147,11 @@ class GarminActivitySource:
     def fetch(self, api_key: str, start: date, end: date) -> GarminFetch:
         """Read every activity from `start` to `end`, inclusive, one page at a time."""
         try:
-            token = _bearer_token(api_key, self._token_cache_file, self._session)
+            token = bearer_token(api_key, self._token_cache_file, self._session)
             with GarminPersonalApiClient(token, session=self._session) as client:
                 return self._read_pages(client, start, end)
         except (GarminPersonalApiError, requests.RequestException) as error:
-            raise _domain_error(error) from error
+            raise domain_error(error) from error
         except ValidationError as error:
             raise GarminUnavailableError from error
 
@@ -196,7 +196,7 @@ class GarminActivityFileSource:
     def download(self, api_key: str, garmin_id: int) -> bytes | None:
         """Return None when Garmin has no file for the activity."""
         try:
-            token = _bearer_token(api_key, self._token_cache_file, self._session)
+            token = bearer_token(api_key, self._token_cache_file, self._session)
             with GarminPersonalApiClient(token, session=self._session) as client:
                 try:
                     return client.download_activity(garmin_id)
@@ -208,7 +208,7 @@ class GarminActivityFileSource:
                     # The library raises its base error when the file is empty.
                     return None
         except (GarminPersonalApiError, requests.RequestException) as error:
-            raise _domain_error(error) from error
+            raise domain_error(error) from error
 
 
 class _GarminHeartRateZones(BaseModel):
@@ -261,11 +261,11 @@ class GarminHeartRateZoneSource:
     def fetch(self, api_key: str) -> HeartRateZoneFetch:
         """A body of an unknown shape gives no zones, but its raw response is still kept."""
         try:
-            token = _bearer_token(api_key, self._token_cache_file, self._session)
+            token = bearer_token(api_key, self._token_cache_file, self._session)
             with GarminPersonalApiClient(token, session=self._session) as client:
                 body = client.get_heart_rate_zones()
         except (GarminPersonalApiError, requests.RequestException) as error:
-            raise _domain_error(error) from error
+            raise domain_error(error) from error
         fetched_at = self._now()
         response = GarminResponse(HR_ZONES_PATH, fetched_at, json.dumps(body))
         try:

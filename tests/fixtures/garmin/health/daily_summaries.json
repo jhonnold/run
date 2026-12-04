@@ -1,0 +1,5 @@
+{"data": [
+{"calendarDate": "2026-12-01", "restingHeartRate": 48, "bodyBatteryAtWakeTime": 74, "averageStressLevel": 28, "totalSteps": 6210},
+{"calendarDate": "2026-12-02", "restingHeartRate": null, "bodyBatteryAtWakeTime": null, "averageStressLevel": -1, "totalSteps": 0},
+{"calendarDate": "2026-12-03", "restingHeartRate": 47, "bodyBatteryAtWakeTime": 81, "averageStressLevel": 31, "totalSteps": 11050}
+]}
