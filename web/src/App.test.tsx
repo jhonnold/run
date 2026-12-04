@@ -675,6 +675,8 @@ function buildsWith(
   started: GoalEvent[] = [],
   targets: number[] = [],
   saved: TuneUpRace[][] = [],
+  changed: GoalEvent[] = [],
+  removed: number[] = [],
 ): BuildsClient {
   return {
     start: (event) => {
@@ -693,6 +695,14 @@ function buildsWith(
     },
     latest: () =>
       Promise.resolve((latest.length > 1 ? latest.shift() : latest[0]) ?? null),
+    changeEvent: (event) => {
+      changed.push(event);
+      return Promise.resolve(buildOf(event));
+    },
+    removeEvent: (weeklyTargetM) => {
+      removed.push(weeklyTargetM);
+      return Promise.resolve(maintenanceBuild({ weeklyTargetM }));
+    },
   };
 }
 
@@ -2602,51 +2612,82 @@ describe("Plan build", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("tries a failed event build again: the same tune-up races beside an event plan, a new event beside maintenance", async () => {
-    // The active plan has City 10K; the failed build added a parkrun. Beside an active
-    // maintenance plan, the failed build was a new goal event, which starts again as one.
+  it("tries a failed build again: the same tune-up races or the changed event beside an event plan, a new event beside maintenance, and the target", async () => {
+    // The active plan has City 10K. One failed build added a parkrun, one changed the goal, and
+    // one removed the event. Beside an active maintenance plan, the failed build was a new goal
+    // event, which starts again as one.
     const parkrun = { name: "Parkrun", distanceM: 5000, runOn: "2026-12-12" };
+    const error = "Claude is not logged in.";
     const failed = buildOf(EVENT, {
       state: "failed",
       event: { ...EVENT, tuneUps: [CITY_10K, parkrun] },
-      error: "Claude is not logged in.",
+      error,
     });
+    const goal = { ...EVENT, goalS: 6120 };
+    const edit = buildOf(goal, {
+      state: "failed",
+      event: { ...goal, tuneUps: [CITY_10K] },
+      error,
+    });
+    const removal = maintenanceBuild({ state: "failed", error });
     const active = TUNE_UP_PLANS.active;
     const maintenance = active && {
       ...active,
       kind: "maintenance" as const,
       event: null,
     };
-    for (const [plans, sent] of [
-      [TUNE_UP_PLANS, "saved"],
-      [{ active: maintenance, pending: null }, "started"],
+    const none = {
+      saved: [],
+      started: [],
+      changed: [],
+      targets: [],
+      removed: [],
+    };
+    for (const [plans, build, sent] of [
+      [TUNE_UP_PLANS, failed, { ...none, saved: [[CITY_10K, parkrun]] }],
+      [TUNE_UP_PLANS, edit, { ...none, changed: [goal] }],
+      [TUNE_UP_PLANS, removal, { ...none, targets: [20 * METERS_PER_MILE] }],
+      [
+        { active: maintenance, pending: null },
+        failed,
+        { ...none, started: [EVENT] },
+      ],
     ] as const) {
-      const started: GoalEvent[] = [];
-      const saved: TuneUpRace[][] = [];
+      const calls = {
+        saved: [] as TuneUpRace[][],
+        started: [] as GoalEvent[],
+        changed: [] as GoalEvent[],
+        targets: [] as number[],
+        removed: [] as number[],
+      };
       renderAt("/plan", {
         plans: plansWith(plans),
-        builds: buildsWith([failed], started, [], saved),
+        builds: buildsWith(
+          [build],
+          calls.started,
+          calls.targets,
+          calls.saved,
+          calls.changed,
+          calls.removed,
+        ),
       });
 
       const status = await screen.findByRole("region", { name: "Plan build" });
       fireEvent.click(
         within(status).getByRole("button", { name: "Show each try" }),
       );
-      const dialog = screen.getByRole("dialog", {
-        name: "Claude is not logged in.",
-      });
+      const dialog = screen.getByRole("dialog", { name: error });
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Try again" }),
       );
 
+      const kind = build === removal ? "maintenance" : "event";
       expect(
-        await screen.findByRole("dialog", { name: "Building your event plan" }),
+        await screen.findByRole("dialog", {
+          name: `Building your ${kind} plan`,
+        }),
       ).toBeInTheDocument();
-      expect({ saved, started }).toEqual(
-        sent === "saved"
-          ? { saved: [[CITY_10K, parkrun]], started: [] }
-          : { saved: [], started: [EVENT] },
-      );
+      expect(calls).toEqual(sent);
       cleanup();
     }
   });

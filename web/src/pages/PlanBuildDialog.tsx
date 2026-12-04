@@ -125,7 +125,8 @@ const MAINTENANCE_TEXT = {
 
 /**
  * Start a build of the same kind: the same event, or the same weekly volume target. Beside an
- * active event plan, a failed event build is a rebuild for its tune-up races, so it saves them again.
+ * active event plan, a failed event build is a rebuild: with the active event and goal, for its
+ * tune-up races, so it saves them again; else for a changed event or goal, so it changes it again.
  */
 async function startAgain(
   builds: BuildsClient,
@@ -134,11 +135,21 @@ async function startAgain(
 ): Promise<PlanBuild> {
   if (build.event !== null) {
     const { active } = await plans.get();
-    if (active?.kind === "event")
-      return builds.saveTuneUps(build.event.tuneUps);
-    // A new goal event starts with no tune-up races.
     const { name, distanceM, runOn, goalS } = build.event;
-    return builds.start({ name, distanceM, runOn, goalS });
+    const event = { name, distanceM, runOn, goalS };
+    if (active?.kind === "event" && active.event !== null) {
+      const now = active.event;
+      const same =
+        now.name === name &&
+        now.distanceM === distanceM &&
+        now.runOn === runOn &&
+        now.goalS === goalS;
+      return same
+        ? builds.saveTuneUps(build.event.tuneUps)
+        : builds.changeEvent(event);
+    }
+    // A new goal event starts with no tune-up races.
+    return builds.start(event);
   }
   if (build.weeklyTargetM !== null) {
     return builds.startMaintenance(build.weeklyTargetM);

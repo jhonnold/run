@@ -559,3 +559,32 @@ def get_guardrails() -> GuardrailLimitsBody:
         light_quality_share_max=guardrail_limits.LIGHT_QUALITY_SHARE_MAX,
         maintenance_lifts=guardrail_limits.MAINTENANCE_LIFTS,
     )
+
+
+@router.post("/plan-builds/event-change", status_code=status.HTTP_202_ACCEPTED)
+def post_event_change_build(
+    body: EventBody, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> PlanBuildBody:
+    """Change the event or the goal of the active event plan, keep its tune-up races, and rebuild
+    its weeks that have not started. It runs in the background; poll the latest build. 409 with
+    no active event plan, with a pending plan or a running build. 422 for an unchanged event, an
+    event out of its limits, a taper in a week that has started, a started event week or a
+    tune-up race that is not before the new event week."""
+    with _http_errors():
+        build = manager.change_event(Event(body.name, body.distance_m, body.run_on, body.goal_s))
+    tasks.add_task(manager.run, build.id)
+    return _build_body(build)
+
+
+@router.post("/plan-builds/event-removal", status_code=status.HTTP_202_ACCEPTED)
+def post_event_removal_build(
+    body: TargetUpdate, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> PlanBuildBody:
+    """Remove the event: save the weekly volume target and build a maintenance plan from current
+    fitness. It runs in the background; poll the latest build. The event plan stays active until
+    approval. 409 with no active event plan, with a pending plan or a running build. 422 for a
+    target out of its limits."""
+    with _http_errors():
+        build = manager.remove_event(body.weekly_target_m)
+    tasks.add_task(manager.run, build.id)
+    return _build_body(build)

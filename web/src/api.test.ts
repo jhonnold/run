@@ -1925,6 +1925,49 @@ describe("the plan builds client", () => {
     });
   });
 
+  it("posts a change to the event and a removal of the event, and gives the reason when one cannot start", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json(
+          { ...build, event: { ...event, tune_ups: [] } },
+          { status: 202 },
+        ),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const goal = {
+      name: event.name,
+      distanceM: event.distance_m,
+      runOn: event.run_on,
+      goalS: event.goal_s,
+    };
+
+    const changed = await buildsClient.changeEvent(goal);
+    await buildsClient.removeEvent(32_186.88);
+
+    expect(changed.event).toEqual({ ...goal, tuneUps: [] });
+    const post = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    };
+    expect(fetchMock.mock.calls).toEqual([
+      [
+        "/api/plan-builds/event-change",
+        { ...post, body: JSON.stringify(event) },
+      ],
+      [
+        "/api/plan-builds/event-removal",
+        { ...post, body: JSON.stringify({ weekly_target_m: 32_186.88 }) },
+      ],
+    ]);
+    const detail = "The event and the goal did not change.";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 422 })),
+    );
+    await expect(buildsClient.changeEvent(goal)).rejects.toThrow(detail);
+    await expect(buildsClient.removeEvent(1)).rejects.toThrow(detail);
+  });
+
   it("gives the reason when a build cannot start", async () => {
     const detail = "A plan build is already running.";
     stubFetch(() =>
