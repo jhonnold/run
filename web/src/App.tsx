@@ -132,7 +132,10 @@ export function App({
                   />
                 }
               />
-              <Route path="/settings" element={<Settings claude={claude} />} />
+              <Route
+                path="/settings"
+                element={<Settings claude={claude} plans={plans} />}
+              />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
                   <Route
