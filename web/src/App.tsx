@@ -6,6 +6,7 @@ import {
   buildsClient,
   claudeClient,
   fetchActivities,
+  fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
   garminClient,
@@ -18,6 +19,7 @@ import {
 } from "./api";
 import type {
   ActivitiesClient,
+  AdjustmentsClient,
   BuildsClient,
   ClaudeClient,
   GarminClient,
@@ -38,6 +40,7 @@ import { MapView } from "./map/MapView";
 import type { MapViewComponent } from "./map/MapView";
 import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
+import { Adjustments } from "./pages/Adjustments";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
@@ -69,12 +72,19 @@ interface AppProps {
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
   clock?: () => Date;
+  adjustments?: AdjustmentsClient;
 }
 
 const systemClock = (): Date => new Date();
 
 /** Pages that are built. Every other navigation entry shows a placeholder. */
-const BUILT = new Set(["/", "/activities", "/plan", "/settings"]);
+const BUILT = new Set([
+  "/",
+  "/activities",
+  "/plan",
+  "/settings",
+  "/adjustments",
+]);
 
 export function App({
   garmin = garminClient,
@@ -92,6 +102,7 @@ export function App({
   hevy = hevyClient,
   mapView = MapView,
   clock = systemClock,
+  adjustments = fetchAdjustments,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -156,6 +167,10 @@ export function App({
               <Route
                 path="/settings"
                 element={<Settings claude={claude} plans={plans} />}
+              />
+              <Route
+                path="/adjustments"
+                element={<Adjustments client={adjustments} />}
               />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
