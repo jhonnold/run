@@ -1,5 +1,6 @@
 from datetime import date, datetime
 
+from pydantic import JsonValue
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -340,6 +341,30 @@ class PlanBuildRow(Base):
     kind: Mapped[str] = mapped_column(Text, server_default="event")
     weekly_target_m: Mapped[float | None]
     base_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
+
+
+class AdjustmentRow(Base):
+    """One adjustment of the active plan after a trigger. `trigger_key` names the cause, with no
+    database id, and is unique: a cause that has a row never starts another one. `failures`
+    holds [try, guardrail, week or null, detail] lists, and `changes` {"before", "after"} objects
+    with the content of each changed session, or null. `at` is UTC with no offset."""
+
+    __tablename__ = "adjustment"
+    __table_args__ = (UniqueConstraint("trigger_key", name="uq_adjustment_trigger_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime]
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plan.id"))
+    trigger: Mapped[str] = mapped_column(Text)
+    trigger_key: Mapped[str | None] = mapped_column(Text)
+    trigger_on: Mapped[date | None]
+    trigger_run_type: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    tries: Mapped[int]
+    failures: Mapped[list[list[int | str | None]]] = mapped_column(JSON)
+    changes: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON)
 
 
 class LiftRebuildRow(Base):

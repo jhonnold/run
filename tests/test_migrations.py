@@ -329,3 +329,27 @@ def test_a_downgrade_drops_the_hevy_tables(database_path: Path) -> None:
     assert {"hevy_connection", "hevy_exercise_template", "hevy_routine"}.isdisjoint(tables)
     assert "unplanned_activity" in tables
     engine.dispose()
+
+
+def test_a_downgrade_to_0018_drops_the_adjustments(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0019",
+        """
+        INSERT INTO adjustment (at, plan_id, trigger, trigger_key, status, reason, tries,
+            failures, changes)
+            VALUES ('2026-12-10 07:00:00', 1, 'missed', 'missed:2026-12-09:threshold',
+            'applied', 'Moved.', 1, '[]', '[]');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0018")
+
+    assert "adjustment" not in inspect(engine).get_table_names()
+    assert SqlPlanStore(engine).active() is not None
+    engine.dispose()
