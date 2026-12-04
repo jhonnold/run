@@ -17,6 +17,7 @@ from claude_agent_sdk import (
 )
 
 from run_app.adapters.claude import ClaudeLoginProbe, ClaudeProposer
+from run_app.adapters.claude_adjust_prompt import adjust_system_prompt, adjustment_schema
 from run_app.adapters.claude_lift_prompt import LIFT_SCHEMA, lift_system_prompt
 from run_app.adapters.claude_prompt import (
     event_schema,
@@ -26,6 +27,8 @@ from run_app.adapters.claude_prompt import (
 )
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.models import (
+    AdjustmentProposal,
+    AdjustmentRequest,
     BaselineValues,
     ClaudeLogin,
     DistanceUnit,
@@ -34,11 +37,26 @@ from run_app.models import (
     LiftExercise,
     LiftRequest,
     ProposalRequest,
+    SessionMove,
+    Trigger,
+    TriggerKind,
+    Weekday,
     WeightUnit,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan, maintenance_plan
+from tests.plans import (
+    HALF,
+    MILE_M,
+    STARTS_ON,
+    TEMPLATE,
+    ZONES,
+    active,
+    day,
+    design_plan,
+    maintenance_plan,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
+MILES = DistanceUnit.MILES
 REQUEST = ProposalRequest(
     HALF,
     STARTS_ON,
@@ -164,6 +182,25 @@ def test_a_lift_answer_turns_into_a_lifting_session(tmp_path: Path) -> None:
     assert options.output_format == {"type": "json_schema", "schema": LIFT_SCHEMA}
     with pytest.raises(InvalidProposalError):
         _proposer(FakeQuery(_result(output={"exercises": []})), tmp_path).propose_lift(request)
+
+
+def test_an_adjustment_answer_turns_into_moves_with_the_schema_of_its_count(
+    tmp_path: Path,
+) -> None:
+    plan = active(design_plan())
+    trigger = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", plan.sessions[1])
+    request = AdjustmentRequest(plan, trigger, plan.sessions[2:5], day(1, 3), MILES, TEMPLATE)
+    answer = {"moves": [{"session": 3, "day": "monday"}], "reason": "Rest."}
+    query = FakeQuery(_result(output=answer))
+
+    proposal = _proposer(query, tmp_path).propose_adjustment(request)
+
+    assert proposal == AdjustmentProposal((SessionMove(3, Weekday.MONDAY),), "Rest.")
+    [(prompt, options)] = query.calls
+    assert "Trigger: Missed threshold run" in prompt
+    assert options.system_prompt == adjust_system_prompt()
+    assert options.tools == []
+    assert options.output_format == {"type": "json_schema", "schema": adjustment_schema(3)}
 
 
 def test_an_answer_off_the_schema_is_invalid(tmp_path: Path) -> None:

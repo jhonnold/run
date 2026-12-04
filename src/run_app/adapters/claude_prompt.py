@@ -521,11 +521,11 @@ day outside a disruption when it has fewer. With an empty exercise list, none.
 There is no taper and no lifting load rule."""
 
 
-def _distance(meters: float, unit: DistanceUnit) -> str:
+def distance_text(meters: float, unit: DistanceUnit) -> str:
     return f"{meters / meters_per(unit):.1f} {unit}"
 
 
-def _pace(s_per_km: float, unit: DistanceUnit) -> str:
+def pace_text(s_per_km: float, unit: DistanceUnit) -> str:
     seconds = round(s_per_km * meters_per(unit) / METERS_PER_KM)
     return f"{seconds // 60}:{seconds % 60:02d} /{unit}"
 
@@ -549,11 +549,13 @@ def _runner(request: ProposalRequest) -> str:
     """The runner's baseline, pace zones, weekly template, exercise list, gear and units."""
     unit, baseline, template = request.unit, request.baseline, request.template
     zones = ", ".join(
-        f"{zone.name} (slow end {_pace(zone.slow_s_per_km, unit)})" for zone in request.zones.zones
+        f"{zone.name} (slow end {pace_text(zone.slow_s_per_km, unit)})"
+        for zone in request.zones.zones
     )
-    return f"""Baseline: {_distance(baseline.weekly_distance_m, unit)} per week, \
-{baseline.runs_per_week:.1f} runs per week, longest run {_distance(baseline.longest_run_m, unit)}, \
-easy pace {_pace(baseline.easy_pace_s_per_km, unit)}.
+    return f"""Baseline: {distance_text(baseline.weekly_distance_m, unit)} per week, \
+{baseline.runs_per_week:.1f} runs per week, longest run \
+{distance_text(baseline.longest_run_m, unit)}, \
+easy pace {pace_text(baseline.easy_pace_s_per_km, unit)}.
 Pace zones: VDOT {request.zones.vdot:.1f}; {zones}. Code sets the paces.
 Weekly template: run days {_days(template.run_days)}; long run on \
 {template.long_run_day.capitalize()}; lifting days {_days(template.lifting_days)}; maximum \
@@ -572,7 +574,7 @@ def _tune_ups(request: ProposalRequest, event: Event) -> str:
     def line(race: TuneUpRace) -> str:
         week = week_of(request.starts_on, race.run_on)
         return (
-            f"{race.name}, {_distance(race.distance_m, request.unit)} on "
+            f"{race.name}, {distance_text(race.distance_m, request.unit)} on "
             f"{race.run_on.strftime('%A')} {race.run_on} (week {week})"
         )
 
@@ -589,8 +591,8 @@ def _kept_weeks(request: ProposalRequest) -> str:
     if not kept:
         return ""
     weeks = "; ".join(
-        f"week {w.number}, {w.phase}, {_distance(w.volume_m, request.unit)}, long run "
-        f"{_distance(w.long_run_m, request.unit)}"
+        f"week {w.number}, {w.phase}, {distance_text(w.volume_m, request.unit)}, long run "
+        f"{distance_text(w.long_run_m, request.unit)}"
         for w in kept
     )
     return f"\nThe weeks before week {request.first_week} have started and stay: {weeks}."
@@ -600,8 +602,8 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
     unit, baseline, first = request.unit, request.baseline.weekly_distance_m, request.first_week
     # Week 1 between the start volume and the weekly increase over the baseline, as the rules say.
     start = (
-        f"\nWeek 1: from {_distance(baseline * START_VOLUME_MIN, unit)} to "
-        f"{_distance(baseline * (1 + WEEKLY_INCREASE_MAX), unit)}."
+        f"\nWeek 1: from {distance_text(baseline * START_VOLUME_MIN, unit)} to "
+        f"{distance_text(baseline * (1 + WEEKLY_INCREASE_MAX), unit)}."
         if baseline > 0 and first == 1
         else _kept_weeks(request)
     )
@@ -610,7 +612,7 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
         if first <= DETAIL_WEEKS
         else "no sessions or lifting sessions"
     )
-    return f"""Goal event: {event.name}, {_distance(event.distance_m, unit)} on \
+    return f"""Goal event: {event.name}, {distance_text(event.distance_m, unit)} on \
 {event.run_on.strftime("%A")} {event.run_on}, goal time {_duration(event.goal_s)}.
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
@@ -630,23 +632,25 @@ def _aims(request: ProposalRequest) -> str:
     volumes = [(w.number, w.volume_m) for w in kept]
     volumes += [(n, 0.0) for n in range(first, MAINTENANCE_WEEKS + 1)]
     aims = weekly_aims(request.baseline.weekly_distance_m, target, volumes, first)
-    most = _distance(target * (1 + WEEKLY_TARGET_MATCH), unit)
+    most = distance_text(target * (1 + WEEKLY_TARGET_MATCH), unit)
     started = "\nStarted weeks count by their actual volume." if first > 1 else ""
     return started + "".join(
-        f"\nWeek {n}: aim {_distance(aim, unit)}, from "
-        f"{_distance(aim * (1 - WEEKLY_TARGET_MATCH), unit)} to {most}."
+        f"\nWeek {n}: aim {distance_text(aim, unit)}, from "
+        f"{distance_text(aim * (1 - WEEKLY_TARGET_MATCH), unit)} to {most}."
         for n, aim in sorted(aims.items())
     )
 
 
 def _maintenance_prompt(request: ProposalRequest) -> str:
     unit, first, last = request.unit, request.first_week, MAINTENANCE_WEEKS
-    target = "none" if request.weekly_target_m is None else _distance(request.weekly_target_m, unit)
+    target = (
+        "none" if request.weekly_target_m is None else distance_text(request.weekly_target_m, unit)
+    )
     kept = (
         ""
         if request.kept is None
         else "".join(
-            f"\nWeek {w.number} has started and stays as it is: {_distance(w.volume_m, unit)}."
+            f"\nWeek {w.number} has started and stays as it is: {distance_text(w.volume_m, unit)}."
             for w in sorted(request.kept.weeks, key=lambda w: w.number)
         )
     )

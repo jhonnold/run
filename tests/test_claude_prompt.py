@@ -1,10 +1,17 @@
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from pydantic import JsonValue
 
+from run_app.adapters.claude_adjust_prompt import (
+    adjust_system_prompt,
+    adjust_user_prompt,
+    adjustment_schema,
+    parse_adjustment,
+)
 from run_app.adapters.claude_lift_prompt import lift_system_prompt, lift_user_prompt, parse_lift
 from run_app.adapters.claude_prompt import (
     PROPOSAL_SCHEMA,
@@ -18,21 +25,36 @@ from run_app.adapters.claude_prompt import (
     system_prompt,
     user_prompt,
 )
+from run_app.adjustments import movable_sessions
 from run_app.errors import InvalidProposalError
+from run_app.guardrail_limits import MAX_HARD_DAYS_IN_A_ROW
 from run_app.guardrails import check
 from run_app.lifting import FULL_GYM, suggest
 from run_app.models import (
+    Activity,
+    ActivityType,
+    AdjustmentProposal,
+    AdjustmentRequest,
     BaselineValues,
     DistanceUnit,
     EquipmentProfile,
     ExerciseKey,
     Guardrail,
     GuardrailFailure,
+    HeartRateCheck,
     LiftExercise,
     LiftRequest,
+    PaceCheck,
+    PaceZoneName,
     Proposal,
     ProposalRequest,
+    RepVerdict,
     RunType,
+    SessionCheck,
+    SessionMove,
+    SessionState,
+    Trigger,
+    TriggerKind,
     Weekday,
     WeightUnit,
 )
@@ -46,7 +68,9 @@ from tests.plans import (
     STARTS_ON,
     TEMPLATE,
     ZONES,
+    active,
     context,
+    day,
     design_plan,
     maintenance_context,
     maintenance_plan,
@@ -56,6 +80,7 @@ from tests.plans import (
 FIXTURES = Path(__file__).parent / "fixtures"
 MILES = DistanceUnit.MILES
 LB = WeightUnit.POUNDS
+IN_ZONE, FAST = RepVerdict.IN_ZONE, RepVerdict.FAST
 WEEK = {"week": 1, "phase": "base", "volume": 40, "long_run": 12, "lift_sets": 4}
 SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
 EXERCISE = {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25}
@@ -488,3 +513,131 @@ def test_a_maintenance_retry_holds_the_previous_sessions_and_no_weeks() -> None:
     assert '"run_type":"threshold"' in prompt
     assert '"weeks"' not in prompt
     assert "- light_quality (week 4): Week 4 has an interval run." in prompt
+
+
+def _adjust_request() -> AdjustmentRequest:
+    """Wednesday's threshold run of week 1 missed, on Thursday; the session ids are 9001 on."""
+    plan = active(design_plan(), first_id=9001)
+    tue, wed, *rest = plan.sessions
+    missed = replace(wed, state=SessionState.MISSED)
+    plan = replace(plan, sessions=(tue, missed, *rest))
+    trigger = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", missed)
+    today = day(1, 3)
+    movable = movable_sessions(plan, today, trigger)
+    return AdjustmentRequest(plan, trigger, movable, today, MILES, TEMPLATE)
+
+
+REASON = "Rest before the long run."
+ADJUSTMENT = {"moves": [{"session": 2, "day": "friday"}], "reason": REASON}
+
+
+def test_an_adjustment_answer_turns_into_moves_by_number() -> None:
+    proposal = parse_adjustment(ADJUSTMENT, 4)
+
+    assert proposal == AdjustmentProposal((SessionMove(2, Weekday.FRIDAY),), REASON)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"moves": [{"session": 1, "day": "someday"}], "reason": "Why."},
+        {"moves": [{"session": 1, "day": "friday"}]},
+        {**ADJUSTMENT, "distance": 5},
+        {"moves": [{"session": 1, "day": "friday", "run_type": "easy"}], "reason": "Why."},
+        {"moves": [{"session": 5, "day": "friday"}], "reason": "Why."},
+        {"moves": [{"session": 0, "day": "friday"}], "reason": "Why."},
+        {"moves": [], "reason": "Why."},
+        {**ADJUSTMENT, "reason": ""},
+    ],
+)
+def test_an_adjustment_answer_off_the_schema_is_invalid(data: JsonValue) -> None:
+    with pytest.raises(InvalidProposalError):
+        parse_adjustment(data, 4)
+
+
+def test_the_adjustment_schema_numbers_the_sessions_that_may_move() -> None:
+    schema = json.dumps(adjustment_schema(4))
+
+    assert '"maxItems": 4' in schema
+    assert '"session": {"type": "integer", "minimum": 1, "maximum": 4}' in schema
+    assert '"additionalProperties": false' in schema
+
+
+def test_the_adjustment_prompt_numbers_the_sessions_that_may_move_and_shows_no_id() -> None:
+    request = _adjust_request()
+
+    prompt = adjust_user_prompt(request)
+
+    assert "Today: Thursday 2026-12-10." in prompt
+    assert "Trigger: Missed threshold run, 5.0 mi, on Wednesday 2026-12-09." in prompt
+    assert "run days Tuesday, Wednesday, Thursday, Saturday, Sunday; long run on Sunday" in prompt
+    assert "Distances are in miles." in prompt
+    assert '- Monday 2026-12-07 (week 1): lifting session "Legs + core", planned' in prompt
+    assert "- Tuesday 2026-12-08 (week 1): easy run, 5.0 mi, planned" in prompt
+    assert (
+        '- [1] Wednesday 2026-12-09 (week 1): threshold run, 5.0 mi "2 x 2 mi at threshold", missed'
+    ) in prompt
+    assert "- [2] Thursday 2026-12-10 (week 1): easy run, 4.0 mi, planned" in prompt
+    assert "- [3] Friday 2026-12-11 (week 1): lifting session" in prompt
+    assert "- [10] Sunday 2026-12-20 (week 2): long run, 9.0 mi, planned" in prompt
+    assert prompt.count("- [") == len(request.movable) == 10
+    assert "id=" not in prompt
+    assert all(str(s.id) not in prompt for s in (*request.plan.sessions, *request.plan.lifts))
+    assert "missed:" not in prompt
+    assert "failed" not in prompt
+
+
+def test_the_adjustment_prompt_states_the_facts_of_a_linked_run_in_the_runners_unit() -> None:
+    request = _adjust_request()
+    start = datetime(2026, 12, 13, 8, tzinfo=UTC)
+    done = Activity(777777, ActivityType.RUN, "Run", start, start, 4000, 6.5 * MILE_M)
+    long_run = replace(request.plan.sessions[4], state=SessionState.PARTIAL, activity=done)
+    check = SessionCheck(
+        partial=True,
+        pace=PaceCheck(
+            "average", PaceZoneName.EASY, 570 / MILE_M * 1000, 0, IN_ZONE, 15, fired=False
+        ),
+        heart_rate=HeartRateCheck(158, 151, 7, 5, fired=True),
+    )
+    trigger = Trigger(TriggerKind.PARTIAL, "activity:777777", long_run, check)
+
+    prompt = adjust_user_prompt(replace(request, trigger=trigger, today=day(1, 6)))
+
+    assert "Trigger: long run on Sunday 2026-12-13. Partial long run: 6.5 mi of 8.0 mi." in prompt
+    assert "Long run averaged 9:30 /mi, in the easy zone (limit 24 s/mi)." in prompt
+    assert "Average heart rate 158 bpm, 7 over the top of heart rate zone 2 (151; limit 5)." in (
+        prompt
+    )
+    assert "777777" not in prompt
+
+    fast = PaceCheck("reps", PaceZoneName.THRESHOLD, 400, 30 / MILE_M * 1000, FAST, 10, fired=True)
+    reps = replace(
+        trigger,
+        kind=TriggerKind.PACE,
+        check=SessionCheck(partial=False, pace=fast, heart_rate=None),
+    )
+    assert (
+        "The reps of the long run averaged 10:44 /mi, 30 s/mi faster than the threshold zone "
+        in (adjust_user_prompt(replace(request, trigger=reps)))
+    )
+
+
+def test_an_adjustment_retry_holds_the_previous_moves_and_their_failures() -> None:
+    failure = GuardrailFailure(Guardrail.RUN_DAYS, "A run on Friday 2026-12-11.", 1)
+    previous = parse_adjustment(ADJUSTMENT, 10)
+
+    prompt = adjust_user_prompt(replace(_adjust_request(), previous=previous, failures=(failure,)))
+
+    assert 'Your previous moves:\n{"moves":[{"session":2,"day":"friday"}],"reason":"Rest' in prompt
+    assert "- run_days (week 1): A run on Friday 2026-12-11." in prompt
+    assert prompt.endswith("Return corrected moves.")
+
+
+def test_the_adjustment_system_prompt_allows_moves_inside_the_week_only() -> None:
+    system = adjust_system_prompt()
+
+    assert "only to a later day of its own week, after today" in system
+    assert "A run may not land on a day that has another run, unless that run moves too." in system
+    assert f"hard sessions on at most {MAX_HARD_DAYS_IN_A_ROW} day in a row" in system
+    assert "Never change a session's type, distance" in system
+    assert "Give a reason of 1 or 2 sentences for the runner." in system
