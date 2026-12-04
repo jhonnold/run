@@ -230,7 +230,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     # After the first link, so that the states are fresh. The first check runs in the background.
     check = adjustment_manager.check_if_due
-    adjuster = asyncio.create_task(adjust_plan(check)) if config.adjust_job() else None
+    app.state.adjust_job_on = job_on = config.adjust_job()
+    adjuster = asyncio.create_task(adjust_plan(check)) if job_on else None
     yield
     await _cancel(adjuster)
     if linker is not None:

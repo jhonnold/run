@@ -90,11 +90,12 @@ class TriggerLimitsBody(BaseModel):
 
 class AdjustmentsResponse(BaseModel):
     """The last 100 adjustments, newest first, the calls to Claude in the last 7 days (the
-    number that Settings shows), and the limits of the triggers."""
+    number that Settings shows), the limits of the triggers, and whether the job checks them."""
 
     adjustments: list[AdjustmentBody]
     calls_7_days: int
     limits: TriggerLimitsBody
+    job_on: bool
 
 
 LIMITS = TriggerLimitsBody(
@@ -115,9 +116,14 @@ def adjustment_manager(request: Request) -> AdjustmentManager:
     return manager
 
 
+def adjust_job_on(request: Request) -> bool:
+    return request.app.state.adjust_job_on is True
+
+
 @router.get("/adjustments")
 def get_adjustments(
     manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
+    job_on: Annotated[bool, Depends(adjust_job_on)],
 ) -> AdjustmentsResponse:
     """The adjustment log, the calls to Claude this week and the trigger limits. It never calls
     Claude."""
@@ -131,6 +137,7 @@ def get_adjustments(
         adjustments=[_adjustment(a) for a in log.adjustments],
         calls_7_days=log.calls_7_days,
         limits=LIMITS,
+        job_on=job_on,
     )
 
 

@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
@@ -142,3 +143,16 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
         response = client.get("/api/adjustments")
 
     assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
+
+
+@pytest.mark.usefixtures("migrated_engine")
+@pytest.mark.parametrize("job", ["0", "1"], ids=["off", "on"])
+def test_the_log_says_whether_the_job_checks_the_triggers(
+    monkeypatch: pytest.MonkeyPatch, job: str
+) -> None:
+    """No plan, so the job has nothing to check."""
+    monkeypatch.setenv("RUN_ADJUST_JOB", job)
+    with TestClient(build_app()) as client:
+        body = client.get("/api/adjustments").json()
+
+    assert (body["adjustments"], body["job_on"]) == ([], job == "1")
