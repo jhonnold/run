@@ -4,17 +4,10 @@ import { join, resolve } from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
 
-const port = 8123;
-const dataDir = mkdtempSync(join(tmpdir(), "run-e2e-"));
-
-export default defineConfig({
-  testDir: "e2e",
-  forbidOnly: true,
-  use: {
-    baseURL: `http://127.0.0.1:${String(port)}`,
-    ...devices["Desktop Chrome"],
-  },
-  webServer: {
+/** The server of a project: its port, a temp database seeded by `seed.py`, and its proposer. */
+function server(port: number, proposer: string) {
+  const dataDir = mkdtempSync(join(tmpdir(), "run-e2e-"));
+  return {
     // The seed stores a fake Garmin key, so that pages do not send the tests to setup.
     command: `uv run python web/e2e/seed.py && uv run uvicorn --factory run_app.app:build_app --port ${String(port)}`,
     cwd: "..",
@@ -23,8 +16,33 @@ export default defineConfig({
     env: {
       RUN_WEB_DIR: resolve(import.meta.dirname, "dist"),
       RUN_DATABASE_URL: `sqlite:///${join(dataDir, "run.db")}`,
+      RUN_CLAUDE_DIR: join(dataDir, "claude"),
       RUN_GARMIN_SYNC_MINUTES: "0",
-      RUN_PROPOSER: "fake",
+      RUN_PROPOSER: proposer,
     },
-  },
+  };
+}
+
+const PORT = 8123;
+// The plan spec has its own server and database: its result and plan would change the
+// pace zones and the Plan page that the other specs expect.
+const PLAN_PORT = 8124;
+
+export default defineConfig({
+  testDir: "e2e",
+  forbidOnly: true,
+  use: devices["Desktop Chrome"],
+  projects: [
+    {
+      name: "app",
+      testIgnore: "plan.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
+    },
+    {
+      name: "plan",
+      testMatch: "plan.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(PLAN_PORT)}` },
+    },
+  ],
+  webServer: [server(PORT, "fake"), server(PLAN_PORT, "fake-retry")],
 });
