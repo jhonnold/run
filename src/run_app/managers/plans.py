@@ -18,6 +18,7 @@ from run_app.errors import (
     PlanPendingError,
 )
 from run_app.fitness import current_fitness
+from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.lifting import GEAR_NAMES
 from run_app.models import (
@@ -282,6 +283,24 @@ class PlanManager:
         self._event_rebuild_request(event, active)
         return self._builds.start(event, self._now(), base_plan_id=active.id)
 
+    def change_event(self, event: Event) -> PlanBuild:
+        """Save a new name, distance, date or goal time for the event of the active event plan,
+        and rebuild its weeks that have not started. The tune-up races stay. The new plan waits
+        for approval like any new plan, and the event plan stays active until then. `run` does the
+        build.
+        """
+        event = replace(event, name=event.name.strip())
+        active = self._plans.active()
+        if active is None or active.event is None:
+            msg = "Only an event plan has an event to change. Add a goal event first."
+            raise MissingPlanInputError(msg)
+        if self._plans.pending() is not None:
+            raise PlanPendingError
+        event = replace(event, tune_ups=active.event.tune_ups)
+        _check_event_change(event, active, active.event, self._today())
+        self._event_rebuild_request(event, active)
+        return self._builds.start(event, self._now(), base_plan_id=active.id)
+
     def run(self, build_id: int) -> None:
         """Do the build. An unexpected error fails it, so that a new build can start."""
         try:
@@ -355,7 +374,8 @@ class PlanManager:
         rebuild takes the weeks before it from the active plan as it is now, so that marks,
         profiles and weeks that started since the build stay. A plan that fails stays pending, and
         the active plan stays active. So does a rebuild whose tune-up races differ from the active
-        plan's in those weeks: their race sessions would be missing or left over.
+        plan's in those weeks: their race sessions would be missing or left over. So does a
+        rebuild for a new event date or distance whose taper starts in a week that has started.
         """
         plan = self._pending(plan_id)
         active = self._plans.active()
@@ -385,6 +405,19 @@ class PlanManager:
             and _kept_races(plan, first_week) != _kept_races(active, first_week)
         ):
             msg = "This plan is out of date. Build it again."
+            raise MissingPlanInputError(msg)
+        if (
+            active is not None
+            and merged is not None
+            and plan.event is not None
+            and active.event is not None
+            and _moved(plan.event, active.event)
+            and not _open_taper(plan.event, plan.starts_on, first_week)
+        ):
+            msg = (
+                "This plan is out of date: its taper starts in a week that has started. Change "
+                "the event again."
+            )
             raise MissingPlanInputError(msg)
         failures = check(whole if merged is None else merged, context)
         if failures:
@@ -456,7 +489,8 @@ class PlanManager:
 
     def _event_rebuild_request(self, event: Event, base: Plan) -> ProposalRequest:
         """A rebuild of the `base` event plan's weeks that have not started, with its start and
-        its baseline weekly volume. The event and the plan length are those of the base plan."""
+        its baseline weekly volume. The plan length runs to the event's week, which an edit may
+        move."""
         zones, values, _ = self._inputs()
         first = first_open_week(base.starts_on, self._today())
         values = replace(values, weekly_distance_m=base.baseline_weekly_m)
@@ -640,3 +674,41 @@ def _check_event(event: Event, starts_on: date, weeks: int) -> None:
             f"Monday {starts_on:%B} {starts_on.day}."
         )
         raise InvalidEventError(msg)
+
+
+def _moved(event: Event, old: Event) -> bool:
+    """Whether the event has a new date or distance, which moves its taper."""
+    return (event.run_on, event.distance_m) != (old.run_on, old.distance_m)
+
+
+def _open_taper(event: Event, starts_on: date, first_week: int) -> bool:
+    """Whether the whole taper of the event is in weeks from `first_week`, which have not
+    started."""
+    return week_count(starts_on, event.run_on) - taper_weeks(event.distance_m) + 1 >= first_week
+
+
+def _check_event_change(event: Event, plan: Plan, old: Event, today: date) -> None:
+    """The event in the plan limits from the plan's start, and a change to it. A new date or
+    distance keeps the whole taper in weeks that have not started. Any other change needs an
+    event week that has not started. Each tune-up race is before the event week."""
+    weeks = week_count(plan.starts_on, event.run_on)
+    _check_event(event, plan.starts_on, weeks)
+    if event == old:
+        msg = "The event and the goal did not change."
+        raise InvalidEventError(msg)
+    first = first_open_week(plan.starts_on, today)
+    if _moved(event, old) and not _open_taper(event, plan.starts_on, first):
+        monday = plan.starts_on + timedelta(weeks=first + taper_weeks(event.distance_m) - 2)
+        msg = (
+            f"Pick a date from Monday {monday:%B} {monday.day} on: the whole taper must be in "
+            "weeks that have not started."
+        )
+        raise InvalidEventError(msg)
+    if week_count(plan.starts_on, old.run_on) < first:
+        msg = "The event week has started. The event and the goal can no longer change."
+        raise InvalidEventError(msg)
+    event_week = plan.starts_on + timedelta(weeks=weeks - 1)
+    for race in event.tune_ups:
+        if race.run_on >= event_week:
+            msg = f"Remove the tune-up race {race.name} first: it is not before the new event week."
+            raise InvalidEventError(msg)

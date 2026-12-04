@@ -422,6 +422,68 @@ def test_a_rebuild_is_stored_with_the_started_weeks_as_they_are(
     ]
 
 
+@pytest.mark.parametrize(
+    "edited",
+    [
+        pytest.param(replace(HALF, goal_s=6120), id="goal"),
+        pytest.param(replace(HALF, goal_s=6000, run_on=date(2027, 4, 25)), id="later"),
+        pytest.param(replace(HALF, run_on=date(2027, 2, 28)), id="earlier"),
+    ],
+)
+def test_an_edited_event_keeps_the_started_weeks_with_their_links_and_marks(
+    client: TestClient, migrated_engine: Engine, edited: Event
+) -> None:
+    """The generated event plan, linked and marked in week 1, and edited on Wednesday of week 2."""
+    del client
+    manager = _manager(migrated_engine, GeneratedProposer())
+    manager.run(manager.start(HALF).id)
+    plan = manager.plans().pending
+    assert plan is not None
+    manager.approve(plan.id)
+    store = SqlPlanStore(migrated_engine)
+    plan = store.active()
+    assert plan is not None
+    run, missed, lift = plan.sessions[0], plan.sessions[1], plan.lifts[0]
+    strength = a_strength(32, lift.on, 40)
+    SqlActivityStore(migrated_engine).upsert([a_run(31, 8), strength])
+    store.save_links(
+        plan.id,
+        [
+            replace(run, state=SessionState.PARTIAL, activity=a_run(31, 8), manual_link=True),
+            replace(missed, state=SessionState.MISSED),
+        ],
+        [replace(lift, activity=strength)],
+    )
+    marked = store.save_lift(replace(lift, state=SessionState.COMPLETED, mark=HandMark(40, NOW)))
+    later = _manager(migrated_engine, GeneratedProposer(), date(2026, 12, 16))
+
+    later.run(later.change_event(edited).id)
+    pending = later.plans().pending
+    assert pending is not None
+    active = later.approve(pending.id)
+
+    old = store.get(plan.id)
+    assert old is not None
+    assert (old.state, old.event, active.event) == (PlanState.REPLACED, HALF, edited)
+    weeks = date(2026, 12, 21)
+    assert [replace(s, id=None) for s in active.sessions if s.on < weeks] == [
+        replace(s, id=None) for s in old.sessions if s.on < weeks
+    ]
+    assert [replace(lift, id=None) for lift in active.lifts if lift.on < weeks] == [
+        replace(lift, id=None) for lift in old.lifts if lift.on < weeks
+    ]
+    first = active.sessions[0]
+    assert (first.state, first.activity, first.manual_link) == (
+        SessionState.PARTIAL,
+        a_run(31, 8),
+        True,
+    )
+    assert (active.lifts[0].mark, active.lifts[0].activity) == (marked.mark, strength)
+    assert (missed.on, active.sessions[1].state) == (active.sessions[1].on, SessionState.MISSED)
+    assert (first.id, active.lifts[0].id) != (run.id, lift.id)
+    assert active.weeks[-1].starts_on == edited.run_on - timedelta(days=6)
+
+
 def _target(miles: float) -> dict[str, float]:
     return {"weekly_target_m": miles * MILE_M}
 
