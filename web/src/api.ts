@@ -1475,3 +1475,128 @@ export const plansClient: PlansClient = {
   guardrails: async () =>
     parseGuardrailLimits(await requestJson("/api/guardrails", PlansError)),
 };
+
+const BUILD_STATES = ["running", "ready", "failed"] as const;
+
+export type BuildState = (typeof BUILD_STATES)[number];
+
+/** A rule that a proposal broke. `week` is null for a rule of the whole plan. */
+export interface GuardrailFailure {
+  guardrail: string;
+  /** The reason, for the runner. It can hold several lines. */
+  detail: string;
+  week: number | null;
+}
+
+/** A failed try of a plan build. */
+export interface BuildTry {
+  number: number;
+  failures: GuardrailFailure[];
+}
+
+/** A plan build. `tries` lists the failed tries: while it runs, the current try is one more. */
+export interface PlanBuild {
+  id: number;
+  event: GoalEvent;
+  state: BuildState;
+  tries: BuildTry[];
+  /** Why the build stopped early, for example no Claude login. */
+  error: string | null;
+  /** The pending plan of a ready build. */
+  planId: number | null;
+  /** UTC times with no offset. */
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface BuildsClient {
+  /** Start a plan build for the event. Rejects with the reason, e.g. a build already runs. */
+  start: (event: GoalEvent) => Promise<PlanBuild>;
+  /** The latest plan build, or null before the first one. */
+  latest: () => Promise<PlanBuild | null>;
+}
+
+function parseFailure(item: unknown): GuardrailFailure {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "guardrail" in item &&
+    typeof item.guardrail === "string" &&
+    "detail" in item &&
+    typeof item.detail === "string" &&
+    "week" in item &&
+    isNumberOrNull(item.week)
+  ) {
+    return { guardrail: item.guardrail, detail: item.detail, week: item.week };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseBuildTry(item: unknown): BuildTry {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "number" in item &&
+    typeof item.number === "number" &&
+    "failures" in item &&
+    Array.isArray(item.failures)
+  ) {
+    return { number: item.number, failures: item.failures.map(parseFailure) };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parsePlanBuild(body: unknown): PlanBuild | null {
+  if (body === null) return null;
+  if (
+    typeof body === "object" &&
+    "id" in body &&
+    typeof body.id === "number" &&
+    "event" in body &&
+    "state" in body &&
+    isOneOf(BUILD_STATES, body.state) &&
+    "tries" in body &&
+    Array.isArray(body.tries) &&
+    "error" in body &&
+    isNullableString(body.error) &&
+    "plan_id" in body &&
+    isNumberOrNull(body.plan_id) &&
+    "started_at" in body &&
+    typeof body.started_at === "string" &&
+    "finished_at" in body &&
+    isNullableString(body.finished_at)
+  ) {
+    return {
+      id: body.id,
+      event: parseGoalEvent(body.event),
+      state: body.state,
+      tries: body.tries.map(parseBuildTry),
+      error: body.error,
+      planId: body.plan_id,
+      startedAt: body.started_at,
+      finishedAt: body.finished_at,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+export const buildsClient: BuildsClient = {
+  start: async (event) => {
+    const build = parsePlanBuild(
+      await requestJson("/api/plan-builds", PlansError, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: event.name,
+          distance_m: event.distanceM,
+          run_on: event.runOn,
+          goal_s: event.goalS,
+        }),
+      }),
+    );
+    if (build === null) throw new PlansError(INVALID);
+    return build;
+  },
+  latest: async () =>
+    parsePlanBuild(await requestJson("/api/plan-builds/latest", PlansError)),
+};

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildsClient,
   claudeClient,
   connectGarmin,
   fetchGarminConnection,
@@ -974,5 +975,104 @@ describe("the plans client", () => {
       taperWeekMax: 0.85,
       reducedRunMaxMin: 30,
     });
+  });
+});
+
+describe("the plan builds client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const event = {
+    name: "Spring Half",
+    distance_m: 21_097.5,
+    run_on: "2027-03-20",
+    goal_s: 5940,
+  };
+  const build = {
+    id: 5,
+    event,
+    state: "running",
+    tries: [
+      {
+        number: 1,
+        failures: [
+          {
+            guardrail: "long_run_share",
+            detail: "The long run of week 9 is 34% of the week.",
+            week: 9,
+          },
+        ],
+      },
+    ],
+    error: null,
+    plan_id: null,
+    started_at: "2026-12-04T18:00:00",
+    finished_at: null,
+  };
+
+  it("posts the event in snake case and reads the build", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json(build, { status: 202 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      buildsClient.start({
+        name: "Spring Half",
+        distanceM: 21_097.5,
+        runOn: "2027-03-20",
+        goalS: 5940,
+      }),
+    ).resolves.toEqual({
+      id: 5,
+      event: {
+        name: "Spring Half",
+        distanceM: 21_097.5,
+        runOn: "2027-03-20",
+        goalS: 5940,
+      },
+      state: "running",
+      tries: [
+        {
+          number: 1,
+          failures: [
+            {
+              guardrail: "long_run_share",
+              detail: "The long run of week 9 is 34% of the week.",
+              week: 9,
+            },
+          ],
+        },
+      ],
+      error: null,
+      planId: null,
+      startedAt: "2026-12-04T18:00:00",
+      finishedAt: null,
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(event),
+    });
+  });
+
+  it("gives the reason when a build cannot start", async () => {
+    const detail = "A plan build is already running.";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 409 })),
+    );
+
+    await expect(
+      buildsClient.start({ name: "x", distanceM: 5000, runOn: "", goalS: 1 }),
+    ).rejects.toThrow(detail);
+  });
+
+  it("reads no build before the first one, and fails on an unknown state", async () => {
+    stubFetch(() => Promise.resolve(Response.json(null)));
+    await expect(buildsClient.latest()).resolves.toBeNull();
+
+    stubFetch(() => Promise.resolve(Response.json({ ...build, state: "x" })));
+    await expect(buildsClient.latest()).rejects.toThrow("invalid response");
   });
 });
