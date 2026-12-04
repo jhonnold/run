@@ -110,6 +110,10 @@ def _reps(*paces: RepPace) -> list[ReviewLap]:
         pytest.param(
             _session(RunType.THRESHOLD, state=SessionState.SKIPPED), NOW, False, id="skipped"
         ),
+        # The event plan's long run after the event, skipped as the recovery block starts.
+        pytest.param(
+            _session(RunType.LONG, state=SessionState.SKIPPED), NOW, False, id="skipped long"
+        ),
         pytest.param(_session(RunType.THRESHOLD, on=WED - timedelta(6)), NOW, True, id="7 back"),
         pytest.param(_session(RunType.THRESHOLD, on=WED - timedelta(7)), NOW, False, id="8 back"),
     ],
