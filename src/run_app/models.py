@@ -1269,6 +1269,14 @@ class AdjustmentLog:
     calls_7_days: int
 
 
+@dataclass(frozen=True)
+class RejectOutcome:
+    """The rejected adjustment, and the one that its note starts, None with no note."""
+
+    rejected: Adjustment
+    follow_up_id: int | None
+
+
 class NoCheck(StrEnum):
     """Why code did not check an activity for a trigger, or did not measure its pace or its heart
     rate."""

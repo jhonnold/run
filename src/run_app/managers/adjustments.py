@@ -1,5 +1,6 @@
 import logging
 import threading
+import unicodedata
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -22,6 +23,7 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    InvalidNoteError,
     InvalidProposalError,
     PlanChangedError,
     ProposalNotAppliedError,
@@ -50,12 +52,14 @@ from run_app.models import (
     PlanBuild,
     PlanKind,
     Proposal,
+    RejectOutcome,
     ReviewLap,
     RunSession,
     RunType,
     SessionCheck,
     SyncHistory,
     Trigger,
+    TriggerKind,
     WeekChange,
 )
 from run_app.plan import MAX_TRIES
@@ -76,6 +80,8 @@ REPLACED = "Another plan became active. Nothing changed."
 EXPIRED = "The proposal waited past its first changed day. Nothing changed."
 STALE = "The plan changed since the proposal. Nothing changed."
 NO_ZONES = "No pace zones. Nothing changed."
+NOTE_MAX = 300
+"""The most characters of the runner's note with a reject."""
 RESTARTED = "The app restarted during the adjustment."
 UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
 
@@ -150,6 +156,12 @@ class AdjustmentStore(Protocol):
         transaction. Raise `PlanChangedError`, and write nothing, when the plan, a session or a
         week is not as the change stored it; `AdjustmentNotWaitingError` when it no longer
         waits."""
+        ...
+
+    def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
+        """Log a waiting adjustment as rejected with the note, and with a note start the one
+        adjustment that answers it, running. Give its id. Raise `AdjustmentNotFoundError` or
+        `AdjustmentNotWaitingError`. The plan never changes."""
         ...
 
     def list(self) -> tuple[Adjustment, ...]: ...
@@ -275,6 +287,50 @@ class AdjustmentManager:
             self._refuse(row, STALE)
         approved = self._store.get(adjustment_id)
         return replace(row, status=AdjustmentStatus.APPROVED) if approved is None else approved
+
+    def reject(self, adjustment_id: int, note: str | None) -> RejectOutcome:
+        """Reject a waiting proposal: the plan stays as it was. A note, cleaned, starts one new
+        proposal that reads it: run `propose_again` with the follow-up id. Each note starts one,
+        so a double submit starts one. It does not wait for a check.
+
+        Raise `AdjustmentNotFoundError`, `AdjustmentNotWaitingError`, or `InvalidNoteError` for
+        a note over `NOTE_MAX` characters."""
+        follow_up_id = self._store.reject(adjustment_id, clean_note(note), self._now())
+        rejected = self._store.get(adjustment_id)
+        if rejected is None:
+            raise AdjustmentNotFoundError
+        return RejectOutcome(rejected, follow_up_id)
+
+    def propose_again(self, follow_up_id: int) -> None:
+        """Ask Claude for one new proposal after a reject with a note, 3 tries at most, as for a
+        trigger: a minor result applies, a major one waits. It runs in the background, beside no
+        check. It never raises: an error fails the adjustment."""
+        with self._lock:
+            try:
+                self._propose_again(follow_up_id)
+            except Exception:
+                logger.exception("The adjustment %s stopped on an unexpected error", follow_up_id)
+                self._store.finish(follow_up_id, AdjustmentStatus.FAILED, UNEXPECTED)
+
+    def _propose_again(self, follow_up_id: int) -> None:
+        row = self._store.get(follow_up_id)
+        if row is None or row.status is not AdjustmentStatus.RUNNING:
+            return
+        parent = None if row.follows_id is None else self._store.get(row.follows_id)
+        plan, zones = self._plans.active(), self._zones.current()
+        if plan is None or plan.id != row.plan_id:
+            self._store.finish(follow_up_id, AdjustmentStatus.FAILED, REPLACED)
+            return
+        if zones is None:
+            self._store.finish(follow_up_id, AdjustmentStatus.FAILED, NO_ZONES)
+            return
+        trigger = _trigger_of(row, plan)
+        if trigger is None:
+            self._store.finish(follow_up_id, AdjustmentStatus.FAILED, STALE)
+            return
+        rejected = () if parent is None else parent.changes
+        today = self._local_now().date()
+        self._propose(follow_up_id, plan, trigger, zones, today, note=row.note, rejected=rejected)
 
     def _refuse(self, row: Adjustment, reason: str) -> NoReturn:
         """End the waiting proposal as failed, with the reason. Another decision or the sweep may
@@ -505,3 +561,35 @@ def _breaks(failure: GuardrailFailure) -> str:
     rule = failure.guardrail.replace("_", " ")
     week = "" if failure.week is None else f" in week {failure.week}"
     return f"The plan changed since the proposal, and it now breaks {rule}{week}. Nothing changed."
+
+
+def clean_note(note: str | None) -> str | None:
+    """The runner's note as one line: control and format characters and line breaks become
+    spaces, runs of spaces one, with no space at the ends. None for a blank note. Raise
+    `InvalidNoteError` when it is longer than `NOTE_MAX`."""
+    if note is None:
+        return None
+    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in note)
+    text = " ".join(text.split())
+    if len(text) > NOTE_MAX:
+        raise InvalidNoteError
+    return text or None
+
+
+def _trigger_of(row: Adjustment, plan: Plan) -> Trigger | None:
+    """The trigger of a follow-up adjustment, rebuilt from its row: the plan's run session of
+    its date and type, and the facts that it measured. None when the plan has no such session.
+    Its key is not used: the row exists."""
+    session = next(
+        (s for s in plan.sessions if (s.on, s.run_type) == (row.trigger_on, row.trigger_run_type)),
+        None,
+    )
+    if session is None:
+        return None
+    facts = row.facts
+    check = (
+        None
+        if facts is None
+        else SessionCheck(row.trigger is TriggerKind.PARTIAL, facts.pace, facts.heart_rate)
+    )
+    return Trigger(row.trigger, "", session, check)
