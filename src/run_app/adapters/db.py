@@ -1651,6 +1651,24 @@ class SqlAdjustmentStore:
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
+    def active_waiting(self) -> tuple[Adjustment, ...]:
+        """The adjustments of the active plan that wait for approval, oldest first, in one
+        query."""
+        query = (
+            select(AdjustmentRow)
+            .join(PlanRow, PlanRow.id == AdjustmentRow.plan_id)
+            .where(
+                AdjustmentRow.status == AdjustmentStatus.WAITING.value,
+                PlanRow.state == PlanState.ACTIVE.value,
+            )
+            .order_by(AdjustmentRow.at, AdjustmentRow.id)
+        )
+        try:
+            with Session(self._engine) as session:
+                return tuple(_adjustment(row) for row in session.scalars(query))
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def get(self, adjustment_id: int) -> Adjustment | None:
         """The adjustment with the id, in any status. None when there is none."""
         try:
