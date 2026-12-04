@@ -2455,3 +2455,11 @@ a.activity-name:hover {
 .target-field {
   max-width: 260px;
 }
+
+/* Settings: the target and its own save button. */
+.target-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}

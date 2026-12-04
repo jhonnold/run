@@ -27,6 +27,8 @@ const PORT = 8123;
 // The plan spec has its own server and database: its result and plan would change the
 // pace zones and the Plan page that the other specs expect.
 const PLAN_PORT = 8124;
+// The maintenance spec has its own server and database too: its plan is not an event plan.
+const MAINTENANCE_PORT = 8125;
 
 export default defineConfig({
   testDir: "e2e",
@@ -35,7 +37,7 @@ export default defineConfig({
   projects: [
     {
       name: "app",
-      testIgnore: "plan.spec.ts",
+      testIgnore: ["plan.spec.ts", "maintenance.spec.ts"],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
     {
@@ -43,6 +45,15 @@ export default defineConfig({
       testMatch: "plan.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(PLAN_PORT)}` },
     },
+    {
+      name: "maintenance",
+      testMatch: "maintenance.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(MAINTENANCE_PORT)}` },
+    },
   ],
-  webServer: [server(PORT, "fake"), server(PLAN_PORT, "fake-retry")],
+  webServer: [
+    server(PORT, "fake"),
+    server(PLAN_PORT, "fake-retry"),
+    server(MAINTENANCE_PORT, "fake-retry"),
+  ],
 });

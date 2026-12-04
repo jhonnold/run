@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 
-import type { ClaudeClient, ClaudeStatus, Units } from "../api";
+import type {
+  ClaudeClient,
+  ClaudeStatus,
+  DistanceUnit,
+  PlansClient,
+  RebuildOutcome,
+  Units,
+} from "../api";
+import { TargetField, parseTarget, targetText } from "../fields/TargetField";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
 import { formatDate } from "../format";
@@ -19,9 +28,10 @@ import { ExerciseListSection, HomeGymSection } from "./LiftingSettings";
 
 interface SettingsProps {
   claude: ClaudeClient;
+  plans: PlansClient;
 }
 
-export function Settings({ claude }: SettingsProps): ReactElement {
+export function Settings({ claude, plans }: SettingsProps): ReactElement {
   const { state } = useGarmin();
   const settings = useSettings();
   const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
@@ -121,6 +131,7 @@ export function Settings({ claude }: SettingsProps): ReactElement {
           />
         )}
       </section>
+      <MaintenanceSection client={plans} unit={settings.units.distance} />
       <HomeGymSection
         state={homeGym}
         onChange={(next) => {
@@ -136,6 +147,146 @@ export function Settings({ claude }: SettingsProps): ReactElement {
         }}
       />
     </>
+  );
+}
+
+type TargetState =
+  | { kind: "loading" }
+  | { kind: "ready"; savedM: number | null }
+  | { kind: "error"; message: string };
+
+/** What a saved target did, and what the runner can do next. `unchanged` did nothing. */
+const OUTCOMES: Record<RebuildOutcome, string | null> = {
+  started:
+    "Saved. Claude rebuilds the weeks that have not started. The new plan waits for your approval on the Plan page.",
+  plan_pending:
+    "Saved. A new plan already waits for your approval, so your maintenance plan keeps its target for now. Approve or reject the new plan on the Plan page.",
+  build_running:
+    "Saved. A plan build runs now, so your maintenance plan keeps its target for now. Follow the build on the Plan page.",
+  no_maintenance_plan: "Saved. Your next maintenance plan holds this target.",
+  unchanged: null,
+};
+
+interface MaintenanceSectionProps {
+  client: PlansClient;
+  /** The saved distance unit, not the draft: the target is entered in it. */
+  unit: DistanceUnit;
+}
+
+/**
+ * The weekly volume target. A change rebuilds the weeks of the active maintenance plan that
+ * have not started, so it saves on its own and says what it did.
+ */
+function MaintenanceSection({
+  client,
+  unit,
+}: MaintenanceSectionProps): ReactElement {
+  const [state, setState] = useState<TargetState>({ kind: "loading" });
+  // What the runner typed; null shows the saved target in the unit now.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<RebuildOutcome | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    client.target().then(
+      (savedM) => {
+        if (active) setState({ kind: "ready", savedM });
+      },
+      (failure: unknown) => {
+        if (active) {
+          const message =
+            failure instanceof Error ? failure.message : "Unknown error.";
+          setState({ kind: "error", message });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  const saved =
+    state.kind === "ready" && state.savedM !== null
+      ? targetText(state.savedM, unit)
+      : "";
+  const text = draft ?? saved;
+  const meters = parseTarget(text, unit);
+
+  function save(): void {
+    if (meters === null) return;
+    setBusy(true);
+    setError(null);
+    setOutcome(null);
+    client.changeTarget(meters).then(
+      (change) => {
+        setBusy(false);
+        setState({ kind: "ready", savedM: change.weeklyTargetM });
+        setDraft(null);
+        setOutcome(change.rebuild);
+      },
+      (failure: unknown) => {
+        setBusy(false);
+        setError(failure instanceof Error ? failure.message : "Unknown error.");
+      },
+    );
+  }
+
+  const status = outcome === null ? null : OUTCOMES[outcome];
+  return (
+    <section className="card" aria-labelledby="maintenance-plan">
+      <h2 id="maintenance-plan" className="label">
+        Maintenance plan
+      </h2>
+      <p className="muted">
+        Used when you have no event. Easy runs, one long run, one light quality
+        session and two lifting sessions each week.
+      </p>
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "error" && (
+        <p role="alert" className="form-error">
+          {state.message}
+        </p>
+      )}
+      {state.kind === "ready" && (
+        <div className="target-save">
+          <TargetField
+            text={text}
+            onChange={(next) => {
+              setDraft(next);
+              setOutcome(null);
+            }}
+            unit={unit}
+            baselineM={null}
+          />
+          <button
+            type="button"
+            className="button"
+            disabled={busy || meters === null || text.trim() === saved}
+            onClick={save}
+          >
+            {busy ? "Saving…" : "Save target"}
+          </button>
+        </div>
+      )}
+      {status !== null && (
+        <p role="status" className="muted">
+          {status}
+          {outcome !== "no_maintenance_plan" && (
+            <>
+              {" "}
+              <Link to="/plan">Open the Plan page</Link>
+            </>
+          )}
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

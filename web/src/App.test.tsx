@@ -46,6 +46,7 @@ import type {
   PlansClient,
   Prediction,
   PredictionsClient,
+  RebuildOutcome,
   ResultEntry,
   RunReview,
   RunSession,
@@ -2710,6 +2711,112 @@ describe("Settings", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Database unavailable",
+    );
+  });
+
+  /** Settings with the saved target of 20 miles, and the targets sent in `sent`. */
+  function renderTarget(
+    rebuild: RebuildOutcome,
+    sent: number[] = [],
+    units: Units = { distance: "mi", weight: "lb" },
+  ) {
+    const plans = plansWith(NO_PLANS, {
+      target: () => Promise.resolve(20 * METERS_PER_MILE),
+      changeTarget: (weeklyTargetM) => {
+        sent.push(weeklyTargetM);
+        const build = rebuild === "started" ? maintenanceBuild() : null;
+        return Promise.resolve({ weeklyTargetM, rebuild, build });
+      },
+    });
+    renderAt("/settings", { plans, settings: settingsWith(units) });
+    const section = screen.getByRole("region", { name: "Maintenance plan" });
+    return {
+      section,
+      save: () => within(section).getByRole("button", { name: "Save target" }),
+    };
+  }
+
+  it("shows the weekly volume target, and saves only a changed target within its limits", async () => {
+    const sent: number[] = [];
+    const { section, save } = renderTarget("no_maintenance_plan", sent);
+    const field = await within(section).findByLabelText(
+      "Weekly volume target (mi)",
+    );
+
+    expect(field).toHaveValue(20);
+    expect(save()).toBeDisabled();
+    fireEvent.change(field, { target: { value: "3" } });
+    expect(section).toHaveTextContent(
+      "Enter a weekly volume target from 5 to 99 mi.",
+    );
+    expect(save()).toBeDisabled();
+    fireEvent.change(field, { target: { value: "22" } });
+    fireEvent.click(save());
+
+    expect(await within(section).findByRole("status")).toHaveTextContent(
+      "Saved. Your next maintenance plan holds this target.",
+    );
+    expect(sent).toEqual([22 * METERS_PER_MILE]);
+    expect(save()).toBeDisabled();
+    cleanup();
+
+    renderTarget("no_maintenance_plan", sent, { distance: "km", weight: "kg" });
+    expect(
+      await screen.findByLabelText("Weekly volume target (km)"),
+    ).toHaveValue(32);
+  });
+
+  it.each([
+    [
+      "started",
+      "Saved. Claude rebuilds the weeks that have not started. The new plan waits for your approval on the Plan page. Open the Plan page",
+    ],
+    [
+      "plan_pending",
+      "Saved. A new plan already waits for your approval, so your maintenance plan keeps its target for now. Approve or reject the new plan on the Plan page. Open the Plan page",
+    ],
+    [
+      "build_running",
+      "Saved. A plan build runs now, so your maintenance plan keeps its target for now. Follow the build on the Plan page. Open the Plan page",
+    ],
+  ] as const)(
+    "says what a target change did when the outcome is %s",
+    async (rebuild, text) => {
+      const { section, save } = renderTarget(rebuild);
+      fireEvent.change(await within(section).findByLabelText(/^Weekly/), {
+        target: { value: "22" },
+      });
+      fireEvent.click(save());
+
+      const status = await within(section).findByRole("status");
+      expect(status).toHaveTextContent(text);
+      expect(
+        within(status).getByRole("link", { name: "Open the Plan page" }),
+      ).toHaveAttribute("href", "/plan");
+    },
+  );
+
+  it("says nothing for an unchanged target, and shows why a target does not save", async () => {
+    const { section, save } = renderTarget("unchanged");
+    const field = await within(section).findByLabelText(/^Weekly/);
+    fireEvent.change(field, { target: { value: "21" } });
+    fireEvent.click(save());
+    await waitFor(() => {
+      expect(save()).toBeDisabled();
+    });
+    expect(within(section).queryByRole("status")).toBeNull();
+    cleanup();
+
+    const changeTarget = () =>
+      Promise.reject(new PlansError("A plan build is already running."));
+    renderAt("/settings", { plans: plansWith(NO_PLANS, { changeTarget }) });
+    const empty = screen.getByRole("region", { name: "Maintenance plan" });
+    fireEvent.change(await within(empty).findByLabelText(/^Weekly/), {
+      target: { value: "25" },
+    });
+    fireEvent.click(within(empty).getByRole("button", { name: "Save target" }));
+    expect(await within(empty).findByRole("alert")).toHaveTextContent(
+      "A plan build is already running.",
     );
   });
 });
