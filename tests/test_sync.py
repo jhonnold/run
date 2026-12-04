@@ -30,6 +30,7 @@ from run_app.managers.poller import (
     adjust_plan,
     advance_plans,
     link_sessions,
+    poll_each,
     poll_garmin,
     poll_hevy,
     review_weekly,
@@ -502,3 +503,25 @@ def test_the_recovery_job_is_on_unless_turned_off(
         monkeypatch.setenv(name, value)
 
     assert switch() is on
+
+
+@pytest.mark.parametrize("failing", ["activities", "health"])
+def test_a_failed_poll_does_not_stop_the_other_one(failing: str) -> None:
+    calls: list[str] = []
+
+    def poll_of(name: str) -> Callable[[], None]:
+        def poll() -> None:
+            calls.append(name)
+            if name == failing:
+                raise RuntimeError
+
+        return poll
+
+    async def sleep(_seconds: float) -> None:
+        if len(calls) == 4:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(poll_garmin(poll_each(poll_of("activities"), poll_of("health")), sleep))
+
+    assert calls == ["activities", "health", "activities", "health"]

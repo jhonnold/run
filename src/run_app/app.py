@@ -77,6 +77,7 @@ from run_app.managers.poller import (
     advance_plans,
     link_once,
     link_sessions,
+    poll_each,
     poll_garmin,
     poll_hevy,
     review_weekly,
@@ -315,11 +316,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     app.state.health_signals_manager = health_signals_manager
 
-    def poll() -> None:
-        """One task for both reads, so they never refresh the bearer token at the same time."""
-        sync_manager.poll()
-        health_signals_manager.poll()
-
+    # One task for both reads, so they never refresh the bearer token at the same time.
+    poll = poll_each(sync_manager.poll, health_signals_manager.poll)
     # The recovery job and the weekly review wait for the end of the first Garmin poll, which
     # `polled` marks.
     polled = asyncio.Event() if minutes > 0 else None
