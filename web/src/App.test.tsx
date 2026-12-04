@@ -5332,6 +5332,18 @@ describe("Run review", () => {
     expect(
       within(dialog).getByRole("button", { name: "Save link" }),
     ).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Fri, Nov 6/ }));
+    await waitFor(() => {
+      expect(lines(dialog)[1]).toBe("SessionFri · Easy run becomes completed.");
+    });
+    answerSaturday(removal);
+    await act(() => Promise.resolve());
+    expect(lines(dialog)[1]).toBe("SessionFri · Easy run becomes completed.");
+    expect(
+      within(dialog).getByRole("button", { name: "Save link" }),
+    ).toBeEnabled();
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Sat, Nov 7/ }));
     answerSaturday(removal);
     await waitFor(() => {
       expect(lines(dialog)[1]).toBe(
