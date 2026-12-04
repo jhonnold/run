@@ -20,6 +20,7 @@ from run_app.adapters.tables import (
     GarminSyncRow,
     HeartRateZonesRow,
     HomeGymRow,
+    ResultRow,
     UnitsRow,
     WeeklyTemplateRow,
 )
@@ -37,6 +38,7 @@ from run_app.models import (
     HeartRateZones,
     HomeGym,
     LatLon,
+    Result,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
@@ -537,3 +539,46 @@ def _hr_zones(row: HeartRateZonesRow) -> HeartRateZones:
         fetched_at=_from_db(row.fetched_at),
         max_hr=row.max_hr,
     )
+
+
+class SqlResultStore:
+    """Keep each result that the runner logged."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def list(self) -> list[Result]:
+        """Return the results in the order they were first logged."""
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(select(ResultRow).order_by(ResultRow.id)).all()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return [
+            Result(
+                distance_m=row.distance_m,
+                duration_s=row.duration_s,
+                run_on=row.run_on,
+                name=row.name,
+                garmin_id=row.garmin_id,
+            )
+            for row in rows
+        ]
+
+    def save(self, result: Result, logged_at: datetime) -> None:
+        """Add the result. A result from a Garmin activity that is already logged updates it."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = None
+                if result.garmin_id is not None:
+                    query = select(ResultRow).where(ResultRow.garmin_id == result.garmin_id)
+                    row = session.scalars(query).first()
+                row = row or ResultRow(garmin_id=result.garmin_id)
+                row.name = result.name
+                row.distance_m = result.distance_m
+                row.duration_s = result.duration_s
+                row.run_on = result.run_on
+                row.logged_at = _to_db(logged_at)
+                session.add(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error

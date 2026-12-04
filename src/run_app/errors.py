@@ -40,3 +40,7 @@ class InvalidHomeGymError(Exception):
 
 class InvalidBaselineError(Exception):
     """The baseline breaks a rule. The message says which one, for the runner."""
+
+
+class InvalidResultError(Exception):
+    """A result breaks a rule. The message says which one, for the runner."""
