@@ -22,6 +22,12 @@ def no_garmin_poller(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_link_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the link job off, so that no fixture plan links against the real date."""
+    monkeypatch.setenv("RUN_LINK_JOB", "0")
+
+
+@pytest.fixture(autouse=True)
 def no_claude(monkeypatch: pytest.MonkeyPatch) -> None:
     """Build plans with the fake proposer and read a fake login, so that no test runs Claude."""
     monkeypatch.setenv("RUN_PROPOSER", "fake")

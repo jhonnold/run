@@ -19,7 +19,7 @@ from run_app.errors import (
     GarminUnavailableError,
     SyncInProgressError,
 )
-from run_app.managers.poller import CHECK_SECONDS, poll_garmin
+from run_app.managers.poller import CHECK_SECONDS, LINK_SECONDS, link_sessions, poll_garmin
 from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
 from run_app.models import GarminFetch, HeartRateZones, StoredGarminKey, SyncStatus
 from tests.fakes import (
@@ -27,6 +27,7 @@ from tests.fakes import (
     FakeClock,
     FakeGarminKeyStore,
     FakeHeartRateZoneSource,
+    FakeLinker,
     FakeRouteRecorder,
     a_run,
 )
@@ -43,6 +44,7 @@ def manager_with(  # noqa: PLR0913
     routes: FakeRouteRecorder | None = None,
     *,
     hr_zones: FakeHeartRateZoneSource | None = None,
+    linker: FakeLinker | None = None,
 ) -> SyncManager:
     return SyncManager(
         source,
@@ -55,6 +57,7 @@ def manager_with(  # noqa: PLR0913
         hr_zone_store=SqlHeartRateZoneStore(engine),
         now=clock.now,
         interval=INTERVAL,
+        linker=linker if linker is not None else FakeLinker(),
     )
 
 
@@ -129,17 +132,32 @@ def test_a_failed_sync_keeps_the_old_data(
 ) -> None:
     source = FakeActivitySource((a_run(1, 24),))
     clock = FakeClock()
-    manager = manager_with(migrated_engine, source, clock)
+    linker = FakeLinker()
+    manager = manager_with(migrated_engine, source, clock, linker=linker)
     manager.sync()
+    assert linker.calls == 1
 
     source.error = error
     clock.advance(minutes=30)
     status = manager.sync()
 
+    assert linker.calls == 1
     assert status.failed
     assert status.error == text
     assert status.last_synced_at == clock.START
     assert status.last_attempt_at == clock.START + timedelta(minutes=30)
+    assert [a.activity.garmin_id for a in manager.activities()] == [1]
+
+
+def test_a_sync_succeeds_when_linking_fails(migrated_engine: Engine) -> None:
+    linker = FakeLinker(RuntimeError("a bug"))
+    manager = manager_with(
+        migrated_engine, FakeActivitySource((a_run(1, 24),)), FakeClock(), linker=linker
+    )
+
+    status = manager.sync()
+
+    assert (status.failed, linker.calls) == (False, 1)
     assert [a.activity.garmin_id for a in manager.activities()] == [1]
 
 
@@ -229,3 +247,19 @@ def test_the_poller_keeps_polling_after_a_database_error() -> None:
 
     assert calls == ["poll", "poll"]
     assert waits == [CHECK_SECONDS, CHECK_SECONDS]
+
+
+def test_the_link_job_keeps_linking_after_any_error() -> None:
+    linker = FakeLinker(RuntimeError("a bug"))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(link_sessions(linker.link, sleep))
+
+    assert linker.calls == 2
+    assert waits == [LINK_SECONDS] * 3

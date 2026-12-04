@@ -44,6 +44,7 @@ from tests.fakes import (
     FakePlanStore,
     FakeResultStore,
     FakeSettingsStore,
+    a_strength,
 )
 from tests.plans import (
     GEAR,
@@ -272,6 +273,11 @@ def test_mark() -> None:
     assert (marked.state, marked.mark) == (SessionState.COMPLETED, HandMark(40, NOW))
     assert marked == replace(old.lifts[1], state=SessionState.COMPLETED, mark=HandMark(40, NOW))
     assert plans.active == replace(old, lifts=(old.lifts[0], marked))
+    # A lift that became missed can still be marked.
+    late = Setup(today=day(2, 0))
+    late.plans.save_links(1, [], [replace(late.lift(FRIDAY), state=SessionState.MISSED)])
+    late.manager.mark(FRIDAY, 40)
+    assert late.lift(FRIDAY).state is SessionState.COMPLETED
 
 
 def test_unmark() -> None:
@@ -283,6 +289,22 @@ def test_unmark() -> None:
     assert setup.lift(FRIDAY) == setup.before[0].lifts[1]
     assert setup.plans.plans == setup.before
     assert plans.active == setup.before[0]
+    # After its day, the lift is missed. A strength activity that linked after the mark keeps it
+    # completed.
+    late = Setup(today=day(2, 0))
+    late.manager.mark(FRIDAY, 40)
+    late.manager.unmark(FRIDAY)
+    assert late.lift(FRIDAY).state is SessionState.MISSED
+    late.manager.mark(FRIDAY, 40)
+    strength = a_strength(1, day(1, 4), 40)
+    late.plans.save_links(1, [], [replace(late.lift(FRIDAY), activity=strength)])
+    late.manager.unmark(FRIDAY)
+    unmarked = late.lift(FRIDAY)
+    assert (unmarked.state, unmarked.mark, unmarked.activity) == (
+        SessionState.COMPLETED,
+        None,
+        strength,
+    )
 
 
 def test_only_a_planned_lift_of_the_active_plan_can_be_marked() -> None:
@@ -297,6 +319,12 @@ def test_only_a_planned_lift_of_the_active_plan_can_be_marked() -> None:
     setup.manager.mark(FRIDAY, 300)
     with pytest.raises(LiftNotChangeableError, match="already completed"):
         setup.manager.mark(FRIDAY, 40)
+    # A lift that a strength activity completed needs no mark.
+    strength = a_strength(1, day(1, 0), 40)
+    linked = replace(setup.lift(MONDAY), state=SessionState.COMPLETED, activity=strength)
+    setup.plans.save_links(1, [], [linked])
+    with pytest.raises(LiftNotChangeableError, match="already completed"):
+        setup.manager.mark(MONDAY, 40)
     for session_id in (999, TUESDAY_RUN):
         with pytest.raises(SessionNotFoundError):
             setup.manager.mark(session_id, 40)

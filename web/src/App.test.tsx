@@ -1884,9 +1884,9 @@ describe("Plan", () => {
     expect(liftB).not.toHaveTextContent("Done");
   });
 
-  it("switches no lifting session before today", async () => {
+  it("switches no lifting session before today, and marks a missed one", async () => {
     renderAt("/plan", {
-      plans: plansWith(PLAN_PLANS),
+      plans: plansWith(changeLift(PLAN_PLANS, 11, { state: "missed" })),
       now: new Date("2026-12-02T16:00:00Z"),
     });
     const card = await screen.findByRole("region", { name: "Lifting session" });
