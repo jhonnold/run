@@ -70,7 +70,9 @@ A day of a plan with no session.
 
 ## Hard session
 
-A threshold, interval or repetition run. A long run is not a hard session.
+A threshold, interval or repetition run. A long run is not a hard session. The light quality session of a maintenance plan is a hard session.
+
+_Avoid:_ quality session.
 
 ## Rep
 
@@ -122,7 +124,7 @@ _Avoid:_ skip, break, time off.
 
 ## Adjustment
 
-A change to the active plan after it starts. A minor adjustment applies with no approval. A major adjustment waits for your approval.
+A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment waits for your approval.
 
 ## Proposal
 
@@ -192,7 +194,7 @@ _Avoid:_ workout (a workout is what you did in Hevy).
 
 ## Trigger
 
-A condition in code that starts an adjustment. Code checks the triggers before it calls Claude.
+A condition in code that starts an adjustment. Code checks the triggers before it calls Claude. A trigger fires once for its cause: a missed session, or an activity.
 
 ## Weekly review
 

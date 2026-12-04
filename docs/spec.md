@@ -147,16 +147,19 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 ### Adjustments
 
 - Code checks the triggers. Claude runs only after a trigger. The triggers are:
-  - a missed or partial quality session or long run
-  - a pace or heart rate that is far from the target
+  - a missed or partial hard session or long run. A missed session counts from 06:00 on the morning after its day, so a late upload can still complete it.
+  - a pace or heart rate that is far from the target: an easy run or long run more than 15 s/km faster than the easy zone, or more than 5 bpm over the top of heart rate zone 2; the reps of a hard session together more than 10 s/km off their zone
   - a new or changed disruption, sick entry or niggle entry
   - the weekly review on Sunday evening
   - a request from you
   - a change to the event or the goal
-- A minor adjustment moves sessions inside one week or updates pace targets. It applies at once.
+- Code checks the triggers after each sync and each morning at 06:00. Each cause, a missed session or an activity, starts one adjustment at most, with 3 tries at most. Only sessions of the last 7 days count.
+- A minor adjustment moves sessions to other days of their own week. It keeps each session's type and distance, and it applies at once. Pace targets follow the pace zones, which code updates from the most recent result with no adjustment.
 - A major adjustment changes weekly volume, the long run progression or the chance of the goal. It waits for your approval.
 - The app logs every adjustment with its trigger, its reason and the sessions that changed.
 - An adjustment changes the detail window first. It changes the skeleton only when that is necessary.
+- Every proposal passes the guardrails. An adjustment may not add a failure that the plan did not have before. With no valid proposal after 3 tries, the plan stays as it was and the log shows the failure.
+- The trigger values live in one module in code. The Adjustments page shows them, and the review of a run says whether a trigger fired and why.
 
 ### Disruptions and health
 
@@ -214,7 +217,6 @@ Tests for the plan flow use the fake Claude adapter with fixed proposals, valid 
 
 ## Open questions
 
-- The thresholds for a pace or heart rate that is far from the target.
 - The Hevy Pro price. Hevy's own pages did not confirm it.
 - If Garmin returns BMI with weight for this account.
 - The rate limits of the Garmin Personal API. Garmin does not publish them.
