@@ -128,7 +128,11 @@ function startAgain(
   builds: BuildsClient,
   build: PlanBuild,
 ): Promise<PlanBuild> {
-  if (build.event !== null) return builds.start(build.event);
+  if (build.event !== null) {
+    // A new goal event starts with no tune-up races.
+    const { name, distanceM, runOn, goalS } = build.event;
+    return builds.start({ name, distanceM, runOn, goalS });
+  }
   if (build.weeklyTargetM !== null) {
     return builds.startMaintenance(build.weeklyTargetM);
   }

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 from run_app.adapters.claude import ClaudeProposer
 from run_app.adapters.claude_fake import GeneratedProposer
@@ -161,7 +161,7 @@ def test_a_build_runs_in_the_background_and_the_plan_waits(
 
     assert started.status_code == 202
     assert started.json()["state"] == "running"
-    assert started.json()["event"] == HALF_BODY
+    assert started.json()["event"] == {**HALF_BODY, "tune_ups": []}
     latest = client.get("/api/plan-builds/latest").json()
     assert (latest["state"], latest["tries"], latest["error"]) == ("ready", [], None)
     plan = SqlPlanStore(migrated_engine).get(latest["plan_id"])
@@ -199,6 +199,85 @@ def test_an_event_out_of_range_is_rejected(client: TestClient) -> None:
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Enter a distance from 5K to the marathon."
+
+
+WINTER_HALF = {"name": "Winter Half", "distance_m": 21_097.5, "run_on": "2027-02-26"}
+"""A tune-up race on Friday of week 12."""
+
+
+def test_the_tune_up_races_rebuild_the_active_event_plan(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    def save(*races: dict[str, str | float]) -> tuple[int, str]:
+        response = client.post("/api/plan-builds/tune-ups", json={"tune_ups": list(races)})
+        return response.status_code, response.json()["detail"]
+
+    assert save(WINTER_HALF) == (
+        409,
+        "Tune-up races need an event plan. Add a goal event first.",
+    )
+    client.post(f"/api/plans/{_build(client)}/approve")
+    second = _build(client)
+    assert save(WINTER_HALF) == (
+        409,
+        "A new plan waits for your approval. Approve or reject it first.",
+    )
+    client.post(f"/api/plans/{second}/reject")
+    builds = SqlPlanBuildStore(migrated_engine)
+    builds.start(HALF, NOW)
+    assert save(WINTER_HALF) == (409, "A plan build is already running.")
+    builds.abandon_running(NOW, "Stopped.")
+    assert save({**WINTER_HALF, "run_on": "2027-03-27"}) == (
+        422,
+        (
+            "Pick a date for the tune-up race from Monday December 7 to Sunday March 21: in a "
+            "week that has not started, before the event week."
+        ),
+    )
+
+    started = client.post("/api/plan-builds/tune-ups", json={"tune_ups": [WINTER_HALF]})
+
+    assert started.status_code == 202
+    assert started.json()["event"] == {**HALF_BODY, "tune_ups": [WINTER_HALF]}
+    pending = client.get("/api/plans").json()["pending"]
+    assert pending["event"]["tune_ups"] == [WINTER_HALF]
+    assert [s for s in pending["sessions"] if s["run_type"] == "race"] == [
+        {
+            "id": pending["sessions"][-1]["id"],
+            "on": "2027-02-26",
+            "run_type": "race",
+            "distance_m": 21_097.5,
+            "pace_zone": "threshold",
+            "description": "Winter Half",
+            "state": "planned",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "races",
+    [
+        pytest.param([{**WINTER_HALF, "name": "x" * 61}], id="long name"),
+        pytest.param([WINTER_HALF] * 21, id="21 races"),
+    ],
+)
+def test_a_tune_up_request_out_of_bounds_is_rejected(
+    client: TestClient, races: list[dict[str, str | float]]
+) -> None:
+    response = client.post("/api/plan-builds/tune-ups", json={"tune_ups": races})
+
+    assert response.status_code == 422
+
+
+def test_a_database_that_cannot_be_read_is_unavailable(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    with migrated_engine.begin() as connection:
+        connection.execute(text("DROP TABLE plan_build"))
+
+    response = client.get("/api/plan-builds/latest")
+
+    assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
 
 
 def _build(client: TestClient) -> int:
@@ -246,7 +325,7 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
     }
     assert friday["heavy_legs"] is False
     assert (friday["exercises"][2]["name"], friday["exercises"][2]["timed"]) == ("Side plank", True)
-    assert active["event"] == HALF_BODY
+    assert active["event"] == {**HALF_BODY, "tune_ups": []}
     second = _build(client)
     client.post(f"/api/plans/{second}/approve")
     old = SqlPlanStore(migrated_engine).get(first)
@@ -493,8 +572,9 @@ def test_a_plan_from_before_lifting_sessions_has_none(
 def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(
     migrated_engine: Engine, tmp_path: Path
 ) -> None:
-    SqlResultStore(migrated_engine).save(RESULT, NOW)
     with _client(migrated_engine, tmp_path) as client:
+        no_zones = client.get("/api/fitness")
+        SqlResultStore(migrated_engine).save(RESULT, NOW)
         missing = client.get("/api/fitness")
         SqlSettingsStore(migrated_engine).save_baseline(CORRECTIONS)
         # 5 runs of 6470 m from Monday, November 2: one in each of the 4 full weeks, and 2 in one.
@@ -502,6 +582,10 @@ def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(
         SqlActivityStore(migrated_engine).upsert(runs)
         fitness = client.get("/api/fitness")
 
+    assert (no_zones.status_code, no_zones.json()["detail"]) == (
+        409,
+        "Log a race or time trial first. Your pace zones come from it.",
+    )
     assert (missing.status_code, missing.json()["detail"]) == (409, "Enter your baseline first.")
     assert fitness.status_code == 200
     threshold = next(z for z in ZONES.zones if z.name == "threshold")

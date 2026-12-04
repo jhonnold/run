@@ -429,7 +429,7 @@ const PLAN: Plan = {
   id: 3,
   kind: "event",
   state: "pending",
-  event: EVENT,
+  event: { ...EVENT, tuneUps: [] },
   weeklyTargetM: null,
   startsOn: "2026-11-30",
   baselineWeeklyM: 24 * METERS_PER_MILE,
@@ -583,7 +583,7 @@ function buildOf(
   return {
     id: 5,
     kind: "event",
-    event,
+    event: { ...event, tuneUps: [] },
     weeklyTargetM: null,
     state: "running",
     tries: [],
@@ -616,6 +616,7 @@ function buildsWith(
       started.push(event);
       return Promise.resolve(buildOf(event));
     },
+    saveTuneUps: () => Promise.resolve(buildOf(EVENT)),
     startMaintenance: (weeklyTargetM) => {
       targets.push(weeklyTargetM);
       return Promise.resolve(maintenanceBuild({ weeklyTargetM }));

@@ -952,6 +952,9 @@ describe("the plans client", () => {
       distance_m: 21_097.5,
       run_on: "2027-03-28",
       goal_s: 6300,
+      tune_ups: [
+        { name: "City 10K", distance_m: 10_000, run_on: "2027-02-27" },
+      ],
     },
     weekly_target_m: null,
     starts_on: "2026-12-07",
@@ -979,6 +982,9 @@ describe("the plans client", () => {
           distanceM: 21_097.5,
           runOn: "2027-03-28",
           goalS: 6300,
+          tuneUps: [
+            { name: "City 10K", distanceM: 10_000, runOn: "2027-02-27" },
+          ],
         },
         weeklyTargetM: null,
         startsOn: "2026-12-07",
@@ -1348,7 +1354,7 @@ describe("the plan builds client", () => {
   const build = {
     id: 5,
     kind: "event",
-    event,
+    event: { ...event, tune_ups: [] },
     weekly_target_m: null,
     state: "running",
     tries: [
@@ -1391,6 +1397,7 @@ describe("the plan builds client", () => {
         distanceM: 21_097.5,
         runOn: "2027-03-20",
         goalS: 5940,
+        tuneUps: [],
       },
       state: "running",
       tries: [
@@ -1414,6 +1421,31 @@ describe("the plan builds client", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(event),
+    });
+  });
+
+  it("posts the tune-up races in snake case and reads the rebuild", async () => {
+    const race = { name: "City 10K", distance_m: 10_000, run_on: "2027-02-27" };
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json(
+          { ...build, event: { ...event, tune_ups: [race] } },
+          { status: 202 },
+        ),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const races = [
+      { name: "City 10K", distanceM: 10_000, runOn: "2027-02-27" },
+    ];
+
+    const started = await buildsClient.saveTuneUps(races);
+
+    expect(started.event?.tuneUps).toEqual(races);
+    expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds/tune-ups", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tune_ups: [race] }),
     });
   });
 

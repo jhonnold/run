@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from run_app import guardrail_limits, lifting
 from run_app.errors import (
@@ -16,8 +16,9 @@ from run_app.errors import (
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
+    PlanPendingError,
 )
-from run_app.managers.plans import PlanManager
+from run_app.managers.plans import MAX_EVENT_NAME, PlanManager
 from run_app.models import (
     BuildState,
     EquipmentProfile,
@@ -38,6 +39,7 @@ from run_app.models import (
     RebuildOutcome,
     RunType,
     SessionState,
+    TuneUpRace,
 )
 
 router = APIRouter()
@@ -50,6 +52,30 @@ class EventBody(BaseModel):
     distance_m: float
     run_on: date
     goal_s: float
+
+
+MAX_TUNE_UPS = 20
+"""The most tune-up races in one request."""
+
+
+class TuneUpBody(BaseModel):
+    """A tune-up race: its name, distance and date. The server checks the limits."""
+
+    name: str = Field(max_length=MAX_EVENT_NAME)
+    distance_m: float
+    run_on: date
+
+
+class PlanEventBody(EventBody):
+    """The goal event of a plan or a build, with its tune-up races in date order."""
+
+    tune_ups: list[TuneUpBody]
+
+
+class TuneUpsUpdate(BaseModel):
+    """The full list of tune-up races of the active event plan."""
+
+    tune_ups: list[TuneUpBody] = Field(max_length=MAX_TUNE_UPS)
 
 
 class FailureBody(BaseModel):
@@ -73,7 +99,7 @@ class PlanBuildBody(BaseModel):
 
     id: int
     kind: PlanKind
-    event: EventBody | None
+    event: PlanEventBody | None
     weekly_target_m: float | None
     state: BuildState
     tries: list[BuildTryBody]
@@ -146,7 +172,7 @@ class PlanBody(BaseModel):
     id: int
     kind: PlanKind
     state: PlanState
-    event: EventBody | None
+    event: PlanEventBody | None
     weekly_target_m: float | None
     starts_on: date
     baseline_weekly_m: float
@@ -233,9 +259,16 @@ def plan_manager(request: Request) -> PlanManager:
 PlanManagerDep = Annotated[PlanManager, Depends(plan_manager)]
 
 
-def _event_body(event: Event) -> EventBody:
-    return EventBody(
-        name=event.name, distance_m=event.distance_m, run_on=event.run_on, goal_s=event.goal_s
+def _event_body(event: Event) -> PlanEventBody:
+    return PlanEventBody(
+        name=event.name,
+        distance_m=event.distance_m,
+        run_on=event.run_on,
+        goal_s=event.goal_s,
+        tune_ups=[
+            TuneUpBody(name=r.name, distance_m=r.distance_m, run_on=r.run_on)
+            for r in event.tune_ups
+        ],
     )
 
 
@@ -354,6 +387,11 @@ def _http_errors() -> Generator[None]:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="This plan is not waiting for approval."
         ) from error
+    except PlanPendingError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A new plan waits for your approval. Approve or reject it first.",
+        ) from error
     except BuildInProgressError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="A plan build is already running."
@@ -371,6 +409,20 @@ def post_plan_build(
     """Start a plan build for the event. It runs in the background; poll the latest build."""
     with _http_errors():
         build = manager.start(Event(body.name, body.distance_m, body.run_on, body.goal_s))
+    tasks.add_task(manager.run, build.id)
+    return _build_body(build)
+
+
+@router.post("/plan-builds/tune-ups", status_code=status.HTTP_202_ACCEPTED)
+def post_tune_up_build(
+    body: TuneUpsUpdate, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> PlanBuildBody:
+    """Save the tune-up races of the active event plan and rebuild its weeks that have not
+    started. It runs in the background; poll the latest build. 409 with no active event plan,
+    with a pending plan or a running build."""
+    races = [TuneUpRace(r.name, r.distance_m, r.run_on) for r in body.tune_ups]
+    with _http_errors():
+        build = manager.change_tune_ups(races)
     tasks.add_task(manager.run, build.id)
     return _build_body(build)
 
