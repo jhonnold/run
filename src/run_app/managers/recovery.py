@@ -233,7 +233,8 @@ class RecoveryManager:
         distance, then store it on the block. A block that has its run logs nothing.
 
         It looks for `RESULT_DAYS` after the event, also once the block has been replaced, so a
-        late sync still counts. Then, and once the run is found, it costs one read a call.
+        late sync still counts. Until the run is found, each call also lists every activity since
+        the event. After that time, or once the run is found, it costs one read a call.
         """
         found = self._plans.event_result()
         if (
