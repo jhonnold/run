@@ -786,3 +786,18 @@ def test_an_adjustment_of_a_plan_that_changed_meanwhile_writes_nothing(
         adjustments.apply(adjustment, plan.id, changes, AdjustmentKind.MINOR, REASON)
 
     assert (plans.get(plan.id), adjustments.list()) == (before, log)
+
+
+def test_an_adjustment_cannot_move_a_session_of_another_plan(migrated_engine: Engine) -> None:
+    """In SQL each plan has its own session ids."""
+    _, plans, adjustments = stores = _stores(migrated_engine, sql=True)
+    plan, copy = _linked_and_marked(migrated_engine, stores)
+    adjustment = adjustments.start(MISSED, plan.id, AT)
+    assert adjustment is not None
+    changes = _moves(copy, {copy.sessions[2].id or 0: Weekday.FRIDAY})
+
+    with pytest.raises(PlanChangedError):
+        adjustments.apply(adjustment, plan.id, changes, AdjustmentKind.MINOR, REASON)
+
+    assert (plans.get(plan.id), plans.get(copy.id)) == (plan, copy)
+    assert adjustments.list()[0].status is AdjustmentStatus.RUNNING
