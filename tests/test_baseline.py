@@ -62,6 +62,7 @@ def test_the_chart_has_the_12_weeks_of_the_activities_page_with_this_week_last()
     assert baseline.weeks[0].meters == 5000
     assert baseline.weeks[-2].meters == pytest.approx(10000)
     assert baseline.weeks[-1].meters == 3000
+    assert [baseline.weeks[i].longest_m for i in (0, 1, -2, -1)] == [5000, 0, 6000, 3000]
 
 
 def test_strength_activities_and_runs_with_no_distance_do_not_count() -> None:

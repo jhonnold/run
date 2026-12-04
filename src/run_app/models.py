@@ -153,6 +153,8 @@ class WeekDistance:
     start: date
     """The Monday."""
     meters: float
+    longest_m: float = 0
+    """The longest run of the week."""
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,24 @@ class Baseline:
 
     proposed: ProposedBaseline
     corrections: BaselineCorrections
+
+
+class FitnessSource(StrEnum):
+    """Where current fitness comes from: the last full weeks of runs, or the baseline."""
+
+    RUNS = "runs"
+    BASELINE = "baseline"
+
+
+@dataclass(frozen=True)
+class CurrentFitness:
+    """The weekly volume and longest run of the last full weeks of runs, in meters, and the
+    threshold pace of the pace zones, in seconds per kilometer."""
+
+    weekly_distance_m: float
+    longest_run_m: float
+    threshold_s_per_km: float
+    source: FitnessSource
 
 
 @dataclass(frozen=True)

@@ -47,11 +47,13 @@ def propose_baseline(activities: Sequence[Activity], today: date) -> ProposedBas
         and first <= run.started_at_local.date() < this_week + timedelta(weeks=1)
     ]
     totals: dict[date, float] = {}
+    longest: dict[date, float] = {}
     for run in runs:
         start = week_start(run.started_at_local.date())
         totals[start] = totals.get(start, 0) + (run.distance_m or 0)
+        longest[start] = max(longest.get(start, 0), run.distance_m or 0)
     weeks = tuple(
-        WeekDistance(start, totals.get(start, 0))
+        WeekDistance(start, totals.get(start, 0), longest.get(start, 0))
         for start in (first + timedelta(weeks=index) for index in range(CHART_WEEKS))
     )
 
