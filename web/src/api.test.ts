@@ -20,6 +20,7 @@ import {
   syncNow,
 } from "./api";
 import type { WeeklyTemplate } from "./api";
+import { hevyClient } from "./hevyApi";
 
 function stubFetch(result: () => Promise<Response>): void {
   vi.stubGlobal("fetch", vi.fn(result));
@@ -1981,5 +1982,170 @@ describe("the plan builds client", () => {
       headers: { "Content-Type": "application/json" },
       body: '{"weekly_target_m":32186.88}',
     });
+  });
+});
+
+describe("the Hevy client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const SENT = {
+    session_id: 11,
+    state: "sent",
+    sent_at: "2026-11-30T20:02:00Z",
+    error: null,
+    retry_at: null,
+  };
+  const FAILED = {
+    session_id: 12,
+    state: "failed",
+    sent_at: null,
+    error: "Hevy's limit for routines was reached (429).",
+    retry_at: "2026-11-30T20:30:00Z",
+  };
+
+  it("returns the connection", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          connected: true,
+          connected_at: "2026-11-30T20:00:00Z",
+        }),
+      ),
+    );
+
+    await expect(hevyClient.get()).resolves.toEqual({
+      connected: true,
+      connectedAt: "2026-11-30T20:00:00Z",
+    });
+  });
+
+  it("sends the key and returns the new connection", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          connected: true,
+          connected_at: "2026-11-30T20:00:00Z",
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(hevyClient.connect("my-key")).resolves.toEqual({
+      connected: true,
+      connectedAt: "2026-11-30T20:00:00Z",
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/hevy/connection", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: "my-key" }),
+    });
+  });
+
+  it("fails with the detail of a rejected key", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json(
+          {
+            detail:
+              "Hevy rejected this key (401). Check that you copied all of it.",
+          },
+          { status: 422 },
+        ),
+      ),
+    );
+
+    await expect(hevyClient.connect("bad-key")).rejects.toThrow(
+      "Hevy rejected this key (401). Check that you copied all of it.",
+    );
+  });
+
+  it("returns each routine in camelCase, with the reason and retry time of a failed one", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ connected: true, routines: [SENT, FAILED] }),
+      ),
+    );
+
+    await expect(hevyClient.routines()).resolves.toEqual({
+      connected: true,
+      routines: [
+        {
+          sessionId: 11,
+          state: "sent",
+          sentAt: "2026-11-30T20:02:00Z",
+          error: null,
+          retryAt: null,
+        },
+        {
+          sessionId: 12,
+          state: "failed",
+          sentAt: null,
+          error: "Hevy's limit for routines was reached (429).",
+          retryAt: "2026-11-30T20:30:00Z",
+        },
+      ],
+    });
+  });
+
+  it("returns no routines with no key", async () => {
+    stubFetch(() =>
+      Promise.resolve(Response.json({ connected: false, routines: [] })),
+    );
+
+    await expect(hevyClient.routines()).resolves.toEqual({
+      connected: false,
+      routines: [],
+    });
+  });
+
+  it.each([
+    [
+      "a connected value that is not a boolean",
+      { connected: "yes", connected_at: null },
+    ],
+    ["no connected_at", { connected: false }],
+    [
+      "a connected_at that is not a string",
+      { connected: true, connected_at: 5 },
+    ],
+  ])("rejects a connection with %s", async (_, body) => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(hevyClient.get()).rejects.toThrow("invalid response");
+  });
+
+  it.each([
+    ["routines that are not a list", { connected: true, routines: {} }],
+    ["no connected value", { routines: [] }],
+    [
+      "an unknown state",
+      { connected: true, routines: [{ ...SENT, state: "done" }] },
+    ],
+    [
+      "no session_id",
+      { connected: true, routines: [{ ...SENT, session_id: undefined }] },
+    ],
+    [
+      "a session_id that is not a number",
+      { connected: true, routines: [{ ...SENT, session_id: "11" }] },
+    ],
+    [
+      "a sent_at that is not a string",
+      { connected: true, routines: [{ ...SENT, sent_at: 1 }] },
+    ],
+    [
+      "no error",
+      { connected: true, routines: [{ ...SENT, error: undefined }] },
+    ],
+    [
+      "a retry_at that is not a string",
+      { connected: true, routines: [{ ...FAILED, retry_at: false }] },
+    ],
+  ])("rejects routines with %s", async (_, body) => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(hevyClient.routines()).rejects.toThrow("invalid response");
   });
 });
