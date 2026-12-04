@@ -19,6 +19,7 @@ from run_app.errors import (
 from run_app.managers.plans import PlanManager
 from run_app.models import (
     BuildState,
+    EquipmentProfile,
     Event,
     ExerciseGroup,
     ExerciseKey,
@@ -122,6 +123,11 @@ class LiftingSessionBody(BaseModel):
     groups: list[ExerciseGroup]
     heavy_legs: bool
     state: SessionState
+    profile: EquipmentProfile
+    marked_at: datetime | None
+    """When the runner marked the session completed by hand. None: no hand mark."""
+    marked_min: int | None
+    """The duration of the hand mark."""
     exercises: list[LiftExerciseBody]
 
 
@@ -206,6 +212,9 @@ def _lift_body(lift: LiftingSession) -> LiftingSessionBody:
         groups=list(lifting.groups(lift)),
         heavy_legs=lifting.heavy_legs(lift),
         state=lift.state,
+        profile=lift.profile,
+        marked_at=None if lift.mark is None else lift.mark.at,
+        marked_min=None if lift.mark is None else lift.mark.minutes,
         exercises=[_lift_exercise_body(e) for e in lift.exercises],
     )
 
@@ -249,7 +258,7 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
     )
 
 
-def _plans_body(plans: Plans) -> PlansBody:
+def plans_body(plans: Plans) -> PlansBody:
     return PlansBody(active=_plan_body(plans.active), pending=_plan_body(plans.pending))
 
 
@@ -327,7 +336,7 @@ def get_plans(manager: PlanManagerDep) -> PlansBody:
     """The active plan and the pending plan. Either is null when there is none."""
     with _http_errors():
         plans = manager.plans()
-    return _plans_body(plans)
+    return plans_body(plans)
 
 
 @router.post("/plans/{plan_id}/approve")
@@ -336,7 +345,7 @@ def approve_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
     with _http_errors():
         manager.approve(plan_id)
         plans = manager.plans()
-    return _plans_body(plans)
+    return plans_body(plans)
 
 
 @router.post("/plans/{plan_id}/reject")
@@ -345,7 +354,7 @@ def reject_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
     with _http_errors():
         manager.reject(plan_id)
         plans = manager.plans()
-    return _plans_body(plans)
+    return plans_body(plans)
 
 
 @router.get("/guardrails")

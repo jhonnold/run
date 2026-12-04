@@ -37,6 +37,7 @@ from run_app.api import (
     claude,
     garmin,
     health,
+    lifts,
     pace_zones,
     plans,
     predictions,
@@ -48,8 +49,9 @@ from run_app.managers.baseline import BaselineManager
 from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
+from run_app.managers.lifts import LiftManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import PlanManager, Proposer
+from run_app.managers.plans import PlanManager
 from run_app.managers.poller import poll_garmin
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.review import ReviewManager
@@ -57,7 +59,7 @@ from run_app.managers.settings import SettingsManager
 from run_app.managers.sync import SyncManager
 
 
-def _proposer() -> Proposer:
+def _proposer() -> ClaudeProposer | GeneratedProposer:
     match config.proposer():
         case "claude":
             return ClaudeProposer(config.claude_cli(), config.claude_model(), config.claude_dir())
@@ -101,8 +103,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.prediction_manager = PredictionManager(pace_zone_manager, baseline_manager)
     builds = SqlPlanBuildStore(engine)
     app.state.claude_manager = ClaudeManager(_login_probe(), builds, now)
+    proposer = _proposer()
     plan_manager = PlanManager(
-        _proposer(),
+        proposer,
         SqlPlanStore(engine),
         builds,
         baseline=baseline_manager,
@@ -113,6 +116,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
+    app.state.lift_manager = LiftManager(
+        proposer,
+        SqlPlanStore(engine),
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        today=date.today,
+        now=now,
+    )
     review_manager = ReviewManager(
         activities,
         SqlActivityFileStore(engine),
@@ -155,6 +166,7 @@ def build_app() -> FastAPI:
     app.include_router(settings.router, prefix="/api")
     app.include_router(pace_zones.router, prefix="/api")
     app.include_router(plans.router, prefix="/api")
+    app.include_router(lifts.router, prefix="/api")
     app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
     web_dir = config.web_dir()

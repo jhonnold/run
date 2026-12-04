@@ -176,6 +176,9 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
         "groups": ["legs", "core", "upper"],
         "heavy_legs": True,
         "state": "planned",
+        "profile": "home",
+        "marked_at": None,
+        "marked_min": None,
     }
     assert isinstance(monday["id"], int)
     assert monday["exercises"][0] == {
