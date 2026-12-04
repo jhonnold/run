@@ -1566,6 +1566,8 @@ describe("the adjustments client", () => {
       adjustment: { id: 2, status: "applied", kind: "minor" },
       jobOn: true,
     });
+    serve({ ...check, not_checked: "recovery" });
+    expect((await fetchAdjustmentCheck(7)).notChecked).toBe("recovery");
   });
 
   it.each([

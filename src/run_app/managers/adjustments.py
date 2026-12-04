@@ -40,6 +40,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    PlanKind,
     Proposal,
     ReviewLap,
     RunSession,
@@ -214,10 +215,12 @@ class AdjustmentManager:
 
     def _check(self, local_now: datetime) -> None:
         """Wait, with no cause taken, while a plan waits for approval, a build runs, or there are
-        no pace zones: a later check handles the causes."""
+        no pace zones: a later check handles the causes. A recovery block gets no adjustment."""
         plan, zones = self._plans.active(), self._zones.current()
         build = self._builds.latest()
         if plan is None or zones is None or self._plans.pending() is not None:
+            return
+        if plan.kind is PlanKind.RECOVERY:
             return
         if build is not None and build.state is BuildState.RUNNING:
             return
@@ -252,6 +255,8 @@ class AdjustmentManager:
             reason = NoCheck.STRENGTH
         elif session is None:
             reason = NoCheck.UNLINKED
+        elif plan is not None and plan.kind is PlanKind.RECOVERY:
+            reason = NoCheck.RECOVERY
         elif session.run_type is RunType.RACE:
             reason = NoCheck.RACE
         elif zones is None:

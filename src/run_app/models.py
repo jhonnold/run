@@ -1226,6 +1226,8 @@ class NoCheck(StrEnum):
     UNLINKED = "unlinked"
     """No run session of the active plan links to the activity."""
     RACE = "race"
+    RECOVERY = "recovery"
+    """A recovery block gets no adjustment."""
     NO_PACE_ZONES = "no_pace_zones"
     NO_FILE = "no_file"
     """A hard session's reps come from the stored activity file, and none is stored."""

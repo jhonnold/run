@@ -5644,6 +5644,14 @@ describe("Run review", () => {
       ],
     ],
     [
+      "a run of a recovery block",
+      { ...onTarget, notChecked: "recovery", pace: null },
+      [
+        "No trigger fired",
+        "A recovery block gets no adjustment, so code checks no trigger on its runs.",
+      ],
+    ],
+    [
       "handled, then unlinked",
       {
         ...onTarget,

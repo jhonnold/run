@@ -30,6 +30,8 @@ const NOT_CHECKED: Record<NoCheck, string> = {
   unlinked:
     "No run session of the active plan links to this activity, so code checks no trigger on it.",
   race: "A race has no trigger check.",
+  recovery:
+    "A recovery block gets no adjustment, so code checks no trigger on its runs.",
   no_pace_zones: "Code checks no trigger until there are pace zones.",
   no_file: "Pace not checked: the activity file is not stored yet.",
   no_reps: "Pace not checked: the activity file has no workout reps.",
