@@ -10,9 +10,12 @@ from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    GuardrailsFailedError,
     InvalidEventError,
     InvalidProposalError,
     MissingPlanInputError,
+    PlanNotFoundError,
+    PlanNotPendingError,
 )
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -29,6 +32,7 @@ from run_app.models import (
     GuardrailFailure,
     Plan,
     PlanKind,
+    Plans,
     PlanState,
     Proposal,
     Result,
@@ -236,3 +240,66 @@ def test_an_event_out_of_range_is_invalid(event: Event) -> None:
     with pytest.raises(InvalidEventError):
         setup.manager.start(event)
     assert setup.builds.builds == {}
+
+
+def test_no_plan_is_active_until_the_runner_approves_it() -> None:
+    setup = Setup(design_plan())
+    setup.plans.plans = []
+    setup.build()
+    pending = setup.manager.plans().pending
+    assert pending is not None
+    assert setup.manager.plans().active is None
+
+    active = setup.manager.approve(pending.id)
+
+    assert (active.state, active.approved_at) == (PlanState.ACTIVE, NOW)
+    assert setup.manager.plans() == Plans(active, None)
+
+
+def test_an_approved_plan_replaces_the_active_plan() -> None:
+    setup = Setup()
+
+    setup.manager.approve(2)
+
+    old, new = setup.plans.plans
+    assert (old.state, new.state) == (PlanState.REPLACED, PlanState.ACTIVE)
+
+
+def test_a_plan_that_fails_the_guardrails_now_is_never_active() -> None:
+    setup = Setup(INVALID)
+    setup.plans.plans = [_plan(1, PlanState.ACTIVE)]
+    setup.manager.start(HALF)
+    # A build stores only a plan that passes, so store the failing one as if the limits changed.
+    plan = setup.plans.add_pending(1, INVALID, STARTS_ON, BASELINE.weekly_distance_m, NOW)
+
+    with pytest.raises(GuardrailsFailedError) as error:
+        setup.manager.approve(plan.id)
+
+    assert {f.guardrail for f in error.value.failures} == {Guardrail.LONG_RUN_SHARE}
+    assert setup.manager.plans() == Plans(_plan(1, PlanState.ACTIVE), plan)
+
+
+def test_a_rejected_plan_leaves_the_active_plan() -> None:
+    setup = Setup()
+
+    setup.manager.reject(2)
+
+    assert setup.manager.plans() == Plans(_plan(1, PlanState.ACTIVE), None)
+    assert setup.plans.plans[1].state is PlanState.REJECTED
+
+
+@pytest.mark.parametrize(
+    ("plan_id", "error"),
+    [(1, PlanNotPendingError), (3, PlanNotFoundError)],
+)
+def test_only_a_pending_plan_can_be_approved_or_rejected(
+    plan_id: int, error: type[Exception]
+) -> None:
+    setup = Setup()
+    old = list(setup.plans.plans)
+
+    with pytest.raises(error):
+        setup.manager.approve(plan_id)
+    with pytest.raises(error):
+        setup.manager.reject(plan_id)
+    assert setup.plans.plans == old

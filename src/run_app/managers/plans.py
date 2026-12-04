@@ -8,9 +8,12 @@ from run_app.baseline import effective_values
 from run_app.errors import (
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    GuardrailsFailedError,
     InvalidEventError,
     InvalidProposalError,
     MissingPlanInputError,
+    PlanNotFoundError,
+    PlanNotPendingError,
 )
 from run_app.guardrails import check
 from run_app.models import (
@@ -23,6 +26,8 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    Plans,
+    PlanState,
     Proposal,
     ProposalRequest,
     Units,
@@ -62,6 +67,18 @@ class PlanStore(Protocol):
     ) -> Plan:
         """Store the proposal as the build's pending plan. Reject an older pending plan."""
         ...
+
+    def get(self, plan_id: int) -> Plan | None: ...
+
+    def active(self) -> Plan | None: ...
+
+    def pending(self) -> Plan | None: ...
+
+    def approve(self, plan_id: int, at: datetime) -> Plan:
+        """Make the plan active. The active plan before it is replaced."""
+        ...
+
+    def reject(self, plan_id: int) -> None: ...
 
 
 class PlanBuildStore(Protocol):
@@ -191,6 +208,43 @@ class PlanManager:
 
     def latest_build(self) -> PlanBuild | None:
         return self._builds.latest()
+
+    def plans(self) -> Plans:
+        return Plans(self._plans.active(), self._plans.pending())
+
+    def approve(self, plan_id: int) -> Plan:
+        """Check the pending plan with the guardrails again, then make it the active plan.
+
+        The baseline is the one of the build: the baseline window has moved since. A plan that
+        fails stays pending, and the active plan stays active.
+        """
+        plan = self._pending(plan_id)
+        zones = self._zones.current()
+        if zones is None:
+            msg = "Log a race or time trial first. Your pace zones come from it."
+            raise MissingPlanInputError(msg)
+        if plan.event is None:  # Every plan is an event plan until maintenance plans (#20).
+            raise PlanNotFoundError
+        template = self._settings.weekly_template()
+        context = GuardrailContext(
+            plan.event, plan.starts_on, template, plan.baseline_weekly_m, zones
+        )
+        failures = check(Proposal(plan.weeks, plan.sessions), context)
+        if failures:
+            raise GuardrailsFailedError(failures)
+        return self._plans.approve(plan_id, self._now())
+
+    def reject(self, plan_id: int) -> None:
+        self._pending(plan_id)
+        self._plans.reject(plan_id)
+
+    def _pending(self, plan_id: int) -> Plan:
+        plan = self._plans.get(plan_id)
+        if plan is None:
+            raise PlanNotFoundError
+        if plan.state is not PlanState.PENDING:
+            raise PlanNotPendingError
+        return plan
 
     def abandon_running(self) -> None:
         """Fail a build that was running when the app stopped."""

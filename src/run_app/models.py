@@ -605,6 +605,14 @@ class Plan:
     approved_at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class Plans:
+    """The active plan, and the new plan that waits for approval. Either can be missing."""
+
+    active: Plan | None
+    pending: Plan | None
+
+
 class Guardrail(StrEnum):
     """The guardrails of the specification, then the structure rules of a plan."""
 

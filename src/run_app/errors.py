@@ -1,3 +1,8 @@
+from collections.abc import Sequence
+
+from run_app.models import GuardrailFailure
+
+
 class DatabaseUnavailableError(Exception):
     """The database could not be read."""
 
@@ -68,3 +73,20 @@ class MissingPlanInputError(Exception):
 
 class BuildInProgressError(Exception):
     """A plan build is already running."""
+
+
+class PlanNotFoundError(Exception):
+    """No plan has the id."""
+
+
+class PlanNotPendingError(Exception):
+    """The plan is not waiting for approval: it is active, replaced or rejected."""
+
+
+class GuardrailsFailedError(Exception):
+    """The plan breaks the guardrails. The message gives each failure, for the runner."""
+
+    def __init__(self, failures: Sequence[GuardrailFailure]) -> None:
+        details = " ".join(failure.detail for failure in failures)
+        super().__init__(f"The plan breaks the guardrails now. {details}")
+        self.failures = tuple(failures)

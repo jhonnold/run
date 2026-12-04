@@ -6,14 +6,31 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
+from run_app import guardrail_limits
 from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
+    GuardrailsFailedError,
     InvalidEventError,
     MissingPlanInputError,
+    PlanNotFoundError,
+    PlanNotPendingError,
 )
 from run_app.managers.plans import PlanManager
-from run_app.models import BuildState, Event, Guardrail, PlanBuild
+from run_app.models import (
+    BuildState,
+    Event,
+    Guardrail,
+    PaceZoneName,
+    Phase,
+    Plan,
+    PlanBuild,
+    PlanKind,
+    Plans,
+    PlanState,
+    RunType,
+    SessionState,
+)
 
 router = APIRouter()
 
@@ -53,6 +70,64 @@ class PlanBuildBody(BaseModel):
     finished_at: datetime | None
 
 
+class SkeletonWeekBody(BaseModel):
+    number: int
+    starts_on: date
+    phase: Phase
+    volume_m: float
+    long_run_m: float
+
+
+class RunSessionBody(BaseModel):
+    """A run session. The paces of its zone come from `GET /api/pace-zones`."""
+
+    id: int | None
+    on: date
+    run_type: RunType
+    distance_m: float
+    pace_zone: PaceZoneName
+    description: str
+    state: SessionState
+
+
+class PlanBody(BaseModel):
+    id: int
+    kind: PlanKind
+    state: PlanState
+    event: EventBody | None
+    starts_on: date
+    baseline_weekly_m: float
+    weeks: list[SkeletonWeekBody]
+    sessions: list[RunSessionBody]
+    created_at: datetime
+    approved_at: datetime | None
+
+
+class PlansBody(BaseModel):
+    """The active plan, and the new plan that waits for approval."""
+
+    active: PlanBody | None
+    pending: PlanBody | None
+
+
+class TaperWeeksBody(BaseModel):
+    """The taper weeks of an event up to `max_distance_m`, the event week included."""
+
+    max_distance_m: float
+    weeks: int
+
+
+class GuardrailLimitsBody(BaseModel):
+    """The values of the guardrails. Shares are fractions: 0.1 is 10%."""
+
+    weekly_increase_max: float
+    long_run_share_max: float
+    max_hard_days_in_a_row: int
+    taper_weeks: list[TaperWeeksBody]
+    taper_week_max: float
+    reduced_run_max_min: int
+
+
 def plan_manager(request: Request) -> PlanManager:
     manager = request.app.state.plan_manager
     if not isinstance(manager, PlanManager):
@@ -64,13 +139,57 @@ def plan_manager(request: Request) -> PlanManager:
 PlanManagerDep = Annotated[PlanManager, Depends(plan_manager)]
 
 
+def _event_body(event: Event) -> EventBody:
+    return EventBody(
+        name=event.name, distance_m=event.distance_m, run_on=event.run_on, goal_s=event.goal_s
+    )
+
+
+def _plan_body(plan: Plan | None) -> PlanBody | None:
+    if plan is None:
+        return None
+    return PlanBody(
+        id=plan.id,
+        kind=plan.kind,
+        state=plan.state,
+        event=None if plan.event is None else _event_body(plan.event),
+        starts_on=plan.starts_on,
+        baseline_weekly_m=plan.baseline_weekly_m,
+        weeks=[
+            SkeletonWeekBody(
+                number=w.number,
+                starts_on=w.starts_on,
+                phase=w.phase,
+                volume_m=w.volume_m,
+                long_run_m=w.long_run_m,
+            )
+            for w in plan.weeks
+        ],
+        sessions=[
+            RunSessionBody(
+                id=s.id,
+                on=s.on,
+                run_type=s.run_type,
+                distance_m=s.distance_m,
+                pace_zone=s.pace_zone,
+                description=s.description,
+                state=s.state,
+            )
+            for s in plan.sessions
+        ],
+        created_at=plan.created_at,
+        approved_at=plan.approved_at,
+    )
+
+
+def _plans_body(plans: Plans) -> PlansBody:
+    return PlansBody(active=_plan_body(plans.active), pending=_plan_body(plans.pending))
+
+
 def _build_body(build: PlanBuild) -> PlanBuildBody:
-    event = build.event
     return PlanBuildBody(
         id=build.id,
-        event=EventBody(
-            name=event.name, distance_m=event.distance_m, run_on=event.run_on, goal_s=event.goal_s
-        ),
+        event=_event_body(build.event),
         state=build.state,
         tries=[
             BuildTryBody(
@@ -97,8 +216,16 @@ def _http_errors() -> Generator[None]:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
-    except MissingPlanInputError as error:
+    except (MissingPlanInputError, GuardrailsFailedError) as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except PlanNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No plan has this id."
+        ) from error
+    except PlanNotPendingError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This plan is not waiting for approval."
+        ) from error
     except BuildInProgressError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="A plan build is already running."
@@ -126,3 +253,45 @@ def get_latest_plan_build(manager: PlanManagerDep) -> PlanBuildBody | None:
     with _http_errors():
         build = manager.latest_build()
     return None if build is None else _build_body(build)
+
+
+@router.get("/plans")
+def get_plans(manager: PlanManagerDep) -> PlansBody:
+    """The active plan and the pending plan. Either is null when there is none."""
+    with _http_errors():
+        plans = manager.plans()
+    return _plans_body(plans)
+
+
+@router.post("/plans/{plan_id}/approve")
+def approve_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
+    """Make the pending plan active, if it still passes the guardrails. 409 if it does not."""
+    with _http_errors():
+        manager.approve(plan_id)
+        plans = manager.plans()
+    return _plans_body(plans)
+
+
+@router.post("/plans/{plan_id}/reject")
+def reject_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
+    """Reject the pending plan. The active plan stays active."""
+    with _http_errors():
+        manager.reject(plan_id)
+        plans = manager.plans()
+    return _plans_body(plans)
+
+
+@router.get("/guardrails")
+def get_guardrails() -> GuardrailLimitsBody:
+    """The values of the guardrails, as the validator uses them."""
+    return GuardrailLimitsBody(
+        weekly_increase_max=guardrail_limits.WEEKLY_INCREASE_MAX,
+        long_run_share_max=guardrail_limits.LONG_RUN_SHARE_MAX,
+        max_hard_days_in_a_row=guardrail_limits.MAX_HARD_DAYS_IN_A_ROW,
+        taper_weeks=[
+            TaperWeeksBody(max_distance_m=most_m, weeks=weeks)
+            for most_m, weeks in guardrail_limits.TAPER_WEEKS
+        ],
+        taper_week_max=guardrail_limits.TAPER_WEEK_MAX,
+        reduced_run_max_min=guardrail_limits.REDUCED_RUN_MAX_MIN,
+    )
