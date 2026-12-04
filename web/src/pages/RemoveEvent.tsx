@@ -35,6 +35,8 @@ export function RemoveEvent({
   const [draft, setDraft] = useState<string | null>(null);
   const [startM, setStartM] = useState<number | null>(null);
   const [fitnessM, setFitnessM] = useState<number | null>(null);
+  // Neither a saved target nor current fitness came back, so the field starts empty.
+  const [unread, setUnread] = useState(false);
   const text = draft ?? (startM === null ? "" : targetText(startM, unit));
   const parsed = parseTarget(text, unit);
   const targetM = draft === null && parsed !== null ? startM : parsed;
@@ -53,7 +55,9 @@ export function RemoveEvent({
       .catch(() => null)
       .then((saved) => saved ?? fitness)
       .then((meters) => {
-        if (live) setStartM(meters);
+        if (!live) return;
+        setStartM(meters);
+        setUnread(meters === null);
       });
     return () => {
       live = false;
@@ -65,6 +69,12 @@ export function RemoveEvent({
       <p className="dialog__note">
         {`Remove ${event.name}? Claude builds a maintenance plan from your current fitness. It starts next Monday. Your event plan stays active until you approve the new plan.`}
       </p>
+      {unread && (
+        <p className="muted">
+          Your saved target and current fitness could not be read. Enter a
+          weekly volume target.
+        </p>
+      )}
       <TargetField
         text={text}
         onChange={setDraft}

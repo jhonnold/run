@@ -6326,4 +6326,36 @@ describe("Edit the event", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("starts the target empty when the target and current fitness cannot be read, and removes with a typed target", async () => {
+    const removed: number[] = [];
+    const fail = () => Promise.reject(new PlansError("Network error."));
+    const dialog = await openEdit({
+      plans: plansWith(RACE_PLANS, { target: fail, fitness: fail }),
+      builds: buildsWith([null], [], [], [], [], removed),
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove event" }),
+    );
+
+    expect(
+      await within(dialog).findByText(
+        "Your saved target and current fitness could not be read. Enter a weekly volume target.",
+      ),
+    ).toBeInTheDocument();
+    const field = within(dialog).getByLabelText("Weekly volume target (mi)");
+    expect(field).toHaveValue(null);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.change(field, { target: { value: "24" } });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove and rebuild" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Building your maintenance plan",
+      }),
+    ).toBeInTheDocument();
+    expect(removed).toEqual([24 * METERS_PER_MILE]);
+  });
 });
