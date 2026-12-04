@@ -2613,9 +2613,9 @@ describe("Plan build", () => {
   });
 
   it("tries a failed build again: the same tune-up races or the changed event beside an event plan, a new event beside maintenance, and the target", async () => {
-    // The active plan has City 10K. One failed build added a parkrun, one changed the goal, and
-    // one removed the event. Beside an active maintenance plan, the failed build was a new goal
-    // event, which starts again as one.
+    // The active plan has City 10K. One failed build added a parkrun, four changed the goal, the
+    // name, the distance or the date, and one removed the event. Beside an active maintenance
+    // plan, the failed build was a new goal event, which starts again as one.
     const parkrun = { name: "Parkrun", distanceM: 5000, runOn: "2026-12-12" };
     const error = "Claude is not logged in.";
     const failed = buildOf(EVENT, {
@@ -2623,12 +2623,16 @@ describe("Plan build", () => {
       event: { ...EVENT, tuneUps: [CITY_10K, parkrun] },
       error,
     });
+    const editOf = (event: GoalEvent) =>
+      buildOf(event, {
+        state: "failed",
+        event: { ...event, tuneUps: [CITY_10K] },
+        error,
+      });
     const goal = { ...EVENT, goalS: 6120 };
-    const edit = buildOf(goal, {
-      state: "failed",
-      event: { ...goal, tuneUps: [CITY_10K] },
-      error,
-    });
+    const name = { ...EVENT, name: "City Half" };
+    const distance = { ...EVENT, distanceM: 42_195 };
+    const date = { ...EVENT, runOn: "2027-04-04" };
     const removal = maintenanceBuild({ state: "failed", error });
     const active = TUNE_UP_PLANS.active;
     const maintenance = active && {
@@ -2645,7 +2649,10 @@ describe("Plan build", () => {
     };
     for (const [plans, build, sent] of [
       [TUNE_UP_PLANS, failed, { ...none, saved: [[CITY_10K, parkrun]] }],
-      [TUNE_UP_PLANS, edit, { ...none, changed: [goal] }],
+      [TUNE_UP_PLANS, editOf(goal), { ...none, changed: [goal] }],
+      [TUNE_UP_PLANS, editOf(name), { ...none, changed: [name] }],
+      [TUNE_UP_PLANS, editOf(distance), { ...none, changed: [distance] }],
+      [TUNE_UP_PLANS, editOf(date), { ...none, changed: [date] }],
       [TUNE_UP_PLANS, removal, { ...none, targets: [20 * METERS_PER_MILE] }],
       [
         { active: maintenance, pending: null },
