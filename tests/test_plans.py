@@ -402,19 +402,29 @@ def test_an_approved_plan_replaces_the_active_plan() -> None:
     assert (old.state, new.state) == (PlanState.REPLACED, PlanState.ACTIVE)
 
 
-def test_a_plan_that_fails_the_guardrails_now_is_never_active() -> None:
+@pytest.mark.parametrize(
+    ("proposal", "baseline_mi", "guardrail"),
+    [
+        # Week 7 fails, and an event plan counts it after it has started.
+        (INVALID, 24, Guardrail.LONG_RUN_SHARE),
+        # Approval checks against the stored baseline: week 1 at 26 mi is 72% of 36 mi.
+        (design_plan(), 36, Guardrail.START_VOLUME),
+    ],
+)
+def test_a_plan_that_fails_the_guardrails_now_is_never_active(
+    proposal: Proposal, baseline_mi: float, guardrail: Guardrail
+) -> None:
     setup = Setup(INVALID)
     setup.plans.plans = [_plan(1, PlanState.ACTIVE)]
     setup.manager.start(HALF)
     # A build stores only a plan that passes, so store the failing one as if the limits changed.
-    plan = setup.plans.add_pending(1, INVALID, STARTS_ON, BASELINE.weekly_distance_m, NOW)
-    # Week 7 fails, and an event plan counts it after it has started.
+    plan = setup.plans.add_pending(1, proposal, STARTS_ON, baseline_mi * MILE_M, NOW)
     setup.today = date(2027, 1, 30)
 
     with pytest.raises(GuardrailsFailedError) as error:
         setup.manager.approve(plan.id)
 
-    assert {f.guardrail for f in error.value.failures} == {Guardrail.LONG_RUN_SHARE}
+    assert {f.guardrail for f in error.value.failures} == {guardrail}
     assert setup.manager.plans() == Plans(_plan(1, PlanState.ACTIVE), plan)
 
 

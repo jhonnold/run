@@ -219,6 +219,8 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
     for value in ("+10%", "33%", "85%", "30 min", "±10%", "±5%", "3 weeks up to 21.1 km"):
         assert value in prompt
     assert "at most 75% of the lowest build week" in prompt
+    assert "week 1 is at least 75% of the baseline weekly volume" in prompt
+    assert "Start volume" not in maintenance_system_prompt()
     assert "6 or more sets of legs exercises under load" in prompt
     assert "2.5 min a set" in prompt
     assert "legs and core first, a small amount of upper body" in prompt
@@ -230,6 +232,7 @@ def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
     assert "Spring Half, 13.1 mi on Sunday 2027-03-28, goal time 1:45:00" in prompt
     assert "Week 16 is the event week. The last 3 weeks taper." in prompt
     assert "24.0 mi per week" in prompt
+    assert "Week 1: from 18.0 mi to 26.4 mi." in prompt
     assert "easy pace 10:00 /mi" in prompt
     assert "run days Tuesday, Wednesday, Thursday, Saturday, Sunday" in prompt
     assert "lifting days Monday, Friday" in prompt
