@@ -164,6 +164,7 @@ export function App({
                     predictions={predictions}
                     paceZones={paceZones}
                     activities={activities}
+                    healthSignals={healthSignals}
                   />
                 }
               />

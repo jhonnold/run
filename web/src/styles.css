@@ -3269,3 +3269,40 @@ a.activity-name:hover {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   }
 }
+
+.health-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.health-strip__tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.health-strip .health-tile {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.health-strip .health-tile__value {
+  font-size: 22px;
+}
+
+.health-strip__spark {
+  display: block;
+  width: 100%;
+  height: 22px;
+}
+
+@media (width >= 1024px) {
+  .health-strip__tiles {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+}

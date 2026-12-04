@@ -15,7 +15,7 @@ import {
   yAt,
 } from "./healthSeries";
 
-const COLORS: Record<ChartSignal, string> = {
+export const COLORS: Record<ChartSignal, string> = {
   hrv: "#ff9f5a",
   resting_hr: "#ff7a93",
   sleep: "#34d0e8",
