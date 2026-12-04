@@ -281,7 +281,11 @@ class GarminHealthSignalSource:
                 body = client.get(call.path, params=call.params or None)
             except HttpError as error:
                 # Food logs, hydration, SpO2 and the menstrual cycle may not be open to the key.
-                _LOG.warning("Skipped the Garmin health endpoint %s: %s", call.endpoint, error)
+                _LOG.warning(
+                    "Skipped the Garmin health endpoint %s: HTTP %s",
+                    call.endpoint,
+                    error.status_code,
+                )
                 continue
             except (GarminPersonalApiError, requests.RequestException):
                 # No answer, maybe after a timeout: do not hold the poller for every other call.

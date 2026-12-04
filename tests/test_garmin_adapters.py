@@ -748,7 +748,9 @@ def test_the_health_source_keeps_the_raw_response_of_every_other_endpoint(tmp_pa
     [(404, "Not found"), (401, "Unauthorized"), (503, "Unavailable")],
     ids=["not found", "rejected", "unavailable"],
 )
-def test_a_failed_raw_only_endpoint_is_skipped(tmp_path: Path, reply: Reply) -> None:
+def test_a_failed_raw_only_endpoint_is_skipped(
+    tmp_path: Path, reply: tuple[int, str], caplog: pytest.LogCaptureFixture
+) -> None:
     replies = recorded_health() | {"/periodichealth-service/": reply, "/nutrition-service/": reply}
     transport = PathTransport(replies)
 
@@ -759,6 +761,8 @@ def test_a_failed_raw_only_endpoint_is_skipped(tmp_path: Path, reply: Reply) -> 
     kept = [call for call in transport.calls() if not call.startswith(skipped)]
     assert [r.endpoint for r in fetched.responses] == kept
     assert len(kept) == 5 + len(RAW_ENDPOINTS) - 6
+    assert f"HTTP {reply[0]}" in caplog.text
+    assert reply[1] not in caplog.text
 
 
 def test_a_raw_only_endpoint_with_no_answer_stops_the_raw_reads(tmp_path: Path) -> None:
