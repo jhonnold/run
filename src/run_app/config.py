@@ -62,5 +62,9 @@ def hevy_fake_file() -> Path | None:
 
 
 def hevy_send_seconds() -> float:
-    """Seconds between two Hevy sends."""
-    return float(os.environ.get("RUN_HEVY_SEND_SECONDS", "60"))
+    """Seconds between two Hevy sends, at least 1."""
+    seconds = float(os.environ.get("RUN_HEVY_SEND_SECONDS", "60"))
+    if not seconds >= 1:
+        msg = "RUN_HEVY_SEND_SECONDS must be at least 1."
+        raise ValueError(msg)
+    return seconds

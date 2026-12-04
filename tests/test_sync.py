@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
+from run_app import config
 from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
@@ -335,6 +336,16 @@ def test_the_link_job_keeps_linking_after_any_error() -> None:
 
     assert linker.calls == 2
     assert waits == [LINK_SECONDS] * 3
+
+
+@pytest.mark.parametrize("value", ["0", "0.5", "-1", "nan"])
+def test_a_hevy_send_interval_below_one_second_is_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("RUN_HEVY_SEND_SECONDS", value)
+
+    with pytest.raises(ValueError, match="RUN_HEVY_SEND_SECONDS must be at least 1"):
+        config.hevy_send_seconds()
 
 
 def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFixture) -> None:
