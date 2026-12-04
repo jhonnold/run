@@ -2,7 +2,13 @@ import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { ActivitiesClient, Activity, ListedActivity } from "../api";
+import type {
+  ActivitiesClient,
+  Activity,
+  ActivitySession,
+  ListedActivity,
+  MissedSessionsClient,
+} from "../api";
 import { RouteThumbnail } from "../map/RouteThumbnail";
 import {
   formatClock,
@@ -16,40 +22,94 @@ import { Icon } from "../shell/Icon";
 import type { SyncState } from "../sync";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, weekStart } from "../weeks";
+import { sessionName } from "./ChangeLinkDialog";
 import { linkedSessionName, partialOf } from "./DetailWindow";
-import { ActivityChip } from "./SessionChip";
-import { WeekGroups } from "./WeekGroups";
+import { ActivityChip, SessionChip } from "./SessionChip";
+import { NO_ACTIVITY_ICON, WeekGroups, rowDate, rowKey } from "./WeekGroups";
+import type { ListRow } from "./WeekGroups";
 import { MonthKpis, WeeklyMilesChart } from "./WeeklyMiles";
 
 const RUN_ICON = "M3 12h4l3-8 4 16 3-8h4";
 const LIFT_ICON = "M6 9v6M9 7v10M15 7v10M18 9v6M9 12h6";
 
 type Range = "weeks" | "all";
-type Filter = "all" | Activity["type"] | "unplanned";
+type Filter = "all" | Activity["type"] | "unplanned" | "partial-or-missed";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
   ["run", "Runs"],
   ["strength", "Strength"],
   ["unplanned", "Unplanned"],
+  ["partial-or-missed", "Partial or missed"],
 ];
+
+/** Whether the filter keeps the activity. */
+function keeps(filter: Filter, activity: ListedActivity): boolean {
+  if (filter === "all") return true;
+  if (filter === "unplanned") return activity.unplanned;
+  if (filter === "partial-or-missed")
+    return activity.session?.state === "partial";
+  return activity.type === filter;
+}
+
+/**
+ * The activities, newest first as they come, with the missed sessions among them by date. On one
+ * day the missed sessions come first.
+ */
+function merged(
+  activities: readonly ListedActivity[],
+  missed: readonly ActivitySession[],
+): ListRow[] {
+  const sessions = [...missed].sort((a, b) => b.on.localeCompare(a.on));
+  const rows: ListRow[] = [];
+  let next = 0;
+  for (const activity of activities) {
+    const row: ListRow = { kind: "activity", activity };
+    for (; next < sessions.length; next += 1) {
+      const session = sessions[next];
+      if (session === undefined || session.on < rowDate(row)) break;
+      rows.push({ kind: "missed", session });
+    }
+    rows.push(row);
+  }
+  for (const session of sessions.slice(next)) {
+    rows.push({ kind: "missed", session });
+  }
+  return rows;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error.";
+}
 
 type ListState =
   | { kind: "loading" }
   | { kind: "ready"; activities: ListedActivity[] }
   | { kind: "error"; message: string };
 
+type MissedState =
+  | { kind: "ready"; sessions: ActivitySession[] }
+  | { kind: "error"; message: string };
+
 interface ActivitiesProps {
   getActivities: ActivitiesClient;
+  getMissed: MissedSessionsClient;
 }
 
-export function Activities({ getActivities }: ActivitiesProps): ReactElement {
+export function Activities({
+  getActivities,
+  getMissed,
+}: ActivitiesProps): ReactElement {
   const id = useId();
   const sync = useSync();
   const [range, setRange] = useState<Range>("weeks");
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [list, setList] = useState<ListState>({ kind: "loading" });
+  const [missed, setMissed] = useState<MissedState>({
+    kind: "ready",
+    sessions: [],
+  });
 
   const since =
     range === "weeks" ? isoDate(weekStart(sync.now, RANGE_WEEKS - 1)) : null;
@@ -64,11 +124,7 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
         if (active) setList({ kind: "ready", activities });
       },
       (error: unknown) => {
-        if (active) {
-          const message =
-            error instanceof Error ? error.message : "Unknown error.";
-          setList({ kind: "error", message });
-        }
+        if (active) setList({ kind: "error", message: errorText(error) });
       },
     );
     return () => {
@@ -76,18 +132,40 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
     };
   }, [getActivities, since, lastSyncedAt]);
 
+  // The missed sessions come apart, so that an error leaves the activities on the page.
+  useEffect(() => {
+    let active = true;
+    getMissed(since).then(
+      (sessions) => {
+        if (active) setMissed({ kind: "ready", sessions });
+      },
+      (error: unknown) => {
+        if (active) setMissed({ kind: "error", message: errorText(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [getMissed, since, lastSyncedAt]);
+
   const query = search.trim().toLowerCase();
   const shown =
     list.kind === "ready"
       ? list.activities.filter(
           (activity) =>
-            (filter === "all" ||
-              (filter === "unplanned"
-                ? activity.unplanned
-                : activity.type === filter)) &&
+            keeps(filter, activity) &&
             activity.name.toLowerCase().includes(query),
         )
       : [];
+  // A missed session shows in All and in Partial or missed, and search matches its name.
+  const shownMissed =
+    missed.kind === "ready" &&
+    (filter === "all" || filter === "partial-or-missed")
+      ? missed.sessions.filter((session) =>
+          sessionName(session).toLowerCase().includes(query),
+        )
+      : [];
+  const rows = merged(shown, shownMissed);
 
   return (
     <>
@@ -169,18 +247,41 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
         )}
         {list.kind === "ready" && (
           <>
-            <ActivityTable activities={shown} />
-            <WeekGroups activities={shown} now={sync.now} />
+            {missed.kind === "error" && (
+              <p role="alert" className="list-note">
+                Missed sessions are not shown. {missed.message}
+              </p>
+            )}
+            <ActivityTable rows={rows} />
+            <WeekGroups rows={rows} now={sync.now} />
             <p className="list-note">
-              {shown.length === 0
-                ? "No activities in this range."
-                : `Showing ${String(shown.length)} ${range === "weeks" ? "in the last 12 weeks" : "of all time"}`}
+              {listNote(shown.length, shownMissed.length, filter, range)}
             </p>
           </>
         )}
       </section>
     </>
   );
+}
+
+/** "Showing 5 in the last 12 weeks", with the missed sessions apart, or why the list is empty. */
+function listNote(
+  activities: number,
+  missed: number,
+  filter: Filter,
+  range: Range,
+): string {
+  if (activities + missed === 0) {
+    return filter === "partial-or-missed"
+      ? "No partial or missed sessions in this range."
+      : "No activities in this range.";
+  }
+  const sessions =
+    missed === 0
+      ? ""
+      : ` and ${String(missed)} missed ${missed === 1 ? "session" : "sessions"}`;
+  const when = range === "weeks" ? "in the last 12 weeks" : "of all time";
+  return `Showing ${String(activities)}${sessions} ${when}`;
 }
 
 function pollLine(state: SyncState): string {
@@ -223,12 +324,8 @@ function SyncProblem({
   );
 }
 
-function ActivityTable({
-  activities,
-}: {
-  activities: ListedActivity[];
-}): ReactElement | null {
-  if (activities.length === 0) return null;
+function ActivityTable({ rows }: { rows: ListRow[] }): ReactElement | null {
+  if (rows.length === 0) return null;
   return (
     <div className="table-scroll desk-only">
       <table className="activity-table">
@@ -256,9 +353,13 @@ function ActivityTable({
           </tr>
         </thead>
         <tbody>
-          {activities.map((activity) => (
-            <ActivityRow key={activity.garminId} activity={activity} />
-          ))}
+          {rows.map((row) =>
+            row.kind === "activity" ? (
+              <ActivityRow key={rowKey(row)} activity={row.activity} />
+            ) : (
+              <MissedRow key={rowKey(row)} session={row.session} />
+            ),
+          )}
         </tbody>
       </table>
     </div>
@@ -306,6 +407,34 @@ function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
       <td>{session !== null && linkedSessionName(session, distance)}</td>
       <td>
         <ActivityChip session={session} unplanned={activity.unplanned} />
+      </td>
+    </tr>
+  );
+}
+
+/** A missed session: no activity, its session and the Missed chip. It has no link. */
+function MissedRow({ session }: { session: ActivitySession }): ReactElement {
+  const { distance } = useSettings().units;
+  return (
+    <tr className="activity-row--missed">
+      <td className="muted">{formatShortDate(session.on)}</td>
+      <td>
+        <span className="activity-icon activity-icon--missed">
+          <Icon path={NO_ACTIVITY_ICON} size={22} />
+          <span className="visually-hidden">Missed session</span>
+        </span>
+      </td>
+      <td>
+        <span className="activity-name">No activity</span>
+        <span className="activity-sub">Day ended with no activity</span>
+      </td>
+      <td className="num activity-dist">—</td>
+      <td className="num">—</td>
+      <td className="num">—</td>
+      <td className="num">—</td>
+      <td>{linkedSessionName(session, distance)}</td>
+      <td>
+        <SessionChip state={session.state} labels="activity" />
       </td>
     </tr>
   );

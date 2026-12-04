@@ -2609,3 +2609,15 @@ a.activity-name:hover {
   border-color: transparent;
   color: var(--error);
 }
+
+.activity-row--missed {
+  background: rgb(255 122 147 / 4%);
+}
+
+.activity-icon--missed {
+  color: var(--error);
+}
+
+.activity-card--missed {
+  background: transparent;
+}
