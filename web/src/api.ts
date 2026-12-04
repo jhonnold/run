@@ -1358,7 +1358,10 @@ export interface GuardrailLimits {
   reducedRunMaxMin: number;
   /** The loaded legs sets that make a lifting session heavy legs. */
   heavyLegSets: number;
-  /** The most lifting load of a peak or taper week, as a share of the lowest build week. */
+  /**
+   * The most lifting load of a peak or taper week, as a share of the lowest build week with
+   * lifting.
+   */
   liftingDropMax: number;
   minutesPerSet: number;
 }
