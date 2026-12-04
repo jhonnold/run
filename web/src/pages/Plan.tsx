@@ -8,8 +8,10 @@ import type {
   Plan as EventPlan,
   Plans,
   PlansClient,
+  PredictionsClient,
 } from "../api";
 import { formatDate, formatDuration, formatPace } from "../format";
+import { usePrediction } from "../prediction";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { fromIsoDate, weekStart } from "../weeks";
@@ -37,6 +39,7 @@ interface PlanProps {
   activities: ActivitiesClient;
   plans: PlansClient;
   builds: BuildsClient;
+  predictions: PredictionsClient;
 }
 
 /** The event plan: the new plan that waits for approval, else the active plan. */
@@ -45,6 +48,7 @@ export function Plan({
   activities,
   plans,
   builds,
+  predictions,
 }: PlanProps): ReactElement {
   const { units } = useSettings();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
@@ -90,7 +94,7 @@ export function Plan({
       {shown === null ? (
         <h1 className="page-title">Plan</h1>
       ) : (
-        <PlanHeader plan={shown} />
+        <PlanHeader plan={shown} predictions={predictions} />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
@@ -178,10 +182,19 @@ export function Plan({
   );
 }
 
-function PlanHeader({ plan }: { plan: EventPlan }): ReactElement {
+interface PlanHeaderProps {
+  plan: EventPlan;
+  predictions: PredictionsClient;
+}
+
+function PlanHeader({ plan, predictions }: PlanHeaderProps): ReactElement {
   const { units } = useSettings();
   const { now } = useSync();
   const event = plan.event;
+  const prediction = usePrediction(predictions, event?.distanceM ?? null);
+  // A goal faster than the predicted range is kept, and the goal shows in the warning color.
+  const tooFast =
+    event !== null && prediction !== null && event.goalS < prediction.fastS;
   // Whole weeks from this week's Monday to the event week's Monday.
   const weeksToGo =
     event === null
@@ -204,10 +217,12 @@ function PlanHeader({ plan }: { plan: EventPlan }): ReactElement {
         <h1 className="page-title">{event?.name ?? "Plan"}</h1>
       </div>
       {event !== null && (
-        <dl className="kpis">
+        <dl className={prediction === null ? "kpis" : "kpis kpis--4"}>
           <div className="kpi">
             <dt className="label">Goal</dt>
-            <dd className="kpi__value">
+            <dd
+              className={tooFast ? "kpi__value kpi__value--warn" : "kpi__value"}
+            >
               {formatDuration(event.goalS)}{" "}
               <span className="kpi__unit">
                 {formatPace(event.goalS, event.distanceM, units.distance)} /
@@ -215,6 +230,18 @@ function PlanHeader({ plan }: { plan: EventPlan }): ReactElement {
               </span>
             </dd>
           </div>
+          {prediction !== null && (
+            <div className="kpi">
+              <dt className="label">Predicted</dt>
+              <dd className="kpi__value">
+                {formatDuration(prediction.fastS)}–
+                {formatDuration(prediction.slowS)}{" "}
+                <span className="kpi__unit">
+                  from your {prediction.result.name}
+                </span>
+              </dd>
+            </div>
+          )}
           <div className="kpi">
             <dt className="label">Event</dt>
             <dd className="kpi__value">{formatDate(event.runOn)}</dd>

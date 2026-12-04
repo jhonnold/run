@@ -1130,6 +1130,73 @@ export const paceZonesClient: PaceZonesClient = {
     ),
 };
 
+/** The predicted range of an event in whole seconds, from the most recent result. */
+export interface Prediction {
+  method: string;
+  distanceM: number;
+  /** The centre of the range. */
+  timeS: number;
+  fastS: number;
+  slowS: number;
+  /** A round goal time in the range. */
+  goalS: number;
+  result: Result;
+  longestRunM: number;
+}
+
+export interface PredictionsClient {
+  /** The predicted range for an event distance, or null with no result or no baseline. */
+  get: (distanceM: number) => Promise<Prediction | null>;
+}
+
+export class PredictionError extends Error {
+  override name = "PredictionError";
+}
+
+function parsePrediction(body: unknown): Prediction | null {
+  if (body === null) return null;
+  if (
+    typeof body === "object" &&
+    "method" in body &&
+    typeof body.method === "string" &&
+    "distance_m" in body &&
+    typeof body.distance_m === "number" &&
+    "time_s" in body &&
+    typeof body.time_s === "number" &&
+    "fast_s" in body &&
+    Number.isInteger(body.fast_s) &&
+    "slow_s" in body &&
+    Number.isInteger(body.slow_s) &&
+    "goal_s" in body &&
+    Number.isInteger(body.goal_s) &&
+    "result" in body &&
+    "longest_run_m" in body &&
+    typeof body.longest_run_m === "number"
+  ) {
+    return {
+      method: body.method,
+      distanceM: body.distance_m,
+      timeS: body.time_s,
+      fastS: Number(body.fast_s),
+      slowS: Number(body.slow_s),
+      goalS: Number(body.goal_s),
+      result: parseResult(body.result),
+      longestRunM: body.longest_run_m,
+    };
+  }
+  throw new PredictionError(INVALID);
+}
+
+export const predictionsClient: PredictionsClient = {
+  get: async (distanceM) =>
+    parsePrediction(
+      await requestJson(
+        `/api/predictions?distance_m=${String(distanceM)}`,
+        PredictionError,
+      ),
+    ),
+};
+
 /** The login of the Claude CLI on the host, and the calls to Claude in the last 7 days. */
 export interface ClaudeStatus {
   loggedIn: boolean;
