@@ -92,6 +92,8 @@ class HevyApi:
                 timeout=TIMEOUT_S,
                 allow_redirects=False,
             )
+        except (requests.exceptions.InvalidHeader, UnicodeError):
+            raise HevyUnavailableError from None  # their message holds the key
         except requests.RequestException as error:
             raise HevyUnavailableError from error
         if response.status_code >= _REDIRECT:

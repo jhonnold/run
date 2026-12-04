@@ -1,5 +1,6 @@
 import io
 import logging
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -99,6 +100,18 @@ def test_a_key_check_that_fails_raises_a_domain_error(
 
     assert KEY not in str(raised.value)
     assert KEY not in caplog.text
+
+
+def test_a_key_hevy_cannot_take_in_a_header_is_not_in_the_error() -> None:
+    key = "secret\nhevy-key"
+    transport = RouteTransport({("GET", "/v1/user/info"): (200, fixture("user_info"))})
+
+    with pytest.raises(HevyUnavailableError) as raised:
+        api_with(transport).user(key)
+
+    assert raised.value.__cause__ is None
+    assert "secret" not in repr(raised.value)
+    assert "secret" not in "".join(traceback.format_exception(raised.value))
 
 
 def test_a_redirect_is_not_followed_so_the_key_stays_with_hevy() -> None:
