@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ADJUSTMENT_STATUSES,
+  AdjustmentsError,
   buildsClient,
   claudeClient,
   connectGarmin,
   fetchGarminConnection,
   fetchHealth,
   fetchActivities,
+  fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
   fetchSyncStatus,
@@ -1307,6 +1310,193 @@ describe("the Claude client", () => {
     stubFetch(() => Promise.resolve(Response.json({ logged_in: true })));
 
     await expect(claudeClient.get()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("the adjustments client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const session = {
+    id: null,
+    on: "2026-12-10",
+    kind: "run",
+    run_type: "easy",
+    description: "",
+    distance_m: 8046.72,
+    state: "planned",
+    manual_link: false,
+  };
+  const applied = {
+    id: 2,
+    at: "2026-12-10T13:02:00Z",
+    kind: "minor",
+    trigger: "pace",
+    trigger_on: "2026-12-09",
+    trigger_run_type: "easy",
+    facts: {
+      planned_m: 8046.72,
+      done_m: 8100,
+      pace: {
+        basis: "average",
+        zone: "easy",
+        pace_s_per_km: 290.5,
+        off_s_per_km: 16.5,
+        direction: "fast",
+        limit_s_per_km: 15,
+        fired: true,
+      },
+      heart_rate: null,
+    },
+    status: "applied",
+    reason: "Moved Thursday's easy run to Friday.",
+    tries: 1,
+    sessions_changed: 1,
+    changes: [{ before: session, after: { ...session, on: "2026-12-11" } }],
+    failures: [],
+  };
+  const hardDays = { guardrail: "hard_days", detail: "Hard days.", week: 1 };
+  const failed = {
+    ...applied,
+    id: 1,
+    kind: null,
+    facts: { planned_m: 8000, done_m: null, pace: null, heart_rate: null },
+    status: "failed",
+    changes: [],
+    failures: [{ number: 1, failures: [hardDays] }],
+  };
+  const limits = {
+    late_upload_hour: 6,
+    lookback_days: 7,
+    partial_share: 0.8,
+    easy_fast_limit_s_per_km: 15,
+    rep_limit_s_per_km: 10,
+    hr_limit_bpm: 5,
+  };
+
+  function serve(body: unknown): void {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+  }
+
+  it("reads the log, the calls of the last 7 days and the limits", async () => {
+    serve({ adjustments: [applied, failed], calls_7_days: 4, limits });
+
+    const log = await fetchAdjustments();
+
+    const { changes, facts, ...row } = log.adjustments[0] ?? failed;
+    expect(row).toEqual({
+      id: 2,
+      at: "2026-12-10T13:02:00Z",
+      kind: "minor",
+      trigger: "pace",
+      triggerOn: "2026-12-09",
+      triggerRunType: "easy",
+      status: "applied",
+      reason: "Moved Thursday's easy run to Friday.",
+      tries: 1,
+      sessionsChanged: 1,
+      failures: [],
+    });
+    expect(changes).toMatchObject([
+      {
+        before: { on: "2026-12-10", runType: "easy" },
+        after: { on: "2026-12-11" },
+      },
+    ]);
+    expect(facts).toEqual({
+      plannedM: 8046.72,
+      doneM: 8100,
+      pace: {
+        basis: "average",
+        zone: "easy",
+        paceSPerKm: 290.5,
+        offSPerKm: 16.5,
+        direction: "fast",
+        limitSPerKm: 15,
+        fired: true,
+      },
+      heartRate: null,
+    });
+    // A failed row has no kind and the guardrails of each failed try.
+    const second = log.adjustments[1];
+    expect([second?.kind, second?.facts?.pace]).toEqual([null, null]);
+    expect(second?.failures[0]?.failures[0]?.detail).toBe("Hard days.");
+    expect(log.calls7Days).toBe(4);
+    expect(log.limits).toEqual({
+      lateUploadHour: 6,
+      lookbackDays: 7,
+      partialShare: 0.8,
+      easyFastLimitSPerKm: 15,
+      repLimitSPerKm: 10,
+      hrLimitBpm: 5,
+    });
+  });
+
+  it.each(ADJUSTMENT_STATUSES)("reads the status %s", async (status) => {
+    serve({ adjustments: [{ ...failed, status }], calls_7_days: 0, limits });
+
+    const log = await fetchAdjustments();
+
+    expect(log.adjustments[0]?.status).toBe(status);
+  });
+
+  it.each([
+    ["an unknown status", { adjustments: [{ ...failed, status: "done" }] }],
+    ["an unknown trigger", { adjustments: [{ ...failed, trigger: "rain" }] }],
+    ["an unknown kind", { adjustments: [{ ...applied, kind: "small" }] }],
+    [
+      "facts with no planned distance",
+      { adjustments: [{ ...failed, facts: {} }] },
+    ],
+    [
+      "a pace with an unknown direction",
+      {
+        adjustments: [
+          {
+            ...applied,
+            facts: {
+              ...applied.facts,
+              pace: { ...applied.facts.pace, direction: "sideways" },
+            },
+          },
+        ],
+      },
+    ],
+    [
+      "a heart rate with no ceiling",
+      {
+        adjustments: [
+          {
+            ...applied,
+            facts: { ...applied.facts, heart_rate: { average_bpm: 150 } },
+          },
+        ],
+      },
+    ],
+    [
+      "a failed try with no detail",
+      {
+        adjustments: [
+          {
+            ...failed,
+            failures: [{ number: 1, failures: [{ guardrail: "x" }] }],
+          },
+        ],
+      },
+    ],
+    [
+      "a change with no after",
+      { adjustments: [{ ...applied, changes: [{ before: session }] }] },
+    ],
+    ["no limits", { limits: undefined }],
+  ])("fails on %s", async (_, change) => {
+    serve({ adjustments: [], calls_7_days: 0, limits, ...change });
+
+    const result = fetchAdjustments();
+
+    await expect(result).rejects.toThrow(AdjustmentsError);
+    await expect(result).rejects.toThrow("invalid response");
   });
 });
 
