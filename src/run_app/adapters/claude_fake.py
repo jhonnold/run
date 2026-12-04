@@ -68,7 +68,8 @@ class GeneratedProposer:
     list. Legs get fewer sets on the day before a hard run or the long run, and every exercise
     gets 1 set in peak and taper weeks.
 
-    A rebuild of an event plan gives the weeks from `first_week`, the same as a new plan from
+    A rebuild of an event plan gives the weeks from `first_week`, which grow from the volume of
+    the kept weeks. For a base plan that it built itself, they are the weeks that a new plan from
     the base plan's baseline would hold.
 
     A maintenance plan has the weeks from `first_week` to 4 in full. Each week takes its aim,
@@ -104,8 +105,7 @@ class GeneratedProposer:
             for week, week_lifts in zip(weeks, lifts, strict=True)
         ]
         detail = [lift for week_lifts in lifts[:DETAIL_WEEKS] for lift in week_lifts]
-        # A rebuild builds every week from the same baseline, and gives the weeks from
-        # `first_week` only.
+        # A rebuild gives the weeks from `first_week` only.
         first = request.first_week
 
         def open_week(on: date) -> bool:
@@ -163,6 +163,7 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
     others = len(_other_days(request)) * session
     most = min(others / (1 - LONG_RUN_SHARE_MAX), longest + others)
     taper = taper_weeks(event.distance_m)
+    kept = {} if request.kept is None else {w.number: w.volume_m for w in request.kept.weeks}
     weeks: list[SkeletonWeek] = []
     volume = request.baseline.weekly_distance_m
     for number in range(1, request.weeks + 1):
@@ -172,6 +173,8 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
         else:
             volume = min(volume * WEEKLY_GROWTH, most)
             phase = Phase.BASE if number <= (request.weeks - taper) // 2 else Phase.BUILD
+        # The week after a kept week grows from the kept week's volume.
+        volume = kept.get(number, volume)
         # The long run of the event week is the event.
         last = number == request.weeks
         long_run = event.distance_m if last else min(volume / 3, longest)
