@@ -420,6 +420,10 @@ def test_a_removed_link_leaves_the_activity_unplanned_and_its_session_missed(
         assert _week_1(client)[:3] == ["missed", "missed", "planned"]
         assert [s[0] for s in _missed(client)] == [monday, tuesday, wednesday]
         assert _missed(client, since=day(1, 2)) == [(wednesday, "run", "missed")]
+        with migrated_engine.begin() as connection:
+            connection.execute(text("DROP TABLE plan_session"))
+        response = client.get("/api/sessions/missed")
+        assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
 
 
 def test_a_manual_link_shows_on_the_review_and_the_preview_writes_nothing(
