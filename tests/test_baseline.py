@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy import Engine
 from run_app.adapters.db import SqlActivityStore, SqlSettingsStore
 from run_app.api.settings import baseline_manager
 from run_app.app import build_app
-from run_app.baseline import propose_baseline
+from run_app.baseline import effective_values, propose_baseline
 from run_app.errors import InvalidBaselineError
 from run_app.managers.baseline import BaselineManager
 from run_app.models import Activity, ActivityType, BaselineCorrections, BaselineProposal
@@ -165,6 +166,11 @@ def test_the_manager_reads_only_the_weeks_of_the_chart() -> None:
 
     assert baseline.proposed.history_weeks == 11
     assert baseline.corrections == BaselineCorrections()
+    proposal = baseline.proposed.proposal
+    assert proposal is not None
+    assert effective_values(baseline) == proposal.values
+    corrected = manager.save_corrections(BaselineCorrections(runs_per_week=6))
+    assert effective_values(corrected) == replace(proposal.values, runs_per_week=6)
 
 
 def test_with_no_proposal_the_runner_must_enter_each_value() -> None:
@@ -174,6 +180,7 @@ def test_with_no_proposal_the_runner_must_enter_each_value() -> None:
     with pytest.raises(InvalidBaselineError, match="Enter each value"):
         manager.save_corrections(BaselineCorrections(weekly_distance_m=30000))
     assert store.baseline is None
+    assert effective_values(manager.baseline()) is None
 
     corrections = BaselineCorrections(30000, 4, 12000, 360)
     assert manager.save_corrections(corrections).corrections == corrections
