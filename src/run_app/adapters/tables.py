@@ -9,6 +9,7 @@ from sqlalchemy import (
     LargeBinary,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -286,6 +287,8 @@ class PlanSessionRow(Base):
     marked_min: Mapped[int | None]
     garmin_id: Mapped[int | None] = mapped_column(BigInteger)
     """The activity linked to the session, if one. Within a plan, an activity links once."""
+    manual_link: Mapped[bool] = mapped_column(server_default=false())
+    """The runner set the link by hand. True only with a `garmin_id`."""
 
 
 class PlanExerciseRow(Base):
@@ -303,6 +306,17 @@ class PlanExerciseRow(Base):
     sets: Mapped[int]
     reps: Mapped[int]
     load_kg: Mapped[float]
+
+
+class UnplannedActivityRow(Base):
+    """An activity whose link the runner removed: it takes no automatic link. `at` is UTC."""
+
+    __tablename__ = "unplanned_activity"
+    __table_args__ = (UniqueConstraint("garmin_id", name="uq_unplanned_activity_garmin_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger)
+    at: Mapped[datetime]
 
 
 class PlanBuildRow(Base):

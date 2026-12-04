@@ -42,6 +42,7 @@ from run_app.adapters.tables import (
     ResultRow,
     TuneUpRaceRow,
     UnitsRow,
+    UnplannedActivityRow,
     WeeklyTemplateRow,
 )
 from run_app.errors import (
@@ -776,30 +777,45 @@ class SqlPlanStore:
         """
         try:
             with Session(self._engine) as session, session.begin():
-                # A write first takes the write lock, so an approve cannot commit between the
-                # check of the state and the writes.
-                session.execute(
-                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
-                )
-                plan = session.get(PlanRow, plan_id)
-                if plan is None or plan.state != PlanState.ACTIVE.value:
-                    return
-                rows = [
-                    (row, s)
-                    for s in (*runs, *lifts)
-                    if s.id is not None
-                    and (row := session.get(PlanSessionRow, s.id)) is not None
-                    and row.plan_id == plan_id
-                ]
-                for row, _ in rows:
-                    row.garmin_id = None
-                session.flush()
-                for row, s in rows:
-                    row.garmin_id = None if s.activity is None else s.activity.garmin_id
-                    if row.marked_at is None or s.state is SessionState.COMPLETED:
-                        row.state = s.state.value
+                _write_links(session, plan_id, runs, lifts)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+    def unplanned_by_hand(self) -> frozenset[int]:
+        """The Garmin ids of the activities whose link the runner removed."""
+        try:
+            with Session(self._engine) as session:
+                return frozenset(session.scalars(select(UnplannedActivityRow.garmin_id)))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save_change(
+        self,
+        plan_id: int,
+        garmin_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        *,
+        removed_at: datetime | None,
+    ) -> bool:
+        """Store the links of a change by the runner, as `save_links` does, in one transaction.
+        With `removed_at`, the runner removed the activity's link and it is unplanned by hand
+        from then on; with None, the runner linked it by hand. False, and nothing changes, when
+        the plan is not active."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                if not _write_links(session, plan_id, runs, lifts):
+                    return False
+                row = session.scalars(
+                    select(UnplannedActivityRow).where(UnplannedActivityRow.garmin_id == garmin_id)
+                ).first()
+                if removed_at is not None and row is None:
+                    session.add(UnplannedActivityRow(garmin_id=garmin_id, at=_to_db(removed_at)))
+                elif removed_at is None and row is not None:
+                    session.delete(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return True
 
     def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
         """The session that each activity links to: in the active plan, else in the replaced
@@ -872,6 +888,34 @@ class SqlPlanStore:
             raise DatabaseUnavailableError from error
 
 
+def _write_links(
+    session: Session, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+) -> bool:
+    """The writes of `save_links`. False, and nothing written, when the plan is not active."""
+    # A write first takes the write lock, so an approve cannot commit between the check of the
+    # state and the writes.
+    session.execute(update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state))
+    plan = session.get(PlanRow, plan_id)
+    if plan is None or plan.state != PlanState.ACTIVE.value:
+        return False
+    rows = [
+        (row, s)
+        for s in (*runs, *lifts)
+        if s.id is not None
+        and (row := session.get(PlanSessionRow, s.id)) is not None
+        and row.plan_id == plan_id
+    ]
+    for row, _ in rows:
+        row.garmin_id = None
+    session.flush()
+    for row, s in rows:
+        row.garmin_id = None if s.activity is None else s.activity.garmin_id
+        row.manual_link = s.manual_link
+        if row.marked_at is None or s.state is SessionState.COMPLETED:
+            row.state = s.state.value
+    return True
+
+
 def _set_state(session: Session, old: PlanState, new: PlanState) -> None:
     for row in session.scalars(select(PlanRow).where(PlanRow.state == old.value)):
         row.state = new.value
@@ -903,6 +947,7 @@ def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Propos
             description=s.description,
             state=s.state.value,
             garmin_id=None if s.activity is None else s.activity.garmin_id,
+            manual_link=s.manual_link,
         )
 
     for run in proposal.sessions:
@@ -989,6 +1034,7 @@ def _lift(
         EquipmentProfile(row.profile),
         mark,
         _activity_of(row, linked),
+        row.manual_link,
     )
 
 
@@ -1004,6 +1050,7 @@ def _run(row: PlanSessionRow, linked: dict[int, Activity]) -> RunSession:
         id=row.id,
         state=SessionState(row.state),
         activity=_activity_of(row, linked),
+        manual_link=row.manual_link,
     )
 
 
