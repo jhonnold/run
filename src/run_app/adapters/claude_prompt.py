@@ -19,7 +19,6 @@ from run_app.guardrail_limits import (
     WEEKLY_INCREASE_MAX,
     taper_weeks,
 )
-from run_app.managers.splits import METERS_PER_KM, METERS_PER_MILE
 from run_app.models import (
     DistanceUnit,
     Phase,
@@ -30,7 +29,8 @@ from run_app.models import (
     SkeletonWeek,
     Weekday,
 )
-from run_app.plan import DETAIL_WEEKS, ZONE_OF, week_count, week_of
+from run_app.plan import DETAIL_WEEKS, MAX_PLAN_WEEKS, ZONE_OF, week_count, week_of
+from run_app.units import METERS_PER_KM, meters_per
 
 DETAIL_WEEK_NUMBERS: list[JsonValue] = list(range(1, DETAIL_WEEKS + 1))
 DESCRIPTION_MAX = 60
@@ -49,7 +49,7 @@ PROPOSAL_SCHEMA: dict[str, JsonValue] = {
                 "additionalProperties": False,
                 "required": ["week", "phase", "volume", "long_run"],
                 "properties": {
-                    "week": {"type": "integer", "minimum": 1},
+                    "week": {"type": "integer", "minimum": 1, "maximum": MAX_PLAN_WEEKS},
                     "phase": {"enum": [phase.value for phase in Phase]},
                     "volume": _POSITIVE,
                     "long_run": _POSITIVE,
@@ -79,7 +79,7 @@ PROPOSAL_SCHEMA: dict[str, JsonValue] = {
 class WeekBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    week: int = Field(ge=1)
+    week: int = Field(ge=1, le=MAX_PLAN_WEEKS)
     phase: Phase
     volume: float = Field(gt=0)
     long_run: float = Field(gt=0)
@@ -104,10 +104,6 @@ class ProposalBody(BaseModel):
     sessions: list[SessionBody]
 
 
-def _meters_per(unit: DistanceUnit) -> float:
-    return METERS_PER_MILE if unit == DistanceUnit.MILES else METERS_PER_KM
-
-
 def _monday(starts_on: date, week: int) -> date:
     return starts_on + timedelta(weeks=week - 1)
 
@@ -118,7 +114,7 @@ def parse_proposal(data: object, starts_on: date, unit: DistanceUnit) -> Proposa
         body = ProposalBody.model_validate(data)
     except ValidationError as error:
         raise InvalidProposalError(str(error)) from error
-    meters = _meters_per(unit)
+    meters = meters_per(unit)
     weeks = tuple(
         SkeletonWeek(
             w.week, _monday(starts_on, w.week), w.phase, w.volume * meters, w.long_run * meters
@@ -140,7 +136,7 @@ def parse_proposal(data: object, starts_on: date, unit: DistanceUnit) -> Proposa
 
 def proposal_body(proposal: Proposal, starts_on: date, unit: DistanceUnit) -> ProposalBody:
     """The proposal as Claude returned it: weeks and weekdays, distances in the runner's unit."""
-    meters = _meters_per(unit)
+    meters = meters_per(unit)
     return ProposalBody(
         weeks=[
             WeekBody(
@@ -207,11 +203,11 @@ The long run of the event week is the event itself."""
 
 
 def _distance(meters: float, unit: DistanceUnit) -> str:
-    return f"{meters / _meters_per(unit):.1f} {unit}"
+    return f"{meters / meters_per(unit):.1f} {unit}"
 
 
 def _pace(s_per_km: float, unit: DistanceUnit) -> str:
-    seconds = round(s_per_km * _meters_per(unit) / METERS_PER_KM)
+    seconds = round(s_per_km * meters_per(unit) / METERS_PER_KM)
     return f"{seconds // 60}:{seconds % 60:02d} /{unit}"
 
 

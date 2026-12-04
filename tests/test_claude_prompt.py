@@ -19,14 +19,16 @@ from run_app.models import (
     DistanceUnit,
     Guardrail,
     GuardrailFailure,
-    PaceZoneName,
     ProposalRequest,
     RunType,
+    Weekday,
 )
 from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, context, design_plan
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MILES = DistanceUnit.MILES
+WEEK = {"week": 1, "phase": "base", "volume": 40, "long_run": 12}
+SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
 
 
 def _fixture(name: str) -> JsonValue:
@@ -44,8 +46,23 @@ def test_the_valid_proposal_gets_dates_pace_zones_and_meters_from_code() -> None
     assert proposal == design_plan()
     intervals = next(s for s in proposal.sessions if s.run_type == RunType.INTERVAL)
     assert intervals.on.isoformat() == "2026-12-16"
-    assert intervals.pace_zone == PaceZoneName.INTERVAL
     assert check(proposal, context()) == []
+
+
+def test_code_sets_the_pace_zone_of_each_run_type() -> None:
+    sessions = [
+        {**SESSION, "weekday": list(Weekday)[i], "run_type": t} for i, t in enumerate(RunType)
+    ]
+
+    proposal = parse_proposal({"weeks": [], "sessions": sessions}, STARTS_ON, MILES)
+
+    assert {s.run_type: s.pace_zone for s in proposal.sessions} == {
+        "easy": "easy",
+        "long": "easy",
+        "threshold": "threshold",
+        "interval": "interval",
+        "repetition": "repetition",
+    }
 
 
 def test_the_invalid_proposal_parses_and_fails_a_guardrail() -> None:
@@ -55,14 +72,9 @@ def test_the_invalid_proposal_parses_and_fails_a_guardrail() -> None:
 
 
 def test_kilometers_turn_into_meters() -> None:
-    data = {"weeks": [{"week": 1, "phase": "base", "volume": 40, "long_run": 12}], "sessions": []}
-
-    proposal = parse_proposal(data, STARTS_ON, DistanceUnit.KILOMETERS)
+    proposal = parse_proposal({"weeks": [WEEK], "sessions": []}, STARTS_ON, DistanceUnit.KILOMETERS)
 
     assert (proposal.weeks[0].volume_m, proposal.weeks[0].long_run_m) == (40_000, 12_000)
-
-
-SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
 
 
 @pytest.mark.parametrize(
@@ -71,6 +83,7 @@ SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "
         "not an object",
         {"weeks": []},
         {"weeks": [], "sessions": [], "paces": []},
+        {"weeks": [{**WEEK, "week": 31}], "sessions": []},
         {"weeks": [], "sessions": [{**SESSION, "week": 3}]},
         {"weeks": [], "sessions": [{**SESSION, "weekday": "funday"}]},
         {"weeks": [], "sessions": [{**SESSION, "distance": 0}]},
