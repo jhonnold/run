@@ -106,6 +106,18 @@ def _assign[S: RunSession | LiftingSession](
     return links
 
 
+def shows_unplanned(
+    activity: Activity, session: RunSession | LiftingSession | None, first_plan_day: date | None
+) -> bool:
+    """Whether the activity shows as unplanned: no session links to it, and it started on or
+    after the first day of any approved plan. An activity from before the first plan is not."""
+    return (
+        session is None
+        and first_plan_day is not None
+        and activity.started_at_local.date() >= first_plan_day
+    )
+
+
 def unplanned(
     activities: Sequence[Activity],
     runs: Sequence[RunSession],

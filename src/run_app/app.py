@@ -148,6 +148,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         now=now,
         interval=timedelta(minutes=minutes) if minutes > 0 else None,
         linker=link_manager,
+        sessions=SqlPlanStore(engine),
     )
     app.state.sync_manager = sync_manager
     app.state.review_manager = review_manager

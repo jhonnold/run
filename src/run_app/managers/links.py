@@ -18,6 +18,17 @@ class LinkStore(Protocol):
         ...
 
 
+class SessionLookup(Protocol):
+    def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
+        """The session that each activity links to: in the active plan, else in the replaced
+        plan approved last. An activity with no link is left out."""
+        ...
+
+    def first_plan_day(self) -> date | None:
+        """The first day of any active or replaced plan. None before the first approve."""
+        ...
+
+
 class ActivityList(Protocol):
     def list(self, since: date | None = None) -> list[Activity]: ...
 

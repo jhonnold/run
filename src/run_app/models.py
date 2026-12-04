@@ -426,6 +426,11 @@ class ListedActivity:
 
     activity: Activity
     thumbnail: tuple[LatLon, ...] | None = None
+    session: "RunSession | LiftingSession | None" = None
+    """The session that the activity links to: in the active plan, else in the replaced plan
+    approved last."""
+    unplanned: bool = False
+    """No session links to the activity, and it started on or after the first plan day."""
 
 
 @dataclass(frozen=True)

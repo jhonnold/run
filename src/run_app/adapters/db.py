@@ -11,6 +11,7 @@ from sqlalchemy import (
     delete,
     func,
     make_url,
+    or_,
     select,
     text,
     update,
@@ -797,6 +798,59 @@ class SqlPlanStore:
                     row.garmin_id = None if s.activity is None else s.activity.garmin_id
                     if row.marked_at is None or s.state is SessionState.COMPLETED:
                         row.state = s.state.value
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
+        """The session that each activity links to: in the active plan, else in the replaced
+        plan approved last. A replaced plan counts only before the first day of the active plan:
+        from that day on, a link that is not in the active plan is stale. A link is on the day of
+        its session. Pending and rejected plans are never read."""
+        if not garmin_ids:
+            return {}
+        active_from = (
+            select(PlanRow.starts_on)
+            .where(PlanRow.state == PlanState.ACTIVE.value)
+            .scalar_subquery()
+        )
+        try:
+            with Session(self._engine) as session:
+                # The row of the active plan comes last, after the replaced plans by approval.
+                rows = session.scalars(
+                    select(PlanSessionRow)
+                    .join(PlanRow, PlanRow.id == PlanSessionRow.plan_id)
+                    .where(
+                        PlanSessionRow.garmin_id.in_(garmin_ids),
+                        or_(
+                            PlanRow.state == PlanState.ACTIVE.value,
+                            (PlanRow.state == PlanState.REPLACED.value)
+                            & or_(active_from.is_(None), PlanSessionRow.on_date < active_from),
+                        ),
+                    )
+                    .order_by(PlanRow.state == PlanState.ACTIVE.value, PlanRow.approved_at)
+                ).all()
+                ids = [row.id for row in rows if row.kind == "lift"]
+                exercises = _exercises(session, PlanSessionRow.id.in_(ids))
+                linked = _linked(session, rows)
+                return {
+                    row.garmin_id: _run(row, linked)
+                    if row.kind == "run"
+                    else _lift(row, exercises.get(row.id, ()), linked)
+                    for row in rows
+                    if row.garmin_id is not None
+                }
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def first_plan_day(self) -> date | None:
+        """The first day of any active or replaced plan. None before the first approve."""
+        try:
+            with Session(self._engine) as session:
+                return session.scalar(
+                    select(func.min(PlanRow.starts_on)).where(
+                        PlanRow.state.in_([PlanState.ACTIVE.value, PlanState.REPLACED.value])
+                    )
+                )
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 

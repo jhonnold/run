@@ -11,7 +11,9 @@ from run_app.errors import (
     GarminUnavailableError,
     SyncInProgressError,
 )
+from run_app.links import shows_unplanned
 from run_app.managers.garmin import GarminKeyStore
+from run_app.managers.links import SessionLookup
 from run_app.models import (
     Activity,
     GarminFetch,
@@ -98,6 +100,7 @@ class SyncManager:
         now: Callable[[], datetime],
         interval: timedelta | None,
         linker: Linker,
+        sessions: SessionLookup,
     ) -> None:
         self._source = source
         self._keys = keys
@@ -110,6 +113,7 @@ class SyncManager:
         self._now = now
         self._interval = interval
         self._linker = linker
+        self._sessions = sessions
         self._lock = threading.Lock()
 
     def sync(self) -> SyncStatus:
@@ -192,5 +196,16 @@ class SyncManager:
 
     def activities(self, since: date | None = None) -> list[ListedActivity]:
         activities = self._activities.list(since)
-        thumbnails = self._thumbnails.get_many([a.garmin_id for a in activities])
-        return [ListedActivity(a, thumbnails.get(a.garmin_id)) for a in activities]
+        ids = [a.garmin_id for a in activities]
+        thumbnails = self._thumbnails.get_many(ids)
+        sessions = self._sessions.sessions_of(ids)
+        first = self._sessions.first_plan_day()
+        return [
+            ListedActivity(
+                a,
+                thumbnails.get(a.garmin_id),
+                session := sessions.get(a.garmin_id),
+                shows_unplanned(a, session, first),
+            )
+            for a in activities
+        ]

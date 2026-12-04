@@ -228,6 +228,8 @@ describe("fetchActivities", () => {
       [40, -74],
       [40.001, -74],
     ],
+    session: null,
+    unplanned: false,
   };
 
   it("returns each activity with its thumbnail or none", async () => {
@@ -254,6 +256,77 @@ describe("fetchActivities", () => {
     stubFetch(() =>
       Promise.resolve(
         Response.json({ activities: [{ ...listed, thumbnail: [[40]] }] }),
+      ),
+    );
+
+    await expect(fetchActivities(null)).rejects.toThrow("invalid response");
+  });
+
+  it("returns the linked session of each activity, or that it is unplanned", async () => {
+    const session = {
+      id: 7,
+      on: "2026-11-25",
+      kind: "run",
+      run_type: "long",
+      description: "",
+      distance_m: 14_484,
+      state: "partial",
+    };
+    const lift = { ...session, kind: "lift", run_type: null, distance_m: null };
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          activities: [
+            { ...listed, session },
+            {
+              ...listed,
+              garmin_id: 2,
+              session: { ...lift, state: "completed" },
+            },
+            { ...listed, garmin_id: 3, unplanned: true },
+          ],
+        }),
+      ),
+    );
+
+    const activities = await fetchActivities(null);
+
+    expect(activities.map((a) => [a.session, a.unplanned])).toEqual([
+      [
+        {
+          id: 7,
+          on: "2026-11-25",
+          kind: "run",
+          runType: "long",
+          description: "",
+          distanceM: 14_484,
+          state: "partial",
+        },
+        false,
+      ],
+      [
+        {
+          id: 7,
+          on: "2026-11-25",
+          kind: "lift",
+          runType: null,
+          description: "",
+          distanceM: null,
+          state: "completed",
+        },
+        false,
+      ],
+      [null, true],
+    ]);
+  });
+
+  it.each([
+    ["a session state", { session: { state: "done" } }],
+    ["an unplanned flag", { unplanned: null }],
+  ])("fails on %s it does not know", async (_, change) => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ activities: [{ ...listed, ...change }] }),
       ),
     );
 

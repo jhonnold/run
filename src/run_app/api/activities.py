@@ -16,9 +16,13 @@ from run_app.models import (
     Activity,
     ChartPoint,
     HrZoneTime,
+    LiftingSession,
     ListedActivity,
     Route,
     RunReview,
+    RunSession,
+    RunType,
+    SessionState,
     Split,
     SyncStatus,
 )
@@ -37,9 +41,25 @@ class ActivityResponse(BaseModel):
     average_hr: int | None
 
 
+class ActivitySessionBody(BaseModel):
+    """The session that an activity links to. A lifting session has no run type or distance."""
+
+    id: int | None
+    on: date
+    kind: Literal["run", "lift"]
+    run_type: RunType | None
+    description: str
+    distance_m: float | None
+    state: SessionState
+
+
 class ListedActivityResponse(ActivityResponse):
     thumbnail: list[tuple[float, float]] | None
     """About 48 [latitude, longitude] points along the route. None before the file is read."""
+    session: ActivitySessionBody | None
+    """The linked session: in the active plan, else in the replaced plan approved last."""
+    unplanned: bool
+    """No session links to the activity, and it started on or after the first plan day."""
 
 
 class ActivitiesResponse(BaseModel):
@@ -140,6 +160,21 @@ def _activity(activity: Activity) -> ActivityResponse:
     )
 
 
+def _session_body(session: RunSession | LiftingSession | None) -> ActivitySessionBody | None:
+    if session is None:
+        return None
+    run = session if isinstance(session, RunSession) else None
+    return ActivitySessionBody(
+        id=session.id,
+        on=session.on,
+        kind="lift" if run is None else "run",
+        run_type=None if run is None else run.run_type,
+        description=session.description,
+        distance_m=None if run is None else run.distance_m,
+        state=session.state,
+    )
+
+
 def _listed(listed: ListedActivity) -> ListedActivityResponse:
     activity = listed.activity
     thumbnail = listed.thumbnail
@@ -154,6 +189,8 @@ def _listed(listed: ListedActivity) -> ListedActivityResponse:
         thumbnail=[(round(p.lat, 5), round(p.lon, 5)) for p in thumbnail]
         if thumbnail is not None
         else None,
+        session=_session_body(listed.session),
+        unplanned=listed.unplanned,
     )
 
 
