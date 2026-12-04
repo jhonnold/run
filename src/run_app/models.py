@@ -402,7 +402,7 @@ class ReviewLap:
 
 @dataclass(frozen=True)
 class Split:
-    """One mile of a run, or the part mile at the end."""
+    """One mile or kilometer of a run, or the part at the end."""
 
     distance_m: float
     timer_s: float
@@ -465,6 +465,7 @@ class RunReview:
     file: FileState
     laps: tuple[ReviewLap, ...] = ()
     splits: tuple[Split, ...] = ()
+    km_splits: tuple[Split, ...] = ()
     totals: SessionTotals | None = None
     route: Route | None = None
     chart: tuple[ChartPoint, ...] = ()

@@ -19,6 +19,7 @@ from run_app.models import (
     ListedActivity,
     Route,
     RunReview,
+    Split,
     SyncStatus,
 )
 
@@ -88,6 +89,7 @@ class RunReviewResponse(BaseModel):
     totals: TotalsResponse | None
     laps: list[LapResponse]
     splits: list[SplitResponse]
+    km_splits: list[SplitResponse]
     route: RouteResponse | None
     """None when the activity file holds no GPS positions."""
     chart: list[tuple[float, float | None, int | None, float | None]]
@@ -176,18 +178,20 @@ def _review(review: RunReview) -> RunReviewResponse:
             )
             for lap in review.laps
         ],
-        splits=[
-            SplitResponse(
-                distance_m=split.distance_m,
-                timer_s=split.timer_s,
-                average_hr=split.average_hr,
-                elevation_change_m=split.elevation_change_m,
-            )
-            for split in review.splits
-        ],
+        splits=[_split(split) for split in review.splits],
+        km_splits=[_split(split) for split in review.km_splits],
         route=_route(review.route) if review.route is not None else None,
         chart=[_chart_point(p) for p in review.chart],
         hr_zones=[_hr_zone(z) for z in review.hr_zones] if review.hr_zones is not None else None,
+    )
+
+
+def _split(split: Split) -> SplitResponse:
+    return SplitResponse(
+        distance_m=split.distance_m,
+        timer_s=split.timer_s,
+        average_hr=split.average_hr,
+        elevation_change_m=split.elevation_change_m,
     )
 
 
@@ -248,7 +252,7 @@ def get_activities(manager: Manager, since: date | None = None) -> ActivitiesRes
 
 @router.get("/activities/{garmin_id}")
 def get_run_review(reviews: Reviews, garmin_id: int) -> RunReviewResponse:
-    """The activity with the laps and mile splits from its activity file."""
+    """The activity with the laps and the mile and kilometer splits from its activity file."""
     try:
         return _review(reviews.review(garmin_id))
     except ActivityNotFoundError as error:

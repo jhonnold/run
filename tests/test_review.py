@@ -7,7 +7,7 @@ from run_app.errors import ActivityNotFoundError, GarminUnavailableError
 from run_app.managers.charts import STOPPED_S_PER_M, chart_points, time_in_hr_zones
 from run_app.managers.review import ReviewManager
 from run_app.managers.route import EVEN_PACE_S_PER_M, THUMBNAIL_POINTS, route, thumbnail
-from run_app.managers.splits import METERS_PER_MILE, mile_splits
+from run_app.managers.splits import METERS_PER_KM, METERS_PER_MILE, distance_splits
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -261,7 +261,8 @@ def even_run(miles: float, seconds_per_mile: float) -> list[Sample]:
 def test_the_splits_add_up_to_the_distance_and_the_time() -> None:
     distance_m = 2.5 * METERS_PER_MILE
 
-    splits = mile_splits(even_run(2.5, 600), distance_m, 1500.0)
+    splits = distance_splits(even_run(2.5, 600), distance_m, 1500.0, METERS_PER_MILE)
+    km_splits = distance_splits(even_run(2.5, 600), distance_m, 1500.0, METERS_PER_KM)
 
     assert [(s.distance_m, s.timer_s, s.average_hr) for s in splits] == [
         (METERS_PER_MILE, 600.0, 140),
@@ -271,19 +272,27 @@ def test_the_splits_add_up_to_the_distance_and_the_time() -> None:
     assert [s.elevation_change_m for s in splits] == pytest.approx([10.0, 10.0, 5.0])
     assert sum(s.distance_m for s in splits) == distance_m
     assert sum(s.timer_s for s in splits) == 1500.0
+    assert len(km_splits) == 5
+    assert sum(s.distance_m for s in km_splits) == pytest.approx(distance_m)
+    assert sum(s.timer_s for s in km_splits) == pytest.approx(1500.0)
 
 
 def test_a_whole_number_of_miles_has_no_part_mile() -> None:
-    splits = mile_splits(even_run(2, 500), 2 * METERS_PER_MILE, 1000.0)
+    splits = distance_splits(even_run(2, 500), 2 * METERS_PER_MILE, 1000.0, METERS_PER_MILE)
+    km_miles = 2 * METERS_PER_KM / METERS_PER_MILE
+    km_splits = distance_splits(
+        even_run(km_miles, 500), 2 * METERS_PER_KM, km_miles * 500, METERS_PER_KM
+    )
 
     assert [(s.distance_m, s.timer_s) for s in splits] == [
         (METERS_PER_MILE, 500.0),
         (METERS_PER_MILE, 500.0),
     ]
+    assert [s.distance_m for s in km_splits] == pytest.approx([METERS_PER_KM, METERS_PER_KM])
 
 
 def test_samples_with_no_distance_give_no_splits() -> None:
-    assert mile_splits([Sample(0.0), Sample(10.0)], 1000.0, 10.0) == ()
+    assert distance_splits([Sample(0.0), Sample(10.0)], 1000.0, 10.0, METERS_PER_MILE) == ()
     assert chart_points([Sample(0.0), Sample(10.0)]) == ()
 
 
