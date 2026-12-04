@@ -9,6 +9,10 @@ of the input, because the ids change each time a plan is approved.
 A manual link, which the runner set by hand, takes priority: its session keeps its activity, and
 neither takes part in the matching. An activity whose link the runner removed takes no
 automatic link; the session that it left is free for another activity of its day.
+
+A session with no activity and no hand mark is missed after its day, unless a day up to
+`excused_through` excuses it: the first week of a recovery block is optional, so its sessions
+become skipped. A mobility session links to no activity: only a hand mark completes it.
 """
 
 from collections.abc import Callable, Collection, Sequence
@@ -24,6 +28,7 @@ from run_app.models import (
     Lap,
     LiftingSession,
     LinkPreview,
+    MobilitySession,
     PaceZone,
     PlanSession,
     RepScore,
@@ -39,45 +44,61 @@ PARTIAL_SHARE = 0.8
 distance. An activity with no distance is never partial."""
 
 
-def run_state(run: RunSession, today: date) -> SessionState:
-    """Completed or partial when linked. Otherwise skipped stays, a past day is missed, and a
-    day from today on is planned."""
+def run_state(run: RunSession, today: date, excused_through: date | None = None) -> SessionState:
+    """Completed or partial when linked. Otherwise skipped stays, a past day is missed, or
+    skipped up to `excused_through`, and a day from today on is planned."""
     if run.activity is not None:
         distance = run.activity.distance_m
         if distance is not None and distance < PARTIAL_SHARE * run.distance_m:
             return SessionState.PARTIAL
         return SessionState.COMPLETED
-    return _unlinked(run.state, run.on, today)
+    return _unlinked(run.state, run.on, today, excused_through)
 
 
-def lift_state(lift: LiftingSession, today: date) -> SessionState:
+def lift_state(
+    lift: LiftingSession, today: date, excused_through: date | None = None
+) -> SessionState:
     """Completed when linked or marked by hand. Otherwise as `run_state`."""
     if lift.activity is not None or lift.mark is not None:
         return SessionState.COMPLETED
-    return _unlinked(lift.state, lift.on, today)
+    return _unlinked(lift.state, lift.on, today, excused_through)
 
 
-def _unlinked(state: SessionState, on: date, today: date) -> SessionState:
+def mobility_state(
+    mobility: MobilitySession, today: date, excused_through: date | None = None
+) -> SessionState:
+    """Completed when marked by hand. Otherwise as `run_state`."""
+    if mobility.mark is not None:
+        return SessionState.COMPLETED
+    return _unlinked(mobility.state, mobility.on, today, excused_through)
+
+
+def _unlinked(
+    state: SessionState, on: date, today: date, excused_through: date | None
+) -> SessionState:
     if state is SessionState.SKIPPED:
         return SessionState.SKIPPED
     if on < today:
-        return SessionState.MISSED
+        excused = excused_through is not None and on <= excused_through
+        return SessionState.SKIPPED if excused else SessionState.MISSED
     return SessionState.PLANNED
 
 
-def link_sessions(
+def link_sessions(  # noqa: PLR0913 - the excuse is a keyword of the recovery block
     runs: Sequence[RunSession],
     lifts: Sequence[LiftingSession],
     activities: Sequence[Activity],
     today: date,
     removed: Collection[int] = frozenset(),
+    *,
+    excused_through: date | None = None,
 ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
     """Every session in its input order, with its linked activity, or None, and its state.
 
     The links come again from the start: a link or state that a session holds already does not
     count, apart from a manual link, a skipped state and a hand mark. A manual link keeps its
     activity, taken again from `activities` when it is there. The activities in `removed` take
-    no automatic link.
+    no automatic link. A session up to `excused_through` is skipped, not missed.
     """
     run_links = _links(
         runs,
@@ -96,8 +117,8 @@ def link_sessions(
     linked_runs = (_linked(s, run_links.get(i)) for i, s in enumerate(runs))
     linked_lifts = (_linked(s, lift_links.get(i)) for i, s in enumerate(lifts))
     return (
-        tuple(replace(s, state=run_state(s, today)) for s in linked_runs),
-        tuple(replace(s, state=lift_state(s, today)) for s in linked_lifts),
+        tuple(replace(s, state=run_state(s, today, excused_through)) for s in linked_runs),
+        tuple(replace(s, state=lift_state(s, today, excused_through)) for s in linked_lifts),
     )
 
 
