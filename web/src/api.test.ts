@@ -9,6 +9,8 @@ import {
   fetchActivities,
   fetchRunReview,
   fetchSyncStatus,
+  linkClient,
+  LinkError,
   paceZonesClient,
   plansClient,
   predictionsClient,
@@ -272,6 +274,7 @@ describe("fetchActivities", () => {
       description: "",
       distance_m: 14_484,
       state: "partial",
+      manual_link: false,
     };
     const lift = { ...session, kind: "lift", run_type: null, distance_m: null };
     stubFetch(() =>
@@ -302,6 +305,7 @@ describe("fetchActivities", () => {
           description: "",
           distanceM: 14_484,
           state: "partial",
+          manualLink: false,
         },
         false,
       ],
@@ -314,6 +318,7 @@ describe("fetchActivities", () => {
           description: "",
           distanceM: null,
           state: "completed",
+          manualLink: false,
         },
         false,
       ],
@@ -324,6 +329,20 @@ describe("fetchActivities", () => {
   it.each([
     ["a session state", { session: { state: "done" } }],
     ["an unplanned flag", { unplanned: null }],
+    [
+      "a session with no manual flag",
+      {
+        session: {
+          id: 7,
+          on: "2026-11-25",
+          kind: "run",
+          run_type: "long",
+          description: "",
+          distance_m: 14_484,
+          state: "partial",
+        },
+      },
+    ],
   ])("fails on %s it does not know", async (_, change) => {
     stubFetch(() =>
       Promise.resolve(
@@ -356,7 +375,12 @@ describe("fetchRunReview", () => {
     average_hr: 136,
     score: null,
   };
-  const unlinked = { session: null, unplanned: false, rep_zone: null };
+  const unlinked = {
+    session: null,
+    unplanned: false,
+    rep_zone: null,
+    linkable: false,
+  };
   const totals = { max_hr: 173, ascent_m: 20, cadence_spm: 160 };
   const split = {
     distance_m: 1609.344,
@@ -560,9 +584,11 @@ describe("fetchRunReview", () => {
       description: "Cruise intervals",
       distance_m: 8000,
       state: "completed",
+      manual_link: true,
     },
     unplanned: false,
     rep_zone: { name: "threshold", slow_s_per_km: 280, fast_s_per_km: 270 },
+    linkable: true,
   };
 
   it("reads the linked session, the zone and the score of each rep", async () => {
@@ -579,7 +605,9 @@ describe("fetchRunReview", () => {
       description: "Cruise intervals",
       distanceM: 8000,
       state: "completed",
+      manualLink: true,
     });
+    expect(review.linkable).toBe(true);
     expect(review.repZone).toEqual({
       name: "threshold",
       slowSPerKm: 280,
@@ -591,6 +619,12 @@ describe("fetchRunReview", () => {
     ["an unknown verdict", { laps: [{ ...lap, score: { verdict: "close" } }] }],
     ["an unknown zone", { rep_zone: { name: "z2" } }],
     ["no linked session key", { session: undefined }],
+    ["no linkable flag", { linkable: undefined }],
+    ["a linkable flag that is not a boolean", { linkable: "yes" }],
+    [
+      "a manual link that is not a boolean",
+      { session: { ...scored.session, manual_link: "yes" } },
+    ],
   ])("fails on %s", async (_name, change) => {
     stubFetch(() => Promise.resolve(Response.json({ ...scored, ...change })));
 
@@ -613,6 +647,193 @@ describe("fetchRunReview", () => {
     );
 
     await expect(fetchRunReview(1)).rejects.toThrow("invalid response");
+  });
+});
+
+describe("the link client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const thursday = {
+    id: 7,
+    on: "2026-11-26",
+    kind: "run",
+    run_type: "threshold",
+    description: "Cruise intervals",
+    distance_m: 8000,
+    state: "completed",
+    manual_link: false,
+  };
+  const friday = {
+    ...thursday,
+    id: 8,
+    on: "2026-11-27",
+    run_type: "easy",
+    description: "",
+    state: "missed",
+  };
+
+  it("lists the sessions of the week with the activity of each", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          week_starts_on: "2026-11-23",
+          current_session_id: 7,
+          sessions: [
+            { session: thursday, activity_name: "Cruise run" },
+            { session: friday, activity_name: null },
+          ],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const choices = await linkClient.choices(4);
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/activities/4/link", undefined);
+    expect(choices.weekStartsOn).toBe("2026-11-23");
+    expect(choices.currentSessionId).toBe(7);
+    expect(choices.sessions.map((c) => [c.session.id, c.activityName])).toEqual(
+      [
+        [7, "Cruise run"],
+        [8, null],
+      ],
+    );
+    expect(choices.sessions[1]?.session.runType).toBe("easy");
+  });
+
+  const move = {
+    activities: [
+      {
+        garmin_id: 4,
+        name: "Cruise run",
+        session: { ...friday, state: "completed", manual_link: true },
+      },
+      { garmin_id: 5, name: "Seeded run", session: null },
+    ],
+    sessions: [
+      {
+        before: "completed",
+        session: { ...thursday, state: "missed" },
+        activity_name: null,
+      },
+      {
+        before: "missed",
+        session: { ...friday, state: "completed", manual_link: true },
+        activity_name: "Cruise run",
+      },
+    ],
+  };
+
+  it("previews a move that displaces another activity", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(move)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const preview = await linkClient.preview(4, 8);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/activities/4/link/preview?session_id=8",
+      undefined,
+    );
+    expect(
+      preview.activities.map((a) => [a.garminId, a.name, a.session?.id]),
+    ).toEqual([
+      [4, "Cruise run", 8],
+      [5, "Seeded run", undefined],
+    ]);
+    expect(preview.activities[0]?.session?.manualLink).toBe(true);
+    expect(
+      preview.sessions.map((c) => [
+        c.before,
+        c.session.id,
+        c.session.state,
+        c.activityName,
+      ]),
+    ).toEqual([
+      ["completed", 7, "missed", null],
+      ["missed", 8, "completed", "Cruise run"],
+    ]);
+  });
+
+  it("previews a removal with no session id", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ activities: [], sessions: [] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await linkClient.preview(4, null)).toEqual({
+      activities: [],
+      sessions: [],
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/activities/4/link/preview",
+      undefined,
+    );
+  });
+
+  it("saves a removal with a null session id and returns what it saved", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(move)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const saved = await linkClient.save(4, null);
+
+    expect(saved.sessions).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/activities/4/link",
+      expect.objectContaining({
+        method: "PUT",
+        body: '{"session_id":null}',
+      }),
+    );
+  });
+
+  it("shows the reason the backend refuses a link", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json(
+          { detail: "The plan changed. Open the link again." },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    await expect(linkClient.save(4, 8)).rejects.toThrow(
+      new LinkError("The plan changed. Open the link again."),
+    );
+  });
+
+  it.each([
+    [
+      "a choice with no session",
+      {
+        week_starts_on: "2026-11-23",
+        current_session_id: null,
+        sessions: [{ session: null, activity_name: null }],
+      },
+      "choices",
+    ],
+    [
+      "a session change with an unknown state",
+      { ...move, sessions: [{ ...move.sessions[0], before: "done" }] },
+      "preview",
+    ],
+    [
+      "a session change with no session",
+      { ...move, sessions: [{ ...move.sessions[0], session: null }] },
+      "preview",
+    ],
+    [
+      "a moved activity with no name",
+      { ...move, activities: [{ garmin_id: 5, session: null }] },
+      "preview",
+    ],
+  ] as const)("fails on %s", async (_name, body, call) => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(
+      call === "choices" ? linkClient.choices(4) : linkClient.preview(4, 8),
+    ).rejects.toThrow(LinkError);
   });
 });
 

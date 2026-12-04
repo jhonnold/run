@@ -4258,6 +4258,7 @@ describe("Activities", () => {
       description: "",
       distanceM: 9 * METERS_PER_MILE,
       state: "partial",
+      manualLink: false,
     };
     const activities: ListedActivity[] = [
       {
@@ -4450,6 +4451,7 @@ describe("Run review", () => {
     session: null,
     unplanned: false,
     repZone: null,
+    linkable: false,
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -4639,6 +4641,7 @@ describe("Run review", () => {
         session: null,
         unplanned: false,
         repZone: null,
+        linkable: false,
       }),
     });
 
@@ -4674,6 +4677,7 @@ describe("Run review", () => {
           session: null,
           unplanned: false,
           repZone: null,
+          linkable: false,
         }),
       });
 
@@ -4839,6 +4843,7 @@ describe("Run review", () => {
     description: "Cruise intervals",
     distanceM: 5 * METERS_PER_MILE,
     state: "completed",
+    manualLink: false,
   };
   /**
    * Four 1 km reps: in zone, 5 s/mi (3.1 s/km) fast, 6 s/mi (3.7 s/km) slow and 0.3 s/mi
