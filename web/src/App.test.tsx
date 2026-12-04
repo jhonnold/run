@@ -11023,6 +11023,9 @@ describe("Health page", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       `Health signals could not sync: ${error} Last synced Mon, Nov 23.`,
     );
+    expect(screen.getAllByRole("img", { name: /over 90 days$/ })).toHaveLength(
+      8,
+    );
     expect(within(region("Today")).getAllByRole("listitem")).toHaveLength(8);
     cleanup();
 
