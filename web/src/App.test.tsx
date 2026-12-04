@@ -68,6 +68,8 @@ import type {
   WeeklyTemplate,
 } from "./api";
 import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
+import { HevyError } from "./hevyApi";
+import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { isoDate, weekStart } from "./weeks";
 
@@ -709,6 +711,7 @@ interface Clients {
   missed?: MissedSessionsClient;
   mapView?: MapViewComponent;
   now?: Date;
+  hevy?: HevyClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -746,6 +749,7 @@ function renderAt(
     missed = () => Promise.resolve([]),
     mapView = FakeMapView,
     now = NOW,
+    hevy = hevyWith(HEVY_NOT_CONNECTED),
   }: Clients = {},
 ): void {
   render(
@@ -765,6 +769,7 @@ function renderAt(
         missed={missed}
         mapView={mapView}
         clock={() => now}
+        hevy={hevy}
       />
     </MemoryRouter>,
   );
@@ -5617,4 +5622,203 @@ describe("Run review", () => {
       ).toEqual(buttons);
     },
   );
+});
+
+const HEVY_NOT_CONNECTED: HevyConnection = {
+  connected: false,
+  connectedAt: null,
+};
+const HEVY_CONNECTED: HevyConnection = {
+  connected: true,
+  connectedAt: "2026-11-30T20:00:00Z",
+};
+
+/** A fake Hevy client that counts its calls. */
+function hevyWith(
+  connection: HevyConnection,
+  {
+    connect = () => Promise.resolve(HEVY_CONNECTED),
+    routines = [],
+    get = () => Promise.resolve(connection),
+  }: {
+    connect?: HevyClient["connect"];
+    routines?: RoutineStatus[];
+    get?: HevyClient["get"];
+  } = {},
+): HevyClient & { routineCalls: () => number; keys: string[] } {
+  let calls = 0;
+  const keys: string[] = [];
+  return {
+    get,
+    connect: (apiKey) => {
+      keys.push(apiKey);
+      return connect(apiKey);
+    },
+    routines: () => {
+      calls += 1;
+      return Promise.resolve({ connected: connection.connected, routines });
+    },
+    routineCalls: () => calls,
+    keys,
+  };
+}
+
+describe("Hevy in Settings", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function hevyRow(): HTMLElement {
+    const row = screen.getByText("· version 1.1").closest(".row");
+    if (!(row instanceof HTMLElement)) throw new Error("No Hevy row.");
+    return row;
+  }
+
+  function enterHevyKey(apiKey: string): void {
+    fireEvent.change(screen.getByLabelText("Hevy API key"), {
+      target: { value: apiKey },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect Hevy" }));
+  }
+
+  it("shows the key form when not connected, and never reads the routines", async () => {
+    const hevy = hevyWith(HEVY_NOT_CONNECTED);
+    renderAt("/settings", { hevy });
+
+    const field = await screen.findByLabelText("Hevy API key");
+    expect(field).toHaveAttribute("type", "password");
+    expect(field).toHaveValue("");
+    expect(within(hevyRow()).getByText("Not connected")).toBeInTheDocument();
+    expect(hevyRow()).toHaveTextContent(
+      "Send lifting sessions as routines and read completed workouts. Needs a Hevy Pro API key.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Connect Hevy" }),
+    ).toBeInTheDocument();
+    expect(hevy.routineCalls()).toBe(0);
+  });
+
+  it("disables the button while Hevy checks the key, so the key is sent once", async () => {
+    const hevy = hevyWith(HEVY_NOT_CONNECTED, {
+      connect: () => new Promise(() => undefined),
+    });
+    renderAt("/settings", { hevy });
+    await screen.findByLabelText("Hevy API key");
+
+    enterHevyKey("my-key");
+    const button = screen.getByRole("button", { name: "Checking…" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+
+    expect(hevy.keys).toEqual(["my-key"]);
+  });
+
+  it("connects with a good key, clears the field and starts reading the routines", async () => {
+    const hevy = hevyWith(HEVY_NOT_CONNECTED);
+    renderAt("/settings", { hevy });
+    await screen.findByLabelText("Hevy API key");
+
+    enterHevyKey("my-key");
+
+    expect(await within(hevyRow()).findByText("Connected")).toBeInTheDocument();
+    expect(hevyRow()).toHaveTextContent(
+      "Connected Nov 30, 2026 · sends each planned lifting session as a routine",
+    );
+    expect(screen.queryByLabelText("Hevy API key")).not.toBeInTheDocument();
+    expect(hevy.keys).toEqual(["my-key"]);
+    await waitFor(() => {
+      expect(hevy.routineCalls()).toBe(1);
+    });
+  });
+
+  it.each([
+    "Hevy rejected this key (401). Check that you copied all of it.",
+    "This Hevy account has no Hevy Pro. The API key needs it.",
+    "Hevy is not reachable. Try again later.",
+  ])("shows %s, keeps the key and stays not connected", async (message) => {
+    const hevy = hevyWith(HEVY_NOT_CONNECTED, {
+      connect: () => Promise.reject(new HevyError(message)),
+    });
+    renderAt("/settings", { hevy });
+    await screen.findByLabelText("Hevy API key");
+
+    enterHevyKey("bad-key");
+
+    expect(await within(hevyRow()).findByRole("alert")).toHaveTextContent(
+      message,
+    );
+    expect(within(hevyRow()).getByText("Not connected")).toBeInTheDocument();
+    expect(screen.getByLabelText("Hevy API key")).toHaveValue("bad-key");
+    expect(screen.getByRole("button", { name: "Connect Hevy" })).toBeEnabled();
+  });
+
+  it("shows the connection date, never the key, and reads the routines once at mount", async () => {
+    const hevy = hevyWith(HEVY_CONNECTED);
+    renderAt("/settings", { hevy });
+
+    expect(
+      await screen.findByText(
+        "Connected Nov 30, 2026 · sends each planned lifting session as a routine",
+      ),
+    ).toBeInTheDocument();
+    expect(within(hevyRow()).getByText("Connected")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Hevy API key")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(hevy.routineCalls()).toBe(1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace Hevy key" }));
+    expect(screen.getByLabelText("Hevy API key")).toHaveValue("");
+    enterHevyKey("new-key");
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Hevy API key")).not.toBeInTheDocument();
+    });
+    expect(hevy.keys).toEqual(["new-key"]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace Hevy key" }));
+    expect(screen.getByLabelText("Hevy API key")).toHaveValue("");
+  });
+
+  it("reads the routines again each minute", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hevy = hevyWith(HEVY_CONNECTED);
+    renderAt("/settings", { hevy });
+    await waitFor(() => {
+      expect(hevy.routineCalls()).toBe(1);
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(hevy.routineCalls()).toBe(2);
+  });
+
+  it("shows a failed connection read in the row, and the rest of Settings still works", async () => {
+    let reads = 0;
+    renderAt("/settings", {
+      hevy: hevyWith(HEVY_NOT_CONNECTED, {
+        get: () => {
+          reads += 1;
+          return reads === 1
+            ? Promise.reject(new HevyError("The backend is not reachable."))
+            : Promise.resolve(HEVY_NOT_CONNECTED);
+        },
+      }),
+    });
+
+    expect(await within(hevyRow()).findByRole("alert")).toHaveTextContent(
+      "The backend is not reachable.",
+    );
+    expect(screen.queryByLabelText("Hevy API key")).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("Connected · key expires Oct 3, 2027"),
+    ).toBeInTheDocument();
+    expect(await screen.findByLabelText("Miles")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(hevyRow()).getByRole("button", { name: "Try again" }),
+    );
+
+    expect(await screen.findByLabelText("Hevy API key")).toBeInTheDocument();
+    expect(within(hevyRow()).queryByRole("alert")).not.toBeInTheDocument();
+  });
 });

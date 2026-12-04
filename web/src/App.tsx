@@ -31,6 +31,9 @@ import type {
   SyncClient,
 } from "./api";
 import { GarminProvider, useGarmin } from "./garmin";
+import { HevyProvider } from "./hevy";
+import { hevyClient } from "./hevyApi";
+import type { HevyClient } from "./hevyApi";
 import { MapView } from "./map/MapView";
 import type { MapViewComponent } from "./map/MapView";
 import { NAV_ENTRIES } from "./nav";
@@ -62,6 +65,7 @@ interface AppProps {
   claude?: ClaudeClient;
   links?: LinkClient;
   missed?: MissedSessionsClient;
+  hevy?: HevyClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
   clock?: () => Date;
@@ -85,6 +89,7 @@ export function App({
   claude = claudeClient,
   links = linkClient,
   missed = fetchMissedSessions,
+  hevy = hevyClient,
   mapView = MapView,
   clock = systemClock,
 }: AppProps): ReactElement {
@@ -107,7 +112,7 @@ export function App({
                 />
               }
             />
-            <Route element={<Shell />}>
+            <Route element={<Shell hevy={hevy} />}>
               <Route
                 index
                 element={
@@ -171,7 +176,7 @@ export function App({
 }
 
 /** The navigation around every page but setup. With no Garmin key, it sends the runner to setup. */
-function Shell(): ReactElement {
+function Shell({ hevy }: { hevy: HevyClient }): ReactElement {
   const { state } = useGarmin();
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => {
@@ -193,7 +198,9 @@ function Shell(): ReactElement {
       <DeskNav />
       <main className="content">
         <ExpiryBanner />
-        <Outlet />
+        <HevyProvider client={hevy}>
+          <Outlet />
+        </HevyProvider>
       </main>
     </div>
   );

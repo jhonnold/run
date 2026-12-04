@@ -24,6 +24,7 @@ import {
   useWeeklyTemplateDraft,
 } from "../settings";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
+import { HevyRow } from "./HevyRow";
 import { ExerciseListSection, HomeGymSection } from "./LiftingSettings";
 
 interface SettingsProps {
@@ -98,6 +99,7 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
         </h2>
         <GarminRow state={state} />
         <ClaudeRow client={claude} />
+        <HevyRow />
       </section>
       <section className="card" aria-labelledby="units">
         <h2 id="units" className="label">
