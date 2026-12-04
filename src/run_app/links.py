@@ -5,9 +5,13 @@ activity to a lifting session. On that day the nearest session wins, by distance
 by duration for a lift, however far off it is. Each activity links to one session at most and
 each session to one activity at most. The matching never looks at session ids or at the order
 of the input, because the ids change each time a plan is approved.
+
+A manual link, which the runner set by hand, takes priority: its session keeps its activity, and
+neither takes part in the matching. An activity whose link the runner removed takes no
+automatic link; the session that it left is free for another activity of its day.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import date
 from math import inf
@@ -15,15 +19,20 @@ from math import inf
 from run_app.lifting import minutes
 from run_app.models import (
     Activity,
+    ActivityMove,
     ActivityType,
     Lap,
     LiftingSession,
+    LinkPreview,
     PaceZone,
+    PlanSession,
     RepScore,
     RepVerdict,
     RunSession,
+    SessionChange,
     SessionState,
 )
+from run_app.plan import week_of
 
 PARTIAL_SHARE = 0.8
 """A run session is partial when its activity covers less than this share of the planned
@@ -61,30 +70,68 @@ def link_sessions(
     lifts: Sequence[LiftingSession],
     activities: Sequence[Activity],
     today: date,
+    removed: Collection[int] = frozenset(),
 ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
     """Every session in its input order, with its linked activity, or None, and its state.
 
     The links come again from the start: a link or state that a session holds already does not
-    count, apart from a skipped state and a hand mark.
+    count, apart from a manual link, a skipped state and a hand mark. A manual link keeps its
+    activity, taken again from `activities` when it is there. The activities in `removed` take
+    no automatic link.
     """
-    run_links = _assign(
+    run_links = _links(
         runs,
         [a for a in activities if a.type is ActivityType.RUN],
+        removed,
         lambda a, s: inf if a.distance_m is None else abs(a.distance_m - s.distance_m),
         lambda s: (-s.distance_m, s.run_type.value, s.description),
     )
-    lift_links = _assign(
+    lift_links = _links(
         lifts,
         [a for a in activities if a.type is ActivityType.STRENGTH],
+        removed,
         lambda a, s: abs(a.duration_s - minutes(s) * 60),
         lambda s: (-minutes(s), "", s.description),
     )
-    linked_runs = (replace(s, activity=run_links.get(i)) for i, s in enumerate(runs))
-    linked_lifts = (replace(s, activity=lift_links.get(i)) for i, s in enumerate(lifts))
+    linked_runs = (_linked(s, run_links.get(i)) for i, s in enumerate(runs))
+    linked_lifts = (_linked(s, lift_links.get(i)) for i, s in enumerate(lifts))
     return (
         tuple(replace(s, state=run_state(s, today)) for s in linked_runs),
         tuple(replace(s, state=lift_state(s, today)) for s in linked_lifts),
     )
+
+
+def _linked[S: RunSession | LiftingSession](s: S, link: tuple[Activity, bool] | None) -> S:
+    if link is None:
+        return replace(s, activity=None, manual_link=False)
+    return replace(s, activity=link[0], manual_link=link[1])
+
+
+def _links[S: RunSession | LiftingSession](
+    sessions: Sequence[S],
+    activities: Sequence[Activity],
+    removed: Collection[int],
+    cost: Callable[[Activity, S], float],
+    content: Callable[[S], tuple[float, str, str]],
+) -> dict[int, tuple[Activity, bool]]:
+    """The activity of each linked session, and whether the link is manual, by its position."""
+    by_id = {a.garmin_id: a for a in activities}
+    manual = {
+        i: by_id.get(s.activity.garmin_id, s.activity)
+        for i, s in enumerate(sessions)
+        if s.manual_link and s.activity is not None
+    }
+    taken = {a.garmin_id for a in manual.values()}
+    free = [i for i in range(len(sessions)) if i not in manual]
+    automatic = _assign(
+        [sessions[i] for i in free],
+        [a for a in activities if a.garmin_id not in taken and a.garmin_id not in removed],
+        cost,
+        content,
+    )
+    return {i: (a, True) for i, a in manual.items()} | {
+        free[j]: (a, False) for j, a in automatic.items()
+    }
 
 
 def _assign[S: RunSession | LiftingSession](
@@ -114,6 +161,87 @@ def _assign[S: RunSession | LiftingSession](
             links[i] = activity
             used.add(activity.garmin_id)
     return links
+
+
+def choose_link(
+    runs: Sequence[RunSession],
+    lifts: Sequence[LiftingSession],
+    activity: Activity,
+    session_id: int | None,
+    removed: Collection[int],
+) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...], frozenset[int]]:
+    """Apply the runner's choice for the activity: a manual link to the session with the id, or
+    with None no session. The session that held the activity lets it go. An activity that the
+    chosen session held goes back to the automatic link. The id only names the runner's choice.
+
+    Give the sessions, and the removed activities, that `link_sessions` then links again.
+    """
+
+    def chosen[S: RunSession | LiftingSession](s: S) -> S:
+        if session_id is not None and s.id == session_id:
+            return replace(s, activity=activity, manual_link=True)
+        if s.activity is not None and s.activity.garmin_id == activity.garmin_id:
+            return replace(s, activity=None, manual_link=False)
+        return s
+
+    ids = frozenset(removed)
+    return (
+        tuple(chosen(s) for s in runs),
+        tuple(chosen(s) for s in lifts),
+        ids | {activity.garmin_id} if session_id is None else ids - {activity.garmin_id},
+    )
+
+
+def link_preview(
+    before_runs: Sequence[RunSession],
+    before_lifts: Sequence[LiftingSession],
+    after_runs: Sequence[RunSession],
+    after_lifts: Sequence[LiftingSession],
+    activity: Activity,
+) -> LinkPreview:
+    """What a change of link does, from the sessions before and after it, in the same order.
+
+    The sessions whose link, state or manual flag changes, by date. The activities whose session
+    changes: `activity` first, then the others by Garmin id.
+    """
+    before: list[PlanSession] = [*before_runs, *before_lifts]
+    after: list[PlanSession] = [*after_runs, *after_lifts]
+    changes = sorted(
+        (
+            SessionChange(b, a)
+            for b, a in zip(before, after, strict=True)
+            if link_key(b) != link_key(a)
+        ),
+        key=lambda change: change.after.on,
+    )
+    activities = {
+        s.activity.garmin_id: s.activity for s in (*before, *after) if s.activity is not None
+    } | {activity.garmin_id: activity}
+    was = _positions(before)
+    now = _positions(after)
+    moves = [
+        ActivityMove(a, None if now.get(i) is None else after[now[i]])
+        for i, a in sorted(
+            activities.items(), key=lambda item: (item[0] != activity.garmin_id, item[0])
+        )
+        if was.get(i) != now.get(i)
+    ]
+    return LinkPreview(tuple(moves), tuple(changes))
+
+
+def link_key(s: PlanSession) -> tuple[int | None, SessionState, bool]:
+    """What a recompute or a change of link stores for a session."""
+    return (None if s.activity is None else s.activity.garmin_id, s.state, s.manual_link)
+
+
+def _positions(sessions: Sequence[PlanSession]) -> dict[int, int]:
+    """The position of the session that each activity links to, by Garmin id."""
+    return {s.activity.garmin_id: i for i, s in enumerate(sessions) if s.activity is not None}
+
+
+def plan_week(plan_starts_on: date, activity: Activity) -> int:
+    """The number of the plan week that holds the activity's local date."""
+    return week_of(plan_starts_on, activity.started_at_local.date())
 
 
 def shows_unplanned(

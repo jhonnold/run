@@ -139,7 +139,8 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - A session becomes partial when its activity covers less than 80% of the planned distance. It becomes missed when its day ends with no activity and no hand mark. An activity that syncs later completes it.
 - After each sync, and every minute, code links the activities of the active plan again from the start, so links and states survive a restart and a late upload. Completed sessions and their links stay when the plan is rebuilt.
 - Code scores each rep of a hard session against the pace zone of the session: in zone, fast or slow.
-- A manual link takes priority over an automatic link.
+- You can link an activity by hand to another session of its type in the same week of the active plan, or remove its link. A manual link takes priority over an automatic link: later syncs and plan rebuilds keep it. An activity whose link you removed stays unplanned until you link it by hand. The session that it leaves can link to another activity of its day. Before you confirm, the app shows what the change does to each session and activity.
+- The Activities page can show only unplanned activities, or only partial and missed sessions. A missed session shows as a row with no activity, and it does not count toward load.
 
 ### Adjustments
 

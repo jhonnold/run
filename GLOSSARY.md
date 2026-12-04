@@ -104,7 +104,7 @@ One of three pace ranges within one run: the slowest third, the middle third and
 
 ## Link
 
-The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load.
+The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load. A manual link is a link that you set by hand. Code does not change it. When you remove a link, the activity stays unplanned until you link it again.
 
 ## Weekly template
 

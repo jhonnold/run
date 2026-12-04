@@ -664,6 +664,8 @@ class RunSession:
     state: SessionState = SessionState.PLANNED
     activity: Activity | None = None
     """The activity linked to the session."""
+    manual_link: bool = False
+    """The runner set the link by hand; later syncs keep it."""
 
 
 @dataclass(frozen=True)
@@ -713,6 +715,46 @@ class LiftingSession:
     mark: HandMark | None = None
     activity: Activity | None = None
     """The activity linked to the session."""
+    manual_link: bool = False
+    """The runner set the link by hand; later syncs keep it."""
+
+
+PlanSession = RunSession | LiftingSession
+"""A run session or a lifting session."""
+
+
+@dataclass(frozen=True)
+class SessionChange:
+    """A session whose link, state or manual flag a change of link changes."""
+
+    before: PlanSession
+    after: PlanSession
+
+
+@dataclass(frozen=True)
+class ActivityMove:
+    """An activity whose session a change of link changes. None: it becomes unplanned."""
+
+    activity: Activity
+    session: PlanSession | None
+
+
+@dataclass(frozen=True)
+class LinkPreview:
+    """What a change of link does: the activities first, then the sessions."""
+
+    activities: tuple[ActivityMove, ...]
+    sessions: tuple[SessionChange, ...]
+
+
+@dataclass(frozen=True)
+class LinkChoices:
+    """The sessions that an activity may link to: those of its type in its plan week, by date.
+    `current` is the session that it links to now."""
+
+    week_starts_on: date
+    sessions: tuple[PlanSession, ...]
+    current: PlanSession | None
 
 
 @dataclass(frozen=True)
