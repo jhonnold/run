@@ -1651,3 +1651,68 @@ a.activity-name:hover {
   border: 1px solid var(--border);
   border-radius: 10px;
 }
+
+.dialog__runs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dialog__runs legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.run-pick {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.run-pick:has(:checked) {
+  border-color: #8fa82a;
+  background: rgb(212 255 58 / 6%);
+}
+
+.run-pick input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.run-pick__sub {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.run-pick__time {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog__hand {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.dialog__hand summary {
+  min-height: 28px;
+  font-weight: 600;
+  cursor: pointer;
+}
