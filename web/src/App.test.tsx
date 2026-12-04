@@ -277,6 +277,8 @@ const ZONES_10K: PaceZones = {
   ],
 };
 
+const PARK_5K = { name: "Park 5K", distanceM: 5000, durationS: 1200 };
+
 /** The zones of a 5K in 20:00, from the backend's known pairs. */
 const ZONES_5K: PaceZones["zones"] = [
   { name: "easy", slowSPerKm: 352.98, fastSPerKm: 294.45 },
@@ -285,7 +287,7 @@ const ZONES_5K: PaceZones["zones"] = [
   { name: "repetition", slowSPerKm: 221.86, fastSPerKm: 213.65 },
 ];
 
-/** Pace zones whose preview and log of a hand entry give the zones of a 5K in 20:00. */
+/** Pace zones whose preview and log give the zones of a 5K in 20:00. */
 function paceZonesWith(
   zones: PaceZones | null,
   logged: ResultEntry[] = [],
@@ -296,7 +298,10 @@ function paceZonesWith(
           result: { ...entry, garminId: null },
           zones: ZONES_5K,
         })
-      : Promise.reject(new PaceZonesError("No such activity."));
+      : Promise.resolve({
+          result: { ...PARK_5K, runOn: "2026-11-28", garminId: entry.garminId },
+          zones: ZONES_5K,
+        });
   return {
     get: () => Promise.resolve(zones),
     preview: after,
@@ -627,6 +632,46 @@ describe("Pace zones", () => {
     expect(logged).toEqual([
       { distanceM: 5000, durationS: 1200, runOn: "2026-11-20", name: "5K" },
     ]);
+  });
+
+  it("logs a Garmin run of the last 12 weeks by its id alone", async () => {
+    const logged: ResultEntry[] = [];
+    const sinces: (string | null)[] = [];
+    const park: ListedActivity = {
+      ...PARK_5K,
+      garminId: 1000,
+      type: "run",
+      startedAt: "2026-11-28T08:00:00",
+      averageHr: 160,
+      thumbnail: null,
+    };
+    const strides = { ...park, garminId: 7, name: "Strides", distanceM: 800 };
+    renderAt("/plan", {
+      paceZones: paceZonesWith(ZONES_10K, logged),
+      activities: (since) => {
+        sinces.push(since);
+        return Promise.resolve([park, strides]);
+      },
+    });
+    await openDialog();
+
+    fireEvent.click(
+      await screen.findByRole("radio", {
+        name: /^Park 5K\s*Sat 11\/28 · 3\.11 mi\s*20:00$/,
+      }),
+    );
+    const save = screen.getByRole("button", { name: "Update pace zones" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
+
+    expect(
+      await screen.findByText("Calculated from Park 5K · Nov 28, 2026 · 20:00"),
+    ).toBeInTheDocument();
+    expect(logged).toEqual([{ garminId: 1000 }]);
+    expect(sinces).toEqual([isoDate(weekStart(NOW, 11))]);
+    expect(screen.queryByText("Strides")).not.toBeInTheDocument();
   });
 
   it("keeps the save off for a time of zero or no distance", async () => {

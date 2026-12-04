@@ -84,7 +84,10 @@ export function App({
                 path="/activities/:garminId"
                 element={<RunReviewPage getReview={review} MapView={mapView} />}
               />
-              <Route path="/plan" element={<Plan paceZones={paceZones} />} />
+              <Route
+                path="/plan"
+                element={<Plan paceZones={paceZones} activities={activities} />}
+              />
               <Route path="/settings" element={<Settings />} />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (

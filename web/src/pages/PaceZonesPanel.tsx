@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { PaceZones, PaceZonesClient } from "../api";
+import type { ActivitiesClient, PaceZones, PaceZonesClient } from "../api";
 import { formatDate, formatDuration } from "../format";
 import { useSettings } from "../settings";
 import { LogResultDialog } from "./LogResultDialog";
@@ -14,9 +14,13 @@ type ZonesState =
 
 interface PaceZonesPanelProps {
   client: PaceZonesClient;
+  activities: ActivitiesClient;
 }
 
-export function PaceZonesPanel({ client }: PaceZonesPanelProps): ReactElement {
+export function PaceZonesPanel({
+  client,
+  activities,
+}: PaceZonesPanelProps): ReactElement {
   const { units } = useSettings();
   const [state, setState] = useState<ZonesState>({ kind: "loading" });
   const [logging, setLogging] = useState(false);
@@ -89,6 +93,7 @@ export function PaceZonesPanel({ client }: PaceZonesPanelProps): ReactElement {
       {logging && state.kind === "ready" && (
         <LogResultDialog
           client={client}
+          activities={activities}
           current={state.zones}
           onClose={closeDialog}
           onSaved={(zones) => {
