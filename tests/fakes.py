@@ -1,9 +1,14 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
-from run_app.errors import BuildInProgressError, GarminKeyRejectedError, SessionNotFoundError
+from run_app.errors import (
+    BuildInProgressError,
+    GarminKeyRejectedError,
+    PlanChangedError,
+    SessionNotFoundError,
+)
 from run_app.hevy import (
     CustomTemplate,
     HevyFolder,
@@ -17,6 +22,10 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    AdjustedSession,
+    Adjustment,
+    AdjustmentKind,
+    AdjustmentStatus,
     BaselineCorrections,
     BuildState,
     BuildTry,
@@ -42,6 +51,7 @@ from run_app.models import (
     RunSession,
     SessionState,
     StoredGarminKey,
+    Trigger,
     Units,
     WeeklyTemplate,
 )
@@ -587,6 +597,126 @@ class FakePlanStore:
         index = next(i for i, p in enumerate(self.plans) if p.id == plan_id)
         self.plans[index] = replace(self.plans[index], **changes)
         return self.plans[index]
+
+
+class FakeAdjustmentStore:
+    """Keep the adjustment log in a dict, and move sessions of the plans of `plans`.
+
+    Like the database: a cause starts once, and an apply checks the plan and each session first.
+    The plan is found by its id first, then the session by its id inside it, because a pending
+    plan here keeps the session ids of the weeks that it copied.
+    """
+
+    def __init__(self, plans: FakePlanStore) -> None:
+        self._plans = plans
+        self.rows: dict[int, Adjustment] = {}
+        self._keys: dict[int, str | None] = {}
+
+    @property
+    def calls(self) -> int:
+        return sum(row.tries for row in self.rows.values())
+
+    def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
+        if trigger.key in self._keys.values():
+            return None
+        adjustment_id = len(self.rows) + 1
+        session = trigger.session
+        self.rows[adjustment_id] = Adjustment(
+            adjustment_id,
+            at,
+            plan_id,
+            trigger.kind,
+            session.on,
+            session.run_type,
+            None,
+            AdjustmentStatus.RUNNING,
+            "",
+            0,
+            (),
+            (),
+        )
+        self._keys[adjustment_id] = trigger.key
+        return adjustment_id
+
+    def taken(self, keys: Collection[str]) -> frozenset[str]:
+        return frozenset(key for key in self._keys.values() if key is not None and key in keys)
+
+    def add_try(self, adjustment_id: int, failures: Sequence[GuardrailFailure]) -> None:
+        row = self.rows[adjustment_id]
+        tries = row.tries + 1
+        found = (*row.failures, BuildTry(tries, tuple(failures))) if failures else row.failures
+        self.rows[adjustment_id] = replace(row, tries=tries, failures=found)
+
+    def finish(
+        self,
+        adjustment_id: int,
+        status: AdjustmentStatus,
+        reason: str,
+        kind: AdjustmentKind | None = None,
+    ) -> None:
+        row = self.rows[adjustment_id]
+        self.rows[adjustment_id] = replace(row, status=status, reason=reason, kind=kind)
+
+    def list(self) -> tuple[Adjustment, ...]:
+        return tuple(sorted(self.rows.values(), key=lambda a: (a.at, a.id), reverse=True))
+
+    def abandon_running(self, error: str) -> None:
+        for row in list(self.rows.values()):
+            if row.status is AdjustmentStatus.RUNNING:
+                self.finish(row.id, AdjustmentStatus.FAILED, error)
+
+    def apply(
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        changes: Sequence[AdjustedSession],
+        kind: AdjustmentKind,
+        reason: str,
+    ) -> None:
+        plan = self._plans.get(plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            raise PlanChangedError
+        moved: dict[int, date] = {}
+        for change in changes:
+            before, after = change.before, change.after
+            now = next(
+                (s for s in (*plan.sessions, *plan.lifts) if before and s.id == before.id), None
+            )
+            if (
+                now is None
+                or before is None
+                or after is None
+                or now.activity is not None
+                or (isinstance(now, LiftingSession) and now.mark is not None)
+                or before.state not in {SessionState.PLANNED, SessionState.MISSED}
+                or now.state is not before.state
+                or now.on != before.on
+            ):
+                raise PlanChangedError
+            moved[before.id or 0] = after.on
+
+        def at[S: RunSession | LiftingSession](s: S) -> S:
+            on = moved.get(s.id or 0)
+            return s if on is None else replace(s, on=on, state=SessionState.PLANNED)
+
+        self._plans.plans[self._plans.plans.index(plan)] = replace(
+            plan,
+            sessions=tuple(at(s) for s in plan.sessions),
+            lifts=tuple(at(s) for s in plan.lifts),
+        )
+        content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in changes)
+        row = self.rows[adjustment_id]
+        self.rows[adjustment_id] = replace(
+            row, status=AdjustmentStatus.APPLIED, kind=kind, reason=reason, changes=content
+        )
+
+
+def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:
+    """The content of a session as the log keeps it: no id, state, link or hand mark."""
+    if s is None:
+        return None
+    s = replace(s, id=None, state=SessionState.PLANNED, activity=None, manual_link=False)
+    return replace(s, mark=None) if isinstance(s, LiftingSession) else s
 
 
 class FakeReplacedMeanwhilePlanStore(FakePlanStore):

@@ -1,9 +1,11 @@
 from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import Literal
 
 from alembic import command
 from alembic.config import Config
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 from sqlalchemy import (
     ColumnElement,
     Engine,
@@ -49,6 +51,7 @@ from run_app.adapters.tables import (
 from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
+    PlanChangedError,
     SessionNotFoundError,
 )
 from run_app.models import (
@@ -56,6 +59,7 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    AdjustedSession,
     Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
@@ -81,6 +85,7 @@ from run_app.models import (
     Plan,
     PlanBuild,
     PlanKind,
+    PlanSession,
     PlanState,
     Proposal,
     Result,
@@ -1372,6 +1377,49 @@ class SqlAdjustmentStore:
         try:
             with Session(self._engine) as session:
                 return tuple(_adjustment(row) for row in session.scalars(query.limit(LOG_ROWS)))
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def apply(
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        changes: Sequence[AdjustedSession],
+        kind: AdjustmentKind,
+        reason: str,
+    ) -> None:
+        """Move each changed session to its new date, in place, and log the adjustment as
+        applied, in one transaction. Only the date, the plan week and the state of a session
+        change: a rescheduled missed session becomes planned. Its id, link, manual flag and hand
+        mark stay.
+
+        Raise `PlanChangedError`, and write nothing, when the plan is not the active plan, or a
+        session is not planned or missed, is linked or marked, or does not have its state and
+        date before any more.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                # A write first takes the write lock, as in `_write_links`, so that no approve
+                # or link can commit between the checks and the writes.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                plan = session.get(PlanRow, plan_id)
+                if plan is None or plan.state != PlanState.ACTIVE.value:
+                    raise PlanChangedError
+                weeks = {
+                    w.number: w.id
+                    for w in session.scalars(
+                        select(PlanWeekRow).where(PlanWeekRow.plan_id == plan_id)
+                    )
+                }
+                for change in changes:
+                    _move(session, plan, weeks, change)
+                row = session.get_one(AdjustmentRow, adjustment_id)
+                row.status = AdjustmentStatus.APPLIED.value
+                row.kind = kind.value
+                row.reason = reason
+                row.changes = [_change_json(change) for change in changes]
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -1385,6 +1433,97 @@ class SqlAdjustmentStore:
                     row.reason = error
         except SQLAlchemyError as error_:
             raise DatabaseUnavailableError from error_
+
+
+def _move(session: Session, plan: PlanRow, weeks: dict[int, int], change: AdjustedSession) -> None:
+    before, after = change.before, change.after
+    row = None if before is None or before.id is None else session.get(PlanSessionRow, before.id)
+    week = None if after is None else weeks.get(week_of(plan.starts_on, after.on))
+    if (
+        row is None
+        or before is None
+        or after is None
+        or week is None
+        or row.plan_id != plan.id
+        or row.garmin_id is not None
+        or row.marked_at is not None
+        or before.state not in {SessionState.PLANNED, SessionState.MISSED}
+        or row.state != before.state.value
+        or row.on_date != before.on
+    ):
+        raise PlanChangedError
+    row.on_date = after.on
+    row.week_id = week
+    row.state = SessionState.PLANNED.value
+
+
+class _ExerciseJson(BaseModel):
+    exercise: ExerciseKey
+    sets: int
+    reps: int
+    load_kg: float
+
+
+class _RunJson(BaseModel):
+    kind: Literal["run"] = "run"
+    on: date
+    run_type: RunType
+    distance_m: float
+    pace_zone: PaceZoneName
+    description: str
+
+
+class _LiftJson(BaseModel):
+    kind: Literal["lift"] = "lift"
+    on: date
+    description: str
+    profile: EquipmentProfile
+    exercises: list[_ExerciseJson]
+
+
+class _ChangeJson(BaseModel):
+    """The content of a session before and after an adjustment, with no id, state or link."""
+
+    before: _RunJson | _LiftJson | None = Field(discriminator="kind")
+    after: _RunJson | _LiftJson | None = Field(discriminator="kind")
+
+
+def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
+    if isinstance(s, RunSession):
+        return _RunJson(
+            on=s.on,
+            run_type=s.run_type,
+            distance_m=s.distance_m,
+            pace_zone=s.pace_zone,
+            description=s.description,
+        )
+    if s is None:
+        return None
+    exercises = [
+        _ExerciseJson(exercise=e.exercise, sets=e.sets, reps=e.reps, load_kg=e.load_kg)
+        for e in s.exercises
+    ]
+    return _LiftJson(on=s.on, description=s.description, profile=s.profile, exercises=exercises)
+
+
+def _change_json(change: AdjustedSession) -> dict[str, JsonValue]:
+    return _ChangeJson(before=_snap(change.before), after=_snap(change.after)).model_dump(
+        mode="json"
+    )
+
+
+def _session(snap: _RunJson | _LiftJson | None) -> PlanSession | None:
+    if isinstance(snap, _RunJson):
+        return RunSession(snap.on, snap.run_type, snap.distance_m, snap.pace_zone, snap.description)
+    if snap is None:
+        return None
+    exercises = tuple(LiftExercise(e.exercise, e.sets, e.reps, e.load_kg) for e in snap.exercises)
+    return LiftingSession(snap.on, exercises, snap.description, profile=snap.profile)
+
+
+def _change(item: dict[str, JsonValue]) -> AdjustedSession:
+    change = _ChangeJson.model_validate(item)
+    return AdjustedSession(_session(change.before), _session(change.after))
 
 
 def _adjustment(row: AdjustmentRow) -> Adjustment:
@@ -1404,7 +1543,7 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         reason=row.reason,
         tries=row.tries,
         failures=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
-        changes=(),
+        changes=tuple(_change(item) for item in row.changes),
     )
 
 

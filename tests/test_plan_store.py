@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
@@ -12,13 +13,22 @@ from run_app.adapters.db import (
     SqlPlanBuildStore,
     SqlPlanStore,
 )
-from run_app.adapters.tables import PlanExerciseRow, PlanSessionRow, PlanWeekRow
-from run_app.errors import BuildInProgressError, SessionNotFoundError
+from run_app.adapters.tables import AdjustmentRow, PlanExerciseRow, PlanSessionRow, PlanWeekRow
+from run_app.adjustments import apply_moves, changed_sessions, movable_sessions
+from run_app.errors import (
+    BuildInProgressError,
+    DatabaseUnavailableError,
+    PlanChangedError,
+    SessionNotFoundError,
+)
 from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
     ActivityType,
+    AdjustedSession,
     Adjustment,
+    AdjustmentKind,
+    AdjustmentProposal,
     AdjustmentStatus,
     BuildState,
     BuildTry,
@@ -32,12 +42,14 @@ from run_app.models import (
     Proposal,
     RunSession,
     RunType,
+    SessionMove,
     SessionState,
     Trigger,
     TriggerKind,
+    Weekday,
 )
 from run_app.plan import week_of
-from tests.fakes import FakePlanBuildStore, FakePlanStore, a_strength
+from tests.fakes import FakeAdjustmentStore, FakePlanBuildStore, FakePlanStore, a_strength
 from tests.plans import (
     HALF,
     MILE_M,
@@ -582,3 +594,195 @@ def _active(plans: SqlPlanStore | FakePlanStore) -> Plan:
     plan = plans.active()
     assert plan is not None
     return plan
+
+
+def test_an_adjustment_whose_changes_cannot_be_read_is_a_database_error(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    adjustments = SqlAdjustmentStore(migrated_engine)
+    plan = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    adjustment = adjustments.start(MISSED, plan.id, AT)
+    with Session(migrated_engine) as session, session.begin():
+        row = session.get_one(AdjustmentRow, adjustment)
+        row.changes = [{"before": {"kind": "run"}, "after": None}]
+
+    with pytest.raises(DatabaseUnavailableError):
+        adjustments.list()
+
+
+TODAY = day(1, 2)
+"""Wednesday of week 1."""
+REASON = "Moved Thursday's easy run to Friday."
+Stores = tuple[
+    SqlPlanBuildStore | FakePlanBuildStore,
+    SqlPlanStore | FakePlanStore,
+    SqlAdjustmentStore | FakeAdjustmentStore,
+]
+
+
+def _stores(engine: Engine, *, sql: bool) -> Stores:
+    if sql:
+        return SqlPlanBuildStore(engine), SqlPlanStore(engine), SqlAdjustmentStore(engine)
+    builds = FakePlanBuildStore()
+    plans = FakePlanStore(builds)
+    return builds, plans, FakeAdjustmentStore(plans)
+
+
+def _moves(
+    plan: Plan, moves: dict[int, Weekday], trigger: Trigger = MISSED
+) -> tuple[AdjustedSession, ...]:
+    """The changes of moving the sessions with the ids to the days, as Claude would number them."""
+    movable = movable_sessions(plan, TODAY, trigger)
+    numbered = {s.id: n for n, s in enumerate(movable, start=1)}
+    proposal = AdjustmentProposal(tuple(SessionMove(numbered[i], d) for i, d in moves.items()), "")
+    return changed_sessions(plan, apply_moves(plan, movable, proposal, TODAY))
+
+
+def _linked_and_marked(engine: Engine, stores: Stores) -> tuple[Plan, Plan]:
+    """The active design plan with Tuesday's easy run linked by hand and Monday's lift marked,
+    and a pending copy of it."""
+    builds, plans, _ = stores
+    run = _ran(1, day(1, 1), 8000)
+    SqlActivityStore(engine).upsert([run])
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, design_plan())
+    tuesday = replace(plan.sessions[0], state=SessionState.COMPLETED, activity=run)
+    plans.save_links(plan.id, [replace(tuesday, manual_link=True)], [])
+    plans.save_lift(replace(plan.lifts[0], state=SessionState.COMPLETED, mark=MARK))
+    active = _active(plans)
+    kept = Proposal(active.weeks, active.sessions, active.lifts)
+    return active, plans.add_pending(_built(builds), kept, STARTS_ON, BASELINE_M, AT)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_applied_adjustment_moves_sessions_in_place_and_keeps_links_and_marks(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    plan, copy = _linked_and_marked(migrated_engine, stores)
+    thursday = plan.sessions[2]
+    adjustment = adjustments.start(MISSED, plan.id, AT)
+    assert adjustment is not None
+
+    changes = _moves(plan, {thursday.id or 0: Weekday.FRIDAY})
+    adjustments.apply(adjustment, plan.id, changes, AdjustmentKind.MINOR, REASON)
+
+    # Only the date changes: the id, and every link, manual flag, state and mark stay.
+    moved = replace(thursday, on=day(1, 4))
+    active = _active(plans)
+    assert active == replace(plan, sessions=(*plan.sessions[:2], moved, *plan.sessions[3:]))
+    assert plans.get(copy.id) == copy
+    (row,) = adjustments.list()
+    assert (row.status, row.kind, row.reason, row.trigger) == (
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        REASON,
+        TriggerKind.MISSED,
+    )
+    assert row.changes == (AdjustedSession(replace(thursday, id=None), replace(moved, id=None)),)
+    # The next link recompute changes nothing: the moved run has no activity on its new day.
+    activities = SqlActivityStore(migrated_engine)
+    LinkManager(plans, activities, today=lambda: TODAY, now=lambda: AT).link()
+    assert _active(plans) == active
+    if sql:
+        # A move into another week, which #26 allows, takes that week.
+        later = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT)
+        assert later is not None
+        week_2 = AdjustedSession(moved, replace(moved, on=day(2, 4)))
+        adjustments.apply(later, plan.id, [week_2], AdjustmentKind.MAJOR, "")
+        with Session(migrated_engine) as session:
+            query = select(PlanWeekRow.number).join(
+                PlanSessionRow, PlanSessionRow.week_id == PlanWeekRow.id
+            )
+            assert session.scalar(query.where(PlanSessionRow.id == thursday.id)) == 2
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_missed_session_is_rescheduled_as_planned_unless_linked_meanwhile(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    active = _linked_and_marked(migrated_engine, stores)[0]
+    plans.save_links(active.id, [replace(active.sessions[1], state=SessionState.MISSED)], [])
+    plan = _active(plans)
+    wednesday = plan.sessions[1]
+    trigger = replace(MISSED, session=wednesday)
+    adjustment = adjustments.start(trigger, plan.id, AT)
+    assert adjustment is not None
+    changes = _moves(plan, {wednesday.id or 0: Weekday.FRIDAY}, trigger)
+
+    plans.save_links(plan.id, [replace(wednesday, activity=_ran(2, day(1, 2), 6000))], [])
+    with pytest.raises(PlanChangedError):
+        adjustments.apply(adjustment, plan.id, changes, AdjustmentKind.MINOR, REASON)
+    plans.save_links(plan.id, [wednesday], [])
+    adjustments.apply(adjustment, plan.id, changes, AdjustmentKind.MINOR, REASON)
+
+    # Only its date and state change; the other sessions keep their links, marks and ids.
+    friday = replace(wednesday, on=day(1, 4), state=SessionState.PLANNED)
+    assert sorted(_active(plans).sessions, key=lambda s: s.id or 0) == [
+        plan.sessions[0],
+        friday,
+        *plan.sessions[2:],
+    ]
+    assert replace(_active(plans), sessions=plan.sessions) == plan
+
+
+def _linked_since(stores: Stores, plan: Plan, _: Plan) -> None:
+    """Linked, even with a state that the link job has not set yet."""
+    stores[1].save_links(
+        plan.id, [replace(plan.sessions[2], activity=_ran(2, day(1, 3), 6000))], []
+    )
+
+
+def _marked_since(stores: Stores, plan: Plan, _: Plan) -> None:
+    """Marked, even with a state that is still planned."""
+    stores[1].save_lift(replace(plan.lifts[1], mark=MARK))
+
+
+def _missed_since(stores: Stores, plan: Plan, _: Plan) -> None:
+    stores[1].save_links(plan.id, [replace(plan.sessions[2], state=SessionState.MISSED)], [])
+
+
+def _moved_since(stores: Stores, plan: Plan, _: Plan) -> None:
+    adjustments = stores[2]
+    other = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT)
+    assert other is not None
+    saturday = _moves(plan, {plan.sessions[2].id or 0: Weekday.SATURDAY})
+    adjustments.apply(other, plan.id, saturday, AdjustmentKind.MINOR, "")
+
+
+def _replaced_since(stores: Stores, _: Plan, copy: Plan) -> None:
+    stores[1].approve(copy.id, AT)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize(
+    "meanwhile",
+    [_linked_since, _marked_since, _missed_since, _moved_since, _replaced_since],
+    ids=["linked", "marked", "missed", "moved", "replaced"],
+)
+def test_an_adjustment_of_a_plan_that_changed_meanwhile_writes_nothing(
+    migrated_engine: Engine,
+    meanwhile: Callable[[Stores, Plan, Plan], None],
+    *,
+    sql: bool,
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    plan, copy = _linked_and_marked(migrated_engine, stores)
+    adjustment = adjustments.start(MISSED, plan.id, AT)
+    assert adjustment is not None
+    # Thursday's easy run to Friday, and Friday's lift to Saturday.
+    changes = _moves(
+        plan, {plan.sessions[2].id or 0: Weekday.FRIDAY, plan.lifts[1].id or 0: Weekday.SATURDAY}
+    )
+    meanwhile(stores, plan, copy)
+    before, log = plans.get(plan.id), adjustments.list()
+
+    with pytest.raises(PlanChangedError):
+        adjustments.apply(adjustment, plan.id, changes, AdjustmentKind.MINOR, REASON)
+
+    assert (plans.get(plan.id), adjustments.list()) == (before, log)
