@@ -6,7 +6,13 @@ import { formatShortDate, metersPer, unitName } from "../format";
 /** The weeks of the plan with full sessions. */
 export const DETAIL_WEEKS = 2;
 
-const PHASES = { base: "Base", build: "Build", peak: "Peak", taper: "Taper" };
+/** The name of each phase. */
+export const PHASES = {
+  base: "Base",
+  build: "Build",
+  peak: "Peak",
+  taper: "Taper",
+};
 
 function inUnit(meters: number, unit: DistanceUnit, digits: number): string {
   return (meters / metersPer(unit)).toFixed(digits);

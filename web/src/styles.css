@@ -1977,6 +1977,12 @@ a.activity-name:hover {
   }
 }
 
+.today {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .plan-add {
   align-self: flex-start;
 }

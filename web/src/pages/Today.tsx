@@ -1,25 +1,64 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactElement } from "react";
+import { Link, useNavigate } from "react-router";
 
-import type { Health, HealthClient } from "../api";
+import type {
+  BuildsClient,
+  Plan,
+  Plans,
+  PlansClient,
+  PredictionsClient,
+} from "../api";
+import { formatDay, formatFullDay } from "../format";
+import { useSync } from "../sync";
+import { isoDate, planWeek } from "../weeks";
+import { EventDialog } from "./EventDialog";
+import { PlanHeader } from "./PlanHeader";
+import { PHASES } from "./Skeleton";
 
-type HealthState =
+type PlansState =
   | { kind: "loading" }
-  | { kind: "ready"; health: Health }
+  | { kind: "ready"; plans: Plans }
   | { kind: "error"; message: string };
 
 interface TodayProps {
-  getHealth: HealthClient;
+  plans: PlansClient;
+  builds: BuildsClient;
+  predictions: PredictionsClient;
 }
 
-export function Today({ getHealth }: TodayProps): ReactElement {
-  const [state, setState] = useState<HealthState>({ kind: "loading" });
+/** The line above the event: today, then the phase and week of the plan, or when it starts. */
+function headerLabel(plan: Plan, now: Date): string {
+  const today = isoDate(now);
+  const week = planWeek(plan, now);
+  const where =
+    week !== null
+      ? ` · ${PHASES[week.phase]} · week ${String(week.number)} of ${String(plan.weeks.length)}`
+      : today < plan.startsOn
+        ? ` · starts ${formatDay(plan.startsOn)}`
+        : "";
+  return `${formatFullDay(today)} · Event plan${where}`;
+}
+
+/** Today in the active plan. With no active plan, it leads to the plan that waits or to an event. */
+export function Today({
+  plans,
+  builds,
+  predictions,
+}: TodayProps): ReactElement {
+  const { now } = useSync();
+  const navigate = useNavigate();
+  const [state, setState] = useState<PlansState>({ kind: "loading" });
+  const [adding, setAdding] = useState(false);
+  const closeDialog = useCallback(() => {
+    setAdding(false);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    getHealth().then(
-      (health) => {
-        if (active) setState({ kind: "ready", health });
+    plans.get().then(
+      (loaded) => {
+        if (active) setState({ kind: "ready", plans: loaded });
       },
       (error: unknown) => {
         if (active) {
@@ -32,29 +71,59 @@ export function Today({ getHealth }: TodayProps): ReactElement {
     return () => {
       active = false;
     };
-  }, [getHealth]);
+  }, [plans]);
 
+  const plan = state.kind === "ready" ? state.plans.active : null;
   return (
-    <>
-      <h1 className="page-title">Today</h1>
-      <p className="muted">This page comes in a later ticket.</p>
-      <HealthStatus state={state} />
-    </>
+    <div className="today">
+      {plan === null ? (
+        <h1 className="page-title">Today</h1>
+      ) : (
+        <PlanHeader
+          plan={plan}
+          predictions={predictions}
+          label={headerLabel(plan, now)}
+        />
+      )}
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "error" && <p role="alert">{state.message}</p>}
+      {state.kind === "ready" &&
+        plan === null &&
+        (state.plans.pending !== null ? (
+          <section className="card" aria-label="New plan">
+            <span className="row__title">
+              A new plan waits for your approval
+            </span>
+            <Link to="/plan">Review the plan</Link>
+          </section>
+        ) : (
+          <section className="card" aria-label="No active plan">
+            <span className="row__title">No active plan</span>
+            <p className="muted">
+              Add a goal event, and Claude drafts a plan for it.
+            </p>
+            <button
+              type="button"
+              className="button button--primary plan-add"
+              onClick={() => {
+                setAdding(true);
+              }}
+            >
+              Add an event
+            </button>
+          </section>
+        ))}
+      {adding && (
+        <EventDialog
+          builds={builds}
+          predictions={predictions}
+          onClose={closeDialog}
+          onStarted={() => {
+            // The Plan page follows the build.
+            void navigate("/plan");
+          }}
+        />
+      )}
+    </div>
   );
-}
-
-function HealthStatus({ state }: { state: HealthState }): ReactElement {
-  switch (state.kind) {
-    case "loading":
-      return <p>Checking the backend…</p>;
-    case "ready":
-      return (
-        <p>
-          Backend: <strong>{state.health.status}</strong> (schema{" "}
-          {state.health.schemaRevision})
-        </p>
-      );
-    case "error":
-      return <p role="alert">Backend unavailable. {state.message}</p>;
-  }
 }

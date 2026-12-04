@@ -1,6 +1,8 @@
 export interface NavEntry {
   path: string;
   label: string;
+  /** The label in the side navigation, if it differs. */
+  deskLabel?: string;
   /** The `d` attribute of a 24 × 24 stroke icon. */
   icon: string;
   /** The entry is one of the phone tabs. */
@@ -11,6 +13,7 @@ export const NAV_ENTRIES: readonly NavEntry[] = [
   {
     path: "/",
     label: "Today",
+    deskLabel: "Overview",
     icon: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
     tab: true,
   },

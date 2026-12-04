@@ -6,7 +6,6 @@ import {
   buildsClient,
   claudeClient,
   fetchActivities,
-  fetchHealth,
   fetchRunReview,
   garminClient,
   paceZonesClient,
@@ -20,7 +19,6 @@ import type {
   BuildsClient,
   ClaudeClient,
   GarminClient,
-  HealthClient,
   PaceZonesClient,
   PlansClient,
   PredictionsClient,
@@ -48,7 +46,6 @@ import { PhoneMenu } from "./shell/PhoneMenu";
 import { SyncProvider } from "./sync";
 
 interface AppProps {
-  getHealth?: HealthClient;
   garmin?: GarminClient;
   sync?: SyncClient;
   activities?: ActivitiesClient;
@@ -70,7 +67,6 @@ const systemClock = (): Date => new Date();
 const BUILT = new Set(["/", "/activities", "/plan", "/settings"]);
 
 export function App({
-  getHealth = fetchHealth,
   garmin = garminClient,
   sync = syncClient,
   activities = fetchActivities,
@@ -104,7 +100,16 @@ export function App({
               }
             />
             <Route element={<Shell />}>
-              <Route index element={<Today getHealth={getHealth} />} />
+              <Route
+                index
+                element={
+                  <Today
+                    plans={plans}
+                    builds={builds}
+                    predictions={predictions}
+                  />
+                }
+              />
               <Route
                 path="/activities"
                 element={<Activities getActivities={activities} />}
