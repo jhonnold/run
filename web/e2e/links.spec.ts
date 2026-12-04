@@ -83,7 +83,9 @@ test("the Activities page shows each activity's session or that it is unplanned,
   page,
 }) => {
   await page.goto("/activities");
-  const table = page.getByRole("table");
+  const table = page
+    .getByRole("region", { name: "Activity list" })
+    .getByRole("table");
   const row = (id: number): Locator =>
     table
       .getByRole("row")
@@ -100,7 +102,10 @@ test("the Activities page shows each activity's session or that it is unplanned,
 
   // Last week: 5, 8, 16 and the unplanned 6 km. This week: the linked and the unplanned 5 km.
   const chart = page.getByRole("region", { name: "Weekly miles" });
-  await expect(chart.locator(".chart__value").nth(10)).toHaveText("21.7");
+  // Last week is the column before this week's.
+  await expect(
+    chart.locator(".chart__col:has(+ .chart__col--current) .chart__value"),
+  ).toHaveText("21.7");
   await expect(chart.getByRole("img")).toHaveAttribute(
     "aria-label",
     /This week 6\.2 miles\.$/,
@@ -134,7 +139,11 @@ test("the review shows the linked session and each rep in zone, fast or slow", a
 
   await page.getByRole("tab", { name: "Laps" }).click();
   await expect(
-    page.getByRole("table").getByRole("row").locator("td:last-child"),
+    page
+      .getByRole("region", { name: "Laps" })
+      .getByRole("table")
+      .getByRole("row")
+      .locator("td:last-child"),
   ).toHaveText(["—", "In zone", "—", "16 s fast", "—", "16 s slow", "—"]);
 
   await page.goto("/activities/1000");
