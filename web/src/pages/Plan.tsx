@@ -22,6 +22,7 @@ import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
 import { Skeleton } from "./Skeleton";
+import { TuneUpDialog } from "./TuneUpDialog";
 
 type PlansState =
   | { kind: "loading" }
@@ -69,6 +70,10 @@ export function Plan({
   const closeDialog = useCallback(() => {
     setAdding(false);
   }, []);
+  const [addingTuneUp, setAddingTuneUp] = useState(false);
+  const closeTuneUp = useCallback(() => {
+    setAddingTuneUp(false);
+  }, []);
   const reload = useCallback(() => {
     plans.get().then(
       (loaded) => {
@@ -102,6 +107,11 @@ export function Plan({
   const maintenance = shown?.kind === "maintenance";
   const canAdd = maintenance && pending === null && !running;
   const fitness = useFitness(plans, canAdd);
+  // A change to the tune-up races rebuilds the active event plan.
+  const tuneUps =
+    active?.kind === "event" && pending === null && !running
+      ? (active.event?.tuneUps ?? null)
+      : null;
   // A failed build stays on view until it is closed, or a newer plan waits for approval.
   const visible =
     build !== null &&
@@ -131,6 +141,13 @@ export function Plan({
               : undefined
           }
           fitness={fitness}
+          onAddTuneUp={
+            tuneUps === null
+              ? undefined
+              : () => {
+                  setAddingTuneUp(true);
+                }
+          }
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
@@ -203,6 +220,18 @@ export function Plan({
           onStarted={(next) => {
             started(next);
             setAdding(false);
+            setOpen(true);
+          }}
+        />
+      )}
+      {addingTuneUp && tuneUps !== null && (
+        <TuneUpDialog
+          builds={builds}
+          races={tuneUps}
+          onClose={closeTuneUp}
+          onStarted={(next) => {
+            started(next);
+            setAddingTuneUp(false);
             setOpen(true);
           }}
         />

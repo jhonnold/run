@@ -29,6 +29,8 @@ interface PlanHeaderProps {
   onAddEvent?: (() => void) | undefined;
   /** Current fitness, which the offer of an event shows. */
   fitness?: FitnessState | undefined;
+  /** Opens the tune-up race dialog; with none, an event plan offers no tune-up race. */
+  onAddTuneUp?: (() => void) | undefined;
 }
 
 /** The weekly volume, long run and threshold pace that an event plan starts from. */
@@ -80,6 +82,7 @@ export function PlanHeader({
   label,
   onAddEvent,
   fitness,
+  onAddTuneUp,
 }: PlanHeaderProps): ReactElement {
   const { units } = useSettings();
   const { now } = useSync();
@@ -184,6 +187,11 @@ export function PlanHeader({
             </dd>
           </div>
         </dl>
+      )}
+      {onAddTuneUp !== undefined && (
+        <button type="button" className="button plan-add" onClick={onAddTuneUp}>
+          Add tune-up race
+        </button>
       )}
     </>
   );

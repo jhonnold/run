@@ -1,7 +1,7 @@
 import { useId } from "react";
 import type { ReactElement } from "react";
 
-import type { GoalEvent, Prediction } from "../api";
+import type { GoalEvent, Prediction, TuneUpRace } from "../api";
 import {
   RESULT_DISTANCES,
   formatDuration,
@@ -45,6 +45,14 @@ export function toGoalEvent(draft: EventDraft): GoalEvent | null {
   return goalS === null ? null : { name, distanceM, runOn: draft.runOn, goalS };
 }
 
+/** The tune-up race of a draft, which has no goal, or null while a field is empty. */
+export function toTuneUpRace(draft: EventDraft): TuneUpRace | null {
+  const distanceM = distanceOf(draft);
+  const name = draft.name.trim();
+  if (name === "" || distanceM === null || draft.runOn === "") return null;
+  return { name, distanceM, runOn: draft.runOn };
+}
+
 /** Whether the goal of the event is faster than the predicted range. A slower goal is safe. */
 export function goalTooFast(
   event: GoalEvent | null,
@@ -64,6 +72,8 @@ interface EventFieldsProps {
   onKeep: () => void;
   /** A plan build is starting. */
   busy: boolean;
+  /** Ask for a goal time; a tune-up race has none. */
+  withGoal?: boolean;
 }
 
 /** The name, distance, date and goal time of a goal event. */
@@ -73,6 +83,7 @@ export function EventFields({
   prediction,
   onKeep,
   busy,
+  withGoal = true,
 }: EventFieldsProps): ReactElement {
   const id = useId();
   const { units } = useSettings();
@@ -124,23 +135,27 @@ export function EventFields({
             onChange={edit("runOn")}
           />
         </div>
-        <div className="field">
-          <label htmlFor={`${id}-goal`}>Goal time</label>
-          <input
-            id={`${id}-goal`}
-            className="input"
-            placeholder="1:39:00"
-            value={value.goal}
-            onChange={edit("goal")}
-          />
-        </div>
+        {withGoal && (
+          <div className="field">
+            <label htmlFor={`${id}-goal`}>Goal time</label>
+            <input
+              id={`${id}-goal`}
+              className="input"
+              placeholder="1:39:00"
+              value={value.goal}
+              onChange={edit("goal")}
+            />
+          </div>
+        )}
       </div>
-      <p className="hint">
-        {goalS === null
-          ? "Enter the goal time as h:mm:ss or mm:ss."
-          : distanceM !== null &&
-            `Goal pace ${formatPace(goalS, distanceM, units.distance)} /${units.distance}`}
-      </p>
+      {withGoal && (
+        <p className="hint">
+          {goalS === null
+            ? "Enter the goal time as h:mm:ss or mm:ss."
+            : distanceM !== null &&
+              `Goal pace ${formatPace(goalS, distanceM, units.distance)} /${units.distance}`}
+        </p>
+      )}
       {event !== null &&
         prediction !== null &&
         goalTooFast(event, prediction) && (
