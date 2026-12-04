@@ -1236,6 +1236,9 @@ class Adjustment:
     """The runner's note on the rejected proposal that this adjustment answers."""
     follows_id: int | None = None
     """The rejected adjustment that this one answers."""
+    reject_note: str | None = None
+    """The runner's note with the reject of this adjustment. It starts the next one, whose
+    `note` it becomes."""
 
 
 @dataclass(frozen=True)

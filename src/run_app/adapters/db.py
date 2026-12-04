@@ -1812,6 +1812,7 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         rules=frozenset(_RULES.validate_python(row.rules or [])),
         note=row.note,
         follows_id=row.follows_id,
+        reject_note=row.reject_note,
     )
 
 

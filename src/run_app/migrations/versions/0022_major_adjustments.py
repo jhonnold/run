@@ -1,4 +1,4 @@
-"""Major adjustments: the week changes and rules of a waiting proposal, and the runner's note.
+"""Major adjustments: the week changes and rules of a waiting proposal, and the runner's notes.
 
 Revision ID: 0022
 Revises: 0020
@@ -20,10 +20,12 @@ def upgrade() -> None:
     op.add_column("adjustment", sa.Column("rules", sa.JSON, nullable=True))
     op.add_column("adjustment", sa.Column("note", sa.Text, nullable=True))
     op.add_column("adjustment", sa.Column("follows_id", sa.Integer, nullable=True))
+    op.add_column("adjustment", sa.Column("reject_note", sa.Text, nullable=True))
 
 
 def downgrade() -> None:
     with op.batch_alter_table("adjustment") as batch:
+        batch.drop_column("reject_note")
         batch.drop_column("follows_id")
         batch.drop_column("note")
         batch.drop_column("rules")

@@ -389,6 +389,8 @@ class AdjustmentRow(Base):
     """The runner's note on a rejected proposal, which this adjustment answers."""
     follows_id: Mapped[int | None]
     """The rejected adjustment that this one answers. Not a foreign key, as in the migration."""
+    reject_note: Mapped[str | None] = mapped_column(Text)
+    """The runner's note with the reject of this adjustment."""
 
 
 class LiftRebuildRow(Base):

@@ -779,7 +779,13 @@ def test_a_waiting_adjustment_keeps_its_full_change_and_leaves_the_plan(
     # A row from before, or with no major change, has no weeks, rules, note or follow-up.
     other = adjustments.get(running)
     assert other is not None
-    assert (other.weeks, other.rules, other.note, other.follows_id) == ((), set(), None, None)
+    assert (other.weeks, other.rules, other.note, other.follows_id, other.reject_note) == (
+        (),
+        set(),
+        None,
+        None,
+        None,
+    )
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

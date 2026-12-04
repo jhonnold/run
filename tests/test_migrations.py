@@ -431,9 +431,9 @@ def test_a_downgrade_to_0020_drops_the_major_adjustments(database_path: Path) ->
         "0022",
         """
         INSERT INTO adjustment (at, plan_id, trigger, trigger_key, status, reason, tries,
-            failures, changes, weeks, rules, note, follows_id)
+            failures, changes, weeks, rules, note, follows_id, reject_note)
             VALUES ('2026-12-10 07:00:00', 1, 'partial', NULL, 'running', '', 0, '[]', '[]',
-            '[]', '["volume"]', 'Keep the long run', 1);
+            '[]', '["volume"]', 'Keep the long run', 1, 'Not that day');
         """,
     )
     config = migration_config()
@@ -445,5 +445,5 @@ def test_a_downgrade_to_0020_drops_the_major_adjustments(database_path: Path) ->
 
     assert triggers == ["partial"]
     columns = {c["name"] for c in inspect(engine).get_columns("adjustment")}
-    assert not columns & {"weeks", "rules", "note", "follows_id"}
+    assert not columns & {"weeks", "rules", "note", "follows_id", "reject_note"}
     engine.dispose()
