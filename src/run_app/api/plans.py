@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from run_app import guardrail_limits, lifting
 from run_app.errors import (
@@ -18,7 +18,7 @@ from run_app.errors import (
     PlanNotPendingError,
     PlanPendingError,
 )
-from run_app.managers.plans import PlanManager
+from run_app.managers.plans import MAX_EVENT_NAME, PlanManager
 from run_app.models import (
     BuildState,
     EquipmentProfile,
@@ -54,10 +54,14 @@ class EventBody(BaseModel):
     goal_s: float
 
 
+MAX_TUNE_UPS = 20
+"""The most tune-up races in one request."""
+
+
 class TuneUpBody(BaseModel):
     """A tune-up race: its name, distance and date. The server checks the limits."""
 
-    name: str
+    name: str = Field(max_length=MAX_EVENT_NAME)
     distance_m: float
     run_on: date
 
@@ -71,7 +75,7 @@ class PlanEventBody(EventBody):
 class TuneUpsUpdate(BaseModel):
     """The full list of tune-up races of the active event plan."""
 
-    tune_ups: list[TuneUpBody]
+    tune_ups: list[TuneUpBody] = Field(max_length=MAX_TUNE_UPS)
 
 
 class FailureBody(BaseModel):
