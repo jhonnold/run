@@ -20,6 +20,12 @@ def no_garmin_poller(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RUN_GARMIN_SYNC_MINUTES", "0")
 
 
+@pytest.fixture(autouse=True)
+def no_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build plans with the fake proposer, so that no test calls Claude."""
+    monkeypatch.setenv("RUN_PROPOSER", "fake")
+
+
 @pytest.fixture
 def migrated_engine(database_path: Path) -> Iterator[Engine]:
     engine = create_db_engine(f"sqlite:///{database_path}")
