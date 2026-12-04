@@ -33,6 +33,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    PlanKind,
     Plans,
     PlanState,
     Proposal,
