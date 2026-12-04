@@ -1641,11 +1641,13 @@ export interface TriggerLimits {
   hrLimitBpm: number;
 }
 
-/** The last 100 adjustments, newest first, the calls to Claude in the last 7 days and the limits. */
+/** The last 100 adjustments, newest first, the calls to Claude in the last 7 days, the limits,
+ * and whether the job checks the triggers. */
 export interface AdjustmentLog {
   adjustments: Adjustment[];
   calls7Days: number;
   limits: TriggerLimits;
+  jobOn: boolean;
 }
 
 export type AdjustmentsClient = () => Promise<AdjustmentLog>;
@@ -1845,12 +1847,15 @@ export function parseAdjustmentLog(body: unknown): AdjustmentLog {
     Array.isArray(body.adjustments) &&
     "calls_7_days" in body &&
     typeof body.calls_7_days === "number" &&
-    "limits" in body
+    "limits" in body &&
+    "job_on" in body &&
+    typeof body.job_on === "boolean"
   ) {
     return {
       adjustments: body.adjustments.map(parseAdjustment),
       calls7Days: body.calls_7_days,
       limits: parseTriggerLimits(body.limits),
+      jobOn: body.job_on,
     };
   }
   throw new AdjustmentsError(INVALID);

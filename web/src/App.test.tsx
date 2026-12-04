@@ -758,7 +758,12 @@ const TRIGGER_LIMITS: TriggerLimits = {
 
 function logWith(...adjustments: Adjustment[]): AdjustmentsClient {
   return () =>
-    Promise.resolve({ adjustments, calls7Days: 3, limits: TRIGGER_LIMITS });
+    Promise.resolve({
+      adjustments,
+      calls7Days: 3,
+      limits: TRIGGER_LIMITS,
+      jobOn: true,
+    });
 }
 
 function renderAt(
@@ -3567,6 +3572,10 @@ describe("Settings", () => {
 });
 
 describe("Adjustments", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const easy: ActivitySession = {
     id: null,
     on: "2026-12-03",
@@ -3601,21 +3610,93 @@ describe("Adjustments", () => {
     trigger: "heart_rate",
     triggerOn: "2026-11-30",
     triggerRunType: "easy",
+    facts: {
+      plannedM: 8046.72,
+      doneM: 8100,
+      pace: null,
+      heartRate: {
+        averageBpm: 158,
+        ceilingBpm: 151,
+        overBpm: 7,
+        limitBpm: 5,
+        fired: true,
+      },
+    },
     status: "failed",
     reason: "No valid adjustment after 3 tries.",
     tries: 3,
     sessionsChanged: 0,
     changes: [],
+    failures: [
+      {
+        number: 1,
+        failures: [
+          {
+            guardrail: "hard_days",
+            detail: "Hard days on Dec 2 and 3.",
+            week: 1,
+          },
+        ],
+      },
+    ],
   };
   const RUNNING: Adjustment = {
     ...FAILED,
     id: 4,
     at: "2026-12-04T06:00:00Z",
     trigger: "pace",
+    facts: {
+      plannedM: 8046.72,
+      doneM: 8100,
+      pace: {
+        basis: "average",
+        zone: "easy",
+        paceSPerKm: 290,
+        offSPerKm: 16.5,
+        direction: "fast",
+        limitSPerKm: 15,
+        fired: true,
+      },
+      heartRate: null,
+    },
     status: "running",
     reason: "",
     tries: 0,
     failures: [],
+  };
+
+  const REJECTED: Adjustment = {
+    ...RUNNING,
+    id: 1,
+    triggerRunType: "threshold",
+    facts: {
+      plannedM: 8046.72,
+      doneM: 8046.72,
+      pace: {
+        basis: "reps",
+        zone: "threshold",
+        paceSPerKm: 290,
+        offSPerKm: 16.5,
+        direction: "slow",
+        limitSPerKm: 10,
+        fired: true,
+      },
+      heartRate: null,
+    },
+    status: "rejected",
+    reason: "You rejected the change.",
+  };
+  const SKIPPED: Adjustment = {
+    ...APPLIED,
+    id: 5,
+    kind: null,
+    trigger: "partial",
+    facts: { plannedM: 8046.72, doneM: 4828.03, pace: null, heartRate: null },
+    status: "skipped",
+    reason: "No session can move to a later day of its week.",
+    tries: 0,
+    sessionsChanged: 0,
+    changes: [],
   };
 
   async function table(): Promise<HTMLElement> {
@@ -3640,7 +3721,7 @@ describe("Adjustments", () => {
     ).toEqual([
       "Dec 3 · 7:02 AM",
       "MINOR",
-      "Missed threshold run · Wed Dec 2",
+      "Missed threshold run · Wed Dec 2" + "5.0 mi planned",
       "Thu Dec 3 Easy run → Fri Dec 4" + APPLIED.reason,
       "1",
       "Applied",
@@ -3650,38 +3731,127 @@ describe("Adjustments", () => {
     );
     // A running adjustment has no result yet.
     const running = row(await table(), /Pace off target/);
+    expect(running).toHaveTextContent(
+      "Averaged 7:47/mi, 27 s/mi fast of the easy zone (limit 24 s/mi)",
+    );
     expect(within(running).getByText("Running")).toBeInTheDocument();
     expect(within(running).getByText("No change")).toBeInTheDocument();
   });
 
-  it("shows a failed adjustment with its reason and no change", async () => {
+  it("shows a failed adjustment with its tries and the guardrails each broke", async () => {
     renderAt("/adjustments", { adjustments: logWith(FAILED) });
 
     const failed = row(await table(), /Heart rate off target/);
     expect(
       within(failed)
         .getAllByRole("cell")
-        .slice(1)
+        .slice(1, 3)
         .map((cell) => cell.textContent),
     ).toEqual([
       "—",
-      "Heart rate off target · Mon Nov 30",
-      "No change" + FAILED.reason,
-      "0",
-      "Failed",
+      "Heart rate off target · Mon Nov 30" +
+        "Average heart rate 158 bpm, 7 over the top of zone 2 (151; limit 5)",
     ]);
+    expect(within(failed).getByText("No change")).toBeInTheDocument();
+    expect(within(failed).getByText("Failed")).toBeInTheDocument();
+    const details = within(failed).getByText("Details").closest("details");
+    if (details === null) throw new Error("No details.");
+    expect(details).toHaveTextContent("3 calls to Claude.");
+    expect(details).toHaveTextContent(
+      "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
+    );
+    // The phone card has the same details.
+    const card = screen.getByRole("article");
+    const phone = within(card).getByText("Details").closest("details");
+    if (phone === null) throw new Error("No details on the card.");
+    expect(phone).toHaveTextContent("3 calls to Claude.");
+    expect(phone).toHaveTextContent(
+      "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
+    );
   });
 
   it("shows a card for each adjustment on a phone", async () => {
-    renderAt("/adjustments", { adjustments: logWith(APPLIED) });
+    renderAt("/adjustments", { adjustments: logWith(APPLIED, RUNNING) });
 
     await table();
-    const card = screen.getByRole("article");
+    const [card, running] = screen.getAllByRole("article");
+    if (card === undefined || running === undefined)
+      throw new Error("No card.");
+    // A running adjustment has no reason yet, and no separator for it.
+    expect(within(running).getByText(/^Pace off target/).textContent).toBe(
+      "Pace off target · Mon Nov 30 · Averaged 7:47/mi, 27 s/mi fast of the easy zone (limit 24 s/mi)",
+    );
     expect(card).toHaveTextContent("MINOR · Dec 3 · 7:02 AM");
     expect(card).toHaveTextContent(
-      `Missed threshold run · Wed Dec 2 · ${APPLIED.reason}`,
+      `Missed threshold run · Wed Dec 2 · 5.0 mi planned · ${APPLIED.reason}`,
     );
     expect(within(card).getByText("Applied")).toBeInTheDocument();
+  });
+
+  it("shows a skipped and a rejected adjustment with what their triggers measured", async () => {
+    renderAt("/adjustments", { adjustments: logWith(SKIPPED, REJECTED) });
+
+    const skipped = row(await table(), /Partial threshold run/);
+    expect(skipped).toHaveTextContent("3.0 of 5.0 mi");
+    expect(skipped).toHaveTextContent(SKIPPED.reason);
+    expect(within(skipped).getByText("Skipped")).toBeInTheDocument();
+    const rejected = row(await table(), /Pace off target/);
+    expect(rejected).toHaveTextContent(
+      "The reps averaged 7:47/mi, 27 s/mi slow of the threshold zone (limit 16 s/mi)",
+    );
+    expect(within(rejected).getByText("Rejected")).toBeInTheDocument();
+  });
+
+  it("filters by kind, status and trigger", async () => {
+    renderAt("/adjustments", {
+      adjustments: logWith(RUNNING, APPLIED, FAILED, REJECTED),
+    });
+    const names = async (): Promise<(string | undefined)[]> =>
+      within(await table())
+        .getAllByRole("row")
+        .slice(1)
+        .map((tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0]);
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
+    expect(await names()).toEqual(["Heart rate off target", "Pace off target"]);
+    fireEvent.click(screen.getByRole("button", { name: "Minor" }));
+    expect(await names()).toEqual(["Missed threshold run"]);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "target" },
+    });
+    expect(await names()).toEqual([
+      "Pace off target",
+      "Heart rate off target",
+      "Pace off target",
+    ]);
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "session" },
+    });
+    expect(await names()).toEqual(["Missed threshold run"]);
+    fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
+    expect(
+      screen.getByText("No adjustments match the filters."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the trigger limits in the runner's unit", async () => {
+    renderAt("/adjustments", { adjustments: logWith() });
+
+    const card = await screen.findByRole("region", { name: "Trigger limits" });
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Missed hard session or long runcounts from 06:00 the morning after its day",
+      "Partial hard session or long rununder 80% of the planned distance",
+      "Easy run or long run pacemore than 24 s/mi faster than the easy zone",
+      "Reps of a hard sessiontogether more than 16 s/mi off their zone, either way",
+      "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 2",
+      "Sessions that countthe last 7 days",
+    ]);
   });
 
   it("says when no trigger has fired yet", async () => {
@@ -3695,6 +3865,35 @@ describe("Adjustments", () => {
     expect(
       screen.queryByText("This page comes in a later ticket."),
     ).not.toBeInTheDocument();
+  });
+
+  it("reads the log again after a sync, which checks the triggers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const read = vi.fn(logWith());
+    let status = NEVER_SYNCED;
+    renderAt("/adjustments", {
+      adjustments: read,
+      sync: { ...syncWith(NEVER_SYNCED), get: () => Promise.resolve(status) },
+    });
+    await screen.findByText(/No adjustments yet/);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // The status refreshes each minute.
+    status = { ...NEVER_SYNCED, lastSyncedAt: "2026-12-04T07:00:00Z" };
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when the trigger checks are off", async () => {
+    const off = logWith();
+    renderAt("/adjustments", {
+      adjustments: async () => ({ ...(await off()), jobOn: false }),
+    });
+
+    expect(
+      await screen.findByText("No adjustments yet. Trigger checks are off."),
+    ).toBeInTheDocument();
   });
 
   it("keeps the navigation when the log cannot load", async () => {

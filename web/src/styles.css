@@ -2682,3 +2682,14 @@ a.activity-name:hover {
   background: var(--line);
   color: var(--muted);
 }
+
+.adjustment-details {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.adjustment-details summary {
+  cursor: pointer;
+  color: var(--accent);
+}

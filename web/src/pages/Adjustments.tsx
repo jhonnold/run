@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 
 import type {
@@ -6,12 +6,48 @@ import type {
   AdjustmentLog,
   AdjustmentStatus,
   AdjustmentsClient,
+  DistanceUnit,
+  TriggerFacts,
+  TriggerLimits,
 } from "../api";
-import { formatClock, formatDay, formatMonthDay } from "../format";
+import {
+  formatClock,
+  formatDay,
+  formatMonthDay,
+  formatPacePerKm,
+  metersPer,
+} from "../format";
+import { useSettings } from "../settings";
+import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
 import { isoDate } from "../weeks";
 import { sessionName } from "./ChangeLinkDialog";
-import { RUN_TYPES } from "./DetailWindow";
+import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
+
+type Filter = "all" | "minor" | "failed";
+type TriggerFilter = "any" | "session" | "target";
+
+const FILTERS: readonly [Filter, string][] = [
+  ["all", "All"],
+  ["minor", "Minor"],
+  ["failed", "Rejected or failed"],
+];
+
+/** Whether the filters keep the adjustment. */
+function keeps(
+  filter: Filter,
+  trigger: TriggerFilter,
+  adjustment: Adjustment,
+): boolean {
+  const kind =
+    filter === "all" ||
+    (filter === "minor"
+      ? adjustment.kind === "minor"
+      : adjustment.status === "failed" || adjustment.status === "rejected");
+  const session =
+    adjustment.trigger === "missed" || adjustment.trigger === "partial";
+  return kind && (trigger === "any" || (trigger === "session") === session);
+}
 
 /** "Thu Dec 10". */
 function day(on: string): string {
@@ -37,6 +73,36 @@ export function triggerText(adjustment: Adjustment): string {
     heart_rate: "Heart rate off target",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
+}
+
+/** A pace difference in s/km as whole seconds per mile or per kilometer. */
+function seconds(sPerKm: number, unit: DistanceUnit): string {
+  return `${String(Math.round((sPerKm * metersPer(unit)) / 1000))} s/${unit}`;
+}
+
+/** What the trigger measured, in the runner's unit, or null with nothing to say. */
+export function factsText(
+  adjustment: Adjustment,
+  unit: DistanceUnit,
+): string | null {
+  const facts: TriggerFacts | null = adjustment.facts;
+  if (facts === null) return null;
+  const { pace, heartRate, doneM, plannedM } = facts;
+  switch (adjustment.trigger) {
+    case "missed":
+      return `${inUnit(plannedM, unit)} planned`;
+    case "partial":
+      return doneM === null ? null : shortOf(doneM, plannedM, unit);
+    case "pace": {
+      if (pace === null) return null;
+      const what = pace.basis === "reps" ? "The reps averaged" : "Averaged";
+      return `${what} ${formatPacePerKm(pace.paceSPerKm, unit)}/${unit}, ${seconds(pace.offSPerKm, unit)} ${pace.direction} of the ${pace.zone} zone (limit ${seconds(pace.limitSPerKm, unit)})`;
+    }
+    case "heart_rate":
+      return heartRate === null
+        ? null
+        : `Average heart rate ${String(heartRate.averageBpm)} bpm, ${String(heartRate.overBpm)} over the top of zone 2 (${String(heartRate.ceilingBpm)}; limit ${String(heartRate.limitBpm)})`;
+  }
 }
 
 /** "Thu Dec 10 Easy run → Fri Dec 11", joined by "; ", or "No change". */
@@ -65,17 +131,47 @@ export function StatusChip({
   );
 }
 
+/** The tries of a failed adjustment and the guardrails that each broke. */
+function Details({ adjustment }: { adjustment: Adjustment }): ReactElement {
+  const { tries, failures } = adjustment;
+  return (
+    <details className="adjustment-details">
+      <summary>Details</summary>
+      <p>
+        {String(tries)} {tries === 1 ? "call" : "calls"} to Claude.
+      </p>
+      <ul>
+        {failures.flatMap(({ number, failures: broken }) =>
+          broken.map((failure, index) => (
+            <li key={`${String(number)}-${String(index)}`}>
+              Try {String(number)}: {failure.guardrail.replaceAll("_", " ")}
+              {failure.week === null ? "" : ` · week ${String(failure.week)}`}
+              {` · ${failure.detail}`}
+            </li>
+          )),
+        )}
+      </ul>
+    </details>
+  );
+}
+
 function Row({ adjustment }: { adjustment: Adjustment }): ReactElement {
+  const { distance } = useSettings().units;
+  const facts = factsText(adjustment, distance);
   return (
     <tr>
       <td className="muted">{when(adjustment.at)}</td>
       <td className="adjustment-kind">
         {adjustment.kind?.toUpperCase() ?? "—"}
       </td>
-      <td>{triggerText(adjustment)}</td>
+      <td>
+        {triggerText(adjustment)}
+        {facts !== null && <span className="activity-sub">{facts}</span>}
+      </td>
       <td>
         <span className="activity-name">{changeText(adjustment)}</span>
         <span className="activity-sub">{adjustment.reason}</span>
+        {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </td>
       <td className="num">{adjustment.sessionsChanged}</td>
       <td>
@@ -86,6 +182,8 @@ function Row({ adjustment }: { adjustment: Adjustment }): ReactElement {
 }
 
 function Card({ adjustment }: { adjustment: Adjustment }): ReactElement {
+  const { distance } = useSettings().units;
+  const facts = factsText(adjustment, distance);
   return (
     <article className="activity-card adjustment-card">
       <div className="activity-card__text">
@@ -94,8 +192,11 @@ function Card({ adjustment }: { adjustment: Adjustment }): ReactElement {
         </span>
         <span className="activity-name">{changeText(adjustment)}</span>
         <span className="activity-sub">
-          {triggerText(adjustment)} · {adjustment.reason}
+          {triggerText(adjustment)}
+          {facts === null ? "" : ` · ${facts}`}
+          {adjustment.reason === "" ? "" : ` · ${adjustment.reason}`}
         </span>
+        {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </div>
       <StatusChip status={adjustment.status} />
     </article>
@@ -139,6 +240,53 @@ function AdjustmentList({
   );
 }
 
+/** The limits of the triggers, from the backend, in the runner's unit. */
+function TriggerLimitsCard({
+  limits,
+}: {
+  limits: TriggerLimits;
+}): ReactElement {
+  const { distance } = useSettings().units;
+  const hour = String(limits.lateUploadHour).padStart(2, "0");
+  const rows: [string, string][] = [
+    [
+      "Missed hard session or long run",
+      `counts from ${hour}:00 the morning after its day`,
+    ],
+    [
+      "Partial hard session or long run",
+      `under ${String(Math.round(limits.partialShare * 100))}% of the planned distance`,
+    ],
+    [
+      "Easy run or long run pace",
+      `more than ${seconds(limits.easyFastLimitSPerKm, distance)} faster than the easy zone`,
+    ],
+    [
+      "Reps of a hard session",
+      `together more than ${seconds(limits.repLimitSPerKm, distance)} off their zone, either way`,
+    ],
+    [
+      "Heart rate on an easy run or long run",
+      `more than ${String(limits.hrLimitBpm)} bpm over the top of zone 2`,
+    ],
+    ["Sessions that count", `the last ${String(limits.lookbackDays)} days`],
+  ];
+  return (
+    <section className="card zones" aria-label="Trigger limits">
+      <span className="label">Trigger limits</span>
+      <ul className="zones__list">
+        {rows.map(([name, value]) => (
+          <li key={name} className="zone guardrail">
+            <Icon path="M5 12l5 5 9-10" size={16} />
+            <span className="zone__name">{name}</span>
+            <span className="muted">{value}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 type LogState =
   | { kind: "loading" }
   | { kind: "ready"; log: AdjustmentLog }
@@ -150,8 +298,11 @@ export function Adjustments({
 }: {
   client: AdjustmentsClient;
 }): ReactElement {
+  const id = useId();
   const sync = useSync();
   const [state, setState] = useState<LogState>({ kind: "loading" });
+  const [filter, setFilter] = useState<Filter>("all");
+  const [trigger, setTrigger] = useState<TriggerFilter>("any");
   const lastSyncedAt =
     sync.state.kind === "ready" ? sync.state.status.lastSyncedAt : null;
 
@@ -171,7 +322,8 @@ export function Adjustments({
     };
   }, [client, lastSyncedAt]);
 
-  const shown = state.kind === "ready" ? state.log.adjustments : [];
+  const all = state.kind === "ready" ? state.log.adjustments : [];
+  const shown = all.filter((a) => keeps(filter, trigger, a));
 
   return (
     <>
@@ -192,6 +344,39 @@ export function Adjustments({
       <section aria-label="Adjustment log" className="card card--flush">
         <div className="toolbar adjustment-toolbar">
           <span className="label">Log</span>
+          <div role="group" aria-label="Filter by kind" className="filters">
+            {FILTERS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="filter"
+                aria-pressed={filter === value}
+                onClick={() => {
+                  setFilter(value);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="field">
+            <label htmlFor={`${id}-trigger`}>Trigger</label>
+            <select
+              id={`${id}-trigger`}
+              className="input"
+              value={trigger}
+              onChange={(event) => {
+                const value = event.target.value;
+                setTrigger(
+                  value === "session" || value === "target" ? value : "any",
+                );
+              }}
+            >
+              <option value="any">Any</option>
+              <option value="session">Missed or partial session</option>
+              <option value="target">Pace or HR off target</option>
+            </select>
+          </div>
         </div>
         {state.kind === "loading" && <p className="list-note">Loading…</p>}
         {state.kind === "error" && (
@@ -204,11 +389,17 @@ export function Adjustments({
         )}
         {state.kind === "ready" && shown.length === 0 && (
           <p className="list-note">
-            No adjustments yet: no trigger has fired. Code checks the triggers
-            after each sync and each morning.
+            {all.length > 0
+              ? "No adjustments match the filters."
+              : state.log.jobOn
+                ? "No adjustments yet: no trigger has fired. Code checks the triggers after each sync and each morning."
+                : "No adjustments yet. Trigger checks are off."}
           </p>
         )}
       </section>
+      {state.kind === "ready" && (
+        <TriggerLimitsCard limits={state.log.limits} />
+      )}
     </>
   );
 }
