@@ -8,7 +8,7 @@ import { isoDate } from "../weeks";
 
 /** The Hevy row of the Connections card: the connection, and a form for the key. */
 export function HevyRow(): ReactElement {
-  const { state } = useHevy();
+  const { state, retry } = useHevy();
   const [replacing, setReplacing] = useState(false);
   const connected = state.kind === "ready" && state.connection.connected;
   return (
@@ -35,6 +35,13 @@ export function HevyRow(): ReactElement {
               Replace Hevy key
             </button>
           )}
+        </div>
+      )}
+      {state.kind === "error" && (
+        <div className="row__actions">
+          <button type="button" className="button" onClick={retry}>
+            Try again
+          </button>
         </div>
       )}
       {state.kind === "ready" && (!connected || replacing) && (

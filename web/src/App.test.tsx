@@ -5793,10 +5793,15 @@ describe("Hevy in Settings", () => {
   });
 
   it("shows a failed connection read in the row, and the rest of Settings still works", async () => {
+    let reads = 0;
     renderAt("/settings", {
       hevy: hevyWith(HEVY_NOT_CONNECTED, {
-        get: () =>
-          Promise.reject(new HevyError("The backend is not reachable.")),
+        get: () => {
+          reads += 1;
+          return reads === 1
+            ? Promise.reject(new HevyError("The backend is not reachable."))
+            : Promise.resolve(HEVY_NOT_CONNECTED);
+        },
       }),
     });
 
@@ -5808,5 +5813,12 @@ describe("Hevy in Settings", () => {
       await screen.findByText("Connected · key expires Oct 3, 2027"),
     ).toBeInTheDocument();
     expect(await screen.findByLabelText("Miles")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(hevyRow()).getByRole("button", { name: "Try again" }),
+    );
+
+    expect(await screen.findByLabelText("Hevy API key")).toBeInTheDocument();
+    expect(within(hevyRow()).queryByRole("alert")).not.toBeInTheDocument();
   });
 });

@@ -24,6 +24,8 @@ interface HevyContextValue {
   routines: ReadonlyMap<number, RoutineStatus>;
   /** Check a key with Hevy and store it. On success every page sees the new connection. */
   connect: (apiKey: string) => Promise<HevyConnection>;
+  /** Read the connection again, after a read that failed. */
+  retry: () => void;
 }
 
 const HevyContext = createContext<HevyContextValue | null>(null);
@@ -42,6 +44,7 @@ export function HevyProvider({
   children,
 }: HevyProviderProps): ReactElement {
   const [state, setState] = useState<HevyState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
   const [routines, setRoutines] = useState<ReadonlyMap<number, RoutineStatus>>(
     new Map(),
   );
@@ -64,7 +67,7 @@ export function HevyProvider({
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, attempt]);
 
   useEffect(() => {
     if (!connected) return;
@@ -99,9 +102,13 @@ export function HevyProvider({
     },
     [client],
   );
+  const retry = useCallback(() => {
+    setState({ kind: "loading" });
+    setAttempt((count) => count + 1);
+  }, []);
   const value = useMemo(
-    () => ({ state, routines, connect }),
-    [state, routines, connect],
+    () => ({ state, routines, connect, retry }),
+    [state, routines, connect, retry],
   );
 
   return <HevyContext value={value}>{children}</HevyContext>;
