@@ -1,0 +1,168 @@
+import { expect, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+
+// `seed_links.py` holds an event plan that started last Monday, and the startup link run links
+// its activities. The last test undoes the hand mark, so the tests run in order.
+test.describe.configure({ mode: "serial" });
+
+/** Today's day of the week: Monday is 0. */
+const weekday = (new Date().getDay() + 6) % 7;
+
+/** The days of a week of the detail window, Monday first. */
+function days(page: Page, week: number): Locator {
+  return page
+    .getByRole("region", { name: "Detail window" })
+    .getByRole("region", { name: `Week ${String(week)}` })
+    .getByRole("listitem");
+}
+
+interface Linked {
+  on: string;
+  state: string;
+  activity: { garmin_id: number } | null;
+}
+
+interface PlansBody {
+  active: { sessions: Linked[]; lifts: Linked[] };
+}
+
+test("the Plan page shows last week's sessions as done, missed or partial, and today's run as done", async ({
+  page,
+}) => {
+  await page.goto("/plan");
+  const week = days(page, 1);
+  const tuesday = week.nth(1);
+  await expect(tuesday.locator(".session:not(.session--lift)")).toContainText(
+    "Done",
+  );
+  await expect(tuesday.getByRole("button", { name: /^LIFT/ })).toContainText(
+    "Done",
+  );
+  await expect(week.nth(3)).toContainText("Cruise intervals");
+  await expect(week.nth(3)).toContainText("did 4.97 mi");
+  await expect(week.nth(3)).toContainText("Done");
+  // Friday's run has no activity.
+  await expect(week.nth(4)).toContainText("Missed");
+  await expect(week.nth(4)).toContainText("No activity");
+  // 16 km of a 22 km long run.
+  await expect(week.nth(5)).toContainText("Partial");
+  await expect(week.nth(5)).toContainText("9.9 of 13.7 mi");
+  await expect(days(page, 2).nth(weekday)).toContainText("Done");
+});
+
+test("Today shows today's run as done", async ({ page }) => {
+  await page.goto("/");
+  const session = page.getByRole("region", { name: "Today's session" });
+  await expect(session).toContainText("did 3.11 mi");
+  await expect(session).toContainText("Done");
+  const today = page
+    .getByRole("region", { name: "This week" })
+    .getByRole("listitem")
+    .nth(weekday);
+  await expect(today).toHaveAttribute("aria-current", "date");
+  await expect(today.locator(".session")).toContainText("Done");
+});
+
+test("each activity links to one session at most, and a run links to the run session of a day with a lift", async ({
+  request,
+}) => {
+  const response = await request.get("/api/plans");
+  const { sessions, lifts } = ((await response.json()) as PlansBody).active;
+
+  const ids = [...sessions, ...lifts].flatMap((s) =>
+    s.activity === null ? [] : [s.activity.garmin_id],
+  );
+  expect(ids.sort((a, b) => a - b)).toEqual([0, 3, 4, 5, 2001]);
+  const run = sessions.find((s) => s.activity?.garmin_id === 3);
+  const lift = lifts.find((s) => s.activity?.garmin_id === 2001);
+  expect(run?.on).toBe(lift?.on);
+  expect([run?.state, lift?.state]).toEqual(["completed", "completed"]);
+});
+
+test("the Activities page shows each activity's session or that it is unplanned, and the weekly miles count each run once", async ({
+  page,
+}) => {
+  await page.goto("/activities");
+  const table = page
+    .getByRole("region", { name: "Activity list" })
+    .getByRole("table");
+  const row = (id: number): Locator =>
+    table
+      .getByRole("row")
+      .filter({ has: page.locator(`a[href="/activities/${String(id)}"]`) });
+  await expect(row(5)).toContainText("Long run · 13.7 mi");
+  await expect(row(5)).toContainText("Partial");
+  await expect(row(5)).toContainText("9.9 of 13.7 mi");
+  await expect(row(0)).toContainText("Completed");
+  // The strength activity completes the marked lift and does not count again.
+  await expect(row(2001)).toContainText("Lifting");
+  await expect(row(2001)).toContainText("Completed");
+  await expect(row(2002)).toContainText("Unplanned");
+  await expect(row(1000)).toContainText("Unplanned");
+
+  // Last week: 5, 8, 16 and the unplanned 6 km. This week: the linked and the unplanned 5 km.
+  const chart = page.getByRole("region", { name: "Weekly miles" });
+  // Last week is the column before this week's.
+  await expect(
+    chart.locator(".chart__col:has(+ .chart__col--current) .chart__value"),
+  ).toHaveText("21.7");
+  await expect(chart.getByRole("img")).toHaveAttribute(
+    "aria-label",
+    /This week 6\.2 miles\.$/,
+  );
+
+  await page
+    .getByRole("group", { name: "Filter" })
+    .getByRole("button", { name: "Unplanned" })
+    .click();
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(row(2002)).toBeVisible();
+  await expect(row(1000)).toBeVisible();
+});
+
+test("the review shows the linked session and each rep in zone, fast or slow", async ({
+  page,
+}) => {
+  await page.goto("/activities/4");
+  const card = page.getByRole("region", { name: "Linked session" });
+  await expect(card).toContainText("Completed");
+  await expect(card).toContainText("Cruise intervals");
+  await expect(card).toContainText("Plan 5.0 mi · did 4.97");
+  // The seed runs rep 2 at 10 s/km faster than the zone and rep 3 at 10 s/km slower.
+  const reps = page
+    .getByRole("region", { name: "Reps against the pace zone" })
+    .getByRole("listitem");
+  await expect(reps).toHaveCount(3);
+  await expect(reps.nth(0)).toContainText(/^Rep 1.*In zone$/);
+  await expect(reps.nth(1)).toContainText(/^Rep 2.*16 s fast$/);
+  await expect(reps.nth(2)).toContainText(/^Rep 3.*16 s slow$/);
+
+  await page.getByRole("tab", { name: "Laps" }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Laps" })
+      .getByRole("table")
+      .getByRole("row")
+      .locator("td:last-child"),
+  ).toHaveText(["—", "In zone", "—", "16 s fast", "—", "16 s slow", "—"]);
+
+  await page.goto("/activities/1000");
+  await expect(
+    page.getByRole("region", { name: "Linked session" }),
+  ).toContainText("Unplanned");
+});
+
+test("undoing the hand mark of a linked lift keeps it done", async ({
+  page,
+}) => {
+  await page.goto("/plan");
+  const lift = days(page, 1).nth(1).getByRole("button", { name: /^LIFT/ });
+  await lift.click();
+  const card = page.getByRole("region", { name: "Lifting session" });
+  await expect(card).toContainText("Completed · marked by you · 38 min");
+
+  await card.getByRole("button", { name: "Undo" }).click();
+  await expect(card).toContainText("Completed · Garmin strength · 40 min");
+  await expect(card.getByText(/marked by you/)).toHaveCount(0);
+  await expect(lift).toContainText("Done");
+});
