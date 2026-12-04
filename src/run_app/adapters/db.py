@@ -1,4 +1,5 @@
 from collections.abc import Callable, Collection, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
@@ -50,6 +51,8 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.errors import (
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
     PlanChangedError,
@@ -1657,6 +1660,44 @@ class SqlAdjustmentStore:
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
+    def approve(self, adjustment_id: int) -> None:
+        """Apply the stored changes of a waiting adjustment and log it as approved, in one
+        transaction. Each session changes in place to its stored `after`: its date, plan week and
+        state, and a run's type, distance, pace zone and description. Each skeleton week takes
+        its stored volume and long run after. Ids, links, manual flags and hand marks stay.
+
+        Raise `AdjustmentNotFoundError` or `AdjustmentNotWaitingError` for the row. Raise
+        `PlanChangedError`, and write nothing, when the plan is not active, or a session or a
+        week is not exactly as stored before: its content, date and state, with no link or mark.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = _waiting_row(session, adjustment_id)
+                plan = session.get(PlanRow, row.plan_id)
+                if plan is None or plan.state != PlanState.ACTIVE.value:
+                    raise PlanChangedError
+                weeks = {
+                    w.number: w
+                    for w in session.scalars(
+                        select(PlanWeekRow).where(PlanWeekRow.plan_id == plan.id)
+                    )
+                }
+                week_ids = {number: week.id for number, week in weeks.items()}
+                for change in (_change(item) for item in row.changes):
+                    _write_change(session, plan, week_ids, change)
+                for change in _WEEKS.validate_python(row.weeks or []):
+                    week = weeks.get(change.number)
+                    if week is None or (week.volume_m, week.long_run_m) != (
+                        change.volume_before_m,
+                        change.long_run_before_m,
+                    ):
+                        raise PlanChangedError
+                    week.volume_m = change.volume_after_m
+                    week.long_run_m = change.long_run_after_m
+                row.status = AdjustmentStatus.APPROVED.value
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def abandon_running(self, error: str) -> None:
         """Fail each running adjustment, with the error as its reason."""
         query = select(AdjustmentRow).where(AdjustmentRow.status == AdjustmentStatus.RUNNING.value)
@@ -1689,6 +1730,51 @@ def _move(session: Session, plan: PlanRow, weeks: dict[int, int], change: Adjust
     row.on_date = after.on
     row.week_id = week
     row.state = SessionState.PLANNED.value
+
+
+def _lock(session: Session, adjustment_id: int) -> None:
+    """Take SQLite's write lock with a write that changes nothing, as in `_write_links`, so that
+    no other decision, apply or link can commit between the checks and the writes."""
+    session.execute(
+        update(AdjustmentRow)
+        .where(AdjustmentRow.id == adjustment_id)
+        .values(status=AdjustmentRow.status)
+    )
+
+
+def _waiting_row(session: Session, adjustment_id: int) -> AdjustmentRow:
+    _lock(session, adjustment_id)
+    row = session.get(AdjustmentRow, adjustment_id)
+    if row is None:
+        raise AdjustmentNotFoundError
+    if row.status != AdjustmentStatus.WAITING.value:
+        raise AdjustmentNotWaitingError
+    return row
+
+
+def _write_change(
+    session: Session, plan: PlanRow, weeks: dict[int, int], change: AdjustedSession
+) -> None:
+    """`_move`, when the session is still exactly as stored before, with its id, date, state and
+    content; then a run takes the content after. A lift only moves."""
+    before, after = change.before, change.after
+    row = None if before is None or before.id is None else session.get(PlanSessionRow, before.id)
+    if row is None or _stored(session, row) != before:
+        raise PlanChangedError
+    _move(session, plan, weeks, change)
+    if isinstance(after, RunSession):
+        row.run_type = after.run_type.value
+        row.distance_m = after.distance_m
+        row.pace_zone = after.pace_zone.value
+        row.description = after.description
+
+
+def _stored(session: Session, row: PlanSessionRow) -> PlanSession:
+    """The session of the row as the log keeps it: no link."""
+    if row.kind == "run":
+        return replace(_run(row, {}), manual_link=False)
+    exercises = _exercises(session, PlanSessionRow.id == row.id).get(row.id, [])
+    return replace(_lift(row, exercises, {}), manual_link=False)
 
 
 _FACTS = TypeAdapter(TriggerFacts)

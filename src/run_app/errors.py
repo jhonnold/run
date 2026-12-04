@@ -163,3 +163,18 @@ class HevyUnavailableError(Exception):
 class PlanChangedError(Exception):
     """The plan changed while Claude answered: it is no longer the active plan, or a session to
     move is linked, marked, not planned or on another date now. Nothing was written."""
+
+
+class AdjustmentNotFoundError(Exception):
+    """No adjustment has the id."""
+
+
+class AdjustmentNotWaitingError(Exception):
+    """The adjustment does not wait for approval any more: it was approved, rejected or ended."""
+
+    def __init__(self) -> None:
+        super().__init__("This proposal no longer waits.")
+
+
+class ProposalNotAppliedError(Exception):
+    """Approve applied nothing. The message is the plain sentence for the runner."""
