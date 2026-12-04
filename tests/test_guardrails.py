@@ -15,6 +15,7 @@ from run_app.models import (
     GuardrailContext,
     LiftExercise,
     LiftingSession,
+    PaceZoneName,
     Phase,
     Proposal,
     RunSession,
@@ -23,18 +24,22 @@ from run_app.models import (
     Weekday,
 )
 from run_app.plan import week_of
+from run_app.recovery import recovery_block
 from tests.plans import (
     GEAR,
     HALF,
     LB_KG,
+    MAINTENANCE_TEMPLATE,
     MILE_M,
     RACE_A,
     RACE_B,
     STARTS_ON,
+    ZONES,
     allowed,
     context,
     day,
     design_plan,
+    lift,
     maintenance,
     maintenance_context,
     maintenance_plan,
@@ -416,6 +421,74 @@ TUNE_UP_BREAKERS: dict[Guardrail, list[Breaker]] = {
 }
 """Each changes one tune-up race of the design plan with races A and B."""
 
+
+def _recovery_plan() -> Proposal:
+    """A block of 2 weeks after a 40 mi peak: easy runs Wed, Thu and Sun, then Tue, Wed, Sat and
+    Sun, and mobility on Tuesday and Thursday of week 1."""
+    return recovery_block(STARTS_ON, 2, MAINTENANCE_TEMPLATE, ZONES, 40 * MILE_M, today=STARTS_ON)
+
+
+def _recovery_context() -> GuardrailContext:
+    return GuardrailContext(
+        None, STARTS_ON, MAINTENANCE_TEMPLATE, 40 * MILE_M, ZONES, allowed(GEAR), recovery_weeks=2
+    )
+
+
+def _sunday_long_run(proposal: Proposal) -> Proposal:
+    """Week 2's Sunday run is a long run, and the skeleton has it."""
+    sunday = next(s for s in proposal.sessions if s.on == day(2, 6))
+    long_run = replace(sunday, run_type=RunType.LONG)
+    return replace(
+        _with(_without(proposal, sunday.on), long_run),
+        weeks=tuple(
+            replace(w, long_run_m=long_run.distance_m) if w.number == 2 else w
+            for w in proposal.weeks
+        ),
+    )
+
+
+def _week_1_lift(proposal: Proposal) -> Proposal:
+    """A body weight lift on Tuesday of week 1, a lifting day, and the skeleton has its sets."""
+    return replace(
+        proposal,
+        lifts=(lift(day(1, 1), "Legs", [(ExerciseKey.REVERSE_LUNGE, 3, 10, 0)]),),
+        weeks=tuple(replace(w, lift_sets=3) if w.number == 1 else w for w in proposal.weeks),
+    )
+
+
+RECOVERY_BREAKERS: dict[Guardrail, list[Breaker]] = {
+    Guardrail.RECOVERY: [
+        # Wednesday of week 2 is a threshold run of the same distance.
+        _plan(
+            lambda p: _with(
+                _without(p, day(2, 2)),
+                replace(
+                    next(s for s in p.sessions if s.on == day(2, 2)),
+                    run_type=RunType.THRESHOLD,
+                    pace_zone=PaceZoneName.THRESHOLD,
+                ),
+            )
+        ),
+        _plan(_sunday_long_run),
+        _plan(_week_1_lift),
+        # Wednesday of week 2 stays an easy run, in the threshold zone.
+        _plan(
+            lambda p: _with(
+                _without(p, day(2, 2)),
+                replace(
+                    next(s for s in p.sessions if s.on == day(2, 2)),
+                    pace_zone=PaceZoneName.THRESHOLD,
+                ),
+            )
+        ),
+    ],
+    # The skeleton has a week 3, a copy of week 2, for a block of 2 weeks.
+    Guardrail.SKELETON_WEEKS: [
+        _plan(lambda p: replace(p, weeks=(*p.weeks, replace(p.weeks[1], number=3))))
+    ],
+}
+"""Each changes one session or week of a recovery block of 2 weeks."""
+
 CASES = (
     [
         pytest.param(design_plan, context, guardrail, breaker, id=f"{guardrail}-{index}")
@@ -438,6 +511,17 @@ CASES = (
         for guardrail, breakers in TUNE_UP_BREAKERS.items()
         for index, breaker in enumerate(breakers)
     ]
+    + [
+        pytest.param(
+            _recovery_plan,
+            _recovery_context,
+            guardrail,
+            breaker,
+            id=f"recovery-{guardrail}-{index}",
+        )
+        for guardrail, breakers in RECOVERY_BREAKERS.items()
+        for index, breaker in enumerate(breakers)
+    ]
 )
 
 
@@ -449,6 +533,8 @@ def test_the_design_plan_passes() -> None:
     # Race A takes the place of the long run, and race B is on a skeleton week's Friday with no
     # run, longer than the maximum session length.
     assert check(tune_up_plan(), tune_up_context()) == []
+    # A recovery block has no long run and no lifting, and weeks 1 and 2 only.
+    assert check(_recovery_plan(), _recovery_context()) == []
 
 
 @pytest.mark.parametrize(
