@@ -7,6 +7,7 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    CLIJSONDecodeError,
     CLINotFoundError,
     ProcessError,
     ResultError,
@@ -97,6 +98,9 @@ def test_an_answer_off_the_schema_is_invalid(tmp_path: Path) -> None:
     with pytest.raises(InvalidProposalError):
         _proposer(turns, tmp_path).propose(REQUEST)
 
+    with pytest.raises(InvalidProposalError):
+        _proposer(FakeQuery(_result(output=None)), tmp_path).propose(REQUEST)
+
 
 def test_a_cli_with_no_login_is_not_logged_in(tmp_path: Path) -> None:
     query = FakeQuery(
@@ -111,7 +115,12 @@ def test_a_cli_with_no_login_is_not_logged_in(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [CLINotFoundError(cli_path="/opt/claude"), ProcessError("exit code 1", exit_code=1)],
+    [
+        CLINotFoundError(cli_path="/opt/claude"),
+        ProcessError("exit code 1", exit_code=1),
+        CLIJSONDecodeError("{", ValueError("no JSON")),
+        Exception("Control request timeout: initialize"),
+    ],
 )
 def test_a_cli_that_cannot_run_is_unavailable(tmp_path: Path, error: Exception) -> None:
     with pytest.raises(ClaudeUnavailableError):
@@ -125,9 +134,9 @@ def test_an_error_result_is_unavailable(tmp_path: Path) -> None:
         _proposer(query, tmp_path).propose(REQUEST)
 
 
-def _fake_cli(tmp_path: Path, output: str, code: int) -> str:
+def _fake_cli(tmp_path: Path, output: str, code: int, sleep_s: int = 0) -> str:
     cli = tmp_path / "claude"
-    cli.write_text(f"#!/bin/sh\necho '{output}'\nexit {code}\n")
+    cli.write_text(f"#!/bin/sh\nsleep {sleep_s}\necho '{output}'\nexit {code}\n")
     cli.chmod(0o755)
     return str(cli)
 
@@ -150,9 +159,11 @@ def test_the_probe_reads_a_cli_with_no_login(tmp_path: Path) -> None:
     assert ClaudeLoginProbe(cli).status() == ClaudeLogin(logged_in=False)
 
 
-@pytest.mark.parametrize("output", ["", "Unknown command: auth"])
-def test_a_missing_or_old_cli_is_unavailable(tmp_path: Path, output: str) -> None:
+@pytest.mark.parametrize(("output", "sleep_s"), [("", 0), ("Unknown command: auth", 0), ("", 1)])
+def test_a_missing_old_or_hung_cli_is_unavailable(
+    tmp_path: Path, output: str, sleep_s: int
+) -> None:
     with pytest.raises(ClaudeUnavailableError):
         ClaudeLoginProbe(str(tmp_path / "missing")).status()
     with pytest.raises(ClaudeUnavailableError):
-        ClaudeLoginProbe(_fake_cli(tmp_path, output, 1)).status()
+        ClaudeLoginProbe(_fake_cli(tmp_path, output, 1, sleep_s), timeout_s=0.2).status()

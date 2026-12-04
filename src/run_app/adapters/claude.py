@@ -85,6 +85,9 @@ class ClaudeProposer:
             # After an error result, the CLI exits with an error, and the result tells why.
             if not logged_out and result is None:
                 raise ClaudeUnavailableError(str(error)) from error
+        except Exception as error:
+            # The SDK raises a bare exception when the CLI hangs at startup or is too old.
+            raise ClaudeUnavailableError(str(error)) from error
         return _output(result, logged_out=logged_out)
 
 
@@ -114,8 +117,9 @@ class LoginBody(BaseModel):
 class ClaudeLoginProbe:
     """Ask the Claude CLI whether it has a login."""
 
-    def __init__(self, cli_path: str) -> None:
+    def __init__(self, cli_path: str, timeout_s: float = STATUS_TIMEOUT_S) -> None:
         self._cli_path = cli_path
+        self._timeout_s = timeout_s
 
     def status(self) -> ClaudeLogin:
         try:
@@ -123,7 +127,7 @@ class ClaudeLoginProbe:
                 [self._cli_path, "auth", "status", "--json"],
                 capture_output=True,
                 text=True,
-                timeout=STATUS_TIMEOUT_S,
+                timeout=self._timeout_s,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
