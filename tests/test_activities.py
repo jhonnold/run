@@ -1,7 +1,10 @@
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
@@ -19,6 +22,7 @@ from run_app.adapters.fit import FitRecordingReader
 from run_app.api.activities import review_manager, sync_manager
 from run_app.app import build_app
 from run_app.errors import GarminUnavailableError
+from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
@@ -26,8 +30,11 @@ from run_app.models import (
     Activity,
     ActivityRoute,
     ActivityType,
+    BuildState,
     HeartRateZones,
     LatLon,
+    Plan,
+    Proposal,
     Result,
     RunType,
     SessionState,
@@ -44,7 +51,7 @@ from tests.fakes import (
     a_run,
 )
 from tests.fit_files import START_LAT, START_LON, FitLap, north_of_start, recorded_run
-from tests.plans import HALF, design_plan
+from tests.plans import HALF, STARTS_ON, day, design_plan
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 
@@ -143,6 +150,7 @@ def test_the_activities_show_once_after_two_syncs(migrated_engine: Engine) -> No
             "description": linked.description,
             "distance_m": linked.distance_m,
             "state": "partial",
+            "manual_link": False,
         },
         False,
     )
@@ -229,6 +237,7 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
         ("Rep 1", 150, None),
     ]
     assert (body["session"], body["unplanned"], body["rep_zone"]) == (None, False, None)
+    assert body["linkable"] is False
     assert len(body["splits"]) == 5
     assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
     assert sum(split["timer_s"] for split in body["splits"]) == 2227.0
@@ -301,6 +310,7 @@ def test_a_strength_review_has_no_laps_and_a_threshold_run_scores_its_rep(
             "description": lift.description,
             "distance_m": None,
             "state": "completed",
+            "manual_link": False,
         },
         False,
     )
@@ -339,3 +349,158 @@ def test_an_unknown_activity_is_not_found(migrated_engine: Engine) -> None:
 
     assert response.status_code == 404
     assert response.json() == {"detail": "No such activity."}
+
+
+TUESDAY = replace(
+    a_run(5, 1),
+    started_at_local=datetime.combine(day(1, 1), time(6, 30)),
+    started_at_utc=datetime.combine(day(1, 1), time(12, 30), tzinfo=UTC),
+)
+"""A run of 6470 m on Tuesday of week 1 of the design plan: it completes the easy 5 mi."""
+
+
+@contextmanager
+def link_client(engine: Engine) -> Generator[tuple[TestClient, Plan]]:
+    """The design plan is active, and the link manager links Tuesday's run on Thursday."""
+    with review_client_with(engine, FakeActivityFileSource(RUN_FILE)) as client:
+        SqlActivityStore(engine).upsert([TUESDAY])
+        plans = SqlPlanStore(engine)
+        builds = SqlPlanBuildStore(engine)
+        build = builds.start(HALF, FakeClock.START)
+        builds.finish(build.id, BuildState.READY, FakeClock.START)
+        pending = plans.add_pending(build.id, design_plan(), STARTS_ON, 0, FakeClock.START)
+        plan = plans.approve(pending.id, FakeClock.START)
+        manager = LinkManager(
+            plans, SqlActivityStore(engine), today=lambda: day(1, 3), now=FakeClock().now
+        )
+        assert isinstance(client.app, FastAPI)
+        client.app.state.link_manager = manager
+        manager.link()
+        yield client, plan
+
+
+def _listed(client: TestClient) -> dict[int, tuple[object, bool]]:
+    activities = client.get("/api/activities", params={"since": "2026-12-01"}).json()
+    return {a["garmin_id"]: (a["session"], a["unplanned"]) for a in activities["activities"]}
+
+
+def _week_1(client: TestClient) -> list[str]:
+    sessions = client.get("/api/plans").json()["active"]["sessions"]
+    return [s["state"] for s in sessions[:5]]
+
+
+def test_a_removed_link_leaves_the_activity_unplanned_and_its_session_missed(
+    migrated_engine: Engine,
+) -> None:
+    with link_client(migrated_engine) as (client, plan):
+        assert _week_1(client)[:3] == ["completed", "missed", "planned"]
+
+        response = client.put("/api/activities/5/link", json={"session_id": None})
+
+        assert response.status_code == 200
+        [change] = response.json()["sessions"]
+        assert response.json()["activities"] == [
+            {"garmin_id": 5, "name": "Easy run", "session": None}
+        ]
+        assert (change["before"], change["session"]["state"], change["activity_name"]) == (
+            "completed",
+            "missed",
+            None,
+        )
+        assert change["session"]["id"] == plan.sessions[0].id
+        assert _listed(client)[5] == (None, True)
+        assert _week_1(client)[:3] == ["missed", "missed", "planned"]
+
+
+def test_a_manual_link_shows_on_the_review_and_the_preview_writes_nothing(
+    migrated_engine: Engine,
+) -> None:
+    with link_client(migrated_engine) as (client, plan):
+        wednesday = plan.sessions[1].id
+        plans = client.get("/api/plans").json()
+
+        preview = client.get("/api/activities/5/link/preview", params={"session_id": wednesday})
+        removal = client.get("/api/activities/5/link/preview")
+
+        assert client.get("/api/plans").json() == plans
+        assert [m["session"]["id"] for m in preview.json()["activities"]] == [wednesday]
+        assert [m["session"] for m in removal.json()["activities"]] == [None]
+        saved = client.put("/api/activities/5/link", json={"session_id": wednesday})
+        assert saved.json() == preview.json()
+        review = client.get("/api/activities/5").json()
+        assert review["linkable"] is True
+        session = review["session"]
+        assert (session["id"], session["state"], session["manual_link"]) == (
+            wednesday,
+            "completed",
+            True,
+        )
+        assert _week_1(client)[:2] == ["missed", "completed"]
+
+
+def test_the_choices_are_the_runs_of_the_week_of_the_activity(migrated_engine: Engine) -> None:
+    with link_client(migrated_engine) as (client, plan):
+        body = client.get("/api/activities/5/link").json()
+
+    assert (body["week_starts_on"], body["current_session_id"]) == (
+        "2026-12-07",
+        plan.sessions[0].id,
+    )
+    assert [s["session"]["id"] for s in body["sessions"]] == [s.id for s in plan.sessions[:5]]
+    assert [s["activity_name"] for s in body["sessions"]] == ["Easy run", None, None, None, None]
+
+
+def test_a_link_that_does_not_fit_is_refused(migrated_engine: Engine) -> None:
+    with link_client(migrated_engine) as (client, plan):
+        week_2 = client.put("/api/activities/5/link", json={"session_id": plan.sessions[5].id})
+        lift = client.put("/api/activities/5/link", json={"session_id": plan.lifts[0].id})
+        gone = client.put("/api/activities/5/link", json={"session_id": 9999})
+        missing = client.put("/api/activities/5/link", json={})
+        before = client.get("/api/activities/2/link")
+
+    assert (week_2.status_code, week_2.json()) == (
+        409,
+        {"detail": "Pick a session in the week of the activity."},
+    )
+    assert (lift.status_code, lift.json()) == (
+        409,
+        {"detail": "A run links to a run session, and a strength activity to a lifting session."},
+    )
+    assert (gone.status_code, gone.json()) == (
+        404,
+        {"detail": "This session is not in the active plan."},
+    )
+    assert missing.status_code == 422
+    assert (before.status_code, before.json()) == (
+        409,
+        {"detail": "This activity is not in the active plan."},
+    )
+
+
+def test_the_link_of_an_unknown_activity_is_not_found(migrated_engine: Engine) -> None:
+    with review_client_with(migrated_engine, FakeActivityFileSource()) as client:
+        response = client.get("/api/activities/99/link")
+
+    assert (response.status_code, response.json()) == (404, {"detail": "No such activity."})
+
+
+def test_a_removal_after_a_rebuild_does_not_show_the_link_of_the_replaced_plan(
+    migrated_engine: Engine,
+) -> None:
+    with link_client(migrated_engine) as (client, plan):
+        # The rebuild keeps week 1, so the replaced plan holds a copy of the link.
+        plans = SqlPlanStore(migrated_engine)
+        linked = plans.get(plan.id)
+        assert linked is not None
+        kept = Proposal(linked.weeks, linked.sessions, linked.lifts)
+        build = SqlPlanBuildStore(migrated_engine).start(HALF, FakeClock.START)
+        pending = plans.add_pending(build.id, kept, STARTS_ON, 0, FakeClock.START)
+        plans.approve(pending.id, FakeClock.START, kept)
+        before = client.get("/api/plans").json()
+
+        # A session of the replaced plan, as an old preview had it, is refused.
+        stale = client.put("/api/activities/5/link", json={"session_id": plan.sessions[1].id})
+        assert (stale.status_code, client.get("/api/plans").json()) == (404, before)
+        client.put("/api/activities/5/link", json={"session_id": None})
+
+        assert _listed(client)[5] == (None, True)

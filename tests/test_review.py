@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -22,6 +22,7 @@ from run_app.models import (
     LatLon,
     PaceBand,
     PaceZoneName,
+    Phase,
     Plan,
     PlanKind,
     PlanState,
@@ -33,6 +34,7 @@ from run_app.models import (
     RunType,
     Sample,
     SessionTotals,
+    SkeletonWeek,
     StoredGarminKey,
 )
 from run_app.units import METERS_PER_KM, METERS_PER_MILE
@@ -217,6 +219,29 @@ def test_a_strength_activity_shows_no_laps_and_is_not_downloaded() -> None:
 def test_a_run_with_no_session_is_unplanned_from_the_first_plan_day() -> None:
     assert manager_with(FakeActivityFileSource(), sessions=plan_with()).review(1).unplanned
     assert not manager_with(FakeActivityFileSource()).review(1).unplanned
+
+
+@pytest.mark.parametrize(
+    ("starts_on", "weeks", "linkable"),
+    [
+        (date(2026, 11, 16), 2, True),
+        (date(2026, 11, 16), 1, False),
+        (date(2026, 11, 25), 1, False),
+    ],
+    ids=["in week 2", "after the last week", "before the first day"],
+)
+def test_a_run_in_a_week_of_the_active_plan_is_linkable(
+    starts_on: date, weeks: int, *, linkable: bool
+) -> None:
+    plans = plan_with()
+    skeleton = tuple(
+        SkeletonWeek(n, starts_on + timedelta(weeks=n - 1), Phase.BASE, 0, 0)
+        for n in range(1, weeks + 1)
+    )
+    plans.plans[0] = replace(plans.plans[0], starts_on=starts_on, weeks=skeleton)
+
+    assert manager_with(FakeActivityFileSource(), sessions=plans).review(1).linkable is linkable
+    assert not manager_with(FakeActivityFileSource()).review(1).linkable
 
 
 def test_garmin_down_keeps_the_summary_and_tries_again() -> None:

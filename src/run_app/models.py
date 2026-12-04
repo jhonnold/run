@@ -576,6 +576,8 @@ class RunReview:
     """No session links to the activity, and it started on or after the first plan day."""
     rep_zone: PaceZone | None = None
     """The pace zone that the reps are scored against. None when no lap has a score."""
+    linkable: bool = False
+    """The activity is in a week of the active plan, so the runner can change its link."""
 
 
 @dataclass(frozen=True)

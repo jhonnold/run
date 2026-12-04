@@ -1,5 +1,5 @@
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 from alembic import command
@@ -869,6 +869,21 @@ class SqlPlanStore:
                 )
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+    def active_weeks(self) -> tuple[date, date] | None:
+        """The first day of the active plan, and the day after its last week."""
+        query = (
+            select(PlanRow.starts_on, func.max(PlanWeekRow.starts_on))
+            .join(PlanWeekRow, PlanWeekRow.plan_id == PlanRow.id)
+            .where(PlanRow.state == PlanState.ACTIVE.value)
+            .group_by(PlanRow.id)
+        )
+        try:
+            with Session(self._engine) as session:
+                row = session.execute(query).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return None if row is None else (row[0], row[1] + timedelta(weeks=1))
 
     def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
         """Count the calls to Claude of one rebuild of the lifting session."""
