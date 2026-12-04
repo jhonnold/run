@@ -29,7 +29,28 @@ function taper(limits: GuardrailLimits, plan: Plan | null): string {
   return `wk ${String(first)}–${String(last)} · ${each}`;
 }
 
+/** The rules of a maintenance plan in place of the taper: the target, the long run, the light quality session and the lifts. */
+function maintenanceRows(limits: GuardrailLimits): [string, string][] {
+  const match = limits.weeklyTargetMatch;
+  return [
+    [
+      "Weekly volume target",
+      `${percent(1 - match)} of each week's aim to ${percent(1 + match)} of the target`,
+    ],
+    ["Long run", "one each week, on the long run day"],
+    [
+      "Light quality session",
+      `one threshold run each week · ≤ ${percent(limits.lightQualityShareMax)} of the week`,
+    ],
+    [
+      "Lifting sessions each week",
+      `${String(limits.maintenanceLifts)}, or one on each lifting day when there are fewer`,
+    ],
+  ];
+}
+
 function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
+  const maintenance = plan?.kind === "maintenance";
   return [
     [
       "Weekly increase limit",
@@ -37,24 +58,30 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
     ],
     [
       "Long run share of week",
-      `max ${percent(limits.longRunShareMax)} · event week exempt`,
+      `max ${percent(limits.longRunShareMax)}${maintenance ? "" : " · event week exempt"}`,
     ],
     ["Hard days in a row", `max ${String(limits.maxHardDaysInARow)}`],
     [
       "No heavy legs the day before a hard session or long run",
       `heavy = ≥ ${String(limits.heavyLegSets)} loaded legs sets`,
     ],
-    ["Taper before the event", taper(limits, plan)],
+    ...(maintenance
+      ? maintenanceRows(limits)
+      : [["Taper before the event", taper(limits, plan)] as [string, string]]),
     [
       "Reduced disruption runs",
       `easy, ≤ ${String(limits.reducedRunMaxMin)} min`,
     ],
     ["Lifting exercises", "the session's equipment profile allows them"],
     ["Lifting sessions on lifting days", "at most 1 a day"],
-    [
-      "Lifting load in peak and taper",
-      `≤ ${percent(limits.liftingDropMax)} of the sets of the lowest build week with lifting`,
-    ],
+    ...(maintenance
+      ? []
+      : [
+          [
+            "Lifting load in peak and taper",
+            `≤ ${percent(limits.liftingDropMax)} of the sets of the lowest build week with lifting`,
+          ] as [string, string],
+        ]),
   ];
 }
 

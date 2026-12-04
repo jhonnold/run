@@ -15,6 +15,7 @@ import { formatDay, formatFullDay } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
+import { useBuild } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
 import { LatestActivity, RecentActivities } from "./LatestActivity";
 import { usePaceZones } from "./PaceZonesPanel";
@@ -37,18 +38,25 @@ interface TodayProps {
   activities: ActivitiesClient;
 }
 
-/** The line above the event: today, then the phase and week of the plan, or when it starts. */
+/**
+ * The line above the event: today, then the plan's kind, the phase and week of the plan, or
+ * when it starts. A maintenance plan has no phase.
+ */
 function headerLabel(plan: Plan, now: Date): string {
   const today = isoDate(now);
   const week = planWeek(plan, now);
+  const maintenance = plan.kind === "maintenance";
+  const phase = week === null || maintenance ? "" : ` · ${PHASES[week.phase]}`;
   const where =
     week !== null
-      ? ` · ${PHASES[week.phase]} · week ${String(week.number)} of ${String(plan.weeks.length)}`
+      ? `${phase} · week ${String(week.number)} of ${String(plan.weeks.length)}`
       : today < plan.startsOn
         ? ` · starts ${formatDay(plan.startsOn)}`
         : "";
-  return `${formatFullDay(today)} · Event plan${where}`;
+  return `${formatFullDay(today)} · ${maintenance ? "Maintenance plan" : "Event plan"}${where}`;
 }
+
+const NOTHING = (): void => undefined;
 
 /** Today in the active plan. With no active plan, it leads to the plan that waits or to an event. */
 export function Today({
@@ -68,6 +76,8 @@ export function Today({
   const closeDialog = useCallback(() => {
     setAdding(false);
   }, []);
+  // A maintenance plan offers an event only while no build runs.
+  const { build } = useBuild(builds, NOTHING);
 
   useEffect(() => {
     let active = true;
@@ -111,6 +121,12 @@ export function Today({
   }, [activities, since, lastSyncedAt]);
 
   const plan = state.kind === "ready" ? state.plans.active : null;
+  const maintenance = plan?.kind === "maintenance";
+  const canAdd =
+    maintenance &&
+    state.kind === "ready" &&
+    state.plans.pending === null &&
+    build?.state !== "running";
   return (
     <div className="today">
       {plan === null ? (
@@ -120,6 +136,13 @@ export function Today({
           plan={plan}
           predictions={predictions}
           label={headerLabel(plan, now)}
+          onAddEvent={
+            canAdd
+              ? () => {
+                  setAdding(true);
+                }
+              : undefined
+          }
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
@@ -141,7 +164,7 @@ export function Today({
           <RecentActivities activities={acts.activities} />
         </>
       )}
-      {plan !== null && (
+      {plan !== null && !maintenance && (
         <SkeletonChart
           plan={plan}
           unit={units.distance}

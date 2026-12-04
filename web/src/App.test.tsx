@@ -2223,7 +2223,11 @@ describe("Maintenance plan", () => {
     vi.useRealTimers();
   });
 
-  /** A maintenance plan of 4 weeks at 20 miles, with no event. */
+  /** The ISO date of a day of week `index` (0 is the first) of a plan from Mon Nov 30. */
+  const day = (index: number, offset: number) =>
+    isoDate(new Date(2026, 10, 30 + 7 * index + offset));
+
+  /** A maintenance plan of 4 weeks at 20 miles, with no event and full sessions in each week. */
   const MAINTENANCE: Plan = {
     ...PLAN,
     kind: "maintenance",
@@ -2231,23 +2235,184 @@ describe("Maintenance plan", () => {
     event: null,
     weeklyTargetM: 20 * METERS_PER_MILE,
     weeks: PLAN.weeks.slice(0, 4).map((week) => ({ ...week, phase: "base" })),
+    sessions: [0, 1, 2, 3].flatMap((index) => [
+      run(day(index, 1), "easy", 5, "easy"),
+      run(day(index, 2), "threshold", 4, "threshold", "Strides"),
+      run(day(index, 3), "easy", 4, "easy"),
+      run(day(index, 5), "long", 7, "easy"),
+    ]),
+    lifts: [0, 1, 2, 3].flatMap((index) =>
+      LIFTS.map((lift, n) => ({
+        ...lift,
+        id: 20 + 2 * index + n,
+        on: day(index, 1 + 2 * n),
+      })),
+    ),
     approvedAt: "2026-11-29T17:00:00",
   };
 
   it.each(["/", "/plan"])(
-    "shows an active maintenance plan at %s with no goal",
+    "shows an active maintenance plan at %s with its weekly target, and no goal, weeks to go or skeleton",
     async (path) => {
       renderAt(path, {
         plans: plansWith({ active: MAINTENANCE, pending: null }),
         builds: buildsWith([maintenanceBuild({ state: "ready", planId: 3 })]),
+        predictions: predictionsWith(PREDICTION),
       });
 
-      expect(await screen.findByText(/ · starts /)).toBeInTheDocument();
       expect(
-        screen.getByRole("heading", { level: 1, name: "Plan" }),
+        await screen.findByRole("heading", {
+          level: 1,
+          name: "Maintenance plan",
+        }),
       ).toBeInTheDocument();
-      expect(screen.queryByText("Goal")).toBeNull();
-      expect(screen.queryByText("To go")).toBeNull();
+      expect(screen.getByText("Weekly target").parentElement).toHaveTextContent(
+        "Weekly target20 mi/week Change",
+      );
+      expect(screen.getByRole("link", { name: "Change" })).toHaveAttribute(
+        "href",
+        "/settings",
+      );
+      expect(screen.getByText("Starts").parentElement).toHaveTextContent(
+        "StartsNov 30, 2026",
+      );
+      for (const text of [
+        "Goal",
+        "Predicted",
+        "Event",
+        "To go",
+        /weeks? to go/i,
+      ]) {
+        expect(screen.queryByText(text)).toBeNull();
+      }
+      expect(screen.queryByRole("region", { name: "Skeleton" })).toBeNull();
+      expect(
+        screen.queryByRole("region", { name: "Skeleton by week" }),
+      ).toBeNull();
+      expect(screen.queryByRole("img", { name: /^Weekly miles/ })).toBeNull();
+      expect(
+        screen.getByRole("region", { name: "Add an event" }),
+      ).toHaveTextContent("Training for something?");
+    },
+  );
+
+  it("shows all 4 weeks with full sessions, and the guardrails of a maintenance plan", async () => {
+    renderAt("/plan", {
+      plans: plansWith({ active: MAINTENANCE, pending: null }),
+    });
+
+    expect(
+      await screen.findByText("No event · rolls forward 4 weeks at a time"),
+    ).toBeInTheDocument();
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    expect(detail).toHaveTextContent(/^4 weeks · all full sessions/);
+    const weeks = within(detail).getAllByRole("region");
+    expect(weeks.map((week) => week.getAttribute("aria-label"))).toEqual([
+      "Week 1",
+      "Week 2",
+      "Week 3",
+      "Week 4",
+    ]);
+    for (const week of weeks) {
+      expect(week).toHaveTextContent(/^Week \d20\.0 mi/);
+      const tags = [...week.querySelectorAll(".session__tag")].map(
+        (tag) => tag.textContent,
+      );
+      expect(tags.sort()).toEqual([
+        "EASY",
+        "EASY",
+        "LIFT",
+        "LIFT",
+        "LONG",
+        "T",
+      ]);
+    }
+
+    const card = screen.getByRole("region", { name: "Guardrails" });
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(11);
+    expect(card).toHaveTextContent(
+      "Weekly volume target90% of each week's aim to 110% of the target",
+    );
+    expect(card).toHaveTextContent(
+      "Long runone each week, on the long run day",
+    );
+    expect(card).toHaveTextContent(
+      "Light quality sessionone threshold run each week · ≤ 20% of the week",
+    );
+    expect(card).toHaveTextContent(
+      "Lifting sessions each week2, or one on each lifting day when there are fewer",
+    );
+    expect(card).toHaveTextContent("Long run share of weekmax 33%Hard days");
+    expect(card).not.toHaveTextContent("Taper");
+    expect(card).not.toHaveTextContent("Lifting load");
+    expect(card).not.toHaveTextContent("event week");
+  });
+
+  it("shows today's session, the week and its total on Today, with no phase", async () => {
+    renderAt("/", {
+      plans: plansWith({ active: MAINTENANCE, pending: null }),
+      now: new Date(2026, 11, 2, 7),
+    });
+
+    expect(
+      await screen.findByText(
+        "Wednesday, Dec 2 · Maintenance plan · week 1 of 4",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent("Strides");
+    expect(screen.getByRole("region", { name: "This week" })).toHaveTextContent(
+      "/ 20.0",
+    );
+    expect(screen.getByText("Started").parentElement).toHaveTextContent(
+      "StartedNov 30, 2026",
+    );
+  });
+
+  it.each(["/", "/plan"])(
+    "adds an event from the maintenance plan at %s",
+    async (path) => {
+      renderAt(path, {
+        plans: plansWith({ active: MAINTENANCE, pending: null }),
+      });
+      const card = await screen.findByRole("region", { name: "Add an event" });
+
+      fireEvent.click(
+        within(card).getByRole("button", { name: "Add an event" }),
+      );
+
+      expect(
+        screen.getByRole("dialog", { name: "Add an event" }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it.each(["/", "/plan"])(
+    "offers no event at %s while a build runs or a new plan waits",
+    async (path) => {
+      renderAt(path, {
+        plans: plansWith({ active: MAINTENANCE, pending: null }),
+        builds: buildsWith([maintenanceBuild()]),
+      });
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Maintenance plan",
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("region", { name: "Add an event" }),
+        ).toBeNull();
+      });
+      cleanup();
+
+      const pending = { ...MAINTENANCE, id: 4, state: "pending" as const };
+      renderAt(path, { plans: plansWith({ active: MAINTENANCE, pending }) });
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Maintenance plan",
+      });
+      expect(screen.queryByRole("region", { name: "Add an event" })).toBeNull();
     },
   );
 
@@ -2289,7 +2454,10 @@ describe("Maintenance plan", () => {
       within(ready).getByRole("button", { name: "Review and approve" }),
     );
     expect(
-      screen.getByText("New plan waiting for your approval"),
+      screen.getByText("New maintenance plan waiting for your approval"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("New maintenance plan · no event"),
     ).toBeInTheDocument();
   });
 

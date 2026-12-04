@@ -2265,6 +2265,23 @@ a.activity-name:hover {
   align-self: flex-start;
 }
 
+/* A maintenance plan: the weekly volume target and its start, then an offer of an event. */
+.kpis--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.kpi__link {
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.add-event {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .goal-warning {
   display: flex;
   flex-direction: column;
