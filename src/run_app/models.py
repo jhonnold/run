@@ -1182,11 +1182,23 @@ class SessionMove:
 
 
 @dataclass(frozen=True)
+class SessionEdit:
+    """A run session with the number `index`, from 1, made shorter, or a hard session made an
+    easy run with `easy`. `distance_m` is its new distance."""
+
+    index: int
+    distance_m: float
+    easy: bool = False
+
+
+@dataclass(frozen=True)
 class AdjustmentProposal:
-    """The moves that Claude proposes for a trigger, and the reason for the runner."""
+    """The moves and edits that Claude proposes for a trigger, and the reason for the runner. A
+    proposal with edits is major."""
 
     moves: tuple[SessionMove, ...]
     reason: str
+    edits: tuple[SessionEdit, ...] = ()
 
 
 @dataclass(frozen=True)
