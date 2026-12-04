@@ -115,6 +115,10 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - no heavy leg lifting on the day before a hard run session or a long run
   - a taper before the goal event
   - no session that breaks a disruption, a sick entry or a niggle entry
+- The guardrail values live in one module in code. The Plan page shows them.
+- Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.
+- Structure rules sit next to the guardrails: the sessions follow the weekly template, and only the detail window has sessions.
+- A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only.
 - A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
 
@@ -185,7 +189,6 @@ Tests for the plan flow use the fake Claude adapter with fixed proposals, valid 
 
 ## Open questions
 
-- The numeric values of the guardrails, for example the weekly increase limit.
 - The thresholds for partial, and for a pace or heart rate that is far from the target.
 - The Hevy Pro price. Hevy's own pages did not confirm it.
 - If Garmin returns BMI with weight for this account.

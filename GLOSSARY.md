@@ -14,7 +14,7 @@ The finish time that you want at the goal event.
 
 ## Plan
 
-The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block.
+The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active.
 
 _Avoid:_ program, schedule.
 
@@ -34,6 +34,10 @@ A plan of 1 to 2 easy weeks that follows a goal event. The maintenance plan star
 
 The week-level outline of an event plan. For each week it gives the phase, the weekly volume and the long run distance.
 
+## Phase
+
+The training focus of one skeleton week: base, build, peak or taper.
+
 ## Detail window
 
 The next 2 weeks of a plan. Only these weeks have full sessions.
@@ -43,6 +47,10 @@ The next 2 weeks of a plan. Only these weeks have full sessions.
 One planned unit of training on one date. A session is a run session or a lifting session.
 
 _Avoid:_ workout (Garmin and Hevy use that word for their own records).
+
+## Hard session
+
+A threshold, interval or repetition run. A long run is not a hard session.
 
 ## Session state
 
@@ -89,6 +97,10 @@ A set of plan changes that Claude returns in a structured form. The guardrails a
 ## Guardrail
 
 A rule in code that every plan and every proposal must pass.
+
+## Plan build
+
+Claude returns a proposal and the guardrails check it, 3 tries at most. The new plan then waits for your approval.
 
 ## Pace zone
 
