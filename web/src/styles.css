@@ -1897,3 +1897,76 @@ a.activity-name:hover {
   color: var(--text-2);
   font-size: 13px;
 }
+
+/* The steps of a plan build */
+.build-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.build-step {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.build-step__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.build-step__name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.build-step--wait .build-step__name {
+  color: var(--muted);
+}
+
+.build-step__mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+}
+
+.build-step--fail .build-step__name,
+.build-step__mark--fail {
+  color: var(--error);
+}
+
+.build-step__mark--active::before,
+.build-step__mark--wait::before {
+  content: "";
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: spin 0.9s linear infinite;
+}
+
+.build-step__mark--wait::before {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--muted);
+  animation: none;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -1130,6 +1130,16 @@ describe("Plan build", () => {
     fireEvent.change(field("Goal time"), { target: { value: goal } });
   }
 
+  /** Add an event on the Plan page, and wait for the dialog of its build. */
+  async function startBuild(): Promise<void> {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add an event" }),
+    );
+    enterEvent("1:39:00");
+    fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
+    await screen.findByRole("dialog", { name: "Building your event plan" });
+  }
+
   async function tick(): Promise<void> {
     await act(() => vi.advanceTimersByTimeAsync(2000));
   }
@@ -1173,12 +1183,134 @@ describe("Plan build", () => {
     expect(screen.getByText("Goal pace 7:33 /mi")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
+    const dialog = await screen.findByRole("dialog", {
+      name: "Building your event plan",
+    });
+    expect(started).toEqual([EVENT]);
+    expect(dialog).toHaveTextContent("Claude drafts a proposalTry 1 of 3");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Run in background" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(
       "Building your plan · try 1 of 3",
     );
-    expect(started).toEqual([EVENT]);
-    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
+  });
+
+  it("shows the new plan in the build dialog, then the Plan page to approve it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const failure = { guardrail: "long_run_share", detail: "Long.", week: 9 };
+    let reads = 0;
+    renderAt("/plan", {
+      plans: plansWith(NO_PLANS, {
+        get: () =>
+          Promise.resolve(reads++ ? { active: null, pending: PLAN } : NO_PLANS),
+      }),
+      builds: buildsWith([
+        null,
+        buildOf(EVENT, {
+          state: "ready",
+          planId: 3,
+          tries: [{ number: 1, failures: [failure] }],
+        }),
+      ]),
+    });
+    await startBuild();
+
+    await tick();
+    const dialog = await screen.findByRole("dialog", {
+      name: "New plan ready to review",
+    });
+    expect(dialog).toHaveTextContent("Try 1 failedLong.");
+    expect(dialog).toHaveTextContent("Claude drafted a proposalTry 2 of 3");
+    expect(
+      await within(dialog).findByText(
+        "16 weeks · 514 mi · peak 42 mi in week 12",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Review and approve" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByText("New plan waiting for your approval"),
+    ).toBeInTheDocument();
+  });
+
+  it("rejects the new plan from the build dialog", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rejected: number[] = [];
+    renderAt("/plan", {
+      plans: plansWith(NO_PLANS, {
+        reject: (id) => {
+          rejected.push(id);
+          return Promise.resolve(NO_PLANS);
+        },
+      }),
+      builds: buildsWith([null, buildOf(EVENT, { state: "ready", planId: 3 })]),
+    });
+    await startBuild();
+    await tick();
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "New plan ready to review",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(rejected).toEqual([3]);
+    expect(screen.getByText(/^No event plan yet/)).toBeInTheDocument();
+  });
+
+  it("shows each failed try in the dialog, and tries again with the same event", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const tries = [1, 2, 3].map((number) => ({
+      number,
+      failures: [
+        {
+          guardrail: "long_run_share",
+          detail: `Long ${String(number)}.`,
+          week: 9,
+        },
+        {
+          guardrail: "proposal_shape",
+          detail: `weeks.${String(number)}\n  Bad`,
+          week: null,
+        },
+      ],
+    }));
+    const started: GoalEvent[] = [];
+    renderAt("/plan", {
+      builds: buildsWith(
+        [null, buildOf(EVENT, { state: "failed", tries })],
+        started,
+      ),
+    });
+    await startBuild();
+    await tick();
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "No valid plan after 3 tries",
+    });
+    for (const number of ["1", "2", "3"]) {
+      const row = within(dialog)
+        .getAllByRole("listitem")
+        .find((item) => item.textContent.startsWith(`Try ${number} failed`));
+      expect(row).toHaveTextContent(`Long ${number}.`);
+      expect(within(row ?? dialog).getByText(/Bad/).textContent).toBe(
+        `weeks.${number}\n  Bad`,
+      );
+    }
+    expect(dialog).toHaveTextContent("Your current plan is kept.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(started).toEqual([EVENT, EVENT]);
   });
 
   it("keeps the form open with the reason when a build cannot start", async () => {

@@ -18,6 +18,7 @@ import { DetailWindow } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
 import { GuardrailCard } from "./GuardrailCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
+import { PlanBuildDialog } from "./PlanBuildDialog";
 import { Skeleton } from "./Skeleton";
 
 type PlansState =
@@ -63,6 +64,8 @@ export function Plan({
     );
   }, [plans]);
   const { build, started } = useBuild(builds, reload);
+  // The build dialog shows a build that the runner started here, until Run in background.
+  const [open, setOpen] = useState(false);
 
   useEffect(reload, [reload]);
 
@@ -106,7 +109,22 @@ export function Plan({
             Add an event
           </button>
         )}
-      {build !== null && <BuildStatus build={build} />}
+      {build !== null && !open && <BuildStatus build={build} />}
+      {build !== null && open && (
+        <PlanBuildDialog
+          build={build}
+          builds={builds}
+          plans={plans}
+          onStarted={started}
+          onClose={() => {
+            setOpen(false);
+          }}
+          onRejected={(next) => {
+            setState({ kind: "ready", plans: next });
+            setOpen(false);
+          }}
+        />
+      )}
       {adding && (
         <EventDialog
           builds={builds}
@@ -114,6 +132,7 @@ export function Plan({
           onStarted={(next) => {
             started(next);
             setAdding(false);
+            setOpen(true);
           }}
         />
       )}
