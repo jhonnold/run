@@ -503,13 +503,15 @@ class FakePlanStore:
         self.activities: dict[int, Activity] = {}
         """The stored activities that an event result can read, by Garmin id."""
 
-    def add_pending(
+    def add_pending(  # noqa: PLR0913 - the plan's values, and its window by keyword
         self,
         build_id: int,
         proposal: Proposal,
         starts_on: date,
         baseline_weekly_m: float,
         at: datetime,
+        *,
+        detail_through: int | None = None,
     ) -> Plan:
         self.plans = [
             replace(p, state=PlanState.REJECTED) if p.state is PlanState.PENDING else p
@@ -528,6 +530,7 @@ class FakePlanStore:
             at,
             lifts=proposal.lifts,
             weekly_target_m=build.weekly_target_m,
+            detail_through=detail_through,
         )
         self.plans.append(plan)
         return plan

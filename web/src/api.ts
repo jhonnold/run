@@ -2285,6 +2285,8 @@ export interface Plan {
   approvedAt: string | null;
   /** The mobility sessions; only a recovery block has any. */
   mobility: MobilitySession[];
+  /** The last week with full sessions: weeks 1 to it are the detail window. */
+  detailThrough: number;
 }
 
 /** The active plan, and the new plan that waits for approval. */
@@ -2624,7 +2626,9 @@ function parsePlan(item: unknown): Plan | null {
     typeof item.created_at === "string" &&
     "approved_at" in item &&
     isNullableString(item.approved_at) &&
-    (!("mobility" in item) || Array.isArray(item.mobility))
+    (!("mobility" in item) || Array.isArray(item.mobility)) &&
+    "detail_through" in item &&
+    typeof item.detail_through === "number"
   ) {
     return {
       id: item.id,
@@ -2643,6 +2647,7 @@ function parsePlan(item: unknown): Plan | null {
         "mobility" in item && Array.isArray(item.mobility)
           ? item.mobility.map(parseMobilitySession)
           : [],
+      detailThrough: item.detail_through,
     };
   }
   throw new PlansError(INVALID);

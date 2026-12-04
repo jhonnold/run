@@ -336,6 +336,8 @@ def test_removing_the_event_builds_a_maintenance_plan(generated: TestClient) -> 
     assert (started.json()["kind"], started.json()["event"]) == ("maintenance", None)
     plans = generated.get("/api/plans").json()
     assert (plans["active"]["kind"], plans["pending"]["kind"]) == ("event", "maintenance")
+    # The window of a new event plan is weeks 1 to 2, and of a maintenance plan all 4.
+    assert (plans["active"]["detail_through"], plans["pending"]["detail_through"]) == (2, 4)
     assert plans["pending"]["weekly_target_m"] == pytest.approx(20 * MILE_M)
     assert generated.get("/api/maintenance-target").json() == _target(20)
     assert _post(generated, "event-removal", _target(22))[0] == 409
@@ -1220,6 +1222,7 @@ def test_a_recovery_block_has_no_event_and_its_mobility_sessions(
     assert refused.json() == {"detail": "This plan is not waiting for approval."}
 
     assert (active["kind"], active["event"], active["weekly_target_m"]) == ("recovery", None, None)
+    assert active["detail_through"] == 1
     assert {s["run_type"] for s in active["sessions"]} == {"easy"}
     assert active["lifts"] == []
     assert active["mobility"] == [

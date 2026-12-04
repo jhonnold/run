@@ -553,6 +553,7 @@ class AdjustmentManager:
             plan.baseline_weekly_m,
             zones,
             weekly_target_m=plan.weekly_target_m,
+            detail_through=plan.detail_through,
         )
 
     def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:

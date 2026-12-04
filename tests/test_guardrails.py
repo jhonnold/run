@@ -210,6 +210,8 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(lambda p: replace(p, sessions=(*p.sessions, run(day(3, 1), RunType.EASY, 4)))),
         # Friday's lift of week 1 comes again on Friday of week 3.
         _plan(lambda p: replace(p, lifts=(*p.lifts, replace(p.lifts[1], on=day(3, 4))))),
+        # The plan's detail window ends at week 1, and week 2 has sessions.
+        _context(lambda c: replace(c, detail_through=1)),
     ],
     # Thursday's run of week 1 moves to Friday, which is not a run day.
     Guardrail.RUN_DAYS: [
@@ -573,6 +575,21 @@ def test_the_design_plan_passes() -> None:
 )
 def test_a_maintenance_plan_passes(proposal: Proposal, guardrail_context: GuardrailContext) -> None:
     assert check(proposal, guardrail_context) == []
+
+
+def test_the_detail_window_ends_at_the_week_that_the_plan_stores() -> None:
+    window = replace(context(), detail_through=4)
+    week_5 = _with(design_plan(), run(day(5, 1), RunType.EASY, 4))
+
+    def failed(proposal: Proposal, plan_context: GuardrailContext = window) -> set[int | None]:
+        failures = check(proposal, plan_context)
+        return {f.week for f in failures if f.guardrail == Guardrail.DETAIL_WINDOW}
+
+    # Weeks 3 and 4 are in the window and have no sessions. Week 5 is past it.
+    assert failed(design_plan()) == {3, 4}
+    assert failed(week_5) == {3, 4, 5}
+    # With no stored window, weeks 1 to 2 have sessions, as for a new plan.
+    assert failed(replace(design_plan(), sessions=design_plan().sessions[:5]), context()) == {2}
 
 
 def test_a_maintenance_plan_has_sessions_in_all_4_weeks() -> None:

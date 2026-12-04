@@ -216,6 +216,7 @@ class LiftManager:
             plan.baseline_weekly_m,
             zones,
             weekly_target_m=plan.weekly_target_m,
+            detail_through=plan.detail_through,
         )
         before = Counter(check(_proposal(plan, lift), context))
         request = LiftRequest(
