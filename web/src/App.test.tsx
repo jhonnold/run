@@ -5259,7 +5259,15 @@ describe("Run review", () => {
   it("links an unplanned run to a session of its week, and the session becomes completed", async () => {
     const unplanned = { ...intervals, unplanned: true, linkable: true };
     const links = linksWith({
-      choices: () => Promise.resolve({ ...week, currentSessionId: null }),
+      choices: () =>
+        Promise.resolve({
+          ...week,
+          currentSessionId: null,
+          sessions: [
+            { session: cruise, activityName: "Cruise run" },
+            ...week.sessions.slice(1),
+          ],
+        }),
       preview: () => Promise.resolve(linkFriday),
       save: () => Promise.resolve(linkFriday),
     });
@@ -5283,7 +5291,7 @@ describe("Run review", () => {
       within(dialog).getByText("Activity · Tue Nov 3 · 4.32 mi · 38:11"),
     ).toBeInTheDocument();
     expect(radios(dialog)).toEqual([
-      "Tue, Nov 3 · Cruise intervals5.0 mi · Linked to 1 km repeatsCOMPLETED",
+      "Tue, Nov 3 · Cruise intervals5.0 mi · Linked to Cruise runCOMPLETED",
       "Fri, Nov 6 · Easy run3.0 mi · No activityMISSED",
       "Sat, Nov 7 · Long run10.0 mi · Linked to Seeded runCOMPLETED",
       "No session · leave unplannedCounts toward load only",
