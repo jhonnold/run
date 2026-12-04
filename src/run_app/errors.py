@@ -44,3 +44,7 @@ class InvalidBaselineError(Exception):
 
 class InvalidResultError(Exception):
     """A result breaks a rule. The message says which one, for the runner."""
+
+
+class InvalidProposalError(Exception):
+    """Claude's answer does not fit the proposal schema. The message says why."""
