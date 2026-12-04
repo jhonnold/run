@@ -62,7 +62,7 @@ _Avoid:_ workout (Garmin and Hevy use that word for their own records).
 
 ## Fixed session
 
-A session that code places on its date. No plan change moves or removes it. A tune-up race is a fixed session.
+A session that code places on its date. No plan change that Claude proposes moves or removes it. A tune-up race is a fixed session.
 
 ## Rest day
 
