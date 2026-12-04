@@ -46,3 +46,20 @@ def link_once(link: Callable[[], None]) -> None:
         link()
     except Exception:  # Every error is logged, and the next run tries again.
         logger.exception("Linking the activities failed")
+
+
+async def poll_hevy(
+    send: Callable[[], None],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """Call `send` in a worker thread every minute until the task is cancelled.
+
+    Any error of a send is logged, so this task never ends on one and the Garmin poll, which is
+    another task, never depends on Hevy.
+    """
+    while True:
+        try:
+            await asyncio.to_thread(send)
+        except Exception:
+            logger.exception("The Hevy send failed")
+        await sleep(CHECK_SECONDS)

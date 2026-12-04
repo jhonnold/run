@@ -20,7 +20,13 @@ from run_app.errors import (
     GarminUnavailableError,
     SyncInProgressError,
 )
-from run_app.managers.poller import CHECK_SECONDS, LINK_SECONDS, link_sessions, poll_garmin
+from run_app.managers.poller import (
+    CHECK_SECONDS,
+    LINK_SECONDS,
+    link_sessions,
+    poll_garmin,
+    poll_hevy,
+)
 from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
 from run_app.models import (
     ExerciseKey,
@@ -329,3 +335,25 @@ def test_the_link_job_keeps_linking_after_any_error() -> None:
 
     assert linker.calls == 2
     assert waits == [LINK_SECONDS] * 3
+
+
+def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFixture) -> None:
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def send() -> None:
+        calls.append("send")
+        if len(calls) == 1:
+            raise KeyError
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(poll_hevy(send, sleep))
+
+    assert calls == ["send", "send"]
+    assert waits == [CHECK_SECONDS, CHECK_SECONDS]
+    assert "The Hevy send failed" in caplog.text

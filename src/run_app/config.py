@@ -43,3 +43,8 @@ def proposer() -> str:
 def link_job() -> bool:
     """Whether the app links at startup and every minute. Tests turn it off with `0`."""
     return os.environ.get("RUN_LINK_JOB", "1") != "0"
+
+
+def hevy_send() -> bool:
+    """Whether the app sends the lifting sessions to Hevy every minute. `off` turns it off."""
+    return os.environ.get("RUN_HEVY_SEND", "on") != "off"
