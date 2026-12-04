@@ -39,11 +39,18 @@ from run_app.models import (
     DistanceUnit,
     Guardrail,
     HandMark,
+    HeartRateCheck,
+    HeartRateZones,
+    PaceZone,
+    PaceZoneName,
     Plan,
     PlanKind,
     PlanState,
     Proposal,
+    RepScore,
+    RepVerdict,
     Result,
+    ReviewLap,
     RunSession,
     RunType,
     SessionMove,
@@ -57,9 +64,11 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
     FakeAdjustmentStore,
+    FakeHeartRateZoneStore,
     FakePlanBuildStore,
     FakePlanStore,
     FakeReplacedMeanwhilePlanStore,
+    FakeRepSource,
     FakeResultStore,
     FakeSettingsStore,
 )
@@ -68,6 +77,7 @@ from tests.plans import (
     MILE_M,
     STARTS_ON,
     TEMPLATE,
+    ZONES,
     active,
     context,
     day,
@@ -389,6 +399,7 @@ VALID = AdjustmentProposal((SessionMove(1, FRI),), REASON)
 OFF_DAY = AdjustmentProposal((SessionMove(1, Weekday.TUESDAY),), "-")
 """A run on Tuesday, not a run day: it adds a `run_days` failure."""
 ON_A_RUN = AdjustmentProposal((SessionMove(1, Weekday.WEDNESDAY),), "-")
+FLOORS = (100, 130, 151, 165, 178)
 
 
 class Adjust:
@@ -398,12 +409,14 @@ class Adjust:
         self,
         *answers: AdjustmentProposal | Exception,
         plans: FakePlanStore | None = None,
+        reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
     ) -> None:
         self.proposer = FakeAdjustmentProposer(*answers)
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
         self.before = list(self.plans.plans)
         self.store = FakeAdjustmentStore(self.plans)
+        self.reps = FakeRepSource(reps)
         settings = FakeSettingsStore()
         settings.template = SEED_TEMPLATE
         self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
@@ -412,6 +425,8 @@ class Adjust:
             self.proposer,
             self.store,
             self.plans,
+            reps=self.reps,
+            hr_zones=FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT)),
             zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: AT),
             settings=SettingsManager(settings),
             calls=self.store,
@@ -424,6 +439,33 @@ class Adjust:
         return row
 
 
+def _linked(session: RunSession, garmin_id: int, s_per_km: float, hr: int) -> RunSession:
+    start = datetime.combine(session.on, time(7))
+    seconds = session.distance_m * s_per_km / 1000
+    run = Activity(
+        garmin_id, ActivityType.RUN, "Run", start, start, seconds, session.distance_m, hr
+    )
+    return replace(session, state=SessionState.COMPLETED, activity=run)
+
+
+def _zone(name: PaceZoneName) -> PaceZone:
+    return next(z for z in ZONES.zones if z.name == name)
+
+
+def _linked_plan(long_run_s_per_km: float) -> FakePlanStore:
+    """Only the easy run is missed. The threshold run is linked, and the long run ran at 150 bpm,
+    under the top of zone 2."""
+    easy, threshold, long_run, *rest = _seed_plan().sessions
+    done = (_linked(threshold, 1, 300, 170), _linked(long_run, 2, long_run_s_per_km, 150))
+    plan = replace(_seed_plan(), sessions=(easy, *done, *rest))
+    return FakePlanStore(FakePlanBuildStore(), plan)
+
+
+THRESHOLD = _zone(PaceZoneName.THRESHOLD)
+IN_ZONE_REP = ReviewLap(
+    "Rep 1", 1000, THRESHOLD.slow_s_per_km, score=RepScore(RepVerdict.IN_ZONE, 0)
+)
+EASY_FAST = _zone(PaceZoneName.EASY).fast_s_per_km
 WEEK_1_ONLY = replace(_seed_plan(), sessions=_seed_plan().sessions[:3])
 EASY_MISSED = replace(
     _seed_plan(),
@@ -439,6 +481,11 @@ EASY_MISSED = replace(
     ("setup", "statuses"),
     [
         pytest.param(lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore())), [], id="no plan"),
+        pytest.param(
+            lambda: Adjust(plans=_linked_plan(EASY_FAST + 1), reps=(IN_ZONE_REP,)),
+            [],
+            id="linked runs on target",
+        ),
         pytest.param(
             lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), EASY_MISSED)),
             [],
@@ -605,3 +652,23 @@ def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> No
     assert second.plan.sessions[3].on == day(3, 4)
     assert [s.on for s in adjust.plans.plans[0].sessions[3::3]] == [day(3, 4), day(4, 4)]
     assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED] * 2
+
+
+def test_a_linked_run_far_from_target_fires_and_only_a_hard_session_reads_its_reps() -> None:
+    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=(IN_ZONE_REP,))
+
+    adjust.manager.check()
+
+    [request] = adjust.proposer.requests
+    trigger = request.trigger
+    assert (trigger.kind, trigger.key, trigger.session.on) == (
+        TriggerKind.PACE,
+        "activity:2",
+        day(1, 5),
+    )
+    assert trigger.check is not None
+    assert trigger.check.pace is not None
+    assert trigger.check.pace.fired
+    assert trigger.check.heart_rate == HeartRateCheck(150, 151, -1, 5, fired=False)
+    assert [s.run_type for s in adjust.reps.sessions] == [RunType.THRESHOLD]
+    assert adjust.row().status is AdjustmentStatus.APPLIED
