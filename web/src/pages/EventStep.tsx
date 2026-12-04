@@ -139,6 +139,7 @@ export function EventStep({
             className="plan-choice"
             aria-pressed={kind === key}
             onClick={() => {
+              setError(null);
               onKind(key);
             }}
           >

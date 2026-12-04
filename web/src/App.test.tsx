@@ -2711,6 +2711,11 @@ describe("Setup", () => {
     fireEvent.change(field, { target: { value: "30" } });
     fireEvent.click(build);
     expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    fireEvent.click(screen.getByRole("button", { name: /^A goal event/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Just keep training/ }),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await screen.findByRole("heading", {
