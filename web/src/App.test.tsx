@@ -1418,6 +1418,107 @@ describe("Plan build", () => {
     expect(started).toEqual([EVENT, EVENT]);
   });
 
+  it("warns about a goal faster than the predicted range, and uses a goal in it or keeps the goal", async () => {
+    const started: GoalEvent[] = [];
+    renderAt("/plan", {
+      builds: buildsWith([null], started),
+      predictions: predictionsWith(PREDICTION),
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add an event" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Add an event" });
+    const goal = within(dialog).getByLabelText("Goal time");
+    const build = within(dialog).getByRole("button", { name: "Build my plan" });
+
+    enterEvent("1:32:00");
+    const warning = await within(dialog).findByRole("alert");
+    expect(warning).toHaveTextContent(
+      "This goal looks unrealistic" +
+        "From your 10K (44:10) and a longest run of 6.2 mi, the predicted range is " +
+        "1:38:44–1:42:46. A 1:32:00 is 6:44 faster than that.",
+    );
+    expect(build).toBeDisabled();
+    fireEvent.click(
+      within(warning).getByRole("button", { name: "Use 1:39:00" }),
+    );
+    expect(goal).toHaveValue("1:39:00");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(build).toBeEnabled();
+    for (const inside of ["1:40:00", "1:45:00"]) {
+      fireEvent.change(goal, { target: { value: inside } });
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    }
+
+    fireEvent.change(goal, { target: { value: "1:32:00" } });
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Keep 1:32:00 and continue",
+      }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(started).toEqual([{ ...EVENT, goalS: 5520 }]);
+  });
+
+  it("shows the range of the chosen distance alone, whatever answers last", async () => {
+    const answers = new Map<number, (prediction: Prediction) => void>();
+    renderAt("/plan", {
+      predictions: {
+        get: (distanceM) =>
+          new Promise((resolve) => answers.set(distanceM, resolve)),
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add an event" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Add an event" });
+
+    enterEvent("35:00");
+    fireEvent.change(within(dialog).getByLabelText("Distance"), {
+      target: { value: "10K" },
+    });
+    const ten = { ...PREDICTION, distanceM: 10_000, fastS: 2438, slowS: 2538 };
+    await act(async () => {
+      answers.get(10_000)?.(ten);
+      await Promise.resolve();
+      answers.get(21_097.5)?.(PREDICTION);
+    });
+
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "the predicted range is 40:38–42:18",
+    );
+  });
+
+  it("keeps the form open while a build starts, and shows why it failed", async () => {
+    let fail: (error: Error) => void = () => undefined;
+    renderAt("/plan", {
+      builds: {
+        ...buildsWith([null]),
+        start: () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add an event" }),
+    );
+    enterEvent("1:39:00");
+    fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const dialog = screen.getByRole("dialog", { name: "Add an event" });
+    act(() => {
+      fail(new PlansError("A plan build is already running."));
+    });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "A plan build is already running.",
+    );
+  });
+
   it("keeps the form open with the reason when a build cannot start", async () => {
     const reason = "Log a race or time trial before you build a plan.";
     renderAt("/plan", {

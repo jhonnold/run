@@ -153,6 +153,7 @@ export function Plan({
       {adding && (
         <EventDialog
           builds={builds}
+          predictions={predictions}
           onClose={closeDialog}
           onStarted={(next) => {
             started(next);

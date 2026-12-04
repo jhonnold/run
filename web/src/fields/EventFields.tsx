@@ -1,9 +1,15 @@
 import { useId } from "react";
 import type { ReactElement } from "react";
 
-import type { GoalEvent } from "../api";
-import { RESULT_DISTANCES, formatPace, parseDuration } from "../format";
+import type { GoalEvent, Prediction } from "../api";
+import {
+  RESULT_DISTANCES,
+  formatDuration,
+  formatPace,
+  parseDuration,
+} from "../format";
 import { useSettings } from "../settings";
+import { GoalWarning } from "./GoalWarning";
 
 /** The text of each field of the event form. */
 export interface EventDraft {
@@ -24,30 +30,57 @@ export const EMPTY_EVENT: EventDraft = {
 /** A goal event is 5K or longer. */
 const EVENT_DISTANCES = RESULT_DISTANCES.filter(([, meters]) => meters >= 5000);
 
+/** The distance of a draft in meters, or null before one is chosen. */
+export function distanceOf(draft: EventDraft): number | null {
+  const chosen = EVENT_DISTANCES.find(([name]) => name === draft.distance);
+  return chosen === undefined ? null : chosen[1];
+}
+
 /** The goal event of a draft, or null while a field is empty or not valid. */
 export function toGoalEvent(draft: EventDraft): GoalEvent | null {
-  const chosen = EVENT_DISTANCES.find(([name]) => name === draft.distance);
+  const distanceM = distanceOf(draft);
   const goalS = parseDuration(draft.goal);
   const name = draft.name.trim();
-  if (name === "" || chosen === undefined || draft.runOn === "") return null;
-  return goalS === null
-    ? null
-    : { name, distanceM: chosen[1], runOn: draft.runOn, goalS };
+  if (name === "" || distanceM === null || draft.runOn === "") return null;
+  return goalS === null ? null : { name, distanceM, runOn: draft.runOn, goalS };
 }
+
+/** Whether the goal of the event is faster than the predicted range. A slower goal is safe. */
+export function goalTooFast(
+  event: GoalEvent | null,
+  prediction: Prediction | null,
+): boolean {
+  return (
+    event !== null && prediction !== null && event.goalS < prediction.fastS
+  );
+}
+
+const NOTHING = (): void => undefined;
 
 interface EventFieldsProps {
   value: EventDraft;
   onChange: (draft: EventDraft) => void;
+  /** The predicted range for the distance of the draft, if any. */
+  prediction?: Prediction | null;
+  /** Keep a goal faster than the predicted range and start the plan build. */
+  onKeep?: () => void;
+  /** A plan build is starting. */
+  busy?: boolean;
 }
 
 /** The name, distance, date and goal time of a goal event. */
 export function EventFields({
   value,
   onChange,
+  prediction = null,
+  onKeep = NOTHING,
+  busy = false,
 }: EventFieldsProps): ReactElement {
   const id = useId();
   const { units } = useSettings();
   const event = toGoalEvent(value);
+  const distanceM = distanceOf(value);
+  const goalS = parseDuration(value.goal);
 
   function edit(key: keyof EventDraft) {
     return (change: { target: { value: string } }): void => {
@@ -105,10 +138,24 @@ export function EventFields({
         </div>
       </div>
       <p className="hint">
-        {event === null
-          ? "Enter the goal time as h:mm:ss."
-          : `Goal pace ${formatPace(event.goalS, event.distanceM, units.distance)} /${units.distance}`}
+        {goalS === null
+          ? "Enter the goal time as h:mm:ss or mm:ss."
+          : distanceM !== null &&
+            `Goal pace ${formatPace(goalS, distanceM, units.distance)} /${units.distance}`}
       </p>
+      {event !== null &&
+        prediction !== null &&
+        goalTooFast(event, prediction) && (
+          <GoalWarning
+            prediction={prediction}
+            goalS={event.goalS}
+            onUse={() => {
+              onChange({ ...value, goal: formatDuration(prediction.goalS) });
+            }}
+            onKeep={onKeep}
+            busy={busy}
+          />
+        )}
     </>
   );
 }
