@@ -51,8 +51,9 @@ def link_once(link: Callable[[], None]) -> None:
 async def poll_hevy(
     send: Callable[[], None],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    seconds: float = CHECK_SECONDS,
 ) -> None:
-    """Call `send` in a worker thread every minute until the task is cancelled.
+    """Call `send` in a worker thread every `seconds` until the task is cancelled.
 
     Any error of a send is logged, so this task never ends on one and the Garmin poll, which is
     another task, never depends on Hevy.
@@ -62,4 +63,4 @@ async def poll_hevy(
             await asyncio.to_thread(send)
         except Exception:
             logger.exception("The Hevy send failed")
-        await sleep(CHECK_SECONDS)
+        await sleep(seconds)

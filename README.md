@@ -38,3 +38,9 @@ The backend serves the built app at `/` and the API at `/api`. A path outside `/
 | --- | --- | --- |
 | `RUN_DATABASE_URL` | `sqlite:///data/run.db` | SQLAlchemy URL of the database |
 | `RUN_WEB_DIR` | not set | Directory of the built app. If not set, the backend serves the API only. |
+| `RUN_HEVY_SEND` | `on` | `off` stops sending the lifting sessions to Hevy. |
+| `RUN_HEVY_SEND_SECONDS` | `60` | Seconds between two sends to Hevy. The end-to-end tests use 1. |
+| `RUN_HEVY` | `real` | `fake` puts an in-memory Hevy in place of Hevy's API. Only the end-to-end tests use it: a key that starts with `e2e-` is a Hevy Pro key, and any other key is rejected. |
+| `RUN_HEVY_FAKE_FILE` | not set | With `RUN_HEVY=fake`, the file where the fake Hevy writes its routines, for the end-to-end tests to read. |
+
+The Hevy key is entered in Settings and stored in the database, as the Garmin key is, so it needs no variable. With a key, the app sends each planned lifting session of the active plan, from today on, to Hevy as a routine in the folder RUN. A key for another Hevy account sends every routine again; the routines stay in the old account.

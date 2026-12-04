@@ -34,6 +34,7 @@ from run_app.adapters.garmin import (
 )
 from run_app.adapters.hevy import HevyApi
 from run_app.adapters.hevy_db import SqlHevyStore
+from run_app.adapters.hevy_fake import FakeHevyApi
 from run_app.api import (
     activities,
     claude,
@@ -83,6 +84,17 @@ def _login_probe() -> LoginProbe:
     if config.proposer() == "claude":
         return ClaudeLoginProbe(config.claude_cli())
     return FakeLoginProbe()
+
+
+def _hevy_api() -> HevyApi | FakeHevyApi:
+    match config.hevy_api():
+        case "real":
+            return HevyApi()
+        case "fake":
+            return FakeHevyApi(config.hevy_fake_file())
+        case other:
+            msg = f"RUN_HEVY must be real or fake, not {other}"
+            raise ValueError(msg)
 
 
 @asynccontextmanager
@@ -161,7 +173,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.sync_manager = sync_manager
     app.state.review_manager = review_manager
     app.state.hevy_manager = hevy_manager = HevyManager(
-        HevyApi(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
+        _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
     )
     poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
     # The first link runs before the app answers, so that downtime is caught up at once.
@@ -169,7 +181,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if config.link_job():
         link_once(link_manager.link)
         linker = asyncio.create_task(link_sessions(link_manager.link))
-    hevy_sender = asyncio.create_task(poll_hevy(hevy_manager.send)) if config.hevy_send() else None
+    hevy_sender = (
+        asyncio.create_task(poll_hevy(hevy_manager.send, seconds=config.hevy_send_seconds()))
+        if config.hevy_send()
+        else None
+    )
     yield
     if linker is not None:
         linker.cancel()

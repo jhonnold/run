@@ -48,3 +48,19 @@ def link_job() -> bool:
 def hevy_send() -> bool:
     """Whether the app sends the lifting sessions to Hevy every minute. `off` turns it off."""
     return os.environ.get("RUN_HEVY_SEND", "on") != "off"
+
+
+def hevy_api() -> str:
+    """What answers for Hevy: `real`, or `fake` for end-to-end runs, which calls no one."""
+    return os.environ.get("RUN_HEVY", "real")
+
+
+def hevy_fake_file() -> Path | None:
+    """Where the fake Hevy writes its routines, for end-to-end tests to read. Not set: nowhere."""
+    value = os.environ.get("RUN_HEVY_FAKE_FILE")
+    return Path(value) if value else None
+
+
+def hevy_send_seconds() -> float:
+    """Seconds between two Hevy sends."""
+    return float(os.environ.get("RUN_HEVY_SEND_SECONDS", "60"))

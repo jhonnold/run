@@ -352,8 +352,8 @@ def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFi
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(poll_hevy(send, sleep))
+        asyncio.run(poll_hevy(send, sleep, seconds=5))
 
     assert calls == ["send", "send"]
-    assert waits == [CHECK_SECONDS, CHECK_SECONDS]
+    assert waits == [5, 5]
     assert "The Hevy send failed" in caplog.text

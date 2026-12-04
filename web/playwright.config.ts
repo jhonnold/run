@@ -28,6 +28,7 @@ function server(port: number, proposer: string, extraSeed?: string) {
       ...(extraSeed === undefined
         ? {}
         : { PYTHONPATH: resolve(import.meta.dirname, "..") }),
+      RUN_HEVY: "fake",
     },
   };
 }
@@ -40,6 +41,26 @@ const PLAN_PORT = 8124;
 const MAINTENANCE_PORT = 8125;
 // The links spec has its own server and database: a plan that started last Monday.
 const LINKS_PORT = 8126;
+// The Hevy spec has its own server and database: it connects a fake Hevy and sends its plan.
+const HEVY_PORT = 8127;
+// Workers load this file again, so the path is kept in the environment that they inherit.
+const HEVY_FILE = (process.env["RUN_E2E_HEVY_FILE"] ??= join(
+  mkdtempSync(join(tmpdir(), "run-e2e-hevy-")),
+  "hevy.json",
+));
+
+/** The Hevy server sends every second and writes what the fake Hevy holds to `HEVY_FILE`. */
+function hevyServer() {
+  const base = server(HEVY_PORT, "fake");
+  return {
+    ...base,
+    env: {
+      ...base.env,
+      RUN_HEVY_SEND_SECONDS: "1",
+      RUN_HEVY_FAKE_FILE: HEVY_FILE,
+    },
+  };
+}
 
 export default defineConfig({
   testDir: "e2e",
@@ -48,7 +69,12 @@ export default defineConfig({
   projects: [
     {
       name: "app",
-      testIgnore: ["plan.spec.ts", "maintenance.spec.ts", "links.spec.ts"],
+      testIgnore: [
+        "plan.spec.ts",
+        "maintenance.spec.ts",
+        "links.spec.ts",
+        "hevy.spec.ts",
+      ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
     {
@@ -66,11 +92,17 @@ export default defineConfig({
       testMatch: "links.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(LINKS_PORT)}` },
     },
+    {
+      name: "hevy",
+      testMatch: "hevy.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(HEVY_PORT)}` },
+    },
   ],
   webServer: [
     server(PORT, "fake"),
     server(PLAN_PORT, "fake-retry"),
     server(MAINTENANCE_PORT, "fake-retry"),
     server(LINKS_PORT, "fake", "seed_links.py"),
+    hevyServer(),
   ],
 });
