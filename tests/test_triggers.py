@@ -45,6 +45,7 @@ WED = STARTS_ON + timedelta(days=2)
 NOW = datetime.combine(WED + timedelta(days=1), time(7))
 """Thursday 07:00, the morning after Wednesday."""
 MISSED, PARTIAL, PACE, HR = TriggerKind
+RepPace = float | tuple[float, float]
 
 
 def _session(
@@ -87,10 +88,11 @@ def _kinds(
     return [t.kind for t in fired_triggers(_plan(*sessions), now, checks)]
 
 
-def _reps(*paces: float) -> list[ReviewLap]:
-    """500 m threshold reps at the paces in s/km, between laps with no score."""
+def _reps(*paces: RepPace) -> list[ReviewLap]:
+    """Threshold reps of 500 m at a pace in s/km, or of (seconds, metres), between unscored laps."""
     zone = ZONES.zones[1]
-    reps = [ReviewLap("Rep", 500, p / 2, score=rep_score(Lap(p / 2, 500), zone)) for p in paces]
+    laps = [Lap(*p) if isinstance(p, tuple) else Lap(p / 2, 500) for p in paces]
+    reps = [ReviewLap("Rep", x.distance_m, x.timer_s, score=rep_score(x, zone)) for x in laps]
     return [ReviewLap("Warm-up", 1000, 200), *reps, ReviewLap("Recovery", 400, 300)]
 
 
@@ -184,13 +186,13 @@ def test_an_easy_run_or_long_run_fires_when_its_average_is_too_fast(
     [
         pytest.param((290, 292), 291, 11, RepVerdict.SLOW, True, id="11 slow"),
         pytest.param((258, 260), 259, 11, RepVerdict.FAST, True, id="11 fast"),
-        pytest.param((289, 291), 290, 10, RepVerdict.SLOW, False, id="10 slow"),
+        pytest.param(((288, 1000), 294), 290, 10, RepVerdict.SLOW, False, id="10 slow"),
         pytest.param((259, 261), 260, 10, RepVerdict.FAST, False, id="10 fast"),
         pytest.param((275, 260, 290), 275, 0, RepVerdict.IN_ZONE, False, id="links seed"),
     ],
 )
 def test_the_reps_of_a_hard_session_fire_together_when_off_their_zone(
-    paces: tuple[float, ...], pace: float, off: float, direction: RepVerdict, *, fires: bool
+    paces: tuple[RepPace, ...], pace: float, off: float, direction: RepVerdict, *, fires: bool
 ) -> None:
     session = _linked(RunType.THRESHOLD, 1800, km=8, done_km=8)
     reps = _reps(*paces)
