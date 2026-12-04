@@ -90,6 +90,16 @@ class BaselineRow(Base):
     easy_pace_s_per_km: Mapped[float | None]
 
 
+class MaintenanceTargetRow(Base):
+    """The weekly volume target of a maintenance plan in meters. At most one row, with id 1."""
+
+    __tablename__ = "maintenance_target"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_maintenance_target_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    weekly_m: Mapped[float]
+
+
 class ActivityRow(Base):
     __tablename__ = "activity"
 
@@ -201,7 +211,8 @@ class EventRow(Base):
 
 
 class PlanRow(Base):
-    """A plan. `baseline_weekly_m` is the baseline weekly volume at the build. Times are UTC."""
+    """A plan. `baseline_weekly_m` is the baseline weekly volume at the build, and
+    `weekly_target_m` the weekly volume target of a maintenance plan. Times are UTC."""
 
     __tablename__ = "plan"
 
@@ -213,6 +224,7 @@ class PlanRow(Base):
     baseline_weekly_m: Mapped[float]
     created_at: Mapped[datetime]
     approved_at: Mapped[datetime | None]
+    weekly_target_m: Mapped[float | None]
 
 
 class PlanWeekRow(Base):
@@ -276,13 +288,14 @@ class PlanExerciseRow(Base):
 class PlanBuildRow(Base):
     """One plan build. `failures` holds [try, guardrail, week or null, detail] lists.
 
-    Times are UTC with no offset.
+    An event build has an event. A maintenance build has a weekly volume target instead, and the
+    maintenance plan that it rebuilds, if one. Times are UTC with no offset.
     """
 
     __tablename__ = "plan_build"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    event_id: Mapped[int] = mapped_column(ForeignKey("event.id"))
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("event.id"))
     state: Mapped[str] = mapped_column(Text)
     tries: Mapped[int]
     failures: Mapped[list[list[int | str | None]]] = mapped_column(JSON)
@@ -290,6 +303,9 @@ class PlanBuildRow(Base):
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime | None]
+    kind: Mapped[str] = mapped_column(Text, server_default="event")
+    weekly_target_m: Mapped[float | None]
+    base_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
 
 
 class LiftRebuildRow(Base):

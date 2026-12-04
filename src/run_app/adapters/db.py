@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from run_app.adapters.tables import (
     HeartRateZonesRow,
     HomeGymRow,
     LiftRebuildRow,
+    MaintenanceTargetRow,
     PlanBuildRow,
     PlanExerciseRow,
     PlanRow,
@@ -144,7 +145,8 @@ class SqlGarminKeyStore:
 
 
 class SqlSettingsStore:
-    """Keep the runner's units, weekly template, home gym and exercise list, one row each."""
+    """Keep the runner's units, weekly template, home gym, exercise list, baseline corrections and
+    weekly volume target, one row each."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -273,6 +275,21 @@ class SqlSettingsStore:
         try:
             with Session(self._engine) as session, session.begin():
                 session.merge(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_maintenance_target(self) -> float | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(MaintenanceTargetRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return None if row is None else row.weekly_m
+
+    def save_maintenance_target(self, weekly_m: float) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(MaintenanceTargetRow(id=1, weekly_m=weekly_m))
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -637,12 +654,13 @@ class SqlPlanStore:
                 build = session.get_one(PlanBuildRow, build_id)
                 _set_state(session, PlanState.PENDING, PlanState.REJECTED)
                 row = PlanRow(
-                    kind=PlanKind.EVENT.value,
+                    kind=build.kind,
                     state=PlanState.PENDING.value,
                     event_id=build.event_id,
                     starts_on=starts_on,
                     baseline_weekly_m=baseline_weekly_m,
                     created_at=_to_db(at),
+                    weekly_target_m=build.weekly_target_m,
                 )
                 session.add(row)
                 session.flush()
@@ -889,6 +907,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         created_at=_from_db(row.created_at),
         approved_at=None if row.approved_at is None else _from_db(row.approved_at),
         lifts=tuple(_lift(s, exercises.get(s.id, ())) for s in sessions if s.kind == "lift"),
+        weekly_target_m=row.weekly_target_m,
     )
 
 
@@ -897,7 +916,7 @@ def _event(row: EventRow) -> Event:
 
 
 class SqlPlanBuildStore:
-    """Keep each plan build with its event and the failures of its tries.
+    """Keep each plan build with its event or target, and the failures of its tries.
 
     `tries` counts the calls to Claude, the last one included, whatever its outcome.
     """
@@ -906,29 +925,51 @@ class SqlPlanBuildStore:
         self._engine = engine
 
     def start(self, event: Event, at: datetime) -> PlanBuild:
-        """Store the event and a running build for it, unless a build is running.
+        """Store the event and a running build for it, unless a build is running."""
+
+        def new_row(session: Session) -> PlanBuildRow:
+            event_row = EventRow(
+                name=event.name,
+                distance_m=event.distance_m,
+                run_on=event.run_on,
+                goal_s=event.goal_s,
+                created_at=_to_db(at),
+            )
+            session.add(event_row)
+            session.flush()
+            return PlanBuildRow(kind=PlanKind.EVENT.value, event_id=event_row.id)
+
+        return self._start(new_row, at)
+
+    def start_maintenance(
+        self, weekly_target_m: float, base_plan_id: int | None, at: datetime
+    ) -> PlanBuild:
+        """Store a running maintenance build for the target, unless a build is running.
+
+        `base_plan_id` is the maintenance plan that the build rebuilds, if one.
+        """
+        return self._start(
+            lambda _: PlanBuildRow(
+                kind=PlanKind.MAINTENANCE.value,
+                weekly_target_m=weekly_target_m,
+                base_plan_id=base_plan_id,
+            ),
+            at,
+        )
+
+    def _start(self, new_row: Callable[[Session], PlanBuildRow], at: datetime) -> PlanBuild:
+        """Store a running build, of any kind, unless a build is running.
 
         The insert comes first, so the transaction holds the write lock when it looks for another
         running build.
         """
         try:
             with Session(self._engine) as session, session.begin():
-                event_row = EventRow(
-                    name=event.name,
-                    distance_m=event.distance_m,
-                    run_on=event.run_on,
-                    goal_s=event.goal_s,
-                    created_at=_to_db(at),
-                )
-                session.add(event_row)
-                session.flush()
-                row = PlanBuildRow(
-                    event_id=event_row.id,
-                    state=BuildState.RUNNING.value,
-                    tries=0,
-                    failures=[],
-                    started_at=_to_db(at),
-                )
+                row = new_row(session)
+                row.state = BuildState.RUNNING.value
+                row.tries = 0
+                row.failures = []
+                row.started_at = _to_db(at)
                 session.add(row)
                 session.flush()
                 running = select(func.count()).where(
@@ -1023,13 +1064,16 @@ def _build(session: Session, row: PlanBuildRow) -> PlanBuild:
         tries.setdefault(int(number or 0), []).append(failure)
     return PlanBuild(
         id=row.id,
-        event=_event(session.get_one(EventRow, row.event_id)),
+        event=None if row.event_id is None else _event(session.get_one(EventRow, row.event_id)),
         state=BuildState(row.state),
         tries=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
         error=row.error,
         plan_id=row.plan_id,
         started_at=_from_db(row.started_at),
         finished_at=None if row.finished_at is None else _from_db(row.finished_at),
+        kind=PlanKind(row.kind),
+        weekly_target_m=row.weekly_target_m,
+        base_plan_id=row.base_plan_id,
     )
 
 

@@ -70,6 +70,7 @@ class FakeSettingsStore:
         self.home_gym: HomeGym | None = None
         self.approved: frozenset[ExerciseKey] | None = None
         self.baseline: BaselineCorrections | None = None
+        self.maintenance_target: float | None = None
 
     def load_units(self) -> Units | None:
         return self.units
@@ -100,6 +101,12 @@ class FakeSettingsStore:
 
     def save_baseline(self, corrections: BaselineCorrections) -> None:
         self.baseline = corrections
+
+    def load_maintenance_target(self) -> float | None:
+        return self.maintenance_target
+
+    def save_maintenance_target(self, weekly_m: float) -> None:
+        self.maintenance_target = weekly_m
 
 
 class FakeActivitySource:
@@ -308,12 +315,27 @@ class FakePlanBuildStore:
         self.calls: dict[int, int] = {}
 
     def start(self, event: Event, at: datetime) -> PlanBuild:
+        return self._start(PlanBuild(0, event, BuildState.RUNNING, (), None, None, at, None))
+
+    def start_maintenance(
+        self, weekly_target_m: float, base_plan_id: int | None, at: datetime
+    ) -> PlanBuild:
+        build = PlanBuild(0, None, BuildState.RUNNING, (), None, None, at, None)
+        return self._start(
+            replace(
+                build,
+                kind=PlanKind.MAINTENANCE,
+                weekly_target_m=weekly_target_m,
+                base_plan_id=base_plan_id,
+            )
+        )
+
+    def _start(self, build: PlanBuild) -> PlanBuild:
         if any(build.state is BuildState.RUNNING for build in self.builds.values()):
             raise BuildInProgressError
-        build_id = len(self.builds) + 1
-        build = PlanBuild(build_id, event, BuildState.RUNNING, (), None, None, at, None)
-        self.builds[build_id] = build
-        self.calls[build_id] = 0
+        build = replace(build, id=len(self.builds) + 1)
+        self.builds[build.id] = build
+        self.calls[build.id] = 0
         return build
 
     def add_try(self, build_id: int, failures: Sequence[GuardrailFailure]) -> None:
@@ -349,7 +371,8 @@ class FakePlanBuildStore:
 
 
 class FakePlanStore:
-    """Keep plans in a list. A new plan takes the event of its build from `builds`.
+    """Keep plans in a list. A new plan takes the kind, event and target of its build from
+    `builds`.
 
     `rebuilds` holds the session id, tries and time of each lift rebuild.
     """
@@ -371,18 +394,19 @@ class FakePlanStore:
             replace(p, state=PlanState.REJECTED) if p.state is PlanState.PENDING else p
             for p in self.plans
         ]
-        event = self._builds.builds[build_id].event
+        build = self._builds.builds[build_id]
         plan = Plan(
             len(self.plans) + 1,
-            PlanKind.EVENT,
+            build.kind,
             PlanState.PENDING,
-            event,
+            build.event,
             starts_on,
             baseline_weekly_m,
             proposal.weeks,
             proposal.sessions,
             at,
             lifts=proposal.lifts,
+            weekly_target_m=build.weekly_target_m,
         )
         self.plans.append(plan)
         return plan

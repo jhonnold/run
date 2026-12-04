@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from run_app.errors import InvalidHomeGymError, InvalidWeeklyTemplateError
+from run_app.errors import InvalidHomeGymError, InvalidTargetError, InvalidWeeklyTemplateError
 from run_app.lifting import GEAR_NAMES, gym_exercises, suggest
 from run_app.models import (
     DistanceUnit,
@@ -13,6 +13,8 @@ from run_app.models import (
     WeeklyTemplate,
     WeightUnit,
 )
+from run_app.plan import MAX_TARGET_M, MIN_TARGET_M
+from run_app.units import meters_per
 
 DEFAULT_UNITS = Units(distance=DistanceUnit.MILES, weight=WeightUnit.POUNDS)
 DEFAULT_WEEKLY_TEMPLATE = WeeklyTemplate(
@@ -56,6 +58,14 @@ class SettingsStore(Protocol):
 
     def save_approved_exercises(self, approved: frozenset[ExerciseKey]) -> None:
         """Save the approved exercises in place of the earlier ones."""
+        ...
+
+    def load_maintenance_target(self) -> float | None:
+        """Return the weekly volume target in meters, or None before the first save."""
+        ...
+
+    def save_maintenance_target(self, weekly_m: float) -> None:
+        """Save the weekly volume target in place of the earlier one."""
         ...
 
 
@@ -130,3 +140,19 @@ class SettingsManager:
         earlier = self._store.load_approved_exercises() or frozenset()
         self._store.save_approved_exercises((earlier - suggested) | (approved & suggested))
         return self.exercise_list()
+
+    def maintenance_target(self) -> float | None:
+        """The weekly volume target of a maintenance plan in meters. None before the first save."""
+        return self._store.load_maintenance_target()
+
+    def save_maintenance_target(self, weekly_m: float) -> float:
+        if not MIN_TARGET_M <= weekly_m <= MAX_TARGET_M:
+            unit = self.units().distance
+            meters = meters_per(unit)
+            msg = (
+                f"Enter a weekly volume target from {MIN_TARGET_M / meters:.0f} to "
+                f"{MAX_TARGET_M / meters:.0f} {unit}."
+            )
+            raise InvalidTargetError(msg)
+        self._store.save_maintenance_target(weekly_m)
+        return weekly_m
