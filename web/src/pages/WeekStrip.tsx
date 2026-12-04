@@ -98,6 +98,7 @@ export function WeekStrip({
         {days.map((day) => {
           const lifts = plan.lifts.filter((lift) => lift.on === day);
           const dayRuns = runs.filter((session) => session.on === day);
+          const mobility = plan.mobility.filter((item) => item.on === day);
           return (
             <li
               key={day}
@@ -109,9 +110,10 @@ export function WeekStrip({
                 {fromIsoDate(day).getDate()}
               </span>
               {day === today && <span className="chip">Today</span>}
-              {!pending && dayRuns.length === 0 && lifts.length === 0 && (
-                <span className="muted">Rest</span>
-              )}
+              {!pending &&
+                dayRuns.length === 0 &&
+                lifts.length === 0 &&
+                mobility.length === 0 && <span className="muted">Rest</span>}
               {dayRuns.map((session, index) => (
                 <div key={index} className="session">
                   <span
@@ -134,6 +136,13 @@ export function WeekStrip({
                   <b>{lift.description || "Lifting"}</b>
                   <span className="muted">{liftDetail(lift)}</span>
                   <SessionChip state={lift.state} labels="plan" />
+                </div>
+              ))}
+              {mobility.map((item) => (
+                <div key={item.on} className="session week-strip__lift">
+                  <span className="session__tag">MOB</span>
+                  <b>Mobility · {item.minutes} min</b>
+                  <SessionChip state={item.state} labels="plan" />
                 </div>
               ))}
             </li>
