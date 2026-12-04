@@ -14,6 +14,7 @@ from run_app.models import (
     ActivityType,
     HeartRateCheck,
     Lap,
+    NoCheck,
     PaceCheck,
     PaceZone,
     PaceZoneName,
@@ -30,7 +31,7 @@ from run_app.models import (
     TriggerKind,
 )
 from run_app.plan import ZONE_OF
-from run_app.triggers import fired_triggers, session_check
+from run_app.triggers import fired_triggers, not_measured, session_check
 from tests.plans import HALF, STARTS_ON
 
 Z = PaceZoneName
@@ -273,3 +274,12 @@ def test_triggers_come_by_date_with_their_keys() -> None:
         (PARTIAL, "activity:42"),
         (MISSED, "missed:2026-12-09:threshold"),
     ]
+
+
+def test_a_session_whose_zone_is_missing_has_no_pace_zones_as_its_reason() -> None:
+    """The zones here have no repetition zone."""
+    session, reps = _linked(RunType.REPETITION, 1800, km=8, done_km=8), _reps(200, 200)
+
+    check = session_check(session, reps, ZONES, FLOORS)
+
+    assert not_measured(session, reps, ZONES, FLOORS, check)[0] is NoCheck.NO_PACE_ZONES

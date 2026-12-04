@@ -101,15 +101,18 @@ def _heart_rate(activity: Activity, hr_floors: Sequence[int] | None) -> HeartRat
 def not_measured(
     session: RunSession,
     reps: Sequence[ReviewLap] | None,
+    zones: PaceZones,
     hr_floors: Sequence[int] | None,
     check: SessionCheck,
 ) -> tuple[NoCheck | None, NoCheck | None]:
     """Why `session_check` measured no pace and no heart rate on a linked run, when it did not.
-    The pace zones are known."""
+    The pace zones are known, but they may lack the session's zone."""
     hard = session.run_type not in AVERAGE_RUNS
     pace = None
     if check.pace is None:
-        if hard and reps is None:
+        if all(z.name != session.pace_zone for z in zones.zones):
+            pace = NoCheck.NO_PACE_ZONES
+        elif hard and reps is None:
             pace = NoCheck.NO_FILE
         elif hard and all(lap.score is None for lap in reps or ()):
             pace = NoCheck.NO_REPS

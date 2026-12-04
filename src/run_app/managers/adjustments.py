@@ -260,7 +260,7 @@ class AdjustmentManager:
             return ActivityCheck(reason, adjustment=adjustment)
         floors, reps = self._floors(), self._stored_reps(session)
         check = session_check(session, reps, zones, floors)
-        pace, heart_rate = not_measured(session, reps, floors, check)
+        pace, heart_rate = not_measured(session, reps, zones, floors, check)
         triggers = fired_triggers(plan, self._local_now(), {garmin_id: check})
         fired = next((t.kind for t in triggers if t.key == activity_key(garmin_id)), None)
         return ActivityCheck(None, check, pace, heart_rate, fired, adjustment)
