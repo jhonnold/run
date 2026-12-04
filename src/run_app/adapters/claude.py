@@ -1,5 +1,5 @@
-"""Ask Claude for plan proposals and lifting sessions through the Agent SDK, and read the login
-of the Claude CLI.
+"""Ask Claude for plan proposals, lifting sessions and adjustments through the Agent SDK, and
+read the login of the Claude CLI.
 
 The SDK runs the Claude CLI of the host with its login (ADR 2). Every call reads no settings, no
 project files and no MCP servers, and offers Claude no tools.
@@ -22,6 +22,12 @@ from claude_agent_sdk import (
 from claude_agent_sdk import query as sdk_query
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
+from run_app.adapters.claude_adjust_prompt import (
+    adjust_system_prompt,
+    adjust_user_prompt,
+    adjustment_schema,
+    parse_adjustment,
+)
 from run_app.adapters.claude_lift_prompt import (
     LIFT_SCHEMA,
     lift_system_prompt,
@@ -38,7 +44,15 @@ from run_app.adapters.claude_prompt import (
     user_prompt,
 )
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
-from run_app.models import ClaudeLogin, LiftingSession, LiftRequest, Proposal, ProposalRequest
+from run_app.models import (
+    AdjustmentProposal,
+    AdjustmentRequest,
+    ClaudeLogin,
+    LiftingSession,
+    LiftRequest,
+    Proposal,
+    ProposalRequest,
+)
 
 MAX_TURNS = 4
 """The CLI answers through an internal structured output tool, which takes 2 turns."""
@@ -50,8 +64,8 @@ class Query(Protocol):
 
 
 class ClaudeProposer:
-    """Ask Claude for a proposal that fits the proposal schema, or for one lifting session that
-    fits the lift schema. One call per answer."""
+    """Ask Claude for a proposal that fits the proposal schema, for one lifting session that
+    fits the lift schema, or for the moves of an adjustment. One call per answer."""
 
     def __init__(
         self, cli_path: str, model: str | None, cwd: Path, query: Query = sdk_query
@@ -74,6 +88,13 @@ class ClaudeProposer:
     def propose_lift(self, request: LiftRequest) -> LiftingSession:
         answer = self._ask(lift_user_prompt(request), lift_system_prompt(), LIFT_SCHEMA)
         return parse_lift(answer, request)
+
+    def propose_adjustment(self, request: AdjustmentRequest) -> AdjustmentProposal:
+        """Ask for moves of the sessions of `request.movable`, numbered from 1."""
+        count = len(request.movable)
+        prompt = adjust_user_prompt(request)
+        answer = self._ask(prompt, adjust_system_prompt(), adjustment_schema(count))
+        return parse_adjustment(answer, count)
 
     def _ask(self, prompt: str, system: str, schema: dict[str, JsonValue]) -> object:
         self._cwd.mkdir(parents=True, exist_ok=True)

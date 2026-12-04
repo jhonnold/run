@@ -3,7 +3,8 @@ Also a maintenance plan of 4 weeks at 24 mi that passes, and its context."""
 
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from itertools import count
 
 from run_app.lifting import FULL_GYM, suggest
 from run_app.models import (
@@ -16,6 +17,9 @@ from run_app.models import (
     LiftExercise,
     LiftingSession,
     Phase,
+    Plan,
+    PlanKind,
+    PlanState,
     Proposal,
     Result,
     RunSession,
@@ -125,6 +129,25 @@ def design_plan() -> Proposal:
     sessions = tuple(run(day(w, d), t, mi, text) for w, d, t, mi, text in _SESSIONS)
     lifts = tuple(lift(day(1, d), text, exercises) for d, text, exercises in _LIFTS)
     return Proposal(weeks, sessions, lifts)
+
+
+def active(proposal: Proposal, first_id: int = 1) -> Plan:
+    """The proposal as the active half marathon plan, with session ids from `first_id`."""
+    ids = count(first_id)
+    at = datetime(2026, 12, 4, 18, tzinfo=UTC)
+    return Plan(
+        1,
+        PlanKind.EVENT,
+        PlanState.ACTIVE,
+        HALF,
+        STARTS_ON,
+        24 * MILE_M,
+        proposal.weeks,
+        tuple(replace(s, id=next(ids)) for s in proposal.sessions),
+        at,
+        at,
+        tuple(replace(s, id=next(ids)) for s in proposal.lifts),
+    )
 
 
 def without_lifts(proposal: Proposal) -> Proposal:
