@@ -10,7 +10,7 @@ from run_app.guardrails import check
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import RESTARTED, PlanManager
-from run_app.managers.recovery import RETRY, RecoveryManager
+from run_app.managers.recovery import RecoveryManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
@@ -650,12 +650,12 @@ def test_a_failed_build_is_tried_again_once_a_day(*, restarted: bool) -> None:
     else:
         setup.manager.advance()
 
-    setup.now = AT + RETRY - timedelta(minutes=1)
+    setup.now = AT + timedelta(hours=24) - timedelta(minutes=1)
     setup.manager.advance()
 
     assert (len(setup.builds.builds), setup.plans.active()) == (1, block)
 
-    setup.now = AT + RETRY
+    setup.now = AT + timedelta(hours=24)
     setup.manager.advance()
 
     assert len(setup.builds.builds) == 2
