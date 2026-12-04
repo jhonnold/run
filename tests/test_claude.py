@@ -9,7 +9,7 @@ from run_app.api.claude import claude_manager
 from run_app.app import build_app
 from run_app.errors import ClaudeUnavailableError
 from run_app.managers.claude import ClaudeManager
-from run_app.models import ClaudeLogin
+from run_app.models import BuildState, ClaudeLogin
 from tests.fakes import StubLoginProbe
 from tests.plans import HALF
 
@@ -42,6 +42,7 @@ def test_the_login_and_the_calls_of_the_last_7_days(migrated_engine: Engine) -> 
         build = builds.start(HALF, NOW - timedelta(days=days_ago))
         for _ in range(calls):
             builds.add_try(build.id, ())
+        builds.finish(build.id, BuildState.FAILED, NOW - timedelta(days=days_ago))
     probe = StubLoginProbe(ClaudeLogin(logged_in=True, method="claude.ai", expires_at=EXPIRES))
 
     with _get(ClaudeManager(probe, builds, lambda: NOW)) as client:
