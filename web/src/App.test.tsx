@@ -905,6 +905,17 @@ describe("Today", () => {
     expect(within(strip).getAllByRole("listitem")[5]).toHaveTextContent(
       "RACE 6.2City 10K6.2 mi · fixed session",
     );
+    cleanup();
+
+    // On its day, the race of a skeleton week is today's session, with no pace.
+    renderAt("/", {
+      plans: plansWith(RACE_PLANS),
+      paceZones: paceZonesWith(ZONES_10K),
+      now: new Date(2027, 1, 20, 7),
+    });
+    expect(
+      await screen.findByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent(/^Today · Tune-up raceCity 10K6\.2 miFixed session$/);
   });
 
   it("shows a run and a lifting session on one day, with the zone name alone before the pace zones", async () => {
