@@ -6120,7 +6120,7 @@ describe("Edit the event", () => {
     },
   );
 
-  it("sends once and ignores a close while it saves, then closes with Escape", async () => {
+  it("sends once and ignores a close while it saves, shows no refusal in the removal, then closes with Escape", async () => {
     let calls = 0;
     let fail: (error: Error) => void = () => undefined;
     const dialog = await openEdit({
@@ -6155,6 +6155,10 @@ describe("Edit the event", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "A plan build is already running.",
     );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove event" }),
+    );
+    expect(within(dialog).queryByRole("alert")).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
