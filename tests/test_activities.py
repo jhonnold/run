@@ -28,6 +28,8 @@ from run_app.models import (
     ActivityType,
     HeartRateZones,
     LatLon,
+    Result,
+    RunType,
     SessionState,
     StoredGarminKey,
 )
@@ -259,18 +261,36 @@ def test_a_run_with_no_gps_has_no_route(migrated_engine: Engine) -> None:
     assert body["chart"][0][1:3] == [pytest.approx(2227 / 6470, abs=1e-3), 140]
 
 
-def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
+def test_a_strength_review_has_no_laps_and_a_threshold_run_scores_its_rep(
+    migrated_engine: Engine,
+) -> None:
     files = FakeActivityFileSource(RUN_FILE)
     with review_client_with(migrated_engine, files) as client:
-        # The strength activity links to the first lift of an active plan.
+        # The strength activity links to the first lift of an active plan, and the run to its
+        # threshold run.
+        SqlResultStore(migrated_engine).save(
+            Result(21_097.5, 6300, date(2026, 11, 1), "Half"), FakeClock.START
+        )
         plans = SqlPlanStore(migrated_engine)
         build = SqlPlanBuildStore(migrated_engine).start(HALF, FakeClock.START)
         pending = plans.add_pending(build.id, design_plan(), date(2026, 11, 16), 0, FakeClock.START)
         plan = plans.approve(pending.id, FakeClock.START)
         strength = SqlActivityStore(migrated_engine).get(2)
         lift = replace(plan.lifts[0], activity=strength, state=SessionState.COMPLETED)
-        plans.save_links(plan.id, [], [lift])
+        threshold = next(s for s in plan.sessions if s.run_type is RunType.THRESHOLD)
+        ran = replace(threshold, activity=SqlActivityStore(migrated_engine).get(1))
+        plans.save_links(plan.id, [ran], [lift])
         body = client.get("/api/activities/2").json()
+        run_body = client.get("/api/activities/1").json()
+
+    zone = run_body["rep_zone"]
+    assert zone["name"] == "threshold"
+    # The rep runs 4860.656 m in 1627 s, rounded in the file.
+    off = 1627 * 1000 / 4860.656 - zone["slow_s_per_km"]
+    assert [lap["score"] for lap in run_body["laps"]] == [
+        None,
+        {"verdict": "slow", "off_s_per_km": pytest.approx(off, abs=0.01)},
+    ]
 
     assert (body["session"], body["unplanned"]) == (
         {
@@ -300,7 +320,7 @@ def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
         None,
         None,
     )
-    assert files.downloads == []
+    assert files.downloads == [1]
 
 
 def test_a_review_while_garmin_is_down_shows_the_summary(migrated_engine: Engine) -> None:
