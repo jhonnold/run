@@ -123,12 +123,19 @@ const MAINTENANCE_TEXT = {
   },
 } as const;
 
-/** Start a build of the same kind: the same event, or the same weekly volume target. */
-function startAgain(
+/**
+ * Start a build of the same kind: the same event, or the same weekly volume target. Beside an
+ * active event plan, a failed event build is a rebuild for its tune-up races, so it saves them again.
+ */
+async function startAgain(
   builds: BuildsClient,
+  plans: PlansClient,
   build: PlanBuild,
 ): Promise<PlanBuild> {
   if (build.event !== null) {
+    const { active } = await plans.get();
+    if (active?.kind === "event")
+      return builds.saveTuneUps(build.event.tuneUps);
     // A new goal event starts with no tune-up races.
     const { name, distanceM, runOn, goalS } = build.event;
     return builds.start({ name, distanceM, runOn, goalS });
@@ -136,7 +143,7 @@ function startAgain(
   if (build.weeklyTargetM !== null) {
     return builds.startMaintenance(build.weeklyTargetM);
   }
-  return Promise.reject(new Error("This build has no event and no target."));
+  throw new Error("This build has no event and no target.");
 }
 
 function StepMark({ mark }: { mark: Mark }): ReactElement {
@@ -278,7 +285,7 @@ export function PlanBuildDialog({
                 className="button button--primary"
                 disabled={busy}
                 onClick={() => {
-                  act(() => startAgain(builds, build), onStarted);
+                  act(() => startAgain(builds, plans, build), onStarted);
                 }}
               >
                 Try again

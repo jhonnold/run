@@ -56,6 +56,7 @@ import type {
   SettingsClient,
   SyncClient,
   SyncStatus,
+  TuneUpRace,
   Units,
   WeeklyTemplate,
 } from "./api";
@@ -456,6 +457,13 @@ const PLAN: Plan = {
 
 const NO_PLANS: Plans = { active: null, pending: null };
 
+/** A tune-up race on Saturday of week 12. */
+const CITY_10K: TuneUpRace = {
+  name: "City 10K",
+  distanceM: 10_000,
+  runOn: "2027-02-20",
+};
+
 const PLAN_PLANS: Plans = {
   active: { ...PLAN, state: "active", approvedAt: "2026-11-29T17:00:00" },
   pending: null,
@@ -610,13 +618,19 @@ function buildsWith(
   latest: (PlanBuild | null)[],
   started: GoalEvent[] = [],
   targets: number[] = [],
+  saved: TuneUpRace[][] = [],
 ): BuildsClient {
   return {
     start: (event) => {
       started.push(event);
       return Promise.resolve(buildOf(event));
     },
-    saveTuneUps: () => Promise.resolve(buildOf(EVENT)),
+    saveTuneUps: (races) => {
+      saved.push(races);
+      return Promise.resolve(
+        buildOf(EVENT, { event: { ...EVENT, tuneUps: races } }),
+      );
+    },
     startMaintenance: (weeklyTargetM) => {
       targets.push(weeklyTargetM);
       return Promise.resolve(maintenanceBuild({ weeklyTargetM }));
@@ -2097,6 +2111,160 @@ describe("Plan build", () => {
       await screen.findByRole("dialog", { name: "Building your event plan" }),
     ).toBeInTheDocument();
     expect(started).toEqual([EVENT, EVENT]);
+  });
+
+  /** The active event plan with City 10K, and nothing pending. */
+  const TUNE_UP_PLANS: Plans = {
+    active: {
+      ...PLAN,
+      state: "active",
+      event: { ...EVENT, tuneUps: [CITY_10K] },
+      approvedAt: "2026-11-29T17:00:00",
+    },
+    pending: null,
+  };
+
+  it("offers a tune-up race on the Plan page beside the active event plan alone", async () => {
+    const addTuneUp = { name: "Add tune-up race" };
+    renderAt("/plan", { plans: plansWith(TUNE_UP_PLANS) });
+    expect(await screen.findByRole("button", addTuneUp)).toBeEnabled();
+    cleanup();
+
+    const active = TUNE_UP_PLANS.active;
+    const maintenance = active && {
+      ...active,
+      kind: "maintenance" as const,
+      event: null,
+    };
+    const idle = buildsWith([null]);
+    for (const [path, plans, builds] of [
+      ["/plan", { active, pending: PLAN }, idle],
+      ["/plan", { active: maintenance, pending: null }, idle],
+      ["/plan", TUNE_UP_PLANS, buildsWith([buildOf(EVENT)])],
+      ["/", TUNE_UP_PLANS, idle],
+    ] as const) {
+      renderAt(path, { plans: plansWith(plans), builds });
+      await screen.findByRole("heading", {
+        level: 1,
+        name: /^(Spring Half|Maintenance plan)$/,
+      });
+      if (builds !== idle) await screen.findByRole("status");
+      expect(screen.queryByRole("button", addTuneUp)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("adds a tune-up race with no goal time, saves it with the races of the plan and shows the rebuild", async () => {
+    const saved: TuneUpRace[][] = [];
+    renderAt("/plan", {
+      plans: plansWith(TUNE_UP_PLANS),
+      builds: buildsWith([null], [], [], saved),
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add tune-up race" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Add a tune-up race" });
+    expect(within(dialog).queryByLabelText("Goal time")).toBeNull();
+    expect(dialog).toHaveTextContent(
+      "The plan holds the tune-up race as a fixed session",
+    );
+    const save = within(dialog).getByRole("button", {
+      name: "Save and rebuild",
+    });
+    const field = (label: string) => within(dialog).getByLabelText(label);
+    fireEvent.change(field("Name"), { target: { value: " Parkrun " } });
+    fireEvent.change(field("Distance"), { target: { value: "5K" } });
+    expect(save).toBeDisabled();
+    fireEvent.change(field("Date"), { target: { value: "2026-12-12" } });
+    fireEvent.click(save);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(saved).toEqual([
+      [CITY_10K, { name: "Parkrun", distanceM: 5000, runOn: "2026-12-12" }],
+    ]);
+  });
+
+  it("keeps the tune-up race form open with the reason when the rebuild cannot start", async () => {
+    const reason =
+      "A new plan waits for your approval. Approve or reject it first.";
+    renderAt("/plan", {
+      plans: plansWith(TUNE_UP_PLANS),
+      builds: {
+        ...buildsWith([null]),
+        saveTuneUps: () => Promise.reject(new PlansError(reason)),
+      },
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add tune-up race" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Add a tune-up race" });
+    const field = (label: string) => within(dialog).getByLabelText(label);
+    fireEvent.change(field("Name"), { target: { value: "Parkrun" } });
+    fireEvent.change(field("Distance"), { target: { value: "5K" } });
+    fireEvent.change(field("Date"), { target: { value: "2026-12-12" } });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save and rebuild" }),
+    );
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(reason);
+    expect(
+      screen.getByRole("region", { name: "Skeleton by week" }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("tries a failed event build again: the same tune-up races beside an event plan, a new event beside maintenance", async () => {
+    // The active plan has City 10K; the failed build added a parkrun. Beside an active
+    // maintenance plan, the failed build was a new goal event, which starts again as one.
+    const parkrun = { name: "Parkrun", distanceM: 5000, runOn: "2026-12-12" };
+    const failed = buildOf(EVENT, {
+      state: "failed",
+      event: { ...EVENT, tuneUps: [CITY_10K, parkrun] },
+      error: "Claude is not logged in.",
+    });
+    const active = TUNE_UP_PLANS.active;
+    const maintenance = active && {
+      ...active,
+      kind: "maintenance" as const,
+      event: null,
+    };
+    for (const [plans, sent] of [
+      [TUNE_UP_PLANS, "saved"],
+      [{ active: maintenance, pending: null }, "started"],
+    ] as const) {
+      const started: GoalEvent[] = [];
+      const saved: TuneUpRace[][] = [];
+      renderAt("/plan", {
+        plans: plansWith(plans),
+        builds: buildsWith([failed], started, [], saved),
+      });
+
+      const status = await screen.findByRole("region", { name: "Plan build" });
+      fireEvent.click(
+        within(status).getByRole("button", { name: "Show each try" }),
+      );
+      const dialog = screen.getByRole("dialog", {
+        name: "Claude is not logged in.",
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Building your event plan" }),
+      ).toBeInTheDocument();
+      expect({ saved, started }).toEqual(
+        sent === "saved"
+          ? { saved: [[CITY_10K, parkrun]], started: [] }
+          : { saved: [], started: [EVENT] },
+      );
+      cleanup();
+    }
   });
 
   it("warns about a goal faster than the predicted range, and uses a goal in it or keeps the goal", async () => {
