@@ -28,14 +28,18 @@ from run_app.models import (
     BuildTry,
     DistanceUnit,
     Event,
+    ExerciseKey,
+    GearKey,
     Guardrail,
     GuardrailFailure,
+    HomeGym,
     Plan,
     PlanKind,
     Plans,
     PlanState,
     Proposal,
     Result,
+    WeightUnit,
 )
 from tests.fakes import (
     FakeActivityLookup,
@@ -45,7 +49,7 @@ from tests.fakes import (
     FakeResultStore,
     FakeSettingsStore,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan, without_lifts
+from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, allowed, design_plan
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -54,13 +58,16 @@ INVALID = parse_proposal(
     json.loads((Path(__file__).parent / "fixtures" / "proposal-invalid.json").read_text()),
     STARTS_ON,
     DistanceUnit.MILES,
+    WeightUnit.POUNDS,
 )
 SHAPE = InvalidProposalError("weeks: Field required")
 
 
 def _plan(plan_id: int, state: PlanState) -> Plan:
-    weeks, sessions = without_lifts(design_plan()).weeks, without_lifts(design_plan()).sessions
-    return Plan(plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, sessions, NOW)
+    weeks, sessions, lifts = design_plan().weeks, design_plan().sessions, design_plan().lifts
+    return Plan(
+        plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, sessions, NOW, lifts=lifts
+    )
 
 
 class Setup:
@@ -74,8 +81,9 @@ class Setup:
         self.plans = FakePlanStore(
             self.builds, _plan(1, PlanState.ACTIVE), _plan(2, PlanState.PENDING)
         )
-        settings = FakeSettingsStore()
+        self.settings = settings = FakeSettingsStore()
         settings.template = TEMPLATE
+        settings.home_gym = HomeGym(GEAR, ("Sandbag",))
         settings.baseline = (
             BaselineCorrections(24 * MILE_M, 5, 10 * MILE_M, 372.8) if baseline else None
         )
@@ -100,7 +108,7 @@ class Setup:
 
 
 def test_a_valid_proposal_waits_for_approval() -> None:
-    setup = Setup(without_lifts(design_plan()))
+    setup = Setup(design_plan())
     old = list(setup.plans.plans)
 
     build_id = setup.build()
@@ -109,13 +117,17 @@ def test_a_valid_proposal_waits_for_approval() -> None:
     assert (request.starts_on, request.weeks, request.unit) == (STARTS_ON, 16, DistanceUnit.MILES)
     assert (request.baseline, request.zones, request.template) == (BASELINE, ZONES, TEMPLATE)
     assert (request.previous, request.failures) == (None, ())
+    assert request.weight == WeightUnit.POUNDS
+    assert {e.key for e in request.exercises} == allowed(GEAR)
+    assert request.gear == ("Dumbbells", "Kettlebell", "Flat bench", "Sandbag")
     active, rejected, pending = setup.plans.plans
     assert active == old[0]
     assert rejected == replace(old[1], state=PlanState.REJECTED)
-    assert (pending.state, pending.weeks, pending.sessions) == (
+    assert (pending.state, pending.weeks, pending.sessions, pending.lifts) == (
         PlanState.PENDING,
-        without_lifts(design_plan()).weeks,
-        without_lifts(design_plan()).sessions,
+        design_plan().weeks,
+        design_plan().sessions,
+        design_plan().lifts,
     )
     assert pending.baseline_weekly_m == BASELINE.weekly_distance_m
     build = setup.manager.latest_build()
@@ -129,7 +141,7 @@ def test_a_valid_proposal_waits_for_approval() -> None:
 
 
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:
-    setup = Setup(INVALID, SHAPE, without_lifts(design_plan()))
+    setup = Setup(INVALID, SHAPE, design_plan())
 
     setup.build()
 
@@ -139,7 +151,7 @@ def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> N
     assert {f.guardrail for f in second.failures} == {Guardrail.LONG_RUN_SHARE}
     assert third.previous == INVALID
     assert third.failures == (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(SHAPE)),)
-    assert setup.plans.plans[-1].weeks == without_lifts(design_plan()).weeks
+    assert setup.plans.plans[-1].weeks == design_plan().weeks
     build = setup.manager.latest_build()
     assert build is not None
     assert build.state is BuildState.READY
@@ -188,7 +200,7 @@ def test_a_claude_error_ends_the_build_at_once(error: Exception, message: str) -
 
 
 def test_an_unexpected_error_fails_the_build_and_a_new_one_can_start() -> None:
-    setup = Setup(RuntimeError("database is locked"), without_lifts(design_plan()))
+    setup = Setup(RuntimeError("database is locked"), design_plan())
 
     failed = setup.build()
 
@@ -243,7 +255,7 @@ def test_an_event_out_of_range_is_invalid(event: Event) -> None:
 
 
 def test_no_plan_is_active_until_the_runner_approves_it() -> None:
-    setup = Setup(without_lifts(design_plan()))
+    setup = Setup(design_plan())
     setup.plans.plans = []
     setup.build()
     pending = setup.manager.plans().pending
@@ -277,6 +289,32 @@ def test_a_plan_that_fails_the_guardrails_now_is_never_active() -> None:
 
     assert {f.guardrail for f in error.value.failures} == {Guardrail.LONG_RUN_SHARE}
     assert setup.manager.plans() == Plans(_plan(1, PlanState.ACTIVE), plan)
+
+
+def test_the_request_holds_only_approved_exercises_that_the_gear_allows() -> None:
+    setup = Setup(design_plan(), design_plan(), design_plan())
+    setup.settings.home_gym = HomeGym(frozenset({GearKey.DUMBBELLS}))
+    setup.settings.approved = frozenset({ExerciseKey.GOBLET_SQUAT, ExerciseKey.KETTLEBELL_SWING})
+
+    setup.build()
+
+    request = setup.proposer.requests[0]
+    assert [e.key for e in request.exercises] == [ExerciseKey.GOBLET_SQUAT]
+    assert request.gear == ("Dumbbells",)
+    build = setup.manager.latest_build()
+    assert build is not None
+    assert {f.guardrail for t in build.tries for f in t.failures} == {Guardrail.EXERCISES}
+
+
+def test_approval_fails_when_the_runner_unapproved_an_exercise_since_the_build() -> None:
+    setup = Setup()
+    setup.settings.approved = allowed(GEAR) - {ExerciseKey.GOBLET_SQUAT}
+
+    with pytest.raises(GuardrailsFailedError) as error:
+        setup.manager.approve(2)
+
+    assert {f.guardrail for f in error.value.failures} == {Guardrail.EXERCISES}
+    assert setup.plans.plans[1].state is PlanState.PENDING
 
 
 def test_a_rejected_plan_leaves_the_active_plan() -> None:

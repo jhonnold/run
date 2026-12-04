@@ -18,7 +18,7 @@ from claude_agent_sdk import (
 from run_app.adapters.claude import ClaudeLoginProbe, ClaudeProposer
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.models import BaselineValues, ClaudeLogin, DistanceUnit, ProposalRequest
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan, without_lifts
+from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REQUEST = ProposalRequest(
@@ -73,7 +73,7 @@ def test_a_result_turns_into_a_proposal_and_the_call_reads_nothing_from_the_host
 
     proposal = _proposer(query, tmp_path).propose(REQUEST)
 
-    assert proposal == without_lifts(design_plan())
+    assert proposal == design_plan()
     [(prompt, options)] = query.calls
     assert "Spring Half" in prompt
     assert options.tools == []

@@ -14,30 +14,38 @@ from run_app.adapters.claude_prompt import (
 )
 from run_app.errors import InvalidProposalError
 from run_app.guardrails import check
+from run_app.lifting import suggest
 from run_app.models import (
     BaselineValues,
     DistanceUnit,
+    ExerciseKey,
     Guardrail,
     GuardrailFailure,
+    LiftExercise,
     ProposalRequest,
     RunType,
     Weekday,
+    WeightUnit,
 )
 from tests.plans import (
+    GEAR,
     HALF,
+    LB_KG,
     MILE_M,
     STARTS_ON,
     TEMPLATE,
     ZONES,
     context,
     design_plan,
-    without_lifts,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MILES = DistanceUnit.MILES
-WEEK = {"week": 1, "phase": "base", "volume": 40, "long_run": 12}
+LB = WeightUnit.POUNDS
+WEEK = {"week": 1, "phase": "base", "volume": 40, "long_run": 12, "lift_sets": 4}
 SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
+EXERCISE = {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25}
+LIFT = {"week": 1, "weekday": "monday", "description": "", "exercises": [EXERCISE]}
 
 
 def _fixture(name: str) -> JsonValue:
@@ -46,15 +54,26 @@ def _fixture(name: str) -> JsonValue:
 
 def _request() -> ProposalRequest:
     baseline = BaselineValues(24 * MILE_M, 5, 10 * MILE_M, 372.8)
-    return ProposalRequest(HALF, STARTS_ON, 16, MILES, baseline, ZONES, TEMPLATE)
+    return ProposalRequest(
+        HALF,
+        STARTS_ON,
+        16,
+        MILES,
+        baseline,
+        ZONES,
+        TEMPLATE,
+        exercises=tuple(suggest(GEAR)),
+        gear=("Dumbbells", "Kettlebell", "Flat bench", "Sandbag"),
+    )
 
 
 def test_the_valid_proposal_gets_dates_pace_zones_and_meters_from_code() -> None:
-    proposal = parse_proposal(_fixture("proposal-valid.json"), STARTS_ON, MILES)
+    proposal = parse_proposal(_fixture("proposal-valid.json"), STARTS_ON, MILES, LB)
 
-    assert proposal == without_lifts(design_plan())
+    assert proposal == design_plan()
     intervals = next(s for s in proposal.sessions if s.run_type == RunType.INTERVAL)
     assert intervals.on.isoformat() == "2026-12-16"
+    assert proposal.lifts[1].on.isoformat() == "2026-12-11"
     assert check(proposal, context()) == []
 
 
@@ -63,7 +82,9 @@ def test_code_sets_the_pace_zone_of_each_run_type() -> None:
         {**SESSION, "weekday": list(Weekday)[i], "run_type": t} for i, t in enumerate(RunType)
     ]
 
-    proposal = parse_proposal({"weeks": [], "sessions": sessions}, STARTS_ON, MILES)
+    proposal = parse_proposal(
+        {"weeks": [], "sessions": sessions, "lifts": []}, STARTS_ON, MILES, LB
+    )
 
     assert {s.run_type: s.pace_zone for s in proposal.sessions} == {
         "easy": "easy",
@@ -75,44 +96,87 @@ def test_code_sets_the_pace_zone_of_each_run_type() -> None:
 
 
 def test_the_invalid_proposal_parses_and_fails_a_guardrail() -> None:
-    proposal = parse_proposal(_fixture("proposal-invalid.json"), STARTS_ON, MILES)
+    proposal = parse_proposal(_fixture("proposal-invalid.json"), STARTS_ON, MILES, LB)
 
     assert {f.guardrail for f in check(proposal, context())} == {Guardrail.LONG_RUN_SHARE}
 
 
 def test_kilometers_turn_into_meters() -> None:
-    proposal = parse_proposal({"weeks": [WEEK], "sessions": []}, STARTS_ON, DistanceUnit.KILOMETERS)
+    data = {"weeks": [WEEK], "sessions": [], "lifts": [LIFT]}
+
+    proposal = parse_proposal(data, STARTS_ON, DistanceUnit.KILOMETERS, WeightUnit.KILOGRAMS)
 
     assert (proposal.weeks[0].volume_m, proposal.weeks[0].long_run_m) == (40_000, 12_000)
+    assert proposal.weeks[0].lift_sets == 4
+    assert proposal.lifts[0].exercises == (LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25),)
+
+
+def test_pounds_turn_into_kilograms_and_timed_reps_stay_seconds() -> None:
+    plank = {"exercise": "side_plank", "sets": 2, "reps": 30, "load": 0}
+    data = {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": [EXERCISE, plank]}]}
+
+    [lift] = parse_proposal(data, STARTS_ON, MILES, LB).lifts
+
+    assert lift.on == STARTS_ON
+    assert lift.exercises == (
+        LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25 * LB_KG),
+        LiftExercise(ExerciseKey.SIDE_PLANK, 2, 30, 0),
+    )
 
 
 @pytest.mark.parametrize(
     "data",
     [
         "not an object",
-        {"weeks": []},
-        {"weeks": [], "sessions": [], "paces": []},
-        {"weeks": [{**WEEK, "week": 31}], "sessions": []},
-        {"weeks": [], "sessions": [{**SESSION, "week": 3}]},
-        {"weeks": [], "sessions": [{**SESSION, "weekday": "funday"}]},
-        {"weeks": [], "sessions": [{**SESSION, "distance": 0}]},
-        {"weeks": [], "sessions": [{**SESSION, "description": "x" * 61}]},
-        {"weeks": [], "sessions": [{**SESSION, "pace": "8:00"}]},
+        {"weeks": [], "sessions": []},
+        {"weeks": [], "sessions": [], "lifts": [], "paces": []},
+        {"weeks": [{**WEEK, "week": 31}], "sessions": [], "lifts": []},
+        {"weeks": [{**WEEK, "lift_sets": -1}], "sessions": [], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "week": 3}], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "weekday": "funday"}], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "distance": 0}], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "description": "x" * 61}], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "pace": "8:00"}], "lifts": []},
+        {"weeks": [], "sessions": [], "lifts": [{**LIFT, "week": 3}]},
+        {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": []}]},
+        {"weeks": [], "sessions": [], "lifts": [{**LIFT, "minutes": 40}]},
+        {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": [{**EXERCISE, "sets": 0}]}]},
+        {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": [{**EXERCISE, "load": -5}]}]},
+        {
+            "weeks": [],
+            "sessions": [],
+            "lifts": [{**LIFT, "exercises": [{**EXERCISE, "load": 1e308}]}],
+        },
+        {
+            "weeks": [],
+            "sessions": [],
+            "lifts": [{**LIFT, "exercises": [{**EXERCISE, "exercise": "bench_squat"}]}],
+        },
+        {
+            "weeks": [],
+            "sessions": [],
+            "lifts": [{**LIFT, "exercises": [{k: v for k, v in EXERCISE.items() if k != "reps"}]}],
+        },
+        {
+            "weeks": [],
+            "sessions": [],
+            "lifts": [{**LIFT, "exercises": [{**EXERCISE, "heavy_legs": True}]}],
+        },
     ],
 )
 def test_an_answer_off_the_schema_is_invalid(data: JsonValue) -> None:
     with pytest.raises(InvalidProposalError):
-        parse_proposal(data, STARTS_ON, MILES)
+        parse_proposal(data, STARTS_ON, MILES, LB)
 
 
 def test_the_schema_allows_sessions_in_the_detail_window_only() -> None:
-    assert '"week": {"enum": [1, 2]}' in json.dumps(PROPOSAL_SCHEMA)
+    assert json.dumps(PROPOSAL_SCHEMA).count('"week": {"enum": [1, 2]}') == 2
 
 
 def test_a_proposal_turns_back_into_the_answer() -> None:
-    body = proposal_body(design_plan(), STARTS_ON, MILES)
+    body = proposal_body(design_plan(), STARTS_ON, MILES, LB)
 
-    assert parse_proposal(body.model_dump(), STARTS_ON, MILES) == without_lifts(design_plan())
+    assert parse_proposal(body.model_dump(), STARTS_ON, MILES, LB) == design_plan()
     assert body.model_dump(mode="json") == _fixture("proposal-valid.json")
 
 
@@ -121,6 +185,10 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
 
     for value in ("+10%", "33%", "85%", "30 min", "±10%", "±5%", "3 weeks up to 21.1 km"):
         assert value in prompt
+    assert "at most 75% of the lowest build week" in prompt
+    assert "6 or more sets of legs exercises under load" in prompt
+    assert "2.5 min a set" in prompt
+    assert "legs and core first, a small amount of upper body" in prompt
 
 
 def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
@@ -131,7 +199,20 @@ def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
     assert "24.0 mi per week" in prompt
     assert "easy pace 10:00 /mi" in prompt
     assert "run days Tuesday, Wednesday, Thursday, Saturday, Sunday" in prompt
+    assert "lifting days Monday, Friday" in prompt
+    assert "goblet_squat: Goblet squat (legs); " in prompt
+    assert "side_plank: Side plank (core, timed)" in prompt
+    assert "back_squat" not in prompt
+    assert "Home gym gear: Dumbbells, Kettlebell, Flat bench, Sandbag." in prompt
+    assert "Loads are in pounds." in prompt
     assert "previous proposal" not in prompt
+
+
+def test_with_no_exercises_the_user_prompt_asks_for_no_lifts() -> None:
+    prompt = user_prompt(replace(_request(), exercises=(), gear=()))
+
+    assert "Exercise list: none." in prompt
+    assert "Home gym gear: none." in prompt
 
 
 def test_a_retry_holds_the_previous_proposal_and_its_failures() -> None:
@@ -141,6 +222,7 @@ def test_a_retry_holds_the_previous_proposal_and_its_failures() -> None:
     prompt = user_prompt(request)
 
     assert '"run_type":"interval"' in prompt
+    assert '"exercise":"goblet_squat","sets":3,"reps":8,"load":25.0' in prompt
     assert "- long_run_share (week 7): The long run is 36%." in prompt
     assert prompt.endswith("Return a corrected full proposal.")
 

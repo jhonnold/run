@@ -33,12 +33,14 @@ from run_app.models import (
     Event,
     Guardrail,
     GuardrailContext,
+    HomeGym,
     PlanState,
     ProposalRequest,
     Result,
+    WeightUnit,
 )
 from run_app.plan import plan_start
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
+from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -80,6 +82,7 @@ def client(migrated_engine: Engine, tmp_path: Path) -> Iterator[TestClient]:
     SqlResultStore(migrated_engine).save(RESULT, NOW)
     SqlSettingsStore(migrated_engine).save_weekly_template(TEMPLATE)
     SqlSettingsStore(migrated_engine).save_baseline(CORRECTIONS)
+    SqlSettingsStore(migrated_engine).save_home_gym(HomeGym(GEAR))
     with _client(migrated_engine, tmp_path) as client:
         yield client
 
@@ -101,6 +104,7 @@ def test_a_build_runs_in_the_background_and_the_plan_waits(
     assert (plan.state, len(plan.weeks)) == (PlanState.PENDING, 16)
     # The weeks of the valid proposal: the build asked the fake Claude, not the app's proposer.
     assert [w.volume_m for w in plan.weeks] == [w.volume_m for w in design_plan().weeks]
+    assert [s.exercises for s in plan.lifts] == [s.exercises for s in design_plan().lifts]
 
 
 def test_one_build_at_a_time(client: TestClient, migrated_engine: Engine) -> None:
@@ -175,6 +179,7 @@ def test_a_plan_that_fails_the_guardrails_now_stays_pending(
         json.loads((FIXTURES / "proposal-invalid.json").read_text()),
         STARTS_ON,
         DistanceUnit.MILES,
+        WeightUnit.POUNDS,
     )
     plan = SqlPlanStore(migrated_engine).add_pending(build.id, invalid, STARTS_ON, 24 * MILE_M, NOW)
 
