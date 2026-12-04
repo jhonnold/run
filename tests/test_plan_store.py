@@ -6,17 +6,21 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
-from run_app.adapters.tables import PlanSessionRow, PlanWeekRow
-from run_app.errors import BuildInProgressError
+from run_app.adapters.tables import PlanExerciseRow, PlanSessionRow, PlanWeekRow
+from run_app.errors import BuildInProgressError, SessionNotFoundError
 from run_app.models import (
     BuildState,
     BuildTry,
+    EquipmentProfile,
     Guardrail,
     GuardrailFailure,
+    HandMark,
     PlanKind,
     PlanState,
     Proposal,
+    SessionState,
 )
+from run_app.plan import week_of
 from tests.plans import HALF, MILE_M, STARTS_ON, design_plan
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -54,10 +58,13 @@ def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
     assert _without_ids(Proposal(plan.weeks, plan.sessions, plan.lifts)) == design_plan()
     assert all(item.id is not None for item in (*plan.weeks, *plan.sessions, *plan.lifts))
     with Session(migrated_engine) as session:
-        query = select(PlanSessionRow.plan_id, PlanWeekRow.plan_id).join(
-            PlanWeekRow, PlanSessionRow.week_id == PlanWeekRow.id
-        )
-        assert set(session.execute(query).all()) == {(plan.id, plan.id)}
+        query = select(
+            PlanSessionRow.on_date, PlanSessionRow.plan_id, PlanWeekRow.number, PlanWeekRow.plan_id
+        ).join(PlanWeekRow, PlanSessionRow.week_id == PlanWeekRow.id)
+        # Each session is in the week of its date, and the plan of the session is the week's.
+        rows = session.execute(query).all()
+    assert len(rows) == len(plan.sessions) + len(plan.lifts)
+    assert all(n == week_of(STARTS_ON, on) and p == wp == plan.id for on, p, n, wp in rows)
     assert plans.active() is None
     assert plans.get(plan.id + 1) is None
 
@@ -82,6 +89,40 @@ def test_one_plan_is_pending_and_one_is_active(migrated_engine: Engine) -> None:
 
     plans.reject(third.id)
     assert plans.active() is None
+
+
+def test_a_saved_lift_replaces_its_exercises_and_keeps_its_place(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    gym = replace(design_plan().lifts[0], profile=EquipmentProfile.GYM)
+    proposal = replace(design_plan(), lifts=(gym, design_plan().lifts[1]))
+    plan = plans.add_pending(_built(builds), proposal, STARTS_ON, BASELINE_M, AT)
+    monday, friday = plan.lifts
+    assert monday.profile is EquipmentProfile.GYM
+    assert (friday.profile, friday.mark) == (EquipmentProfile.HOME, None)
+    # The exercises come back in their new order, and the date of the lift stays.
+    marked = replace(
+        friday,
+        on=STARTS_ON,
+        exercises=friday.exercises[:0:-1],
+        description="Done",
+        state=SessionState.COMPLETED,
+        mark=HandMark(38, AT),
+    )
+
+    saved = plans.save_lift(marked)
+
+    assert saved == replace(marked, on=friday.on)
+    assert plans.plan_of_session(friday.id or 0) == replace(plan, lifts=(monday, saved))
+    with Session(migrated_engine) as session:
+        rows = session.scalars(
+            select(PlanExerciseRow).where(PlanExerciseRow.session_id == saved.id)
+        )
+        assert [row.position for row in rows] == [0, 1, 2]
+    assert plans.plan_of_session(plan.sessions[0].id or 0) == plans.get(plan.id)
+    assert plans.plan_of_session(10_000) is None
+    for missing in (replace(saved, id=None), replace(saved, id=plan.sessions[0].id)):
+        with pytest.raises(SessionNotFoundError):
+            plans.save_lift(missing)
 
 
 def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> None:

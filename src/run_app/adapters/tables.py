@@ -234,7 +234,8 @@ class PlanWeekRow(Base):
 class PlanSessionRow(Base):
     """One session of a plan, in a skeleton week: a run or a lift, by `kind`.
 
-    A lift has no run type, distance or pace zone. The pace zone is a zone name.
+    A lift has no run type, distance or pace zone. The pace zone is a zone name. Only a lift has
+    an equipment profile, and a lift with a hand mark has `marked_at` (UTC) and `marked_min`.
     """
 
     __tablename__ = "plan_session"
@@ -250,6 +251,9 @@ class PlanSessionRow(Base):
     pace_zone: Mapped[str | None] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     state: Mapped[str] = mapped_column(Text)
+    profile: Mapped[str | None] = mapped_column(Text)
+    marked_at: Mapped[datetime | None]
+    marked_min: Mapped[int | None]
 
 
 class PlanExerciseRow(Base):
@@ -286,3 +290,14 @@ class PlanBuildRow(Base):
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime | None]
+
+
+class LiftRebuildRow(Base):
+    """The calls to Claude of one rebuild of a lifting session. `at` is UTC with no offset."""
+
+    __tablename__ = "lift_rebuild"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("plan_session.id"))
+    tries: Mapped[int]
+    at: Mapped[datetime]

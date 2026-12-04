@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
-from run_app.errors import BuildInProgressError, GarminKeyRejectedError
+from run_app.errors import BuildInProgressError, GarminKeyRejectedError, SessionNotFoundError
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -20,6 +20,7 @@ from run_app.models import (
     HeartRateZoneFetch,
     HeartRateZones,
     HomeGym,
+    LiftingSession,
     Plan,
     PlanBuild,
     PlanKind,
@@ -329,11 +330,15 @@ class FakePlanBuildStore:
 
 
 class FakePlanStore:
-    """Keep plans in a list. A new plan takes the event of its build from `builds`."""
+    """Keep plans in a list. A new plan takes the event of its build from `builds`.
+
+    `rebuilds` holds the session id, tries and time of each lift rebuild.
+    """
 
     def __init__(self, builds: FakePlanBuildStore, *plans: Plan) -> None:
         self._builds = builds
         self.plans = list(plans)
+        self.rebuilds: list[tuple[int, int, datetime]] = []
 
     def add_pending(
         self,
@@ -381,6 +386,23 @@ class FakePlanStore:
 
     def reject(self, plan_id: int) -> None:
         self._set(plan_id, state=PlanState.REJECTED)
+
+    def plan_of_session(self, session_id: int) -> Plan | None:
+        return next(
+            (p for p in self.plans if session_id in {s.id for s in (*p.sessions, *p.lifts)}), None
+        )
+
+    def save_lift(self, lift: LiftingSession) -> LiftingSession:
+        plan = None if lift.id is None else self.plan_of_session(lift.id)
+        if plan is None or all(old.id != lift.id for old in plan.lifts):
+            raise SessionNotFoundError
+        saved = replace(lift, on=next(old.on for old in plan.lifts if old.id == lift.id))
+        lifts = tuple(saved if old.id == lift.id else old for old in plan.lifts)
+        self.plans[self.plans.index(plan)] = replace(plan, lifts=lifts)
+        return saved
+
+    def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
+        self.rebuilds.append((session_id, tries, at))
 
     def _set(self, plan_id: int, **changes: PlanState | datetime) -> Plan:
         index = next(i for i, p in enumerate(self.plans) if p.id == plan_id)

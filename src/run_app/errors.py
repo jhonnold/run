@@ -79,6 +79,10 @@ class PlanNotFoundError(Exception):
     """No plan has the id."""
 
 
+class SessionNotFoundError(Exception):
+    """No lifting session has the id."""
+
+
 class PlanNotPendingError(Exception):
     """The plan is not waiting for approval: it is active, replaced or rejected."""
 

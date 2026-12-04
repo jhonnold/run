@@ -18,8 +18,8 @@ class CallCounter(Protocol):
 
 
 class ClaudeManager:
-    """Report the Claude login and how many calls the plan builds made. Calls share the
-    subscription limits, so the runner sees them."""
+    """Report the Claude login and how many calls the plan builds and lift rebuilds made. Calls
+    share the subscription limits, so the runner sees them."""
 
     def __init__(self, probe: LoginProbe, builds: CallCounter, now: Callable[[], datetime]) -> None:
         self._probe = probe
