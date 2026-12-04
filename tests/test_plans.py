@@ -18,6 +18,7 @@ from run_app.errors import (
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
+    PlanPendingError,
 )
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -48,6 +49,7 @@ from run_app.models import (
     Result,
     RunType,
     SessionState,
+    TuneUpRace,
     Weekday,
     WeightUnit,
 )
@@ -744,6 +746,108 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     setup.today = day(2, 2)
     active = setup.manager.approve(pending.id)
     assert (active.id, active.state) == (pending.id, PlanState.ACTIVE)
+
+
+RACE_A2 = TuneUpRace("Spring 10K", 10_000, day(6, 5))
+
+
+def _races(plan: Plan) -> list[tuple[date, float, str]]:
+    return [
+        (s.on, s.distance_m, s.description) for s in plan.sessions if s.run_type is RunType.RACE
+    ]
+
+
+def _event_plan_setup(*answers: Proposal) -> Setup:
+    """The design plan is active, with a baseline of 24 mi, and nothing waits."""
+    setup = Setup(*answers)
+    setup.manager.reject(2)
+    setup.plans.plans[0] = replace(setup.plans.plans[0], baseline_weekly_m=24 * MILE_M)
+    return setup
+
+
+def test_a_change_to_the_tune_up_races_rebuilds_the_event_plan() -> None:
+    setup = _event_plan_setup(design_plan(), design_plan(), design_plan())
+
+    def change(*races: TuneUpRace) -> Plan:
+        active = setup.plans.active()
+        assert active is not None
+        build = setup.manager.change_tune_ups(races)
+        assert build.base_plan_id == active.id
+        setup.manager.run(build.id)
+        pending = setup.plans.pending()
+        assert pending is not None
+        return setup.manager.approve(pending.id)
+
+    # The race is a fixed session on its date.
+    first = change(replace(RACE_B, name=" Winter Half "))
+    assert first.event == replace(HALF, tune_ups=(RACE_B,))
+    assert _races(first) == [(RACE_B.run_on, RACE_B.distance_m, "Winter Half")]
+    # A second change keeps the race, and the races are in date order.
+    second = change(RACE_B, RACE_A2)
+    assert second.event is not None
+    assert second.event.tune_ups == (RACE_A2, RACE_B)
+    assert _races(second) == [
+        (RACE_A2.run_on, 10_000, "Spring 10K"),
+        (RACE_B.run_on, RACE_B.distance_m, "Winter Half"),
+    ]
+    # The runner removes a race.
+    third = change(RACE_A2)
+    assert _races(third) == [(RACE_A2.run_on, 10_000, "Spring 10K")]
+    assert [r.event for r in setup.proposer.requests] == [first.event, second.event, third.event]
+
+
+RACE_WEEK_2 = TuneUpRace("Parkrun", 5000, day(2, 5))
+"""A race in week 2, which has started on Wednesday of week 2."""
+
+
+@pytest.mark.parametrize(
+    ("plans", "races", "error"),
+    [
+        pytest.param("none", [RACE_B], MissingPlanInputError, id="no plan"),
+        pytest.param("maintenance", [RACE_B], MissingPlanInputError, id="maintenance"),
+        pytest.param("pending", [RACE_B], PlanPendingError, id="pending"),
+        pytest.param("running", [RACE_B], BuildInProgressError, id="running build"),
+        pytest.param("event", [replace(RACE_B, name=" ")], InvalidEventError, id="no name"),
+        pytest.param("event", [replace(RACE_B, distance_m=4000)], InvalidEventError, id="4 km"),
+        pytest.param(
+            "event", [RACE_B, replace(RACE_B, name="Other")], InvalidEventError, id="same day"
+        ),
+        pytest.param("event", [RACE_WEEK_2], InvalidEventError, id="added in a started week"),
+        pytest.param("kept", [], InvalidEventError, id="removed in a started week"),
+        pytest.param("kept", [RACE_WEEK_2], InvalidEventError, id="unchanged"),
+        pytest.param("event", [], InvalidEventError, id="still no race"),
+        pytest.param(
+            "event", [replace(RACE_B, run_on=day(16, 5))], InvalidEventError, id="event week"
+        ),
+        pytest.param("kept", [RACE_WEEK_2, RACE_B], None, id="kept race stays"),
+    ],
+)
+def test_a_change_to_the_tune_up_races_needs_an_event_plan_and_open_weeks(
+    plans: str, races: list[TuneUpRace], error: type[Exception] | None
+) -> None:
+    """On Wednesday of week 2, with the design plan active."""
+    setup = Setup() if plans == "pending" else _event_plan_setup()
+    setup.today = day(2, 2)
+    active = setup.plans.plans[0]
+    if plans == "none":
+        setup.plans.plans = []
+    elif plans == "maintenance":
+        setup.plans.plans = [_maintenance_plan(1)]
+    elif plans == "running":
+        setup.builds.start(HALF, NOW)
+    elif plans == "kept":
+        assert active.event is not None
+        setup.plans.plans[0] = replace(active, event=replace(active.event, tune_ups=(RACE_WEEK_2,)))
+    builds = dict(setup.builds.builds)
+
+    if error is not None:
+        with pytest.raises(error):
+            setup.manager.change_tune_ups(races)
+        assert setup.builds.builds == builds
+    else:
+        build = setup.manager.change_tune_ups(races)
+        assert build.event is not None
+        assert build.event.tune_ups == (RACE_WEEK_2, RACE_B)
 
 
 def _weeks_of_runs(easy_mi: float) -> tuple[Activity, ...]:
