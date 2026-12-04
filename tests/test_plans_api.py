@@ -51,6 +51,7 @@ from run_app.models import (
     HomeGym,
     LiftRequest,
     PaceZoneName,
+    Phase,
     Plan,
     PlanKind,
     PlanState,
@@ -59,11 +60,13 @@ from run_app.models import (
     Result,
     RunType,
     SessionState,
+    SkeletonWeek,
     TuneUpRace,
     Weekday,
     WeeklyTemplate,
     WeightUnit,
 )
+from run_app.pace_zones import pace_zones
 from run_app.plan import (
     DETAIL_WEEKS,
     MAINTENANCE_WEEKS,
@@ -814,6 +817,103 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
                 {e.exercise for e in switched.exercises}
             )
             switched = rebuilt
+
+
+def _check_edited(request: ProposalRequest) -> None:
+    """The kept weeks and the weeks that the proposer gives pass, and a first `retry` try breaks
+    one long run in an open week."""
+    kept = request.kept
+    assert kept is not None
+    context = GuardrailContext(
+        request.event,
+        STARTS_ON,
+        request.template,
+        request.baseline.weekly_distance_m,
+        request.zones,
+        frozenset(e.key for e in request.exercises),
+        gym_exercises=frozenset(e.key for e in suggest(FULL_GYM)),
+        first_week=request.first_week,
+    )
+
+    def proposed(proposer: GeneratedProposer) -> Proposal:
+        later = proposer.propose(request)
+        return Proposal(
+            (*kept.weeks, *later.weeks),
+            (*kept.sessions, *later.sessions),
+            (*kept.lifts, *later.lifts),
+        )
+
+    proposal = proposed(GeneratedProposer())
+    assert check(proposal, context) == []
+    assert len(proposal.weeks) == request.weeks
+    assert max(DETAIL_WEEKS, request.weeks // 2) + 1 >= request.first_week
+    broken = proposed(GeneratedProposer(retry=True))
+    assert [f.guardrail for f in check(broken, context)] == [Guardrail.LONG_RUN_SHARE]
+
+
+@pytest.mark.parametrize(
+    ("first_week", "distance_m", "weeks", "goal_s"),
+    [
+        pytest.param(3, HALF.distance_m, 12, HALF.goal_s, id="earlier date"),
+        pytest.param(3, HALF.distance_m, 20, HALF.goal_s, id="later date"),
+        pytest.param(5, 10_000, 16, HALF.goal_s, id="10K"),
+        pytest.param(5, 42_195, 16, HALF.goal_s, id="marathon"),
+        pytest.param(3, HALF.distance_m, 16, 6120, id="goal only"),
+    ],
+)
+def test_the_generated_rebuild_of_an_edited_event_passes(
+    first_week: int, distance_m: float, weeks: int, goal_s: float
+) -> None:
+    """The base is the generated plan of the half marathon in 16 weeks from 24 mi. The edited
+    event keeps its start, and the rebuild keeps the weeks before `first_week`."""
+    baseline = BaselineValues(24 * MILE_M, 5, 10 * MILE_M, 372.8)
+    exercises = tuple(suggest(GEAR))
+    base = ProposalRequest(
+        HALF, STARTS_ON, 16, DistanceUnit.MILES, baseline, ZONES, TEMPLATE, exercises=exercises
+    )
+    whole = GeneratedProposer().propose(base)
+    kept = Proposal(
+        whole.weeks[: first_week - 1],
+        tuple(s for s in whole.sessions if week_of(STARTS_ON, s.on) < first_week),
+        tuple(lift for lift in whole.lifts if week_of(STARTS_ON, lift.on) < first_week),
+    )
+    run_on = STARTS_ON + timedelta(weeks=weeks - 1, days=6)
+    event = Event("Race", distance_m, run_on, goal_s)
+    request = replace(base, event=event, weeks=weeks, first_week=first_week, kept=kept)
+
+    _check_edited(request)
+
+
+def test_the_generated_rebuild_of_the_links_plan_passes() -> None:
+    """The plan of `web/e2e/seed_links.py`: 12 weeks of 30 km from a 29 km baseline, on its
+    template, rebuilt from week 3 for a new goal. Week 3 grows from the kept 30 km."""
+    template = WeeklyTemplate(
+        frozenset({Weekday.TUESDAY, Weekday.THURSDAY, Weekday.FRIDAY, Weekday.SATURDAY}),
+        Weekday.SATURDAY,
+        frozenset({Weekday.TUESDAY}),
+        75,
+        150,
+    )
+    zones = pace_zones(Result(5000, 1200, TODAY, "Park 5K"))
+    weeks = tuple(
+        SkeletonWeek(n, STARTS_ON + timedelta(weeks=n - 1), Phase.BASE, 30_000, 16_000)
+        for n in (1, 2)
+    )
+    event = Event("Spring Half", 21_097.5, STARTS_ON + timedelta(weeks=12, days=-1), 6600)
+    request = ProposalRequest(
+        event,
+        STARTS_ON,
+        12,
+        DistanceUnit.MILES,
+        BaselineValues(29_000, 4, 16_000, 372.8),
+        zones,
+        template,
+        exercises=tuple(suggest(frozenset())),
+        first_week=3,
+        kept=Proposal(weeks, (), ()),
+    )
+
+    _check_edited(request)
 
 
 def _capacity_m(template: WeeklyTemplate) -> float:
