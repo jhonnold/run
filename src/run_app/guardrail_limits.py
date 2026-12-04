@@ -27,6 +27,9 @@ VOLUME_MATCH = 0.10
 HEAVY_LEG_SETS = 6
 """A lifting session with at least this many sets of legs exercises under load is heavy legs."""
 
+LIFTING_DROP_MAX = 0.75
+"""The lifting load of each peak and taper week is at most this share of the lowest build week."""
+
 MINUTES_PER_SET = 2.5
 """Code takes this many minutes for each set of a lifting session, rest included."""
 

@@ -45,7 +45,7 @@ from tests.fakes import (
     FakeResultStore,
     FakeSettingsStore,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
+from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan, without_lifts
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -59,7 +59,7 @@ SHAPE = InvalidProposalError("weeks: Field required")
 
 
 def _plan(plan_id: int, state: PlanState) -> Plan:
-    weeks, sessions = design_plan().weeks, design_plan().sessions
+    weeks, sessions = without_lifts(design_plan()).weeks, without_lifts(design_plan()).sessions
     return Plan(plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, sessions, NOW)
 
 
@@ -100,7 +100,7 @@ class Setup:
 
 
 def test_a_valid_proposal_waits_for_approval() -> None:
-    setup = Setup(design_plan())
+    setup = Setup(without_lifts(design_plan()))
     old = list(setup.plans.plans)
 
     build_id = setup.build()
@@ -114,8 +114,8 @@ def test_a_valid_proposal_waits_for_approval() -> None:
     assert rejected == replace(old[1], state=PlanState.REJECTED)
     assert (pending.state, pending.weeks, pending.sessions) == (
         PlanState.PENDING,
-        design_plan().weeks,
-        design_plan().sessions,
+        without_lifts(design_plan()).weeks,
+        without_lifts(design_plan()).sessions,
     )
     assert pending.baseline_weekly_m == BASELINE.weekly_distance_m
     build = setup.manager.latest_build()
@@ -129,7 +129,7 @@ def test_a_valid_proposal_waits_for_approval() -> None:
 
 
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:
-    setup = Setup(INVALID, SHAPE, design_plan())
+    setup = Setup(INVALID, SHAPE, without_lifts(design_plan()))
 
     setup.build()
 
@@ -139,7 +139,7 @@ def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> N
     assert {f.guardrail for f in second.failures} == {Guardrail.LONG_RUN_SHARE}
     assert third.previous == INVALID
     assert third.failures == (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(SHAPE)),)
-    assert setup.plans.plans[-1].weeks == design_plan().weeks
+    assert setup.plans.plans[-1].weeks == without_lifts(design_plan()).weeks
     build = setup.manager.latest_build()
     assert build is not None
     assert build.state is BuildState.READY
@@ -188,7 +188,7 @@ def test_a_claude_error_ends_the_build_at_once(error: Exception, message: str) -
 
 
 def test_an_unexpected_error_fails_the_build_and_a_new_one_can_start() -> None:
-    setup = Setup(RuntimeError("database is locked"), design_plan())
+    setup = Setup(RuntimeError("database is locked"), without_lifts(design_plan()))
 
     failed = setup.build()
 
@@ -243,7 +243,7 @@ def test_an_event_out_of_range_is_invalid(event: Event) -> None:
 
 
 def test_no_plan_is_active_until_the_runner_approves_it() -> None:
-    setup = Setup(design_plan())
+    setup = Setup(without_lifts(design_plan()))
     setup.plans.plans = []
     setup.build()
     pending = setup.manager.plans().pending

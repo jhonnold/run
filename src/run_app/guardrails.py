@@ -3,13 +3,16 @@
 It never raises on a malformed proposal. It reports what it can check and skips the rest.
 """
 
+from collections import Counter
 from collections.abc import Callable
 from datetime import date, timedelta
 
 from run_app.guardrail_limits import (
+    LIFTING_DROP_MAX,
     LONG_RUN_MATCH,
     LONG_RUN_SHARE_MAX,
     MAX_HARD_DAYS_IN_A_ROW,
+    MINUTES_PER_SET,
     REDUCED_RUN_MAX_MIN,
     TAPER_WEEK_MAX,
     VOLUME_MATCH,
@@ -18,6 +21,7 @@ from run_app.guardrail_limits import (
     within,
 )
 from run_app.lifting import heavy_legs
+from run_app.lifting import minutes as lift_minutes
 from run_app.models import (
     Disruption,
     DisruptionMode,
@@ -193,6 +197,37 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
     return failures
 
 
+def _exercises(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    return [
+        GuardrailFailure(
+            Guardrail.EXERCISES,
+            f"The lifting session on {lift.on} has {e.exercise}, which is not an approved exercise "
+            "that the home gym gear allows.",
+            week_of(context.starts_on, lift.on),
+        )
+        for lift in proposal.lifts
+        for e in lift.exercises
+        if e.exercise not in context.exercises
+    ]
+
+
+def _lifting_load(proposal: Proposal, _: GuardrailContext) -> list[GuardrailFailure]:
+    build = [week.lift_sets for week in proposal.weeks if week.phase == Phase.BUILD]
+    if not build:
+        return []
+    return [
+        GuardrailFailure(
+            Guardrail.LIFTING_LOAD,
+            f"The lifting load of {week.phase} week {week.number} is {week.lift_sets} sets (max "
+            f"{_percent(LIFTING_DROP_MAX)} of the lowest build week, {min(build)} sets).",
+            week.number,
+        )
+        for week in sorted(proposal.weeks, key=lambda w: w.number)
+        if week.phase in {Phase.PEAK, Phase.TAPER}
+        and not within(week.lift_sets, min(build) * LIFTING_DROP_MAX)
+    ]
+
+
 def _skeleton_weeks(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     count = week_count(context.starts_on, context.event.run_on)
     numbers = sorted(week.number for week in proposal.weeks)
@@ -218,7 +253,7 @@ def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int
 
 
 def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    return [
+    failures = [
         GuardrailFailure(
             Guardrail.DETAIL_WINDOW,
             f"Week {number} has no sessions."
@@ -229,6 +264,16 @@ def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[Guardr
         for number, sessions in sorted(_sessions_by_week(proposal, context).items())
         if (number in _WINDOW) != bool(sessions)
     ]
+    failures.extend(
+        GuardrailFailure(
+            Guardrail.DETAIL_WINDOW,
+            f"A lifting session in week {number}: only weeks 1 to {DETAIL_WEEKS} have sessions.",
+            number,
+        )
+        for lift in proposal.lifts
+        if (number := week_of(context.starts_on, lift.on)) not in _WINDOW
+    )
+    return failures
 
 
 def _weekday(on: date) -> Weekday:
@@ -245,6 +290,28 @@ def _run_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFa
         for session in proposal.sessions
         if _weekday(session.on) not in context.template.run_days
     ]
+
+
+def _lifting_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    failures = [
+        GuardrailFailure(
+            Guardrail.LIFTING_DAYS,
+            f"A lifting session on {lift.on.strftime('%A')} {lift.on}, which is not a lifting day.",
+            week_of(context.starts_on, lift.on),
+        )
+        for lift in proposal.lifts
+        if _weekday(lift.on) not in context.template.lifting_days
+    ]
+    failures.extend(
+        GuardrailFailure(
+            Guardrail.LIFTING_DAYS,
+            f"{count} lifting sessions on {on}: one a day at most.",
+            week_of(context.starts_on, on),
+        )
+        for on, count in sorted(Counter(lift.on for lift in proposal.lifts).items())
+        if count > 1
+    )
+    return failures
 
 
 def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -292,11 +359,31 @@ def _session_length(proposal: Proposal, context: GuardrailContext) -> list[Guard
         and (minutes := _minutes(week.long_run_m, PaceZoneName.EASY, context.zones)) is not None
         and not within(minutes, template.max_long_run_min)
     )
+    failures.extend(
+        GuardrailFailure(
+            Guardrail.SESSION_LENGTH,
+            f"The lifting session on {lift.on} takes {length:.0f} min at "
+            f"{MINUTES_PER_SET} min a set (max {template.max_session_min} min).",
+            week_of(context.starts_on, lift.on),
+        )
+        for lift in proposal.lifts
+        if not within(length := lift_minutes(lift), template.max_session_min)
+    )
     return failures
 
 
 def _off_by(value: float, target: float, share: float) -> bool:
     return not within(abs(value - target), target * share)
+
+
+def _lift_sets(proposal: Proposal, context: GuardrailContext, number: int) -> int:
+    """The sets of the lifting sessions of week `number`."""
+    return sum(
+        e.sets
+        for lift in proposal.lifts
+        if week_of(context.starts_on, lift.on) == number
+        for e in lift.exercises
+    )
 
 
 def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -328,6 +415,19 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
                     number,
                 )
             )
+    for number in _WINDOW:
+        week = skeleton.get(number)
+        if week is not None and _off_by(
+            _lift_sets(proposal, context, number), week.lift_sets, VOLUME_MATCH
+        ):
+            failures.append(
+                GuardrailFailure(
+                    Guardrail.VOLUME_MATCH,
+                    f"The sets of the lifting sessions of week {number} must add up to its "
+                    f"lifting load, ±{_percent(VOLUME_MATCH)}.",
+                    number,
+                )
+            )
     event_week = skeleton.get(week_count(context.starts_on, context.event.run_on))
     if event_week is not None and _off_by(
         event_week.long_run_m, context.event.distance_m, LONG_RUN_MATCH
@@ -350,6 +450,8 @@ GUARDRAILS: dict[Guardrail, Rule] = {
     Guardrail.HEAVY_LEGS: _heavy_legs,
     Guardrail.TAPER: _taper,
     Guardrail.DISRUPTIONS: _disruptions,
+    Guardrail.EXERCISES: _exercises,
+    Guardrail.LIFTING_LOAD: _lifting_load,
 }
 """The guardrails of the specification."""
 
@@ -357,6 +459,7 @@ STRUCTURE_RULES: dict[Guardrail, Rule] = {
     Guardrail.SKELETON_WEEKS: _skeleton_weeks,
     Guardrail.DETAIL_WINDOW: _detail_window,
     Guardrail.RUN_DAYS: _run_days,
+    Guardrail.LIFTING_DAYS: _lifting_days,
     Guardrail.LONG_RUN_DAY: _long_run_day,
     Guardrail.SESSION_LENGTH: _session_length,
     Guardrail.VOLUME_MATCH: _volume_match,

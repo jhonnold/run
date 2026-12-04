@@ -8,6 +8,7 @@ from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
     ExerciseKey,
+    GearKey,
     Guardrail,
     GuardrailContext,
     LiftExercise,
@@ -19,14 +20,17 @@ from run_app.models import (
 )
 from run_app.plan import week_of
 from tests.plans import (
+    GEAR,
     LB_KG,
     STARTS_ON,
+    allowed,
     context,
     day,
     design_plan,
     run,
     with_run,
     with_week,
+    without_lifts,
 )
 
 Breaker = Callable[[Proposal, GuardrailContext], tuple[Proposal, GuardrailContext]]
@@ -34,6 +38,25 @@ Breaker = Callable[[Proposal, GuardrailContext], tuple[Proposal, GuardrailContex
 
 def _plan(change: Callable[[Proposal], Proposal]) -> Breaker:
     return lambda proposal, context: (change(proposal), context)
+
+
+def _context(change: Callable[[GuardrailContext], GuardrailContext]) -> Breaker:
+    return lambda proposal, context: (proposal, change(context))
+
+
+def _lift_sets(proposal: Proposal, number: int, sets: int) -> Proposal:
+    """The proposal with the lifting load of week `number` changed."""
+    weeks = tuple(replace(w, lift_sets=sets) if w.number == number else w for w in proposal.weeks)
+    return replace(proposal, weeks=weeks)
+
+
+def _exercise(
+    proposal: Proposal, day_of: date, key: ExerciseKey, **changes: ExerciseKey | int
+) -> Proposal:
+    """The proposal with the exercise `key` of the lift on `day_of` changed."""
+    lift = next(lift for lift in proposal.lifts if lift.on == day_of)
+    exercises = tuple(replace(e, **changes) if e.exercise == key else e for e in lift.exercises)
+    return _lifts(proposal, day_of, exercises=exercises)
 
 
 def _with_lift(proposal: Proposal, lift: LiftingSession) -> Proposal:
@@ -128,13 +151,31 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         # The Saturday run of the reduced weekend is a 2 mi threshold run.
         _plan(lambda p: with_run(p, day(2, 5), RunType.THRESHOLD, 2)),
     ],
+    Guardrail.EXERCISES: [
+        # A back squat, which the gear does not allow and the list does not hold.
+        _plan(
+            lambda p: _exercise(
+                p, day(1, 0), ExerciseKey.GOBLET_SQUAT, exercise=ExerciseKey.BACK_SQUAT
+            )
+        ),
+        # The dumbbells leave the home gym, so it no longer allows Friday's dumbbell row.
+        _context(lambda c: replace(c, exercises=allowed(GEAR - {GearKey.DUMBBELLS}))),
+    ],
+    Guardrail.LIFTING_LOAD: [
+        # Peak week 11 at 16 sets is over 75% of the 20 sets of the build weeks.
+        _plan(lambda p: _lift_sets(p, 11, 16)),
+        # Taper week 14 at 20 sets is equal to the lowest build week.
+        _plan(lambda p: _lift_sets(p, 14, 20)),
+    ],
     Guardrail.SKELETON_WEEKS: [
         # Week 8 is missing.
         _plan(lambda p: replace(p, weeks=tuple(w for w in p.weeks if w.number != 8))),
     ],
     # An easy run on Tuesday of week 3, past the detail window.
     Guardrail.DETAIL_WINDOW: [
-        _plan(lambda p: replace(p, sessions=(*p.sessions, run(day(3, 1), RunType.EASY, 4))))
+        _plan(lambda p: replace(p, sessions=(*p.sessions, run(day(3, 1), RunType.EASY, 4)))),
+        # Friday's lift of week 1 comes again on Friday of week 3.
+        _plan(lambda p: replace(p, lifts=(*p.lifts, replace(p.lifts[1], on=day(3, 4))))),
     ],
     # Thursday's run of week 1 moves to Friday, which is not a run day.
     Guardrail.RUN_DAYS: [
@@ -147,6 +188,12 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
             )
         )
     ],
+    Guardrail.LIFTING_DAYS: [
+        # Friday's lift of week 1 moves to Tuesday, which is not a lifting day.
+        _plan(lambda p: _lifts(p, day(1, 4), on=day(1, 1))),
+        # Friday's lift of week 1 moves to Monday, which then holds 2 lifts.
+        _plan(lambda p: _lifts(p, day(1, 4), on=day(1, 0))),
+    ],
     # The long run of week 1 moves to Saturday, and Sunday takes the easy run.
     Guardrail.LONG_RUN_DAY: [
         _plan(
@@ -157,7 +204,9 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
     Guardrail.SESSION_LENGTH: [
         _plan(
             lambda p: with_run(with_run(p, day(1, 1), RunType.EASY, 8), day(1, 3), RunType.EASY, 1)
-        )
+        ),
+        # Monday's lift of week 1 grows to 31 sets: 77.5 min at 2.5 min a set (max 75).
+        _plan(lambda p: _lift_sets(_exercise(p, day(1, 0), ExerciseKey.DEAD_BUG, sets=23), 1, 41)),
     ],
     Guardrail.VOLUME_MATCH: [
         # Saturday of week 1 drops to 1 mi: the week adds up to 23 of 26 mi, 12% short.
@@ -168,6 +217,10 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         ),
         # The long run of the event week is 30 mi, not the 13.1 mi of the half.
         _plan(lambda p: with_week(p, 16, long_run_mi=30)),
+        # The lifting load of week 1 is 26 sets, 30% over the 20 sets of its lifts.
+        _plan(lambda p: _lift_sets(p, 1, 26)),
+        # Week 2 has a lifting load of 4 sets and no lifts.
+        _plan(lambda p: _lift_sets(p, 2, 4)),
     ],
 }
 CASES = [
@@ -179,6 +232,15 @@ CASES = [
 
 def test_the_design_plan_passes() -> None:
     assert check(design_plan(), context()) == []
+    assert check(without_lifts(design_plan()), context()) == []
+
+
+def test_with_no_build_weeks_any_lifting_load_passes() -> None:
+    weeks = tuple(
+        replace(w, phase=Phase.BASE) if w.phase == Phase.BUILD else w for w in design_plan().weeks
+    )
+
+    assert check(_lift_sets(replace(design_plan(), weeks=weeks), 11, 20), context()) == []
 
 
 @pytest.mark.parametrize(("guardrail", "breaker"), CASES)
