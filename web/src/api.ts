@@ -33,7 +33,7 @@ export class GarminError extends Error {
 
 type ErrorClass = new (message: string, options?: ErrorOptions) => Error;
 
-const INVALID = "The backend returned an invalid response.";
+export const INVALID = "The backend returned an invalid response.";
 
 function errorDetail(body: unknown): string | null {
   if (typeof body !== "object" || body === null || !("detail" in body)) {
@@ -54,7 +54,7 @@ function errorDetail(body: unknown): string | null {
   return messages.length > 0 ? messages.join(" ") : null;
 }
 
-async function requestJson(
+export async function requestJson(
   path: string,
   Fail: ErrorClass,
   init?: RequestInit,
