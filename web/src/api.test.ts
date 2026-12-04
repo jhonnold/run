@@ -910,6 +910,7 @@ describe("the plans client", () => {
     pace_zone: "threshold",
     description: "2 x 2 mi",
     state: "planned",
+    activity: null,
   };
   const lift = {
     id: 8,
@@ -942,6 +943,7 @@ describe("the plans client", () => {
         load_kg: 0,
       },
     ],
+    activity: null,
   };
   const plan = {
     id: 3,
@@ -1008,6 +1010,7 @@ describe("the plans client", () => {
             paceZone: "threshold",
             description: "2 x 2 mi",
             state: "planned",
+            activity: null,
           },
         ],
         lifts: [
@@ -1042,6 +1045,7 @@ describe("the plans client", () => {
                 loadKg: 0,
               },
             ],
+            activity: null,
           },
         ],
         createdAt: "2026-12-04T18:00:00",
@@ -1088,10 +1092,47 @@ describe("the plans client", () => {
     expect(plans.active?.lifts[0]?.state).toBe("missed");
   });
 
+  it("reads the activity linked to a run and a lifting session", async () => {
+    const run = {
+      garmin_id: 31,
+      name: "Morning run",
+      distance_m: 7400,
+      duration_s: 2400,
+    };
+    const strength = {
+      garmin_id: 32,
+      name: "Strength",
+      distance_m: null,
+      duration_s: 2460,
+    };
+    const active = {
+      ...plan,
+      sessions: [{ ...session, state: "partial", activity: run }],
+      lifts: [{ ...lift, state: "completed", activity: strength }],
+    };
+    stubFetch(() => Promise.resolve(Response.json({ active, pending: null })));
+
+    const plans = await plansClient.get();
+
+    expect(plans.active?.sessions[0]?.activity).toEqual({
+      garminId: 31,
+      name: "Morning run",
+      distanceM: 7400,
+      durationS: 2400,
+    });
+    expect(plans.active?.lifts[0]?.activity).toEqual({
+      garminId: 32,
+      name: "Strength",
+      distanceM: null,
+      durationS: 2460,
+    });
+  });
+
   it.each([
     ["a session state", { state: "done" }],
     ["an equipment profile", { profile: "garage" }],
     ["a hand mark with no minutes", { marked_min: "38" }],
+    ["a linked activity with no id", { activity: { name: "Strength" } }],
   ])("fails on %s it does not know", async (_, change) => {
     const odd = { ...plan, lifts: [{ ...lift, ...change }] };
     stubFetch(() =>

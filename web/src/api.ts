@@ -1310,6 +1310,14 @@ const SESSION_STATES = [
 /** A hand mark or a link completes a session. Partial: the linked run is well short of the plan. */
 export type SessionState = (typeof SESSION_STATES)[number];
 
+/** The activity linked to a session. A strength activity has no distance. */
+export interface SessionActivity {
+  garminId: number;
+  name: string;
+  distanceM: number | null;
+  durationS: number;
+}
+
 /** A run session of the detail window. Its paces come from the pace zones. */
 export interface RunSession {
   id: number | null;
@@ -1320,6 +1328,8 @@ export interface RunSession {
   paceZone: PaceZoneName;
   description: string;
   state: SessionState;
+  /** The activity linked to the session; null with no link. */
+  activity: SessionActivity | null;
 }
 
 /** One exercise of a lifting session. The repetitions of a timed exercise are seconds. */
@@ -1356,6 +1366,8 @@ export interface LiftingSession {
   /** The minutes of the hand mark; null with no hand mark. */
   markedMin: number | null;
   exercises: LiftExercise[];
+  /** The activity linked to the session; null with no link. */
+  activity: SessionActivity | null;
 }
 
 export interface Plan {
@@ -1545,6 +1557,29 @@ function parseSkeletonWeek(item: unknown): SkeletonWeek {
   throw new PlansError(INVALID);
 }
 
+function parseSessionActivity(item: unknown): SessionActivity | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "garmin_id" in item &&
+    typeof item.garmin_id === "number" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "distance_m" in item &&
+    isNumberOrNull(item.distance_m) &&
+    "duration_s" in item &&
+    typeof item.duration_s === "number"
+  ) {
+    return {
+      garminId: item.garmin_id,
+      name: item.name,
+      distanceM: item.distance_m,
+      durationS: item.duration_s,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
 function parseRunSession(item: unknown): RunSession {
   if (
     typeof item === "object" &&
@@ -1562,7 +1597,8 @@ function parseRunSession(item: unknown): RunSession {
     "description" in item &&
     typeof item.description === "string" &&
     "state" in item &&
-    isOneOf(SESSION_STATES, item.state)
+    isOneOf(SESSION_STATES, item.state) &&
+    "activity" in item
   ) {
     return {
       id: item.id,
@@ -1572,6 +1608,7 @@ function parseRunSession(item: unknown): RunSession {
       paceZone: item.pace_zone,
       description: item.description,
       state: item.state,
+      activity: parseSessionActivity(item.activity),
     };
   }
   throw new PlansError(INVALID);
@@ -1635,7 +1672,8 @@ function parseLiftingSession(item: unknown): LiftingSession {
     "marked_min" in item &&
     isNumberOrNull(item.marked_min) &&
     "exercises" in item &&
-    Array.isArray(item.exercises)
+    Array.isArray(item.exercises) &&
+    "activity" in item
   ) {
     return {
       id: item.id,
@@ -1649,6 +1687,7 @@ function parseLiftingSession(item: unknown): LiftingSession {
       markedAt: item.marked_at,
       markedMin: item.marked_min,
       exercises: item.exercises.map(parseLiftExercise),
+      activity: parseSessionActivity(item.activity),
     };
   }
   throw new PlansError(INVALID);

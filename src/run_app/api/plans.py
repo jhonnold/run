@@ -20,6 +20,7 @@ from run_app.errors import (
 )
 from run_app.managers.plans import MAX_EVENT_NAME, PlanManager
 from run_app.models import (
+    Activity,
     BuildState,
     EquipmentProfile,
     Event,
@@ -119,6 +120,15 @@ class SkeletonWeekBody(BaseModel):
     """The lifting load: the sets of the lifting sessions of the week."""
 
 
+class SessionActivityBody(BaseModel):
+    """The activity linked to a session. A strength activity has no distance."""
+
+    garmin_id: int
+    name: str
+    distance_m: float | None
+    duration_s: float
+
+
 class RunSessionBody(BaseModel):
     """A run session. The paces of its zone come from `GET /api/pace-zones`."""
 
@@ -129,6 +139,8 @@ class RunSessionBody(BaseModel):
     pace_zone: PaceZoneName
     description: str
     state: SessionState
+    activity: SessionActivityBody | None
+    """The activity linked to the session. None: no link."""
 
 
 class LiftExerciseBody(BaseModel):
@@ -163,6 +175,8 @@ class LiftingSessionBody(BaseModel):
     marked_min: int | None
     """The duration of the hand mark."""
     exercises: list[LiftExerciseBody]
+    activity: SessionActivityBody | None
+    """The activity linked to the session. None: no link."""
 
 
 class PlanBody(BaseModel):
@@ -285,6 +299,17 @@ def _lift_exercise_body(e: LiftExercise) -> LiftExerciseBody:
     )
 
 
+def _activity_body(activity: Activity | None) -> SessionActivityBody | None:
+    if activity is None:
+        return None
+    return SessionActivityBody(
+        garmin_id=activity.garmin_id,
+        name=activity.name,
+        distance_m=activity.distance_m,
+        duration_s=activity.duration_s,
+    )
+
+
 def _lift_body(lift: LiftingSession) -> LiftingSessionBody:
     return LiftingSessionBody(
         id=lift.id,
@@ -298,6 +323,7 @@ def _lift_body(lift: LiftingSession) -> LiftingSessionBody:
         marked_at=None if lift.mark is None else lift.mark.at,
         marked_min=None if lift.mark is None else lift.mark.minutes,
         exercises=[_lift_exercise_body(e) for e in lift.exercises],
+        activity=_activity_body(lift.activity),
     )
 
 
@@ -332,6 +358,7 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
                 pace_zone=s.pace_zone,
                 description=s.description,
                 state=s.state,
+                activity=_activity_body(s.activity),
             )
             for s in plan.sessions
         ],
