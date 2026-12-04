@@ -22,8 +22,9 @@ from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import NOT_LOGGED_IN
 from run_app.managers.settings import SettingsManager
 from run_app.models import HomeGym, Plan, Result
+from run_app.recovery import block_start, recovery_block
 from tests.fakes import FakeLiftProposer
-from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, design_plan
+from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -155,3 +156,40 @@ def test_the_runner_marks_a_session_and_undoes_the_mark(plan: Plan) -> None:
         409,
         "This lifting session has no hand mark.",
     )
+
+
+def test_the_runner_marks_a_mobility_session_done_and_undoes_the_mark(
+    plan: Plan, migrated_engine: Engine
+) -> None:
+    first = block_start(HALF.run_on)
+    proposal = recovery_block(first, 2, TEMPLATE, ZONES, 64_000, today=first)
+    block = SqlPlanStore(migrated_engine).add_recovery(plan.id, proposal, first, 64_000, NOW)
+    assert block is not None
+    mobility = block.mobility[0].id
+    url = f"/api/mobility-sessions/{mobility}/mark"
+    with _client(migrated_engine, FakeLiftProposer()) as client:
+        marked = client.post(url)
+        again = client.post(url)
+        undone = client.delete(url)
+        unmarked = client.delete(url)
+        not_found = [
+            client.post(f"/api/mobility-sessions/{session_id}/mark")
+            for session_id in (999, block.sessions[0].id, plan.lifts[0].id)
+        ]
+
+    done = marked.json()["active"]["mobility"][0]
+    assert (marked.status_code, done["id"], done["state"]) == (200, mobility, "completed")
+    assert done["marked_at"] is not None
+    assert (again.status_code, again.json()["detail"]) == (
+        409,
+        "This mobility session is already done.",
+    )
+    planned = undone.json()["active"]["mobility"][0]
+    assert (planned["state"], planned["marked_at"]) == ("planned", None)
+    assert (unmarked.status_code, unmarked.json()["detail"]) == (
+        409,
+        "This mobility session has no hand mark.",
+    )
+    assert [(r.status_code, r.json()["detail"]) for r in not_found] == [
+        (404, "No mobility session has this id.")
+    ] * 3

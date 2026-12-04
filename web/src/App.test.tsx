@@ -582,6 +582,22 @@ function changeLift(
   return { active: change(plans.active), pending: change(plans.pending) };
 }
 
+/** The plans with the changes on the mobility session of the id. */
+function changeMobility(
+  plans: Plans,
+  sessionId: number,
+  changes: Partial<Plan["mobility"][number]>,
+): Plans {
+  const change = (plan: Plan | null): Plan | null =>
+    plan && {
+      ...plan,
+      mobility: plan.mobility.map((m) =>
+        m.id === sessionId ? { ...m, ...changes } : m,
+      ),
+    };
+  return { active: change(plans.active), pending: change(plans.pending) };
+}
+
 /** The plans with the changes on the run sessions of each ISO date. */
 function changeRuns(
   plans: Plans,
@@ -651,6 +667,18 @@ function plansWith(
       Promise.resolve({ weeklyTargetM, rebuild: "unchanged", build: null }),
     fitness: () => Promise.resolve(FITNESS),
     eventResult: () => Promise.resolve(null),
+    markMobility: (sessionId) => {
+      current = changeMobility(current, sessionId, {
+        state: "completed",
+        markedAt: "2026-12-01T16:30:00Z",
+      });
+      return Promise.resolve(current);
+    },
+    unmarkMobility: (sessionId) => {
+      const changes = { state: "planned" as const, markedAt: null };
+      current = changeMobility(current, sessionId, changes);
+      return Promise.resolve(current);
+    },
     ...overrides,
   };
 }
@@ -7300,7 +7328,9 @@ describe("a recovery block", () => {
     expect(within(block).getByText("Week 1 · 1 of 3 done")).toBeVisible();
     const week1 = screen.getByRole("region", { name: "Week 1" });
     expect(within(week1).getAllByText("Skipped")).toHaveLength(2);
-    expect(within(week1).getByText("Done")).toBeVisible();
+    expect(
+      within(week1).getByText("Done", { selector: ".chip" }),
+    ).toBeVisible();
     expect(within(week1).queryByText("Missed")).toBeNull();
   });
 
@@ -7493,5 +7523,86 @@ describe("a recovery block", () => {
     expect(await within(next).findByRole("alert")).toHaveTextContent(
       "A plan build is running.",
     );
+  });
+
+  it("marks a mobility session done, and undoes the mark", async () => {
+    const calls: string[] = [];
+    const plans = plansWith(RECOVERY_PLANS);
+    renderAt("/plan", {
+      plans: {
+        ...plans,
+        markMobility: (id) => {
+          calls.push(`mark ${String(id)}`);
+          return plans.markMobility(id);
+        },
+        unmarkMobility: (id) => {
+          calls.push(`unmark ${String(id)}`);
+          return plans.unmarkMobility(id);
+        },
+      },
+      now: TUESDAY,
+    });
+
+    const week1 = await screen.findByRole("region", { name: "Week 1" });
+    expect(within(week1).queryByText("Done", { selector: ".chip" })).toBeNull();
+    fireEvent.click(within(week1).getByRole("button", { name: "Done" }));
+
+    const undo = await within(week1).findByRole("button", { name: "Undo" });
+    expect(
+      within(week1).getByText("Done", { selector: ".chip" }),
+    ).toBeVisible();
+    fireEvent.click(undo);
+
+    expect(
+      await within(week1).findByRole("button", { name: "Done" }),
+    ).toBeVisible();
+    expect(within(week1).queryByText("Done", { selector: ".chip" })).toBeNull();
+    expect(calls).toEqual(["mark 41", "unmark 41"]);
+  });
+
+  it("sends one mark for two clicks, and shows why a mark fails", async () => {
+    let calls = 0;
+    let fail: (error: Error) => void = () => undefined;
+    renderAt("/plan", {
+      plans: plansWith(RECOVERY_PLANS, {
+        markMobility: () => {
+          calls += 1;
+          return new Promise((_, reject) => {
+            fail = reject;
+          });
+        },
+        eventResult: () => Promise.resolve(RESULT),
+      }),
+      now: TUESDAY,
+    });
+
+    const week1 = await screen.findByRole("region", { name: "Week 1" });
+    const done = within(week1).getByRole("button", { name: "Done" });
+    fireEvent.click(done);
+    fireEvent.click(done);
+    expect(done).toBeDisabled();
+    act(() => {
+      fail(new PlansError("Only a session of the active plan can be marked."));
+    });
+
+    expect(await within(week1).findByRole("alert")).toHaveTextContent(
+      "Only a session of the active plan can be marked.",
+    );
+    expect(calls).toBe(1);
+    expect(done).toBeEnabled();
+    expect(screen.getByRole("region", { name: "Event result" })).toBeVisible();
+  });
+
+  it("offers no mark on a block that is not active", async () => {
+    renderAt("/plan", {
+      plans: plansWith({
+        active: null,
+        pending: { ...BLOCK, state: "pending" },
+      }),
+      now: TUESDAY,
+    });
+
+    expect(await screen.findByText("Mobility · 20 min")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   });
 });

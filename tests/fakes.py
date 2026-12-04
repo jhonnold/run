@@ -561,7 +561,12 @@ class FakePlanStore:
 
     def plan_of_session(self, session_id: int) -> Plan | None:
         return next(
-            (p for p in self.plans if session_id in {s.id for s in (*p.sessions, *p.lifts)}), None
+            (
+                p
+                for p in self.plans
+                if session_id in {s.id for s in (*p.sessions, *p.lifts, *p.mobility)}
+            ),
+            None,
         )
 
     def save_lift(self, lift: LiftingSession) -> LiftingSession:

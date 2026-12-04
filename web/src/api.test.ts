@@ -1867,7 +1867,7 @@ describe("the plans client", () => {
     await expect(plansClient.get()).rejects.toThrow("invalid response");
   });
 
-  it("switches the profile, marks and unmarks a lifting session by its id", async () => {
+  it("switches the profile, marks and unmarks a lifting or mobility session by its id", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(Response.json({ active: plan, pending: null })),
     );
@@ -1876,6 +1876,8 @@ describe("the plans client", () => {
     const plans = await plansClient.setProfile(8, "gym");
     await plansClient.mark(8, 38);
     await plansClient.unmark(8);
+    await plansClient.markMobility(41);
+    await plansClient.unmarkMobility(41);
 
     expect(plans.active?.lifts[0]?.id).toBe(8);
     const json = { "Content-Type": "application/json" };
@@ -1889,6 +1891,8 @@ describe("the plans client", () => {
         { method: "POST", headers: json, body: '{"minutes":38}' },
       ],
       ["/api/lifting-sessions/8/mark", { method: "DELETE" }],
+      ["/api/mobility-sessions/41/mark", { method: "POST" }],
+      ["/api/mobility-sessions/41/mark", { method: "DELETE" }],
     ]);
   });
 

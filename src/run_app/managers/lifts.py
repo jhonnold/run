@@ -15,7 +15,7 @@ from run_app.errors import (
     SessionNotFoundError,
 )
 from run_app.guardrails import HARD_RUNS, check
-from run_app.links import lift_state
+from run_app.links import lift_state, mobility_state
 from run_app.managers.plans import (
     PaceZoneSource,
     SettingsSource,
@@ -31,6 +31,7 @@ from run_app.models import (
     HandMark,
     LiftingSession,
     LiftRequest,
+    MobilitySession,
     Plan,
     Plans,
     PlanState,
@@ -38,6 +39,7 @@ from run_app.models import (
     RunType,
     SessionState,
 )
+from run_app.recovery import optional_through
 
 MAX_LIFT_TRIES = 2
 """The most calls to Claude for one rebuild of a lifting session (ADR 2)."""
@@ -68,6 +70,10 @@ class LiftStore(Protocol):
         ...
 
     def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None: ...
+
+    def save_mobility(self, mobility: MobilitySession) -> MobilitySession:
+        """Store the state and hand mark of the mobility session with its id."""
+        ...
 
 
 class LiftManager:
@@ -143,6 +149,42 @@ class LiftManager:
         unmarked = replace(lift, mark=None)
         self._plans.save_lift(replace(unmarked, state=lift_state(unmarked, self._today())))
         return self.plans()
+
+    def mark_mobility(self, session_id: int) -> Plans:
+        """Complete a mobility session of the active plan by the runner's hand mark, with its
+        planned minutes. A skipped or missed session can still be done."""
+        _, mobility = self._mobility_in_active(session_id)
+        if mobility.state is SessionState.COMPLETED:
+            msg = "This mobility session is already done."
+            raise LiftNotChangeableError(msg)
+        mark = HandMark(mobility.minutes, self._now())
+        self._plans.save_mobility(replace(mobility, state=SessionState.COMPLETED, mark=mark))
+        return self.plans()
+
+    def unmark_mobility(self, session_id: int) -> Plans:
+        """Undo the hand mark. A past session of week 1 of a recovery block is skipped, another
+        past one is missed, and one from today on is planned again."""
+        plan, mobility = self._mobility_in_active(session_id)
+        if mobility.mark is None:
+            msg = "This mobility session has no hand mark."
+            raise LiftNotChangeableError(msg)
+        unmarked = replace(mobility, mark=None)
+        state = mobility_state(unmarked, self._today(), optional_through(plan))
+        self._plans.save_mobility(replace(unmarked, state=state))
+        return self.plans()
+
+    def _mobility_in_active(self, session_id: int) -> tuple[Plan, MobilitySession]:
+        """The active plan and its mobility session with the id. Another session is not one."""
+        plan = self._plans.plan_of_session(session_id)
+        mobility = (
+            None if plan is None else next((m for m in plan.mobility if m.id == session_id), None)
+        )
+        if plan is None or mobility is None:
+            raise SessionNotFoundError
+        if plan.state is not PlanState.ACTIVE:
+            msg = "Only a session of the active plan can be marked."
+            raise LiftNotChangeableError(msg)
+        return plan, mobility
 
     def _find(self, session_id: int) -> tuple[Plan, LiftingSession]:
         """The plan and the lifting session with the id. A run session is not one."""

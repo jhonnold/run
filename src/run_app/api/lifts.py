@@ -95,3 +95,30 @@ def delete_mark(session_id: int, manager: LiftManagerDep) -> PlansBody:
     with _http_errors():
         plans = manager.unmark(session_id)
     return plans_body(plans)
+
+
+@contextmanager
+def _mobility_errors() -> Generator[None]:
+    with _http_errors():
+        try:
+            yield
+        except SessionNotFoundError as error:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="No mobility session has this id."
+            ) from error
+
+
+@router.post("/mobility-sessions/{session_id}/mark")
+def post_mobility_mark(session_id: int, manager: LiftManagerDep) -> PlansBody:
+    """Mark a mobility session of the active plan done, with its planned minutes."""
+    with _mobility_errors():
+        plans = manager.mark_mobility(session_id)
+    return plans_body(plans)
+
+
+@router.delete("/mobility-sessions/{session_id}/mark")
+def delete_mobility_mark(session_id: int, manager: LiftManagerDep) -> PlansBody:
+    """Undo the hand mark of a mobility session."""
+    with _mobility_errors():
+        plans = manager.unmark_mobility(session_id)
+    return plans_body(plans)
