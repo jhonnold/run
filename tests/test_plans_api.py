@@ -443,12 +443,15 @@ def test_an_edited_event_keeps_the_started_weeks_with_their_links_and_marks(
     store = SqlPlanStore(migrated_engine)
     plan = store.active()
     assert plan is not None
-    run, lift = plan.sessions[0], plan.lifts[0]
+    run, missed, lift = plan.sessions[0], plan.sessions[1], plan.lifts[0]
     strength = a_strength(32, lift.on, 40)
     SqlActivityStore(migrated_engine).upsert([a_run(31, 8), strength])
     store.save_links(
         plan.id,
-        [replace(run, state=SessionState.PARTIAL, activity=a_run(31, 8), manual_link=True)],
+        [
+            replace(run, state=SessionState.PARTIAL, activity=a_run(31, 8), manual_link=True),
+            replace(missed, state=SessionState.MISSED),
+        ],
         [replace(lift, activity=strength)],
     )
     marked = store.save_lift(replace(lift, state=SessionState.COMPLETED, mark=HandMark(40, NOW)))
@@ -476,6 +479,7 @@ def test_an_edited_event_keeps_the_started_weeks_with_their_links_and_marks(
         True,
     )
     assert (active.lifts[0].mark, active.lifts[0].activity) == (marked.mark, strength)
+    assert (missed.on, active.sessions[1].state) == (active.sessions[1].on, SessionState.MISSED)
     assert (first.id, active.lifts[0].id) != (run.id, lift.id)
     assert active.weeks[-1].starts_on == edited.run_on - timedelta(days=6)
 
