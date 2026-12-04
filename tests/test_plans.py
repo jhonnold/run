@@ -779,7 +779,7 @@ def _races(plan: Plan) -> list[tuple[date, float, str]]:
     ]
 
 
-def _event_plan_setup(*answers: Proposal) -> Setup:
+def _event_plan_setup(*answers: Proposal | Exception) -> Setup:
     """The design plan is active, with a baseline of 24 mi, and nothing waits."""
     setup = Setup(*answers)
     setup.manager.reject(2)
@@ -870,6 +870,166 @@ def test_a_change_to_the_tune_up_races_needs_an_event_plan_and_open_weeks(
         build = setup.manager.change_tune_ups(races)
         assert build.event is not None
         assert build.event.tune_ups == (RACE_WEEK_2, RACE_B)
+
+
+def _with_race_b(setup: Setup) -> Plan:
+    """The active design plan with the tune-up race B, and ids."""
+    active = setup.plans.plans[0]
+    runs = (*active.sessions, race(RACE_B))
+    setup.plans.plans[0] = replace(
+        active,
+        event=replace(HALF, tune_ups=(RACE_B,)),
+        sessions=tuple(replace(s, id=100 + i) for i, s in enumerate(runs)),
+        lifts=tuple(replace(lift, id=200 + i) for i, lift in enumerate(active.lifts)),
+    )
+    return setup.plans.plans[0]
+
+
+def test_a_change_to_the_goal_rebuilds_the_event_plan() -> None:
+    """On Wednesday of week 2, the goal moves from 1:45:00 to 1:42:00. Claude proposes the
+    skeleton from week 3, and weeks 1 and 2 stay."""
+    later = Proposal(design_plan().weeks[2:], (), ())
+    setup = _event_plan_setup(later, later)
+    setup.today = day(2, 2)
+    old = _with_race_b(setup)
+    edited = replace(HALF, name=" Spring Half ", goal_s=6120)
+    expected = replace(HALF, goal_s=6120, tune_ups=(RACE_B,))
+
+    rejected = setup.manager.change_event(edited)
+    setup.manager.run(rejected.id)
+
+    assert (rejected.event, rejected.base_plan_id) == (expected, old.id)
+    [request] = setup.proposer.requests
+    assert (request.event, request.weeks, request.first_week) == (expected, 16, 3)
+    assert request.kept == Proposal(design_plan().weeks[:2], old.sessions[:-1], old.lifts)
+    pending = setup.plans.pending()
+    assert pending is not None
+    assert pending.event == expected
+    # The event plan and its goal stay active until approval, and after a reject.
+    assert setup.manager.plans() == Plans(old, pending)
+    setup.manager.reject(pending.id)
+    assert setup.manager.plans() == Plans(old, None)
+    setup.manager.run(setup.manager.change_event(edited).id)
+    pending = setup.plans.pending()
+    assert pending is not None
+    # Week 1 links after the build: a run well short, and a strength activity on a marked lift.
+    run, lift = old.sessions[0], old.lifts[0]
+    setup.plans.save_links(
+        old.id,
+        [replace(run, state=SessionState.PARTIAL, activity=a_run(1, 30), manual_link=True)],
+        [replace(lift, activity=a_strength(2, lift.on, 40))],
+    )
+    marked = setup.plans.save_lift(
+        replace(setup.plans.plans[0].lifts[0], state=SessionState.COMPLETED, mark=HandMark(40, NOW))
+    )
+
+    active = setup.manager.approve(pending.id)
+
+    assert active.event == expected
+    linked = setup.plans.plans[0]
+    assert linked.state is PlanState.REPLACED
+    assert active.sessions[0] == replace(linked.sessions[0], id=active.sessions[0].id)
+    assert (active.sessions[0].activity, active.sessions[0].manual_link) == (a_run(1, 30), True)
+    assert active.lifts[0] == replace(marked, id=active.lifts[0].id)
+    assert active.lifts[0].activity is not None
+    assert _races(active) == [(RACE_B.run_on, RACE_B.distance_m, RACE_B.name)]
+
+
+@pytest.mark.parametrize(
+    ("run_on", "distance_m", "weeks"),
+    [
+        pytest.param(day(13, 6), HALF.distance_m, 13, id="earlier"),
+        pytest.param(day(20, 6), HALF.distance_m, 20, id="later"),
+        pytest.param(HALF.run_on, 10_000, 16, id="10K"),
+    ],
+)
+def test_a_new_date_or_distance_asks_for_the_new_plan_length(
+    run_on: date, distance_m: float, weeks: int
+) -> None:
+    setup = _event_plan_setup(SHAPE, SHAPE, SHAPE)
+    setup.today = day(2, 2)
+    old = _with_race_b(setup)
+    edited = replace(HALF, run_on=run_on, distance_m=distance_m)
+
+    setup.manager.run(setup.manager.change_event(edited).id)
+
+    request = setup.proposer.requests[0]
+    assert request.event == replace(edited, tune_ups=(RACE_B,))
+    assert (request.starts_on, request.weeks, request.first_week) == (STARTS_ON, weeks, 3)
+    assert request.kept == Proposal(design_plan().weeks[:2], old.sessions[:-1], old.lifts)
+
+
+@pytest.mark.parametrize(
+    ("plans", "today", "event", "error"),
+    [
+        pytest.param("none", day(2, 2), replace(HALF, goal_s=6120), MissingPlanInputError),
+        pytest.param("maintenance", day(2, 2), replace(HALF, goal_s=6120), MissingPlanInputError),
+        pytest.param("pending", day(2, 2), replace(HALF, goal_s=6120), PlanPendingError),
+        pytest.param("running", day(2, 2), replace(HALF, goal_s=6120), BuildInProgressError),
+        pytest.param("event", day(2, 2), replace(HALF, name=" Spring Half "), InvalidEventError),
+        pytest.param("event", day(2, 2), replace(HALF, goal_s=0), InvalidEventError),
+        pytest.param("event", day(2, 2), replace(HALF, distance_m=4000), InvalidEventError),
+        pytest.param("event", day(2, 2), replace(HALF, run_on=day(31, 6)), InvalidEventError),
+        # The taper of 3 weeks would start in week 2, which has started.
+        pytest.param("event", day(2, 2), replace(HALF, run_on=day(4, 6)), InvalidEventError),
+        pytest.param("event", day(2, 2), replace(HALF, run_on=day(5, 6)), None, id="earliest"),
+        # The tune-up race B on Friday of week 12 is in the new event week.
+        pytest.param("races", day(2, 2), replace(HALF, run_on=day(12, 6)), InvalidEventError),
+        # A 10K tapers for 2 weeks, so its taper is open.
+        pytest.param("event", day(2, 2), replace(HALF, distance_m=10_000, run_on=day(4, 6)), None),
+        pytest.param("races", day(14, 0), replace(HALF, goal_s=6120), None, id="in the taper"),
+        pytest.param("event", day(16, 0), replace(HALF, goal_s=6120), InvalidEventError),
+    ],
+)
+def test_a_change_to_the_event_needs_an_event_plan_and_open_weeks(
+    plans: str, today: date, event: Event, error: type[Exception] | None
+) -> None:
+    """With the design plan active, with the tune-up race B for `races`."""
+    setup = Setup() if plans == "pending" else _event_plan_setup()
+    setup.today = today
+    races = (RACE_B,) if plans == "races" else ()
+    if races:
+        _with_race_b(setup)
+    if plans == "none":
+        setup.plans.plans = []
+    elif plans == "maintenance":
+        setup.plans.plans = [_maintenance_plan(1)]
+    elif plans == "running":
+        setup.builds.start(HALF, NOW)
+    builds = dict(setup.builds.builds)
+
+    if error is not None:
+        with pytest.raises(error):
+            setup.manager.change_event(event)
+        assert setup.builds.builds == builds
+    else:
+        build = setup.manager.change_event(event)
+        assert build.event == replace(event, tune_ups=races)
+
+
+def test_an_edited_event_whose_taper_has_started_since_the_build_is_out_of_date() -> None:
+    """Built on Sunday of week 2 for an event in week 5, whose taper starts in week 3, and
+    approved on Monday of week 3."""
+    setup = _event_plan_setup()
+    setup.today = day(2, 6)
+    active = setup.plans.plans[0]
+    edited = replace(HALF, run_on=day(5, 6))
+    build = setup.builds.start(edited, NOW, base_plan_id=active.id)
+    weeks = design_plan().weeks[:5]
+    end = day(6, 0)
+    short = Proposal(
+        weeks,
+        tuple(s for s in active.sessions if s.on < end),
+        tuple(lift for lift in active.lifts if lift.on < end),
+    )
+    pending = setup.plans.add_pending(build.id, short, STARTS_ON, 24 * MILE_M, NOW)
+    setup.builds.finish(build.id, BuildState.READY, NOW, plan_id=pending.id)
+    setup.today = day(3, 0)
+
+    with pytest.raises(MissingPlanInputError, match="taper starts in a week that has started"):
+        setup.manager.approve(pending.id)
+
+    assert setup.manager.plans() == Plans(active, pending)
 
 
 def _weeks_of_runs(easy_mi: float) -> tuple[Activity, ...]:

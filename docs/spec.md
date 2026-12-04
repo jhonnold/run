@@ -126,6 +126,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only.
 - Code places each tune-up race as a fixed session on its date. Adding or removing one rebuilds the weeks of the event plan that have not started, and the event plan stays active until the runner approves the new one.
+- The runner can change the name, distance, date or goal time of the event. A change rebuilds the weeks of the event plan that have not started and keeps its tune-up races, and the event plan stays active until the runner approves the new one. The taper of a new date or distance must fall in weeks that have not started.
 - An event plan that the runner adds during maintenance starts from current fitness: the weekly volume and longest run of the last 4 full weeks of runs, or the baseline with too little history. The maintenance plan stays active until the runner approves the event plan.
 - A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
 - A maintenance plan has no taper and no lifting load rule. It has three rules of its own:
