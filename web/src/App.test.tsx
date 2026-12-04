@@ -13,7 +13,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { App } from "./App";
-import { GarminError, HealthError, SettingsError } from "./api";
+import { GarminError, HealthError, PaceZonesError, SettingsError } from "./api";
 import type {
   ActivitiesClient,
   Activity,
@@ -28,6 +28,7 @@ import type {
   ListedActivity,
   PaceZones,
   PaceZonesClient,
+  ResultEntry,
   RunReview,
   Route,
   RunReviewClient,
@@ -37,7 +38,7 @@ import type {
   Units,
   WeeklyTemplate,
 } from "./api";
-import { METERS_PER_MILE } from "./format";
+import { METERS_PER_MILE, parseDuration } from "./format";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { isoDate, weekStart } from "./weeks";
 
@@ -276,11 +277,33 @@ const ZONES_10K: PaceZones = {
   ],
 };
 
-function paceZonesWith(zones: PaceZones | null): PaceZonesClient {
+/** The zones of a 5K in 20:00, from the backend's known pairs. */
+const ZONES_5K: PaceZones["zones"] = [
+  { name: "easy", slowSPerKm: 352.98, fastSPerKm: 294.45 },
+  { name: "threshold", slowSPerKm: 268.41, fastSPerKm: 256.0 },
+  { name: "interval", slowSPerKm: 240.61, fastSPerKm: 230.81 },
+  { name: "repetition", slowSPerKm: 221.86, fastSPerKm: 213.65 },
+];
+
+/** Pace zones whose preview and log of a hand entry give the zones of a 5K in 20:00. */
+function paceZonesWith(
+  zones: PaceZones | null,
+  logged: ResultEntry[] = [],
+): PaceZonesClient {
+  const after = (entry: ResultEntry): Promise<PaceZones> =>
+    "name" in entry
+      ? Promise.resolve({
+          result: { ...entry, garminId: null },
+          zones: ZONES_5K,
+        })
+      : Promise.reject(new PaceZonesError("No such activity."));
   return {
     get: () => Promise.resolve(zones),
-    preview: () => Promise.reject(new Error("No preview.")),
-    log: () => Promise.reject(new Error("No log.")),
+    preview: after,
+    log: (entry) => {
+      logged.push(entry);
+      return after(entry);
+    },
   };
 }
 
@@ -557,6 +580,110 @@ describe("Pace zones", () => {
     });
 
     expect(await screen.findByText("4:32–4:45 /km")).toBeInTheDocument();
+  });
+
+  function enterResult(distance: string, time: string, runOn: string): void {
+    fireEvent.change(screen.getByLabelText("Distance"), {
+      target: { value: distance },
+    });
+    fireEvent.change(screen.getByLabelText("Time"), {
+      target: { value: time },
+    });
+    fireEvent.change(screen.getByLabelText("Date"), {
+      target: { value: runOn },
+    });
+  }
+
+  async function openDialog(): Promise<HTMLElement> {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Log a race or time trial" }),
+    );
+    return screen.getByRole("dialog", { name: "Log a race or time trial" });
+  }
+
+  it("logs a result by hand after it shows the old and new zones", async () => {
+    const logged: ResultEntry[] = [];
+    renderAt("/plan", { paceZones: paceZonesWith(ZONES_10K, logged) });
+    const dialog = await openDialog();
+
+    enterResult("5K", "20:00", "2026-11-20");
+
+    const preview = await within(dialog).findByRole("region", {
+      name: "New pace zones",
+    });
+    expect(
+      within(preview).getByText("New pace zones · per mile"),
+    ).toBeInTheDocument();
+    expect(within(preview).getAllByRole("listitem")[1]).toHaveTextContent(
+      "T7:17–7:386:52–7:12",
+    );
+    expect(within(preview).getByText("7:17–7:38").tagName).toBe("S");
+    fireEvent.click(screen.getByRole("button", { name: "Update pace zones" }));
+
+    expect(
+      await screen.findByText("Calculated from 5K · Nov 20, 2026 · 20:00"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(logged).toEqual([
+      { distanceM: 5000, durationS: 1200, runOn: "2026-11-20", name: "5K" },
+    ]);
+  });
+
+  it("keeps the save off for a time of zero or no distance", async () => {
+    const logged: ResultEntry[] = [];
+    renderAt("/plan", { paceZones: paceZonesWith(null, logged) });
+    await openDialog();
+    const save = screen.getByRole("button", { name: "Update pace zones" });
+
+    enterResult("10K", "0:00", "2026-11-20");
+    expect(save).toBeDisabled();
+    enterResult("", "44:10", "2026-11-20");
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+
+    expect(logged).toEqual([]);
+  });
+
+  it("shows why a log fails", async () => {
+    const reason = "Enter a date that is not in the future.";
+    renderAt("/plan", {
+      paceZones: {
+        ...paceZonesWith(null),
+        log: () => Promise.reject(new PaceZonesError(reason)),
+      },
+    });
+    await openDialog();
+
+    enterResult("10K", "44:10", "2026-11-20");
+    const save = screen.getByRole("button", { name: "Update pace zones" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+  });
+
+  it("closes the dialog with Cancel and with Escape", async () => {
+    renderAt("/plan");
+
+    await openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await openDialog();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["44:10", 2650],
+    ["1:32:05", 5525],
+    ["0:00", null],
+    ["1:75:00", null],
+    ["44", null],
+  ])("reads the time %s as %s seconds", (text, seconds) => {
+    expect(parseDuration(text)).toBe(seconds);
   });
 
   it("asks for a result before the first one", async () => {

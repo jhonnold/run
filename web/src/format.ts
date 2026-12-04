@@ -82,6 +82,26 @@ export function parsePace(text: string, unit: DistanceUnit): number | null {
   return seconds > 0 ? (seconds * 1000) / metersPer(unit) : null;
 }
 
+/** Read a time such as "44:10" or "1:32:05" as seconds. */
+export function parseDuration(text: string): number | null {
+  const match = /^(?:(\d+):)?(\d{1,2}):([0-5]\d)$/.exec(text.trim());
+  if (match === null) return null;
+  const [, hours = "0", minutes, seconds] = match;
+  if (match[1] !== undefined && Number(minutes) > 59) return null;
+  const total = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+  return total > 0 ? total : null;
+}
+
+/** The distances of a result entered by hand, with their names. */
+export const RESULT_DISTANCES: readonly [string, number][] = [
+  ["1 mile", METERS_PER_MILE],
+  ["5K", 5000],
+  ["10K", 10_000],
+  ["15K", 15_000],
+  ["Half marathon", 21_097.5],
+  ["Marathon", 42_195],
+];
+
 const WEEKDAY = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   timeZone: "UTC",

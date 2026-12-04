@@ -1,42 +1,16 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
-import type {
-  DistanceUnit,
-  PaceZone,
-  PaceZoneName,
-  PaceZones,
-  PaceZonesClient,
-} from "../api";
-import { formatDate, formatDuration, formatPacePerKm } from "../format";
+import type { PaceZones, PaceZonesClient } from "../api";
+import { formatDate, formatDuration } from "../format";
 import { useSettings } from "../settings";
+import { LogResultDialog } from "./LogResultDialog";
+import { ZONE_LABELS, ZoneCode, formatZone } from "./PaceZone";
 
 type ZonesState =
   | { kind: "loading" }
   | { kind: "ready"; zones: PaceZones | null }
   | { kind: "error"; message: string };
-
-/** The code, name and color of each zone. */
-const ZONE_LABELS: Record<PaceZoneName, [string, string, string]> = {
-  easy: ["E", "Easy", "#8fb4ff"],
-  threshold: ["T", "Threshold", "var(--accent)"],
-  interval: ["I", "Interval", "var(--warn)"],
-  repetition: ["R", "Repetition", "var(--error)"],
-};
-
-/** Format a zone as its fast pace to its slow pace, for example "7:17–7:38". */
-function formatZone(zone: PaceZone, unit: DistanceUnit): string {
-  return `${formatPacePerKm(zone.fastSPerKm, unit)}–${formatPacePerKm(zone.slowSPerKm, unit)}`;
-}
-
-/** The code of a zone, such as "T", in the zone's color. */
-function ZoneCode({ name }: { name: PaceZoneName }): ReactElement {
-  return (
-    <span className="zone__code" style={{ color: ZONE_LABELS[name][2] }}>
-      {ZONE_LABELS[name][0]}
-    </span>
-  );
-}
 
 interface PaceZonesPanelProps {
   client: PaceZonesClient;
@@ -45,6 +19,10 @@ interface PaceZonesPanelProps {
 export function PaceZonesPanel({ client }: PaceZonesPanelProps): ReactElement {
   const { units } = useSettings();
   const [state, setState] = useState<ZonesState>({ kind: "loading" });
+  const [logging, setLogging] = useState(false);
+  const closeDialog = useCallback(() => {
+    setLogging(false);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -67,7 +45,20 @@ export function PaceZonesPanel({ client }: PaceZonesPanelProps): ReactElement {
 
   return (
     <section className="card zones" aria-label="Pace zones">
-      <span className="label">Pace zones</span>
+      <div className="zones__head">
+        <span className="label">Pace zones</span>
+        {state.kind === "ready" && (
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => {
+              setLogging(true);
+            }}
+          >
+            Log a race or time trial
+          </button>
+        )}
+      </div>
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
       {state.kind === "ready" && state.zones === null && (
@@ -94,6 +85,17 @@ export function PaceZonesPanel({ client }: PaceZonesPanelProps): ReactElement {
             ))}
           </ul>
         </>
+      )}
+      {logging && state.kind === "ready" && (
+        <LogResultDialog
+          client={client}
+          current={state.zones}
+          onClose={closeDialog}
+          onSaved={(zones) => {
+            setState({ kind: "ready", zones });
+            setLogging(false);
+          }}
+        />
       )}
     </section>
   );
