@@ -1,6 +1,15 @@
 from datetime import date, datetime
 
-from sqlalchemy import JSON, BigInteger, CheckConstraint, LargeBinary, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -176,3 +185,83 @@ class ResultRow(Base):
     duration_s: Mapped[float]
     run_on: Mapped[date]
     logged_at: Mapped[datetime]
+
+
+class EventRow(Base):
+    """A goal event. A new build adds a row and never changes one. `created_at` is UTC."""
+
+    __tablename__ = "event"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    distance_m: Mapped[float]
+    run_on: Mapped[date]
+    goal_s: Mapped[float]
+    created_at: Mapped[datetime]
+
+
+class PlanRow(Base):
+    """A plan. `baseline_weekly_m` is the baseline weekly volume at the build. Times are UTC."""
+
+    __tablename__ = "plan"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text)
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("event.id"))
+    starts_on: Mapped[date]
+    baseline_weekly_m: Mapped[float]
+    created_at: Mapped[datetime]
+    approved_at: Mapped[datetime | None]
+
+
+class PlanWeekRow(Base):
+    """One skeleton week of a plan."""
+
+    __tablename__ = "plan_week"
+    __table_args__ = (UniqueConstraint("plan_id", "number", name="uq_plan_week_plan_id_number"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plan.id"))
+    number: Mapped[int]
+    starts_on: Mapped[date]
+    phase: Mapped[str] = mapped_column(Text)
+    volume_m: Mapped[float]
+    long_run_m: Mapped[float]
+
+
+class PlanSessionRow(Base):
+    """One session of a plan, in a skeleton week. The pace zone is a zone name."""
+
+    __tablename__ = "plan_session"
+    __table_args__ = (Index("ix_plan_session_plan_id_on_date", "plan_id", "on_date"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plan.id"))
+    week_id: Mapped[int] = mapped_column(ForeignKey("plan_week.id"))
+    on_date: Mapped[date]
+    kind: Mapped[str] = mapped_column(Text)
+    run_type: Mapped[str] = mapped_column(Text)
+    distance_m: Mapped[float]
+    pace_zone: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text)
+
+
+class PlanBuildRow(Base):
+    """One plan build. `failures` holds [try, guardrail, week or null, detail] lists.
+
+    Times are UTC with no offset.
+    """
+
+    __tablename__ = "plan_build"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("event.id"))
+    state: Mapped[str] = mapped_column(Text)
+    tries: Mapped[int]
+    failures: Mapped[list[list[int | str | None]]] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]

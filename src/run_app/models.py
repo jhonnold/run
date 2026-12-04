@@ -507,3 +507,214 @@ class RunReview:
     chart: tuple[ChartPoint, ...] = ()
     hr_zones: tuple[HrZoneTime, ...] | None = None
     """None when the run has no heart rate, or Garmin has sent no heart rate zones."""
+
+
+@dataclass(frozen=True)
+class Event:
+    """A race with a distance and a date, and the goal time in seconds."""
+
+    name: str
+    distance_m: float
+    run_on: date
+    goal_s: float
+
+
+class Phase(StrEnum):
+    BASE = "base"
+    BUILD = "build"
+    PEAK = "peak"
+    TAPER = "taper"
+
+
+class RunType(StrEnum):
+    """The type of a run session. Threshold, interval and repetition runs are hard sessions."""
+
+    EASY = "easy"
+    LONG = "long"
+    THRESHOLD = "threshold"
+    INTERVAL = "interval"
+    REPETITION = "repetition"
+
+
+class SessionState(StrEnum):
+    PLANNED = "planned"
+
+
+@dataclass(frozen=True)
+class SkeletonWeek:
+    """One week of the skeleton. Week 1 starts on the plan's first Monday. Distances in meters."""
+
+    number: int
+    starts_on: date
+    phase: Phase
+    volume_m: float
+    long_run_m: float
+    id: int | None = None
+
+
+@dataclass(frozen=True)
+class RunSession:
+    """A run session on one date. Code sets the pace zone from the run type."""
+
+    on: date
+    run_type: RunType
+    distance_m: float
+    pace_zone: PaceZoneName
+    description: str = ""
+    id: int | None = None
+    state: SessionState = SessionState.PLANNED
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A plan that Claude returns: the skeleton weeks and the sessions of the detail window."""
+
+    weeks: tuple[SkeletonWeek, ...]
+    sessions: tuple[RunSession, ...]
+
+
+class PlanKind(StrEnum):
+    EVENT = "event"
+
+
+class PlanState(StrEnum):
+    """A new plan is pending until the runner approves it. There is one active plan at a time."""
+
+    PENDING = "pending"
+    ACTIVE = "active"
+    REPLACED = "replaced"
+    REJECTED = "rejected"
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A stored plan. `baseline_weekly_m` is the baseline weekly volume when the plan was built.
+
+    Times are UTC with no offset.
+    """
+
+    id: int
+    kind: PlanKind
+    state: PlanState
+    event: Event | None
+    starts_on: date
+    baseline_weekly_m: float
+    weeks: tuple[SkeletonWeek, ...]
+    sessions: tuple[RunSession, ...]
+    created_at: datetime
+    approved_at: datetime | None = None
+
+
+class Guardrail(StrEnum):
+    """The guardrails of the specification, then the structure rules of a plan."""
+
+    WEEKLY_INCREASE = "weekly_increase"
+    LONG_RUN_SHARE = "long_run_share"
+    HARD_DAYS = "hard_days"
+    HEAVY_LEGS = "heavy_legs"
+    TAPER = "taper"
+    DISRUPTIONS = "disruptions"
+    SKELETON_WEEKS = "skeleton_weeks"
+    DETAIL_WINDOW = "detail_window"
+    RUN_DAYS = "run_days"
+    LONG_RUN_DAY = "long_run_day"
+    SESSION_LENGTH = "session_length"
+    VOLUME_MATCH = "volume_match"
+    PROPOSAL_SHAPE = "proposal_shape"
+
+
+@dataclass(frozen=True)
+class GuardrailFailure:
+    """A guardrail that a plan breaks, and the week where it breaks it, if one."""
+
+    guardrail: Guardrail
+    detail: str
+    week: int | None = None
+
+
+@dataclass(frozen=True)
+class LiftingSession:
+    """A lifting session on one date, and whether it is a heavy legs session."""
+
+    on: date
+    heavy_legs: bool
+
+
+class DisruptionMode(StrEnum):
+    REDUCED = "reduced"
+    OFF = "off"
+    SICK = "sick"
+
+
+@dataclass(frozen=True)
+class Disruption:
+    """A date range in which normal training is not possible. A sick entry has no end date."""
+
+    starts_on: date
+    ends_on: date | None
+    mode: DisruptionMode = DisruptionMode.REDUCED
+
+
+@dataclass(frozen=True)
+class GuardrailContext:
+    """What the guardrails check a plan against, besides the plan."""
+
+    event: Event
+    starts_on: date
+    template: WeeklyTemplate
+    baseline_weekly_m: float
+    zones: PaceZones
+    lifts: tuple[LiftingSession, ...] = ()
+    disruptions: tuple[Disruption, ...] = ()
+
+
+@dataclass(frozen=True)
+class ProposalRequest:
+    """What Claude needs to propose a plan. A retry holds the previous proposal and its failures."""
+
+    event: Event
+    starts_on: date
+    weeks: int
+    unit: DistanceUnit
+    baseline: BaselineValues
+    zones: PaceZones
+    template: WeeklyTemplate
+    previous: Proposal | None = None
+    failures: tuple[GuardrailFailure, ...] = ()
+
+
+class BuildState(StrEnum):
+    RUNNING = "running"
+    READY = "ready"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class BuildTry:
+    """One failed try of a plan build and the guardrails that its proposal broke."""
+
+    number: int
+    failures: tuple[GuardrailFailure, ...]
+
+
+@dataclass(frozen=True)
+class PlanBuild:
+    """One plan build. A ready build has a pending plan. Times are UTC with no offset."""
+
+    id: int
+    event: Event
+    state: BuildState
+    tries: tuple[BuildTry, ...]
+    error: str | None
+    plan_id: int | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ClaudeLogin:
+    """The login state of the Claude CLI on the host."""
+
+    logged_in: bool
+    method: str | None = None
+    expires_at: datetime | None = None
