@@ -616,15 +616,17 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
 
 
 def _recovery(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """A recovery block has easy runs only, and mobility in place of lifting in week 1."""
+    """A recovery block has easy runs in the easy zone only, and mobility in place of lifting in
+    week 1."""
     failures = [
         GuardrailFailure(
             Guardrail.RECOVERY,
-            f"A {s.run_type} run on {s.on}: a recovery block has easy runs only.",
+            f"A {s.run_type} run in the {s.pace_zone} zone on {s.on}: a recovery block has easy "
+            "runs in the easy zone only.",
             week_of(context.starts_on, s.on),
         )
         for s in proposal.sessions
-        if s.run_type is not RunType.EASY
+        if s.run_type is not RunType.EASY or s.pace_zone is not PaceZoneName.EASY
     ]
     failures.extend(
         GuardrailFailure(

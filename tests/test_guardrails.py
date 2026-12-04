@@ -471,6 +471,16 @@ RECOVERY_BREAKERS: dict[Guardrail, list[Breaker]] = {
         ),
         _plan(_sunday_long_run),
         _plan(_week_1_lift),
+        # Wednesday of week 2 stays an easy run, in the threshold zone.
+        _plan(
+            lambda p: _with(
+                _without(p, day(2, 2)),
+                replace(
+                    next(s for s in p.sessions if s.on == day(2, 2)),
+                    pace_zone=PaceZoneName.THRESHOLD,
+                ),
+            )
+        ),
     ],
     # The skeleton has a week 3, a copy of week 2, for a block of 2 weeks.
     Guardrail.SKELETON_WEEKS: [
