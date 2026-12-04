@@ -12,6 +12,7 @@ import type {
 } from "../api";
 import { useFitness } from "../fitness";
 import { formatDate } from "../format";
+import { useHevy } from "../hevy";
 import { useSettings } from "../settings";
 import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
@@ -65,6 +66,7 @@ export function Plan({
   predictions,
 }: PlanProps): ReactElement {
   const { units } = useSettings();
+  const { refresh } = useHevy();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
   const [zones, setZones] = usePaceZones(paceZones);
   const [adding, setAdding] = useState(false);
@@ -166,6 +168,7 @@ export function Plan({
           onDecided={(next) => {
             setShowActive(false);
             setState({ kind: "ready", plans: next });
+            refresh();
           }}
         />
       )}
@@ -280,6 +283,7 @@ export function Plan({
             client={plans}
             onChanged={(next) => {
               setState({ kind: "ready", plans: next });
+              refresh();
             }}
           />
         )}

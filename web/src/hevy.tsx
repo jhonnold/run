@@ -26,6 +26,8 @@ interface HevyContextValue {
   connect: (apiKey: string) => Promise<HevyConnection>;
   /** Read the connection again, after a read that failed. */
   retry: () => void;
+  /** Read the routines again now, after a change to the plan or the key. */
+  refresh: () => void;
 }
 
 const HevyContext = createContext<HevyContextValue | null>(null);
@@ -45,6 +47,7 @@ export function HevyProvider({
 }: HevyProviderProps): ReactElement {
   const [state, setState] = useState<HevyState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const [reads, setReads] = useState(0);
   const [routines, setRoutines] = useState<ReadonlyMap<number, RoutineStatus>>(
     new Map(),
   );
@@ -92,23 +95,28 @@ export function HevyProvider({
       active = false;
       clearInterval(timer);
     };
-  }, [client, connected]);
+  }, [client, connected, reads]);
+
+  const refresh = useCallback(() => {
+    setReads((count) => count + 1);
+  }, []);
 
   const connect = useCallback(
     async (apiKey: string) => {
       const connection = await client.connect(apiKey);
       setState({ kind: "ready", connection });
+      refresh();
       return connection;
     },
-    [client],
+    [client, refresh],
   );
   const retry = useCallback(() => {
     setState({ kind: "loading" });
     setAttempt((count) => count + 1);
   }, []);
   const value = useMemo(
-    () => ({ state, routines, connect, retry }),
-    [state, routines, connect, retry],
+    () => ({ state, routines, connect, retry, refresh }),
+    [state, routines, connect, retry, refresh],
   );
 
   return <HevyContext value={value}>{children}</HevyContext>;
