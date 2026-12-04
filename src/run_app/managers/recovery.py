@@ -32,7 +32,14 @@ from run_app.models import (
     SessionState,
     WeeklyTemplate,
 )
-from run_app.recovery import block_end, block_start, block_weeks, event_activity, recovery_block
+from run_app.recovery import (
+    RESULT_DAYS,
+    block_end,
+    block_start,
+    block_weeks,
+    event_activity,
+    recovery_block,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +171,7 @@ class RecoveryManager:
         with self._lock:
             today = self._today()
             self._start_block(today)
-            self._record_result()
+            self._record_result(today)
             self._follow_block(today)
 
     def event_result(self) -> EventResult | None:
@@ -221,14 +228,20 @@ class RecoveryManager:
         if runs or lifts:
             self._plans.save_links(plan.id, runs, lifts)
 
-    def _record_result(self) -> None:
-        """Log the run that finished the goal event of the active block as a result at the event
-        distance, then store it on the block. A block that has its run logs nothing."""
-        plan = self._plans.active()
-        if plan is None or plan.kind is not PlanKind.RECOVERY:
-            return
+    def _record_result(self, today: date) -> None:
+        """Log the run that finished the goal event of the last block as a result at the event
+        distance, then store it on the block. A block that has its run logs nothing.
+
+        It looks for `RESULT_DAYS` after the event, also once the block has been replaced, so a
+        late sync still counts. Until the run is found, each call also lists every activity since
+        the event. After that time, or once the run is found, it costs one read a call.
+        """
         found = self._plans.event_result()
-        if found is None or found.plan_id != plan.id or found.activity is not None:
+        if (
+            found is None
+            or found.activity is not None
+            or today > found.event.run_on + timedelta(days=RESULT_DAYS)
+        ):
             return
         event = found.event
         activity = event_activity(self._activities.list(since=event.run_on), event)
@@ -240,7 +253,7 @@ class RecoveryManager:
         # The result first: the store updates the result of the same activity, so a stop between
         # the two writes is safe.
         self._results.log(result)
-        self._plans.save_event_activity(plan.id, activity.garmin_id)
+        self._plans.save_event_activity(found.plan_id, activity.garmin_id)
 
     def _follow_block(self, today: date) -> None:
         """Build the maintenance plan once the active block has ended, and approve it.

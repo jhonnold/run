@@ -42,5 +42,6 @@ The backend serves the built app at `/` and the API at `/api`. A path outside `/
 | `RUN_HEVY_SEND_SECONDS` | `60` | Seconds between two sends to Hevy, at least 1. The end-to-end tests use 1. |
 | `RUN_HEVY` | `real` | `fake` puts an in-memory Hevy in place of Hevy's API. Only the end-to-end tests use it: a key that starts with `e2e-` is a Hevy Pro key, and any other key is rejected. With `fake` nothing is sent to Hevy, but the lifting sessions still show as sent, so use it only for tests. |
 | `RUN_HEVY_FAKE_FILE` | not set | With `RUN_HEVY=fake`, the file where the fake Hevy writes its routines, for the end-to-end tests to read. |
+| `RUN_RECOVERY_JOB` | `1` | `0` stops the job that checks every minute whether a goal event or a recovery block has passed. With it off, no recovery block or maintenance plan after it starts on its own. |
 
 The Hevy key is entered in Settings and stored in the database, as the Garmin key is, so it needs no variable. With a key, the app sends each planned lifting session of the active plan, from today on, to Hevy as a routine in the folder RUN. A key for another Hevy account sends every routine again; the routines stay in the old account.

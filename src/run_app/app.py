@@ -64,7 +64,14 @@ from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
-from run_app.managers.poller import adjust_plan, link_once, link_sessions, poll_garmin, poll_hevy
+from run_app.managers.poller import (
+    adjust_plan,
+    advance_plans,
+    link_once,
+    link_sessions,
+    poll_garmin,
+    poll_hevy,
+)
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
@@ -176,8 +183,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
-    # Nothing calls `advance` yet: the job that does comes later.
-    app.state.recovery_manager = RecoveryManager(
+    recovery_manager = RecoveryManager(
         SqlPlanStore(engine),
         builds,
         results=pace_zone_manager,
@@ -187,6 +193,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         today=date.today,
         now=now,
     )
+    app.state.recovery_manager = recovery_manager
     app.state.lift_manager = LiftManager(
         proposer,
         SqlPlanStore(engine),
@@ -231,7 +238,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.hevy_manager = hevy_manager = HevyManager(
         _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
     )
-    poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
+    # The recovery job waits for the end of the first Garmin poll, which `polled` marks.
+    polled = asyncio.Event() if minutes > 0 else None
+    poller = (
+        asyncio.create_task(poll_garmin(sync_manager.poll, polled=polled)) if minutes > 0 else None
+    )
     # The first link runs before the app answers, so that downtime is caught up at once.
     linker = None
     if config.link_job():
@@ -246,6 +257,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     check = adjustment_manager.check_if_due
     app.state.adjust_job_on = job_on = config.adjust_job()
     adjuster = asyncio.create_task(adjust_plan(check)) if job_on else None
+    # The recovery job moves the plans on after a goal event.
+    advancer = (
+        asyncio.create_task(advance_plans(recovery_manager.advance, ready=polled))
+        if config.recovery_job()
+        else None
+    )
     yield
     await _cancel(adjuster)
     if linker is not None:
@@ -260,6 +277,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         hevy_sender.cancel()
         with suppress(asyncio.CancelledError):
             await hevy_sender
+    await _cancel(advancer)
     engine.dispose()
 
 
