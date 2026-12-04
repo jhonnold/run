@@ -86,7 +86,7 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
         "changes": [
             {
                 "before": {
-                    "id": None,
+                    "id": thursday.id,
                     "on": "2026-12-10",
                     "kind": "run",
                     "run_type": "easy",
@@ -96,7 +96,7 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
                     "manual_link": False,
                 },
                 "after": {
-                    "id": None,
+                    "id": thursday.id,
                     "on": "2026-12-11",
                     "kind": "run",
                     "run_type": "easy",

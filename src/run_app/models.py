@@ -1228,6 +1228,14 @@ class Adjustment:
     changes: tuple[AdjustedSession, ...]
     facts: TriggerFacts | None = None
     """None for a row from before the facts were stored."""
+    weeks: tuple[WeekChange, ...] = ()
+    """The skeleton weeks that a major adjustment changes."""
+    rules: frozenset[MajorRule] = frozenset()
+    """The rules that make the adjustment major."""
+    note: str | None = None
+    """The runner's note on the rejected proposal that this adjustment answers."""
+    follows_id: int | None = None
+    """The rejected adjustment that this one answers."""
 
 
 @dataclass(frozen=True)

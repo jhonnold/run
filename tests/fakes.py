@@ -43,6 +43,7 @@ from run_app.models import (
     HomeGym,
     LiftingSession,
     LiftRequest,
+    MajorRule,
     MobilitySession,
     Plan,
     PlanBuild,
@@ -61,6 +62,7 @@ from run_app.models import (
     SyncHistory,
     Trigger,
     Units,
+    WeekChange,
     WeeklyTemplate,
 )
 
@@ -808,6 +810,32 @@ class FakeAdjustmentStore:
     def list(self) -> tuple[Adjustment, ...]:
         return tuple(sorted(self.rows.values(), key=lambda a: (a.at, a.id), reverse=True))
 
+    def wait(
+        self,
+        adjustment_id: int,
+        changes: Sequence[AdjustedSession],
+        weeks: Sequence[WeekChange],
+        rules: Collection[MajorRule],
+        reason: str,
+    ) -> None:
+        content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in changes)
+        self.rows[adjustment_id] = replace(
+            self.rows[adjustment_id],
+            status=AdjustmentStatus.WAITING,
+            kind=AdjustmentKind.MAJOR,
+            reason=reason,
+            changes=content,
+            weeks=tuple(weeks),
+            rules=frozenset(rules),
+        )
+
+    def waiting(self) -> tuple[Adjustment, ...]:
+        rows = [row for row in self.rows.values() if row.status is AdjustmentStatus.WAITING]
+        return tuple(sorted(rows, key=lambda a: (a.at, a.id)))
+
+    def get(self, adjustment_id: int) -> Adjustment | None:
+        return self.rows.get(adjustment_id)
+
     def abandon_running(self, error: str) -> None:
         for row in list(self.rows.values()):
             if row.status is AdjustmentStatus.RUNNING:
@@ -876,10 +904,11 @@ class FakeRacingAdjustmentStore(FakeAdjustmentStore):
 
 
 def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:
-    """The content of a session as the log keeps it: no id, state, link or hand mark."""
+    """The content of a session as the log keeps it, with its id and state: no link or hand
+    mark."""
     if s is None:
         return None
-    s = replace(s, id=None, state=SessionState.PLANNED, activity=None, manual_link=False)
+    s = replace(s, activity=None, manual_link=False)
     return replace(s, mark=None) if isinstance(s, LiftingSession) else s
 
 
