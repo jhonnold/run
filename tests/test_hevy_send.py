@@ -579,6 +579,26 @@ def test_a_new_lift_reuses_a_removed_routine(
     assert routines[new].title == "RUN · Legs · Mon Dec 21"
 
 
+def test_a_lift_moved_to_another_day_keeps_its_routine(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.calls.clear()
+    approved(migrated_engine, (*LIFTS[:3], replace(LIFTS[3], on=day(2, 5))))
+    manager.send()
+    moved = list(hevy.calls)
+    manager.send()
+
+    assert [(name, args[1]) for name, args in moved] == [("update_routine", "r3")]
+    assert hevy.calls == moved
+    routines = store.routines()
+    assert FUTURE[2] not in routines
+    saturday = routines[RoutineSlot(day(2, 5), 0)]
+    assert (saturday.routine_id, saturday.title) == ("r3", "RUN · Upper · Sat Dec 19")
+
+
 def test_a_lift_that_leaves_the_plan_before_its_routine_is_made_is_removed_with_no_call(
     migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
 ) -> None:

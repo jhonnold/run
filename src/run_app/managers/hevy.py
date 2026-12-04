@@ -306,7 +306,8 @@ class HevyManager:
             return
         try:
             if self._send_all(key, pending, records, now, current):
-                self._remove_all(key, removed, now)
+                left = [records[record.slot] for record in removed if record.slot in records]
+                self._remove_all(key, left, now)
         except _RUN_ERRORS as error:
             if isinstance(error, HevyKeyRejectedError | HevyRateLimitedError):
                 self._paused_until = now + RETRY
@@ -426,16 +427,14 @@ class HevyManager:
     def _spare(
         self, records: dict[RoutineSlot, RoutineRecord], current: dict[RoutineSlot, LiftingSession]
     ) -> RoutineRecord | None:
-        """The earliest removed routine from today on that no session of the plan has, to reuse
-        in place of a new one. A past routine is never reused: a workout may belong to it."""
+        """The earliest routine from today on that no session of the plan has, removed or about
+        to be, to reuse in place of a new one. A past routine is never reused: a workout may
+        belong to it."""
         today = self._today()
         spares = [
             record
             for slot, record in records.items()
-            if record.state == RoutineState.REMOVED
-            and record.routine_id is not None
-            and slot.on >= today
-            and slot not in current
+            if record.routine_id is not None and slot.on >= today and slot not in current
         ]
         return min(spares, key=lambda record: record.slot, default=None)
 
