@@ -102,6 +102,16 @@ class MaintenanceTargetRow(Base):
     weekly_m: Mapped[float]
 
 
+class RecoveryLengthRow(Base):
+    """The recovery block length that Settings selects. At most one row, with id 1."""
+
+    __tablename__ = "recovery_length"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_recovery_length_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    length: Mapped[str] = mapped_column(Text)
+
+
 class ActivityRow(Base):
     __tablename__ = "activity"
 
@@ -242,6 +252,8 @@ class PlanRow(Base):
     created_at: Mapped[datetime]
     approved_at: Mapped[datetime | None]
     weekly_target_m: Mapped[float | None]
+    garmin_id: Mapped[int | None] = mapped_column(BigInteger)
+    """The run that finished the goal event of a recovery block, once code found it."""
 
 
 class PlanWeekRow(Base):
@@ -261,7 +273,7 @@ class PlanWeekRow(Base):
 
 
 class PlanSessionRow(Base):
-    """One session of a plan, in a skeleton week: a run or a lift, by `kind`.
+    """One session of a plan, in a skeleton week: a run, a lift or mobility, by `kind`.
 
     A lift has no run type, distance or pace zone. The pace zone is a zone name. Only a lift has
     an equipment profile, and a lift with a hand mark has `marked_at` (UTC) and `marked_min`.
@@ -290,6 +302,8 @@ class PlanSessionRow(Base):
     """The activity linked to the session, if one. Within a plan, an activity links once."""
     manual_link: Mapped[bool] = mapped_column(server_default=false())
     """The runner set the link by hand. True only with a `garmin_id`."""
+    minutes: Mapped[int | None]
+    """The duration of a mobility session, which has no run type, distance or profile."""
 
 
 class PlanExerciseRow(Base):

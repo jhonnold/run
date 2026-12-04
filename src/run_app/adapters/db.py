@@ -69,6 +69,7 @@ from run_app.models import (
     DistanceUnit,
     EquipmentProfile,
     Event,
+    EventResult,
     ExerciseKey,
     GarminResponse,
     GearKey,
@@ -80,6 +81,7 @@ from run_app.models import (
     LatLon,
     LiftExercise,
     LiftingSession,
+    MobilitySession,
     PaceZoneName,
     Phase,
     Plan,
@@ -778,18 +780,22 @@ class SqlPlanStore:
         return saved
 
     def save_links(
-        self, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+        self,
+        plan_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        mobility: Sequence[MobilitySession] = (),
     ) -> None:
         """Store the linked activity and the state of each session, by its id, in one transaction.
 
         Only the active plan changes: when an approve came first, nothing does. An unknown id, or
-        the id of a session of another plan, is skipped. A lift with a hand mark stays completed.
-        Every link goes to NULL first, so that an activity that moves from one session to another
-        does not break the unique index.
+        the id of a session of another plan, is skipped. A session with a hand mark stays
+        completed. Every link goes to NULL first, so that an activity that moves from one session
+        to another does not break the unique index. A mobility session has a state only.
         """
         try:
             with Session(self._engine) as session, session.begin():
-                _write_links(session, plan_id, runs, lifts)
+                _write_links(session, plan_id, runs, lifts, mobility)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -905,6 +911,105 @@ class SqlPlanStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def add_recovery(
+        self,
+        event_plan_id: int,
+        proposal: Proposal,
+        starts_on: date,
+        baseline_weekly_m: float,
+        at: datetime,
+    ) -> Plan | None:
+        """Replace the active event plan with the recovery block of its goal event, active at
+        once, in one transaction. A pending rebuild of the event plan is rejected: approved later,
+        it would replace the block. None, and nothing written, when that event plan is no longer
+        the active event plan."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                # The write lock first, so that a second start cannot pass the check meanwhile.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == event_plan_id).values(state=PlanRow.state)
+                )
+                event_plan = session.get(PlanRow, event_plan_id)
+                if (
+                    event_plan is None
+                    or event_plan.state != PlanState.ACTIVE.value
+                    or event_plan.kind != PlanKind.EVENT.value
+                ):
+                    return None
+                event_plan.state = PlanState.REPLACED.value
+                rebuilds = select(PlanBuildRow.plan_id).where(
+                    PlanBuildRow.base_plan_id == event_plan_id
+                )
+                session.execute(
+                    update(PlanRow)
+                    .where(PlanRow.state == PlanState.PENDING.value, PlanRow.id.in_(rebuilds))
+                    .values(state=PlanState.REJECTED.value)
+                )
+                row = PlanRow(
+                    kind=PlanKind.RECOVERY.value,
+                    state=PlanState.ACTIVE.value,
+                    event_id=event_plan.event_id,
+                    starts_on=starts_on,
+                    baseline_weekly_m=baseline_weekly_m,
+                    created_at=_to_db(at),
+                    approved_at=_to_db(at),
+                )
+                session.add(row)
+                session.flush()
+                _add_weeks(session, row.id, starts_on, proposal)
+                session.flush()
+                return _plan(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save_event_activity(self, plan_id: int, garmin_id: int) -> None:
+        """Store the run that finished the goal event of the recovery block."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.get_one(PlanRow, plan_id).garmin_id = garmin_id
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def event_result(self) -> EventResult | None:
+        """The goal event of the recovery block approved last, active or replaced, and its run.
+        None before the first block."""
+        query = (
+            select(PlanRow)
+            .where(
+                PlanRow.kind == PlanKind.RECOVERY.value,
+                PlanRow.state.in_([PlanState.ACTIVE.value, PlanState.REPLACED.value]),
+            )
+            .order_by(PlanRow.approved_at.desc(), PlanRow.id.desc())
+        )
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+                if row is None or row.event_id is None:
+                    return None
+                event = _event(session, session.get_one(EventRow, row.event_id))
+                activity = session.scalars(
+                    select(ActivityRow).where(ActivityRow.garmin_id == row.garmin_id)
+                ).first()
+                return EventResult(row.id, event, None if activity is None else _activity(activity))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save_mobility(self, mobility: MobilitySession) -> MobilitySession:
+        """Store the state and hand mark of the mobility session with its id.
+
+        Raise `SessionNotFoundError` when no mobility session has the id.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = None if mobility.id is None else session.get(PlanSessionRow, mobility.id)
+                if row is None or row.kind != "mobility":
+                    raise SessionNotFoundError
+                _fill_mark(row, mobility.state, mobility.mark)
+                session.flush()
+                return _mobility(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def _in_state(self, state: PlanState) -> Plan | None:
         try:
             with Session(self._engine) as session:
@@ -916,7 +1021,11 @@ class SqlPlanStore:
 
 
 def _write_links(
-    session: Session, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+    session: Session,
+    plan_id: int,
+    runs: Sequence[RunSession],
+    lifts: Sequence[LiftingSession],
+    mobility: Sequence[MobilitySession] = (),
 ) -> bool:
     """The writes of `save_links`. False, and nothing written, when the plan is not active."""
     # A write first takes the write lock, so an approve cannot commit between the check of the
@@ -940,6 +1049,15 @@ def _write_links(
         row.manual_link = s.manual_link
         if row.marked_at is None or s.state is SessionState.COMPLETED:
             row.state = s.state.value
+    for m in mobility:
+        row = None if m.id is None else session.get(PlanSessionRow, m.id)
+        if (
+            row is not None
+            and row.plan_id == plan_id
+            and row.kind == "mobility"
+            and (row.marked_at is None or m.state is SessionState.COMPLETED)
+        ):
+            row.state = m.state.value
     return True
 
 
@@ -989,6 +1107,14 @@ def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Propos
     session.add_all(row for row, _ in lifts)
     session.flush()
     session.add_all(e for row, lift in lifts for e in _exercise_rows(row.id, lift))
+    for m in proposal.mobility:
+        week = weeks[week_of(starts_on, m.on)]
+        row = PlanSessionRow(
+            plan_id=plan_id, week_id=week.id, on_date=m.on, kind="mobility", minutes=m.minutes
+        )
+        row.description = m.description
+        _fill_mark(row, m.state, m.mark)
+        session.add(row)
 
 
 def _fill_lift_row(row: PlanSessionRow, lift: LiftingSession) -> None:
@@ -997,6 +1123,12 @@ def _fill_lift_row(row: PlanSessionRow, lift: LiftingSession) -> None:
     row.profile = lift.profile.value
     row.marked_at = None if lift.mark is None else _to_db(lift.mark.at)
     row.marked_min = None if lift.mark is None else lift.mark.minutes
+
+
+def _fill_mark(row: PlanSessionRow, state: SessionState, mark: HandMark | None) -> None:
+    row.state = state.value
+    row.marked_at = None if mark is None else _to_db(mark.at)
+    row.marked_min = None if mark is None else mark.minutes
 
 
 def _exercise_rows(session_id: int, lift: LiftingSession) -> list[PlanExerciseRow]:
@@ -1081,6 +1213,19 @@ def _run(row: PlanSessionRow, linked: dict[int, Activity]) -> RunSession:
     )
 
 
+def _mobility(row: PlanSessionRow) -> MobilitySession:
+    if row.minutes is None:
+        raise DatabaseUnavailableError
+    mark = (
+        None
+        if row.marked_at is None or row.marked_min is None
+        else HandMark(row.marked_min, _from_db(row.marked_at))
+    )
+    return MobilitySession(
+        row.on_date, row.minutes, row.description, row.id, SessionState(row.state), mark
+    )
+
+
 def _plan(session: Session, row: PlanRow) -> Plan:
     weeks = session.scalars(
         select(PlanWeekRow).where(PlanWeekRow.plan_id == row.id).order_by(PlanWeekRow.number)
@@ -1092,7 +1237,9 @@ def _plan(session: Session, row: PlanRow) -> Plan:
     ).all()
     exercises = _exercises(session, PlanSessionRow.plan_id == row.id)
     linked = _linked(session, sessions)
-    event = None if row.event_id is None else session.get_one(EventRow, row.event_id)
+    # A recovery block keeps the event of its event plan for its result, but has no event.
+    has_event = row.event_id is not None and row.kind != PlanKind.RECOVERY.value
+    event = session.get_one(EventRow, row.event_id) if has_event else None
     return Plan(
         id=row.id,
         kind=PlanKind(row.kind),
@@ -1113,6 +1260,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
             _lift(s, exercises.get(s.id, ()), linked) for s in sessions if s.kind == "lift"
         ),
         weekly_target_m=row.weekly_target_m,
+        mobility=tuple(_mobility(s) for s in sessions if s.kind == "mobility"),
     )
 
 
@@ -1256,6 +1404,16 @@ class SqlPlanBuildStore:
             with Session(self._engine) as session:
                 query = select(PlanBuildRow).order_by(PlanBuildRow.id.desc())
                 row = session.scalars(query).first()
+                return None if row is None else _build(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def latest_on(self, base_plan_id: int) -> PlanBuild | None:
+        """The latest build that rebuilds or follows the plan with the id."""
+        try:
+            with Session(self._engine) as session:
+                query = select(PlanBuildRow).where(PlanBuildRow.base_plan_id == base_plan_id)
+                row = session.scalars(query.order_by(PlanBuildRow.id.desc())).first()
                 return None if row is None else _build(session, row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
