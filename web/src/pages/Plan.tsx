@@ -26,6 +26,7 @@ import { LiftingCard } from "./LiftingCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
+import { RecoveryCard } from "./RecoveryCard";
 import { Skeleton } from "./Skeleton";
 import { TuneUpCard } from "./TuneUpCard";
 import { TuneUpDialog } from "./TuneUpDialog";
@@ -296,7 +297,10 @@ export function Plan({
         <Skeleton plan={shown} unit={units.distance} />
       )}
       {shown !== null && recovery && (
-        <EventResultCard state={eventResult} unit={units.distance} />
+        <>
+          <EventResultCard state={eventResult} unit={units.distance} />
+          <RecoveryCard plan={shown} />
+        </>
       )}
       {shown !== null && (
         <DetailWindow

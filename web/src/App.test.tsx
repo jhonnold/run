@@ -7144,6 +7144,44 @@ describe("a recovery block", () => {
     ).toHaveAttribute("href", "/activities/3001");
   });
 
+  it("shows the recovery block and its easy weeks on the Plan page", async () => {
+    renderBlock();
+
+    const block = await screen.findByRole("region", {
+      name: "Recovery block",
+    });
+    expect(
+      within(block).getByText("Recovery block · week 1 of 2"),
+    ).toBeVisible();
+    expect(within(block).getByText("Nov 30 – Dec 13")).toBeVisible();
+    expect(
+      within(block).getByText(
+        "Easy runs only, no hard sessions, mobility in place of lifting in week 1. Every session of week 1 is optional.",
+      ),
+    ).toBeVisible();
+    expect(within(block).getByText("Week 1 · 0 of 3 done")).toBeVisible();
+    expect(within(block).getByText("Week 2 · 0 of 1 done")).toBeVisible();
+
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    expect(
+      within(detail).getByText("Recovery block · easy weeks"),
+    ).toBeVisible();
+    const tags = detail.querySelectorAll(".session__tag");
+    expect(new Set([...tags].map((tag) => tag.textContent))).toEqual(
+      new Set(["EASY", "MOB"]),
+    );
+    const week1 = within(detail).getByRole("region", { name: "Week 1" });
+    expect(within(week1).getByText("8.0 mi · optional")).toBeVisible();
+    expect(within(week1).getAllByText("Rest")).toHaveLength(4);
+    expect(within(week1).getByText("Mobility · 20 min")).toBeVisible();
+    expect(
+      within(week1).getByText("Mobility: hips, calves and ankles"),
+    ).toBeVisible();
+    const week2 = within(detail).getByRole("region", { name: "Week 2" });
+    expect(within(week2).getByText("5.0 mi")).toBeVisible();
+    expect(within(week2).queryByText(/Mobility/)).toBeNull();
+  });
+
   it("shows no part of an event plan or a maintenance plan", async () => {
     renderBlock();
 
@@ -7165,6 +7203,7 @@ describe("a recovery block", () => {
       "To go",
       "Weekly target",
       "Training for something?",
+      "Detail window · full sessions",
       "2 weeks · all full sessions",
     ]) {
       expect(screen.queryByText(text)).toBeNull();
@@ -7234,6 +7273,45 @@ describe("a recovery block", () => {
     );
     expect(screen.getByText("Recovery block", { selector: "p" })).toBeVisible();
     expect(screen.queryByText(/No finish found/)).toBeNull();
-    expect(screen.getByRole("region", { name: "Detail window" })).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Recovery block" }),
+    ).toBeVisible();
+    expect(screen.getByText("Mobility · 20 min")).toBeVisible();
+  });
+  it("shows week 1 as skipped, not missed, in week 2", async () => {
+    const skipped = { state: "skipped" as const };
+    const plans = changeRuns(RECOVERY_PLANS, {
+      "2026-12-02": { state: "completed", activity: linkedRun(4) },
+      "2026-12-04": skipped,
+    });
+    const mobility = BLOCK.mobility.map((m) => ({ ...m, ...skipped }));
+    renderBlock(RESULT, new Date(2026, 11, 9, 7), {
+      active: plans.active && { ...plans.active, mobility },
+      pending: null,
+    });
+
+    const block = await screen.findByRole("region", { name: "Recovery block" });
+    expect(
+      within(block).getByText("Recovery block · week 2 of 2"),
+    ).toBeVisible();
+    expect(
+      within(block).getByText("Easy runs only, no hard sessions."),
+    ).toBeVisible();
+    expect(within(block).getByText("Week 1 · 1 of 3 done")).toBeVisible();
+    const week1 = screen.getByRole("region", { name: "Week 1" });
+    expect(within(week1).getAllByText("Skipped")).toHaveLength(2);
+    expect(within(week1).getByText("Done")).toBeVisible();
+    expect(within(week1).queryByText("Missed")).toBeNull();
+  });
+
+  it.each([
+    [new Date(2026, 10, 28, 7), "Recovery block · starts Mon, Nov 30"],
+    [new Date(2026, 11, 14, 7), "Recovery block · ended Sun, Dec 13"],
+  ])("on %s, the block card reads %s", async (now, text) => {
+    renderBlock(RESULT, now);
+
+    const block = await screen.findByRole("region", { name: "Recovery block" });
+    expect(within(block).getByText(text)).toBeVisible();
+    expect(within(block).queryByText(/week \d of/)).toBeNull();
   });
 });
