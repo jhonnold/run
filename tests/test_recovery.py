@@ -143,8 +143,11 @@ def test_after_downtime_the_sessions_before_today_are_skipped() -> None:
     assert {m.state for m in block.mobility} == {SessionState.SKIPPED}
 
 
-@pytest.mark.parametrize("run_on", [date(2027, 3, 27), date(2027, 3, 28), date(2027, 3, 24)])
+@pytest.mark.parametrize(
+    "run_on", [date(2027, 3, 27), date(2027, 3, 28), date(2027, 3, 24), date(2027, 3, 22)]
+)
 def test_the_block_starts_on_the_monday_after_the_event_week(run_on: date) -> None:
+    """An event on a Monday is followed by six days with nothing."""
     assert block_start(run_on) == date(2027, 3, 29)
 
 
