@@ -7,6 +7,7 @@ from run_app.models import (
     Activity,
     ActivityType,
     EventResult,
+    PaceZoneName,
     Plan,
     PlanKind,
     PlanState,
@@ -81,6 +82,7 @@ def test_a_block_has_easy_runs_and_mobility_in_week_1(
 
     assert block == recovery_block(STARTS_ON, weeks, template, ZONES, peak, today=STARTS_ON)
     assert {s.run_type for s in block.sessions} == {RunType.EASY}
+    assert {s.pace_zone for s in block.sessions} == {PaceZoneName.EASY}
     assert block.lifts == ()
     assert [m.on for m in block.mobility] == [
         day(1, list(W).index(d)) for d in W if d in template.lifting_days
