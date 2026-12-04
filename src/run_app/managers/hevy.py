@@ -40,6 +40,9 @@ from run_app.models import ExerciseKey, LiftingSession, Plan, SessionState
 MAX_LIST_PAGES = 10
 """The most pages of one Hevy list that a run reads."""
 UNREACHABLE = "Hevy is not reachable."
+RECOVERY_PAGES = 100
+"""The most pages of routines a run reads to find a create that was cut short."""
+TOO_MANY_ROUTINES = "Hevy has too many routines to check whether this one was made."
 RETRY = timedelta(minutes=5)
 """How long a slot that failed waits before the app sends it again."""
 CREATE_BUDGET = 30
@@ -308,8 +311,15 @@ class HevyManager:
             self._recover(
                 key, [slot for slot, _ in pending] + [r.slot for r in removed], records, now
             )
+            pending[:] = [
+                (slot, lift) for slot, lift in pending if not _waiting(records.get(slot), now)
+            ]
             if self._send_all(key, pending, records, now, current):
-                left = [records[record.slot] for record in removed if record.slot in records]
+                left = [
+                    records[record.slot]
+                    for record in removed
+                    if record.slot in records and not _waiting(records[record.slot], now)
+                ]
                 self._remove_all(key, left, now)
         except _RUN_ERRORS as error:
             if isinstance(error, HevyKeyRejectedError | HevyRateLimitedError):
@@ -369,20 +379,32 @@ class HevyManager:
     ) -> None:
         """Adopt the routine of each create that was cut short and that Hevy made after all, for
         a slot to send or to retitle. It is found by its title, which holds the date and slot, in
-        the folder of its draft."""
-        unknown = [slot for slot in pending if _unknown_create(records.get(slot))]
-        if not unknown:
-            return
-        made = _pages(partial(self._client.routines, key.api_key))
-        found = {(routine.title, routine.folder_id): routine.id for routine in made}
-        for slot in unknown:
-            record = records[slot]
-            folder_id = None if record.draft is None else record.draft.folder_id
-            routine_id = found.get((record.title, folder_id))
-            if routine_id is not None:
-                state = RoutineState.SENT
-                records[slot] = replace(record, routine_id=routine_id, state=state, sent_at=now)
-                self._store.save_routine(records[slot])
+        the folder of its draft.
+
+        Hevy never deletes a routine, so the list is read until every one is found or the list
+        ends. Past RECOVERY_PAGES pages the slot fails and waits, so no second routine is made.
+        """
+        wanted = {
+            (record.title, None if record.draft is None else record.draft.folder_id): slot
+            for slot in pending
+            if _unknown_create(record := records.get(slot)) and record is not None
+        }
+        page, page_count = 1, 1
+        while wanted and page <= page_count:
+            if page > RECOVERY_PAGES:
+                for slot in wanted.values():
+                    records[slot] = _retry(records[slot], TOO_MANY_ROUTINES, now)
+                    self._store.save_routine(records[slot])
+                return
+            made, page_count = self._client.routines(key.api_key, page)
+            for routine in made:
+                slot = wanted.pop((routine.title, routine.folder_id), None)
+                if slot is not None:
+                    state = RoutineState.SENT
+                    record = replace(records[slot], routine_id=routine.id, state=state, sent_at=now)
+                    records[slot] = record
+                    self._store.save_routine(record)
+            page += 1
 
     def _slots(self) -> dict[RoutineSlot, LiftingSession]:
         """Every lift of the active plan from today on, by slot. The slots count every lift of the

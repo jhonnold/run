@@ -30,7 +30,13 @@ from run_app.hevy import (
     StoredHevyKey,
     custom_template,
 )
-from run_app.managers.hevy import BUDGET_WINDOW, RETRY, HevyManager
+from run_app.managers.hevy import (
+    BUDGET_WINDOW,
+    RECOVERY_PAGES,
+    RETRY,
+    TOO_MANY_ROUTINES,
+    HevyManager,
+)
 from run_app.models import (
     BuildState,
     EquipmentProfile,
@@ -658,6 +664,35 @@ def test_a_create_that_was_cut_short_is_found_by_its_title_and_not_made_twice(
     assert len(_calls(hevy, "create_routine")) == creates
     sent = store.routines()[FUTURE[0]]
     assert (sent.state, sent.routine_id) == (RoutineState.SENT, (*made, "r1")[0])
+
+
+@pytest.mark.parametrize(("before", "listed"), [(14, 15), (RECOVERY_PAGES, RECOVERY_PAGES)])
+def test_a_cut_short_create_is_looked_for_page_by_page_and_never_made_twice(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient, before: int, listed: int
+) -> None:
+    """With one routine a page, the one made is on page 15, or past the last page read."""
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyUnavailableError()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    title = store.routines()[FUTURE[0]].title
+    del hevy.fail["create_routine"]
+    hevy.routines_per_page = 1
+    others = [HevyRoutine(f"x{n}", "Mine", None) for n in range(before)]
+    hevy.known_routines = [*others, HevyRoutine("r9", title, 9), HevyRoutine("x", "Mine", None)]
+    hevy.calls.clear()
+    clock.advance(5)
+    manager.send()
+
+    assert len(_calls(hevy, "routines")) == listed
+    assert _calls(hevy, "create_routine") == []
+    found = store.routines()[FUTURE[0]]
+    if listed < RECOVERY_PAGES:
+        assert (found.state, found.routine_id) == (RoutineState.SENT, "r9")
+    else:
+        assert (found.state, found.routine_id) == (RoutineState.SENDING, None)
+        assert (found.error, found.retry_at) == (TOO_MANY_ROUTINES, clock.moment + RETRY)
 
 
 @pytest.mark.parametrize("made", [["r9"], []])
