@@ -625,20 +625,39 @@ def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) ->
     assert len(transport.calls()) == 5 * 3
 
 
+VALUE_KEYS = {
+    "daily_summaries": "restingHeartRate",
+    "hrv_summaries": "lastNightAvg",
+    "sleep_summaries": "sleepTimeSeconds",
+    "vo2_max": "vo2MaxValue",
+    "weight": "bmi",
+}
+"""A value key of each fixture, which a renamed field in Garmin's answer would drop."""
+
+
+def renamed(name: str, key: str) -> Reply:
+    body = (HEALTH_FIXTURES / f"{name}.json").read_text()
+    return (200, body.replace(f'"{key}"', f'"{key}Renamed"'))
+
+
 @pytest.mark.parametrize(
     ("changes", "expected"),
     [
         ({"hrv_summaries": (401, "Unauthorized")}, GarminKeyRejectedError),
         ({"weight": (503, "Unavailable")}, GarminUnavailableError),
         ({"sleep_summaries": requests.ConnectionError("no route")}, GarminUnavailableError),
-        (
-            {"daily_summaries": (200, '{"data": [{"calendarDate": "2026-12-01"}]}')},
-            GarminUnavailableError,
-        ),
+        *(({name: renamed(name, key)}, GarminUnavailableError) for name, key in VALUE_KEYS.items()),
         ({"vo2_max": (200, '{"not": "a list"}')}, GarminUnavailableError),
         ({"hrv_summaries": (200, "")}, GarminUnavailableError),
     ],
-    ids=["rejected", "unavailable", "connection error", "renamed field", "other shape", "empty"],
+    ids=[
+        "rejected",
+        "unavailable",
+        "connection error",
+        *(f"renamed field in {name}" for name in VALUE_KEYS),
+        "other shape",
+        "empty",
+    ],
 )
 def test_a_failed_health_read_raises_a_domain_error(
     tmp_path: Path,
