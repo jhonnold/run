@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,7 @@ import { App } from "./App";
 import {
   ActivitiesError,
   AdjustmentsError,
+  DecisionError,
   GarminError,
   PaceZonesError,
   PlansError,
@@ -73,12 +74,15 @@ import type {
   TriggerLimits,
   TuneUpRace,
   Units,
+  WaitingClient,
   WeeklyTemplate,
 } from "./api";
 import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
 import { HevyError } from "./hevyApi";
 import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
+import { SyncProvider, useSync } from "./sync";
+import { WaitingProvider, useWaiting } from "./waiting";
 import { isoDate, weekStart } from "./weeks";
 
 const NOT_CONNECTED: GarminConnection = {
@@ -768,6 +772,7 @@ interface Clients {
   hevy?: HevyClient;
   adjustments?: AdjustmentsClient;
   adjustmentCheck?: AdjustmentCheckClient;
+  waiting?: WaitingClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -807,6 +812,72 @@ function logWith(...adjustments: Adjustment[]): AdjustmentsClient {
     });
 }
 
+const LONG_RUN: ActivitySession = {
+  id: 7,
+  on: "2026-12-19",
+  kind: "run",
+  runType: "long",
+  description: "",
+  distanceM: 16_000,
+  state: "planned",
+  manualLink: false,
+};
+
+/** A partial long run's proposal that waits: Saturday's long run from 9.9 to 8.9 mi. */
+const WAITING: Adjustment = {
+  id: 6,
+  at: "2026-12-03T07:02:00Z",
+  kind: "major",
+  trigger: "partial",
+  triggerOn: "2026-12-02",
+  triggerRunType: "long",
+  facts: { plannedM: 20_000, doneM: 15_000, pace: null, heartRate: null },
+  status: "waiting",
+  reason: "Shortened Saturday's long run by a tenth to hold the progression.",
+  tries: 1,
+  sessionsChanged: 1,
+  changes: [{ before: LONG_RUN, after: { ...LONG_RUN, distanceM: 14_400 } }],
+  failures: [],
+  weeks: [
+    {
+      number: 3,
+      volumeBeforeM: 29_000,
+      volumeAfterM: 27_400,
+      longRunBeforeM: 16_000,
+      longRunAfterM: 14_400,
+    },
+  ],
+  rules: ["volume", "long_run"],
+  note: null,
+  followsId: null,
+  rejectNote: null,
+  expiresOn: "2026-12-19",
+};
+
+/** A waiting client whose list answers each list in turn, then the last again. */
+function waitingWith(...lists: Adjustment[][]): WaitingClient & {
+  approved: number[];
+  rejected: [number, string | null][];
+} {
+  const approved: number[] = [];
+  const rejected: [number, string | null][] = [];
+  return {
+    list: () =>
+      Promise.resolve((lists.length > 1 ? lists.shift() : lists[0]) ?? []),
+    approve: (id) => {
+      approved.push(id);
+      return Promise.resolve({ ...WAITING, id, status: "approved" });
+    },
+    reject: (id, note) => {
+      rejected.push([id, note]);
+      const row: Adjustment = { ...WAITING, id, status: "rejected" };
+      return Promise.resolve({ rejected: row, followUpId: null });
+    },
+    approved,
+    rejected,
+  };
+}
+
 function renderAt(
   path: string,
   {
@@ -828,6 +899,7 @@ function renderAt(
     adjustments = logWith(),
     // By default the trigger check never answers, so the review shows none.
     adjustmentCheck = () => new Promise<AdjustmentCheck>(() => undefined),
+    waiting = waitingWith([]),
   }: Clients = {},
 ): void {
   render(
@@ -850,6 +922,7 @@ function renderAt(
         hevy={hevy}
         adjustments={adjustments}
         adjustmentCheck={adjustmentCheck}
+        waiting={waiting}
       />
     </MemoryRouter>,
   );
@@ -934,6 +1007,126 @@ describe("App", () => {
     expect(
       screen.queryByRole("navigation", { name: "Menu" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows the number of waiting proposals on the Adjustments entry", async () => {
+    renderAt("/", { waiting: waitingWith([WAITING, { ...WAITING, id: 8 }]) });
+
+    const desk = await within(nav("Main")).findByRole("link", {
+      name: "Adjustments, 2 waiting for approval",
+    });
+    expect(await within(desk).findByText("2")).toBeInTheDocument();
+    const open = screen.getByRole("button", {
+      name: "Open menu, 2 waiting for approval",
+    });
+    fireEvent.click(open);
+    expect(
+      within(nav("Menu")).getByRole("link", {
+        name: "Adjustments, 2 waiting for approval",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no badge with nothing waiting, or when the proposals fail to load", async () => {
+    const list = vi.fn(() => Promise.resolve<Adjustment[]>([]));
+    renderAt("/", { waiting: { ...waitingWith([]), list } });
+    await waitFor(() => {
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+    expect(document.querySelector(".nav-badge, .menu-dot")).toBeNull();
+    expect(screen.getByRole("button", { name: "Open menu" })).toBeVisible();
+    cleanup();
+
+    const failing = vi.fn(() => Promise.reject(new AdjustmentsError("Down.")));
+    renderAt("/adjustments", {
+      waiting: { ...waitingWith([]), list: failing },
+    });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Adjustments" }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(failing).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(document.querySelector(".nav-badge, .menu-dot")).toBeNull();
+  });
+
+  it("drops the badge when no proposal waits any more, each minute", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderAt("/", { waiting: waitingWith([WAITING], []) });
+    const link = within(nav("Main")).getByRole("link", {
+      name: /^Adjustments/,
+    });
+    expect(await within(link).findByText("1")).toBeInTheDocument();
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(link).toHaveAccessibleName("Adjustments");
+    expect(document.querySelector(".nav-badge, .menu-dot")).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("reads the proposals again after a decision and after a sync", async () => {
+    function Probe(): ReactElement {
+      const { waiting, revision, approve } = useWaiting();
+      const { syncNow } = useSync();
+      const [error, setError] = useState("");
+      return (
+        <>
+          <p>
+            {waiting.length} waiting · {revision} decisions · {error}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              approve(6).catch((refused: unknown) => {
+                setError(refused instanceof Error ? refused.message : "");
+              });
+            }}
+          >
+            Approve
+          </button>
+          <button type="button" onClick={() => void syncNow()}>
+            Sync
+          </button>
+        </>
+      );
+    }
+    const sentence = "The plan changed since the proposal. Nothing changed.";
+    const client = waitingWith([WAITING, { ...WAITING, id: 8 }], [WAITING], []);
+    const approve = vi
+      .fn(client.approve)
+      .mockRejectedValueOnce(new DecisionError(sentence));
+    const synced = { ...NEVER_SYNCED, lastSyncedAt: "2026-11-29T16:00:00Z" };
+    render(
+      <SyncProvider
+        client={{
+          ...syncWith(NEVER_SYNCED),
+          syncNow: () => Promise.resolve(synced),
+        }}
+        clock={() => NOW}
+      >
+        <WaitingProvider client={{ ...client, approve }}>
+          <Probe />
+        </WaitingProvider>
+      </SyncProvider>,
+    );
+    expect(
+      await screen.findByText(/^2 waiting · 0 decisions/),
+    ).toBeInTheDocument();
+
+    // A refused approval still reads the proposals again, and passes the sentence on.
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(
+      await screen.findByText(`1 waiting · 1 decisions · ${sentence}`),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sync" }));
+    expect(
+      await screen.findByText(/^0 waiting · 1 decisions/),
+    ).toBeInTheDocument();
+    expect(approve).toHaveBeenCalledTimes(1);
   });
 
   it("closes the menu with its close button and with Escape", () => {
