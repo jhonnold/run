@@ -9,6 +9,7 @@ import {
   fetchRunReview,
   fetchSyncStatus,
   paceZonesClient,
+  plansClient,
   settingsClient,
   syncNow,
 } from "./api";
@@ -286,6 +287,13 @@ describe("fetchRunReview", () => {
     elevation_change_m: -0.9,
   };
 
+  const kmSplit = {
+    distance_m: 1000,
+    timer_s: 347.5,
+    average_hr: null,
+    elevation_change_m: 2.1,
+  };
+
   const route = {
     points: [
       [40, -74, 0],
@@ -303,7 +311,7 @@ describe("fetchRunReview", () => {
           totals,
           laps: [lap],
           splits: [split],
-          km_splits: [split],
+          km_splits: [kmSplit],
           route,
           chart: [
             [0, null, 130, 300.2],
@@ -335,7 +343,14 @@ describe("fetchRunReview", () => {
         elevationChangeM: -0.9,
       },
     ]);
-    expect(review.kmSplits).toEqual(review.splits);
+    expect(review.kmSplits).toEqual([
+      {
+        distanceM: 1000,
+        timerS: 347.5,
+        averageHr: null,
+        elevationChangeM: 2.1,
+      },
+    ]);
     expect(review.route).toEqual({
       points: [
         { lat: 40, lon: -74, band: 0 },
@@ -808,5 +823,156 @@ describe("the Claude client", () => {
     stubFetch(() => Promise.resolve(Response.json({ logged_in: true })));
 
     await expect(claudeClient.get()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("the plans client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const week = {
+    number: 1,
+    starts_on: "2026-12-07",
+    phase: "base",
+    volume_m: 41_843,
+    long_run_m: 12_875,
+  };
+  const session = {
+    id: 7,
+    on: "2026-12-08",
+    run_type: "threshold",
+    distance_m: 9656,
+    pace_zone: "threshold",
+    description: "2 x 2 mi",
+    state: "planned",
+  };
+  const plan = {
+    id: 3,
+    kind: "event",
+    state: "pending",
+    event: {
+      name: "Spring Half",
+      distance_m: 21_097.5,
+      run_on: "2027-03-28",
+      goal_s: 6300,
+    },
+    starts_on: "2026-12-07",
+    baseline_weekly_m: 38_624,
+    weeks: [week],
+    sessions: [session],
+    created_at: "2026-12-04T18:00:00",
+    approved_at: null,
+  };
+
+  it("reads the active and the pending plan in camel case", async () => {
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: null, pending: plan })),
+    );
+
+    await expect(plansClient.get()).resolves.toEqual({
+      active: null,
+      pending: {
+        id: 3,
+        kind: "event",
+        state: "pending",
+        event: {
+          name: "Spring Half",
+          distanceM: 21_097.5,
+          runOn: "2027-03-28",
+          goalS: 6300,
+        },
+        startsOn: "2026-12-07",
+        baselineWeeklyM: 38_624,
+        weeks: [
+          {
+            number: 1,
+            startsOn: "2026-12-07",
+            phase: "base",
+            volumeM: 41_843,
+            longRunM: 12_875,
+          },
+        ],
+        sessions: [
+          {
+            id: 7,
+            on: "2026-12-08",
+            runType: "threshold",
+            distanceM: 9656,
+            paceZone: "threshold",
+            description: "2 x 2 mi",
+            state: "planned",
+          },
+        ],
+        createdAt: "2026-12-04T18:00:00",
+        approvedAt: null,
+      },
+    });
+  });
+
+  it("fails on a run type it does not know", async () => {
+    const odd = { ...plan, sessions: [{ ...session, run_type: "tempo" }] };
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: odd, pending: null })),
+    );
+
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
+  });
+
+  it("posts an approval and a rejection by the plan's id", async () => {
+    const active = {
+      ...plan,
+      state: "active",
+      approved_at: "2026-12-04T19:00:00",
+    };
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ active, pending: null })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const plans = await plansClient.approve(3);
+    await plansClient.reject(4);
+
+    expect(plans.active?.approvedAt).toBe("2026-12-04T19:00:00");
+    expect(fetchMock).toHaveBeenCalledWith("/api/plans/3/approve", {
+      method: "POST",
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/plans/4/reject", {
+      method: "POST",
+    });
+  });
+
+  it("gives the failures when the plan breaks the guardrails now", async () => {
+    const detail =
+      "The plan breaks the guardrails now. The long run of week 9 is 34% of the week (max 33%).";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 409 })),
+    );
+
+    await expect(plansClient.approve(3)).rejects.toThrow(detail);
+  });
+
+  it("reads the guardrail values", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          weekly_increase_max: 0.1,
+          long_run_share_max: 1 / 3,
+          max_hard_days_in_a_row: 1,
+          taper_weeks: [{ max_distance_m: 10_000, weeks: 2 }],
+          taper_week_max: 0.85,
+          reduced_run_max_min: 30,
+        }),
+      ),
+    );
+
+    await expect(plansClient.guardrails()).resolves.toEqual({
+      weeklyIncreaseMax: 0.1,
+      longRunShareMax: 1 / 3,
+      maxHardDaysInARow: 1,
+      taperWeeks: [{ maxDistanceM: 10_000, weeks: 2 }],
+      taperWeekMax: 0.85,
+      reducedRunMaxMin: 30,
+    });
   });
 });
