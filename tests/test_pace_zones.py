@@ -1,10 +1,14 @@
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from run_app.adapters.db import SqlResultStore
+from run_app.adapters.db import SqlActivityStore, SqlResultStore
+from run_app.api.pace_zones import pace_zone_manager
+from run_app.app import build_app
 from run_app.errors import ActivityNotFoundError, InvalidResultError
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.models import Activity, ActivityType, PaceZoneName, Result
@@ -149,3 +153,84 @@ def test_an_activity_with_no_distance_or_not_a_run_is_not_a_result(activity: Act
     with pytest.raises(InvalidResultError):
         _manager(store, activity).from_activity(7)
     assert store.results == []
+
+
+@pytest.fixture
+def client(migrated_engine: Engine) -> Iterator[TestClient]:
+    activities = SqlActivityStore(migrated_engine)
+    activities.upsert([a_run(7, 28, name="Turkey Trot")])
+    manager = PaceZoneManager(
+        SqlResultStore(migrated_engine), activities, lambda: TODAY, lambda: NOW
+    )
+    app = build_app()
+    app.dependency_overrides[pace_zone_manager] = lambda: manager
+    with TestClient(app) as client:
+        yield client
+
+
+TEN_K_BODY = {"distance_m": 10_000, "duration_s": 2650, "run_on": "2026-11-22", "name": "10K"}
+
+
+def test_the_api_logs_a_result_and_gives_its_zones(client: TestClient) -> None:
+    assert client.get("/api/pace-zones").json() is None
+
+    response = client.post("/api/results", json=TEN_K_BODY)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["method"] == "Daniels VDOT"
+    assert body["vdot"] == pytest.approx(46.263, abs=0.001)
+    assert body["result"] == {**TEN_K_BODY, "garmin_id": None}
+    assert body["zones"][1] == {
+        "name": "threshold",
+        "slow_s_per_km": pytest.approx(284.89, abs=0.01),
+        "fast_s_per_km": pytest.approx(271.75, abs=0.01),
+    }
+    assert [zone["name"] for zone in body["zones"]] == list(PaceZoneName)
+    assert client.get("/api/pace-zones").json() == body
+
+
+def test_a_faster_log_gives_faster_zones(client: TestClient) -> None:
+    slower = client.post("/api/results", json=TEN_K_BODY).json()["zones"]
+    faster = client.post("/api/results", json={**TEN_K_BODY, "duration_s": 2500}).json()["zones"]
+
+    for old, new in zip(slower, faster, strict=True):
+        assert new["fast_s_per_km"] < old["fast_s_per_km"]
+
+
+def test_the_api_reads_a_garmin_run_from_the_stored_activity(client: TestClient) -> None:
+    body = client.post("/api/results", json={"garmin_id": 7, "duration_s": 1}).json()
+
+    assert body["result"] == {
+        "name": "Turkey Trot",
+        "distance_m": 6470,
+        "duration_s": 2227,
+        "run_on": "2026-11-28",
+        "garmin_id": 7,
+    }
+    assert client.post("/api/results", json={"garmin_id": 8}).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**TEN_K_BODY, "duration_s": 0},
+        {key: value for key, value in TEN_K_BODY.items() if key != "distance_m"},
+        {},
+        {**TEN_K_BODY, "run_on": "2026-12-03"},
+    ],
+)
+def test_the_api_rejects_an_invalid_result_and_saves_nothing(
+    client: TestClient, body: dict[str, object]
+) -> None:
+    assert client.post("/api/pace-zones/preview", json=body).status_code == 422
+    assert client.post("/api/results", json=body).status_code == 422
+    assert client.get("/api/pace-zones").json() is None
+
+
+def test_a_preview_does_not_save(client: TestClient) -> None:
+    response = client.post("/api/pace-zones/preview", json=TEN_K_BODY)
+
+    assert response.status_code == 200
+    assert response.json()["result"]["name"] == "10K"
+    assert client.get("/api/pace-zones").json() is None

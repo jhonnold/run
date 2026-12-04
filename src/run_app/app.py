@@ -14,6 +14,7 @@ from run_app.adapters.db import (
     SqlActivityStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
+    SqlResultStore,
     SqlSchemaProbe,
     SqlSettingsStore,
     SqlSyncLog,
@@ -27,12 +28,13 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
-from run_app.api import activities, garmin, health, settings
+from run_app.api import activities, garmin, health, pace_zones, settings
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
+from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.poller import poll_garmin
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
@@ -56,6 +58,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     minutes = config.garmin_sync_minutes()
     activities = SqlActivityStore(engine)
     app.state.baseline_manager = BaselineManager(activities, SqlSettingsStore(engine), date.today)
+    app.state.pace_zone_manager = PaceZoneManager(
+        SqlResultStore(engine), activities, date.today, now
+    )
     review_manager = ReviewManager(
         activities,
         SqlActivityFileStore(engine),
@@ -96,6 +101,7 @@ def build_app() -> FastAPI:
     app.include_router(garmin.router, prefix="/api")
     app.include_router(activities.router, prefix="/api")
     app.include_router(settings.router, prefix="/api")
+    app.include_router(pace_zones.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
