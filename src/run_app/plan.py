@@ -10,6 +10,10 @@ MAX_TRIES = 3
 """The most proposals that one plan build asks Claude for."""
 MIN_PLAN_WEEKS = 4
 MAX_PLAN_WEEKS = 30
+MIN_EVENT_M = 5000
+MAX_EVENT_M = 42_195
+EVENT_DISTANCE = "Enter a distance from 5K to the marathon."
+"""The message for an event distance out of the limits."""
 
 ZONE_OF: dict[RunType, PaceZoneName] = {
     RunType.EASY: PaceZoneName.EASY,

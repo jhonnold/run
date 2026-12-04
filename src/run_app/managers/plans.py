@@ -33,11 +33,18 @@ from run_app.models import (
     Units,
     WeeklyTemplate,
 )
-from run_app.plan import MAX_PLAN_WEEKS, MAX_TRIES, MIN_PLAN_WEEKS, plan_start, week_count
+from run_app.plan import (
+    EVENT_DISTANCE,
+    MAX_EVENT_M,
+    MAX_PLAN_WEEKS,
+    MAX_TRIES,
+    MIN_EVENT_M,
+    MIN_PLAN_WEEKS,
+    plan_start,
+    week_count,
+)
 
 MAX_EVENT_NAME = 60
-MIN_EVENT_M = 5000
-MAX_EVENT_M = 42_195
 NOT_LOGGED_IN = "Claude is not logged in on the host. Run `claude auth login` there."
 RESTARTED = "The app restarted during the build."
 UNEXPECTED = "Something went wrong during the build. Try again."
@@ -279,8 +286,7 @@ def _check_event(event: Event, starts_on: date, weeks: int) -> None:
         msg = f"Enter a name of 1 to {MAX_EVENT_NAME} characters."
         raise InvalidEventError(msg)
     if not MIN_EVENT_M <= event.distance_m <= MAX_EVENT_M:
-        msg = "Enter a distance from 5K to the marathon."
-        raise InvalidEventError(msg)
+        raise InvalidEventError(EVENT_DISTANCE)
     if event.goal_s <= 0:
         msg = "Enter a goal time above zero."
         raise InvalidEventError(msg)
