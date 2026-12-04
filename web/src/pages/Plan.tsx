@@ -22,6 +22,7 @@ import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
 import { Skeleton } from "./Skeleton";
+import { TuneUpCard } from "./TuneUpCard";
 import { TuneUpDialog } from "./TuneUpDialog";
 
 type PlansState =
@@ -105,6 +106,7 @@ export function Plan({
   const pending = state.kind === "ready" ? state.plans.pending : null;
   const running = build?.state === "running";
   const maintenance = shown?.kind === "maintenance";
+  const shownEvent = shown?.event ?? null;
   const canAdd = maintenance && pending === null && !running;
   const fitness = useFitness(plans, canAdd);
   // A change to the tune-up races rebuilds the active event plan.
@@ -258,6 +260,17 @@ export function Plan({
           onSaved={setZones}
         />
         <GuardrailCard client={plans} plan={shown} />
+        {shownEvent !== null && (
+          <TuneUpCard
+            races={shownEvent.tuneUps}
+            builds={builds}
+            editable={tuneUps !== null}
+            onStarted={(next) => {
+              started(next);
+              setOpen(true);
+            }}
+          />
+        )}
         {shown !== null && lift !== undefined && (
           <LiftingCard
             key={lift.id ?? lift.on}

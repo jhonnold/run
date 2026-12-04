@@ -44,12 +44,16 @@ export function TodaySession({
               <span className="today-session__big">
                 {inUnit(session.distanceM, unit)}
               </span>
-              <span className="today-session__zone">
-                <span>Pace zone · {ZONE_LABELS[session.paceZone][1]}</span>
-                {range !== null && (
-                  <span className="today-session__range">{range}</span>
-                )}
-              </span>
+              {session.runType === "race" ? (
+                <span className="today-session__zone">Fixed session</span>
+              ) : (
+                <span className="today-session__zone">
+                  <span>Pace zone · {ZONE_LABELS[session.paceZone][1]}</span>
+                  {range !== null && (
+                    <span className="today-session__range">{range}</span>
+                  )}
+                </span>
+              )}
             </div>
           </div>
         );

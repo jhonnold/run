@@ -1,7 +1,14 @@
 import type { ReactElement } from "react";
 
 import type { DistanceUnit, Plan, SkeletonWeek } from "../api";
-import { formatShortDate, metersPer, unitName } from "../format";
+import {
+  distanceName,
+  formatMonthDay,
+  formatShortDate,
+  metersPer,
+  unitName,
+} from "../format";
+import { weekDays } from "../weeks";
 
 /** The weeks of the plan with full sessions. */
 export const DETAIL_WEEKS = 2;
@@ -28,6 +35,21 @@ interface SkeletonChartProps {
   unit: DistanceUnit;
   /** The number of this week, if the plan holds it. */
   current?: number | undefined;
+}
+
+/** The long run of a week, with each tune-up race in it, for example "14.0 · 10K Feb 27". */
+function longRunText(
+  plan: Plan,
+  week: SkeletonWeek,
+  unit: DistanceUnit,
+): string {
+  const days = weekDays(week.startsOn);
+  const races = plan.sessions
+    .filter((s) => s.runType === "race" && days.includes(s.on))
+    .map(
+      (s) => ` · ${distanceName(s.distanceM, unit)} ${formatMonthDay(s.on)}`,
+    );
+  return inUnit(week.longRunM, unit, 1) + races.join("");
 }
 
 /** A bar per week with its long run. The current week, if any, is marked. */
@@ -117,7 +139,7 @@ export function Skeleton({
                     {PHASES[week.phase]}
                   </td>
                   <td className="num">{inUnit(week.volumeM, unit, 0)}</td>
-                  <td className="num">{inUnit(week.longRunM, unit, 1)}</td>
+                  <td className="num">{longRunText(plan, week, unit)}</td>
                   <td>{status(week, last)}</td>
                 </tr>
               ))}
