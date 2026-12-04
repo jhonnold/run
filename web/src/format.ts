@@ -140,6 +140,18 @@ export function formatClock(isoTime: string): string {
   return CLOCK.format(new Date(isoTime));
 }
 
+const DATE_CLOCK = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** Format an ISO time as a date and clock time in this browser's time zone, for example "Dec 4, 4:12 PM". */
+export function formatDateClock(isoTime: string): string {
+  return DATE_CLOCK.format(new Date(isoTime));
+}
+
 export const FEET_PER_METER = 3.28084;
 
 /** A height in feet with miles, or in meters with kilometers. */

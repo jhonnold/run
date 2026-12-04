@@ -2621,3 +2621,15 @@ a.activity-name:hover {
 .activity-card--missed {
   background: transparent;
 }
+
+/* Hevy */
+
+.hevy-line {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.hevy-line--warn {
+  color: var(--warn);
+}

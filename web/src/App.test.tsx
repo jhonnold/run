@@ -5642,7 +5642,7 @@ function hevyWith(
     get = () => Promise.resolve(connection),
   }: {
     connect?: HevyClient["connect"];
-    routines?: RoutineStatus[];
+    routines?: RoutineStatus[] | (() => RoutineStatus[]);
     get?: HevyClient["get"];
   } = {},
 ): HevyClient & { routineCalls: () => number; keys: string[] } {
@@ -5656,7 +5656,10 @@ function hevyWith(
     },
     routines: () => {
       calls += 1;
-      return Promise.resolve({ connected: connection.connected, routines });
+      return Promise.resolve({
+        connected: connection.connected,
+        routines: typeof routines === "function" ? routines() : routines,
+      });
     },
     routineCalls: () => calls,
     keys,
@@ -5821,4 +5824,159 @@ describe("Hevy in Settings", () => {
     expect(await screen.findByLabelText("Hevy API key")).toBeInTheDocument();
     expect(within(hevyRow()).queryByRole("alert")).not.toBeInTheDocument();
   });
+});
+
+describe("Hevy on the lifting card", () => {
+  const ACTIVE: Plans = {
+    active: { ...PLAN, state: "active", approvedAt: "2026-11-29T16:05:00" },
+    pending: null,
+  };
+
+  /** The card of Lift B, which the Plan page selects first. */
+  async function cardWith(routines: RoutineStatus[]): Promise<HTMLElement> {
+    renderAt("/plan", {
+      plans: plansWith(ACTIVE),
+      hevy: hevyWith(HEVY_CONNECTED, { routines }),
+    });
+    return screen.findByRole("region", { name: "Lifting session" });
+  }
+
+  it("says when the routine was sent, as plain text", async () => {
+    const card = await cardWith([
+      {
+        sessionId: 11,
+        state: "sent",
+        sentAt: "2026-11-30T20:02:00Z",
+        error: null,
+        retryAt: null,
+      },
+    ]);
+
+    expect(
+      await within(card).findByText(
+        "In Hevy as a routine · sent Nov 30, 8:02 PM",
+      ),
+    ).not.toHaveClass("hevy-line--warn");
+    expect(within(card).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("reads the routines again after a profile switch, so the card says it waits", async () => {
+    let sent = true;
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      routines: () => [
+        {
+          sessionId: 11,
+          state: sent ? "sent" : "waiting",
+          sentAt: sent ? "2026-11-30T20:02:00Z" : null,
+          error: null,
+          retryAt: null,
+        },
+      ],
+    });
+    renderAt("/plan", { plans: plansWith(ACTIVE), hevy });
+    const card = await screen.findByRole("region", { name: "Lifting session" });
+    await within(card).findByText(
+      "In Hevy as a routine · sent Nov 30, 8:02 PM",
+    );
+    sent = false;
+
+    fireEvent.change(within(card).getByLabelText("Equipment"), {
+      target: { value: "gym" },
+    });
+
+    expect(await screen.findByText("Sending to Hevy…")).toBeInTheDocument();
+    expect(hevy.routineCalls()).toBe(2);
+  });
+
+  it("says when the routine waits to be sent", async () => {
+    const card = await cardWith([
+      {
+        sessionId: 11,
+        state: "waiting",
+        sentAt: null,
+        error: null,
+        retryAt: null,
+      },
+    ]);
+
+    expect(
+      await within(card).findByText("Sending to Hevy…"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows why a send failed and when it retries, with no new alert", async () => {
+    const card = await cardWith([
+      {
+        sessionId: 11,
+        state: "failed",
+        sentAt: null,
+        error: "Hevy's limit for routines was reached (429).",
+        retryAt: "2026-11-30T20:30:00Z",
+      },
+    ]);
+
+    expect(
+      await within(card).findByText(
+        "Not in Hevy · Hevy's limit for routines was reached (429). · retries at 8:30 PM",
+      ),
+    ).toHaveClass("hevy-line--warn");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("leaves out the retry time when there is none", async () => {
+    const card = await cardWith([
+      {
+        sessionId: 11,
+        state: "failed",
+        sentAt: null,
+        error: "Hevy is not reachable.",
+        retryAt: null,
+      },
+    ]);
+
+    expect(
+      await within(card).findByText("Not in Hevy · Hevy is not reachable."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows nothing for a lifting session with no routine", async () => {
+    await cardWith([
+      {
+        sessionId: 11,
+        state: "waiting",
+        sentAt: null,
+        error: null,
+        retryAt: null,
+      },
+    ]);
+    const detail = await screen.findByRole("region", { name: "Detail window" });
+
+    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+
+    const card = screen.getByRole("region", { name: "Lifting session" });
+    expect(card).toHaveTextContent("Thu 12/3 · LiftingLift A");
+    expect(card).not.toHaveTextContent("Hevy");
+  });
+
+  it.each(["/plan", "/"])(
+    "shows no Hevy text on %s with no key, and never reads the routines",
+    async (path) => {
+      const hevy = hevyWith(HEVY_NOT_CONNECTED, {
+        routines: [
+          {
+            sessionId: 11,
+            state: "sent",
+            sentAt: "2026-11-30T20:02:00Z",
+            error: null,
+            retryAt: null,
+          },
+        ],
+      });
+      renderAt(path, { plans: plansWith(ACTIVE), hevy });
+
+      expect(await screen.findAllByText(/Spring Half/)).not.toHaveLength(0);
+      expect(document.body).not.toHaveTextContent("Hevy");
+      expect(hevy.routineCalls()).toBe(0);
+    },
+  );
 });
