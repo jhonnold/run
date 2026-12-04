@@ -126,3 +126,35 @@ class LiftRebuildFailedError(Exception):
 
 class LinkNotChangeableError(Exception):
     """The link of the activity cannot change as asked. The message says why, for the runner."""
+
+
+class HevyKeyRejectedError(Exception):
+    """Hevy did not accept the API key."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Hevy rejected the key with status {status_code}")
+        self.status_code = status_code
+
+
+class HevyNotProError(Exception):
+    """The Hevy account of the key has no Hevy Pro, which the API needs."""
+
+
+class HevyRateLimitedError(Exception):
+    """Hevy refused a request because a rate limit was reached (429)."""
+
+
+class HevyRequestRejectedError(Exception):
+    """Hevy refused a request, for example a routine it cannot read or over a limit."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Hevy refused the request with status {status_code}")
+        self.status_code = status_code
+
+
+class HevyNotFoundError(Exception):
+    """Hevy has no such record for the account, for example a routine deleted in Hevy."""
+
+
+class HevyUnavailableError(Exception):
+    """Hevy could not be reached or did not answer as expected."""
