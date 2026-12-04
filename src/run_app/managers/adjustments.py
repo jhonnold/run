@@ -7,11 +7,13 @@ from typing import Protocol
 
 from run_app.adjustments import (
     added_failures,
-    apply_moves,
+    apply_proposal,
+    change_possible,
     changed_sessions,
+    changed_weeks,
     classify,
+    major_rules,
     movable_sessions,
-    move_possible,
 )
 from run_app.errors import (
     ActivityNotFoundError,
@@ -36,6 +38,7 @@ from run_app.models import (
     BuildState,
     Guardrail,
     GuardrailFailure,
+    MajorRule,
     NoCheck,
     PaceZones,
     Plan,
@@ -48,6 +51,7 @@ from run_app.models import (
     SessionCheck,
     SyncHistory,
     Trigger,
+    WeekChange,
 )
 from run_app.plan import MAX_TRIES
 from run_app.trigger_limits import LATE_UPLOAD_HOUR, LOOKBACK_DAYS
@@ -59,10 +63,11 @@ from run_app.triggers import (
     session_check,
 )
 
-NOTHING_MOVES = "No session can move to a later day of its week."
+NOTHING_MOVES = "No session can move or change after today."
 NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not change."
 PLAN_CHANGED = "The plan changed while Claude answered. Nothing changed."
-MAJOR = "Claude proposed a major change. Only minor adjustments apply for now. Nothing changed."
+REPLACED = "Another plan became active. Nothing changed."
+EXPIRED = "The proposal waited past its first changed day. Nothing changed."
 RESTARTED = "The app restarted during the adjustment."
 UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
 
@@ -111,6 +116,25 @@ class AdjustmentStore(Protocol):
         Raise `PlanChangedError`, and write nothing, when the plan or a session changed."""
         ...
 
+    def wait(
+        self,
+        adjustment_id: int,
+        changes: Sequence[AdjustedSession],
+        weeks: Sequence[WeekChange],
+        rules: Collection[MajorRule],
+        reason: str,
+    ) -> None:
+        """Log a major result as waiting for approval. It never writes a session or a week."""
+        ...
+
+    def waiting(self) -> tuple[Adjustment, ...]:
+        """The waiting adjustments of every plan, oldest first."""
+        ...
+
+    def end_waiting(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
+        """End the adjustment only while it waits. False when it no longer waits."""
+        ...
+
     def list(self) -> tuple[Adjustment, ...]: ...
 
     def by_key(self, key: str) -> Adjustment | None: ...
@@ -143,9 +167,10 @@ class AdjustmentManager:
     """Check the triggers of the active plan, and adjust it when one fires.
 
     Each cause starts one adjustment at most: its row is stored before the first call to Claude,
-    and a cause with a row never fires again. Claude proposes moves, 3 tries at most. A minor
-    result that adds no guardrail failure applies at once, with no approval. Any failure leaves
-    the plan as it was, and the log shows why.
+    and a cause with a row never fires again. Claude proposes moves and edits, 3 tries at most. A
+    minor result that adds no guardrail failure applies at once, with no approval. A major one
+    waits for the runner, and no other adjustment changes its sessions meanwhile. Any failure
+    leaves the plan as it was, and the log shows why.
     """
 
     def __init__(  # noqa: PLR0913 - a check reads from each of them
@@ -188,6 +213,13 @@ class AdjustmentManager:
         calls = self._calls.calls_since(self._now() - CALLS_WINDOW)
         return AdjustmentLog(self._store.list(), calls)
 
+    def waiting(self) -> tuple[Adjustment, ...]:
+        """The proposals of the active plan that wait for approval, oldest first."""
+        plan = self._plans.active()
+        if plan is None:
+            return ()
+        return tuple(row for row in self._store.waiting() if row.plan_id == plan.id)
+
     def abandon_running(self) -> None:
         """Fail an adjustment that was running when the app stopped. Its cause stays taken."""
         self._store.abandon_running(RESTARTED)
@@ -216,6 +248,7 @@ class AdjustmentManager:
     def _check(self, local_now: datetime) -> None:
         """Wait, with no cause taken, while a plan waits for approval, a build runs, or there are
         no pace zones: a later check handles the causes. A recovery block gets no adjustment."""
+        self._sweep(local_now.date())
         plan, zones = self._plans.active(), self._zones.current()
         build = self._builds.latest()
         if plan is None or zones is None or self._plans.pending() is not None:
@@ -237,6 +270,27 @@ class AdjustmentManager:
             if not self._adjust(plan, trigger, zones, local_now.date()):
                 # Claude is out: the other causes wait, with no row and no call, for a later check.
                 return
+
+    def _sweep(self, today: date) -> None:
+        """End each waiting proposal that can no longer apply: another plan is active, or its
+        first changed day has come."""
+        plan = self._plans.active()
+        for row in self._store.waiting():
+            if plan is None or row.plan_id != plan.id:
+                self._store.end_waiting(row.id, AdjustmentStatus.FAILED, REPLACED)
+            elif first_changed_day(row) <= today:
+                self._store.end_waiting(row.id, AdjustmentStatus.FAILED, EXPIRED)
+
+    def _held(self, plan: Plan) -> frozenset[int]:
+        """The ids of the sessions that a waiting proposal of the plan changes."""
+        return frozenset(
+            s.id
+            for row in self._store.waiting()
+            if row.plan_id == plan.id
+            for change in row.changes
+            for s in (change.before, change.after)
+            if s is not None and s.id is not None
+        )
 
     def activity_check(self, garmin_id: int) -> ActivityCheck:
         """Whether a trigger fires for the activity, and why or why not, with the job's code and
@@ -302,12 +356,20 @@ class AdjustmentManager:
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
             return True
 
-    def _propose(
-        self, adjustment_id: int, plan: Plan, trigger: Trigger, zones: PaceZones, today: date
+    def _propose(  # noqa: PLR0913 - a follow-up proposal adds the note and the rejected changes
+        self,
+        adjustment_id: int,
+        plan: Plan,
+        trigger: Trigger,
+        zones: PaceZones,
+        today: date,
+        *,
+        note: str | None = None,
+        rejected: tuple[AdjustedSession, ...] = (),
     ) -> bool:
         """False when Claude could not answer."""
-        movable = movable_sessions(plan, today, trigger)
-        if not move_possible(movable, today):
+        movable = movable_sessions(plan, today, trigger, self._held(plan))
+        if not change_possible(movable, today):
             self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, NOTHING_MOVES)
             return True
         settings = self._settings
@@ -321,7 +383,9 @@ class AdjustmentManager:
         )
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         unit, template = settings.units().distance, settings.weekly_template()
-        request = AdjustmentRequest(plan, trigger, movable, today, unit, template)
+        request = AdjustmentRequest(
+            plan, trigger, movable, today, unit, template, note=note, rejected=rejected
+        )
         for _ in range(MAX_TRIES):
             try:
                 answer = self._proposer.propose_adjustment(request)
@@ -335,7 +399,7 @@ class AdjustmentManager:
                 return False
             else:
                 try:
-                    after = apply_moves(plan, movable, answer, today)
+                    after = apply_proposal(plan, movable, answer, today, unit)
                 except InvalidProposalError as error:
                     failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
                 else:
@@ -351,13 +415,19 @@ class AdjustmentManager:
         return True
 
     def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
-        """Apply a minor result at once. A major one is not applied: #26 makes it wait."""
+        """Apply a minor result at once. A major one waits for approval, and the plan stays."""
         kind = classify(plan, after)
-        if kind is AdjustmentKind.MAJOR:
-            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, MAJOR, kind)
-            return
         changes = changed_sessions(plan, after)
+        if kind is AdjustmentKind.MAJOR:
+            weeks, rules = changed_weeks(plan, after), major_rules(plan, after)
+            self._store.wait(adjustment_id, changes, weeks, rules, reason)
+            return
         try:
             self._store.apply(adjustment_id, plan.id, changes, kind, reason)
         except PlanChangedError:
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+
+
+def first_changed_day(adjustment: Adjustment) -> date:
+    """The first day that the adjustment changes: the earliest date of its sessions after."""
+    return min((c.after.on for c in adjustment.changes if c.after is not None), default=date.max)
