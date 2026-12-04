@@ -377,7 +377,10 @@ def test_an_activity_shows_its_session_of_the_active_plan_else_of_the_last_repla
         a_strength(3, day(1, 0), 30),
     )
     z = _ran(4, day(1, 3), 8000)
-    SqlActivityStore(migrated_engine).upsert([x, y, strength, z])
+    # Two runs on the day of a session of week 2: the replaced plan links both, the active
+    # plan links only the second.
+    far, near = _ran(5, day(2, 1), 8000), _ran(6, day(2, 1), 8000)
+    SqlActivityStore(migrated_engine).upsert([x, y, strength, z, far, near])
     early = STARTS_ON - timedelta(weeks=1)
     pending = plans.add_pending(_built(builds), design_plan(), early, BASELINE_M, AT)
     assert (plans.first_plan_day(), plans.sessions_of([1, 2, 3])) == (None, {})
@@ -396,8 +399,11 @@ def test_an_activity_shows_its_session_of_the_active_plan_else_of_the_last_repla
         replace(swapped.sessions[0], activity=y),
         replace(swapped.sessions[1], activity=x),
         replace(swapped.sessions[2], activity=z),
+        *swapped.sessions[3:5],
+        replace(swapped.sessions[5], activity=far),
+        replace(swapped.sessions[6], activity=near),
     )
-    swapped = replace(swapped, sessions=sessions + swapped.sessions[3:])
+    swapped = replace(swapped, sessions=sessions + swapped.sessions[7:])
     second = plans.add_pending(_built(builds), swapped, STARTS_ON, BASELINE_M, AT)
 
     assert plans.sessions_of([1, 2, 3, 4]) == {
@@ -407,15 +413,20 @@ def test_an_activity_shows_its_session_of_the_active_plan_else_of_the_last_repla
     }
 
     second = plans.approve(second.id, AT + timedelta(hours=1))
-    plans.approve(
-        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id,
-        AT + timedelta(hours=2),
-    )
+    # The active plan starts with week 2, where the near run takes the session of the far one.
+    later = design_plan()
+    weeks = tuple(replace(w, number=w.number - 1) for w in later.weeks[1:])
+    runs = later.sessions[5:]
+    runs = (replace(runs[0], activity=near), *runs[1:])
+    third = plans.add_pending(_built(builds), Proposal(weeks, runs), day(2, 0), BASELINE_M, AT)
+    third = plans.approve(third.id, AT + timedelta(hours=2))
     # Two replaced plans link x: the one approved last shows. Only the first links the lift.
-    assert plans.sessions_of([1, 2, 3]) == {
+    # From the first day of the active plan, only the active plan shows: the far run is unlinked.
+    assert plans.sessions_of([1, 2, 3, 5, 6]) == {
         1: second.sessions[1],
         2: second.sessions[0],
         3: first.lifts[0],
+        6: third.sessions[0],
     }
     assert plans.first_plan_day() == early
 

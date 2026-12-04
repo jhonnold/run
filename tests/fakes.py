@@ -518,7 +518,9 @@ class FakePlanStore:
         )
 
     def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
-        """Like the database: the active plan, else the replaced plan approved last."""
+        """Like the database: the active plan, else the replaced plan approved last, before the
+        first day of the active plan."""
+        active = self.active()
         kept = [p for p in self.plans if p.state in {PlanState.ACTIVE, PlanState.REPLACED}]
         kept.sort(
             key=lambda p: (
@@ -530,7 +532,9 @@ class FakePlanStore:
             s.activity.garmin_id: s
             for p in kept
             for s in (*p.sessions, *p.lifts)
-            if s.activity is not None and s.activity.garmin_id in garmin_ids
+            if s.activity is not None
+            and s.activity.garmin_id in garmin_ids
+            and (p is active or active is None or s.on < active.starts_on)
         }
 
     def first_plan_day(self) -> date | None:

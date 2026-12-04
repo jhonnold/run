@@ -11,6 +11,7 @@ from sqlalchemy import (
     delete,
     func,
     make_url,
+    or_,
     select,
     text,
     update,
@@ -802,9 +803,16 @@ class SqlPlanStore:
 
     def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
         """The session that each activity links to: in the active plan, else in the replaced
-        plan approved last. Pending and rejected plans are never read."""
+        plan approved last. A replaced plan counts only before the first day of the active plan:
+        from that day on, a link that is not in the active plan is stale. A link is on the day of
+        its session. Pending and rejected plans are never read."""
         if not garmin_ids:
             return {}
+        active_from = (
+            select(PlanRow.starts_on)
+            .where(PlanRow.state == PlanState.ACTIVE.value)
+            .scalar_subquery()
+        )
         try:
             with Session(self._engine) as session:
                 # The row of the active plan comes last, after the replaced plans by approval.
@@ -813,7 +821,11 @@ class SqlPlanStore:
                     .join(PlanRow, PlanRow.id == PlanSessionRow.plan_id)
                     .where(
                         PlanSessionRow.garmin_id.in_(garmin_ids),
-                        PlanRow.state.in_([PlanState.ACTIVE.value, PlanState.REPLACED.value]),
+                        or_(
+                            PlanRow.state == PlanState.ACTIVE.value,
+                            (PlanRow.state == PlanState.REPLACED.value)
+                            & or_(active_from.is_(None), PlanSessionRow.on_date < active_from),
+                        ),
                     )
                     .order_by(PlanRow.state == PlanState.ACTIVE.value, PlanRow.approved_at)
                 ).all()
