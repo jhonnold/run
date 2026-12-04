@@ -172,6 +172,7 @@ def test_a_move_keeps_the_session_and_its_id_on_another_day_of_its_week() -> Non
         pytest.param([], "at least one move", id="no move"),
         pytest.param([(1, Weekday.SATURDAY)], "Saturday already has a run", id="on a run"),
         pytest.param([(1, Weekday.SUNDAY)], "Sunday already has a run", id="on the long run"),
+        pytest.param([(5, Weekday.FRIDAY)], "Friday already has a run", id="on a race"),
     ],
 )
 def test_a_move_that_breaks_a_rule_is_refused(
