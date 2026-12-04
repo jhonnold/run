@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from run_app.adapters.db import SqlActivityStore, SqlPlanBuildStore, SqlPlanStore
 from run_app.adapters.tables import PlanExerciseRow, PlanSessionRow, PlanWeekRow
 from run_app.errors import BuildInProgressError, SessionNotFoundError
+from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
     ActivityType,
@@ -278,11 +279,15 @@ def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
     migrated_engine: Engine, kind: PlanKind
 ) -> None:
     """The plan manager passes the kept weeks of the active plan, as they are, to `add_pending`
-    and `approve`. The store writes them as new rows, links and states too."""
+    and `approve`. The store writes them as new rows, links and states too. The recompute after
+    the approve keeps the manual links and the removals."""
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     proposal = design_plan() if kind is PlanKind.EVENT else maintenance_plan()
-    run, strength = _ran(1, proposal.sessions[0].on, 6000), a_strength(2, proposal.lifts[0].on, 40)
-    SqlActivityStore(migrated_engine).upsert([run, strength])
+    first, third = proposal.sessions[0], proposal.sessions[2]
+    run, strength = _ran(1, first.on, 6000), a_strength(2, proposal.lifts[0].on, 40)
+    # A nearer run on the day of the manual link, and a run whose link the runner removed.
+    near, removed = _ran(3, first.on, first.distance_m), _ran(4, third.on, third.distance_m)
+    SqlActivityStore(migrated_engine).upsert([run, strength, near, removed])
     pending = plans.add_pending(_built(builds, kind), proposal, STARTS_ON, BASELINE_M, AT)
     base = plans.approve(pending.id, AT)
     marked = plans.save_lift(replace(base.lifts[0], state=SessionState.COMPLETED, mark=MARK))
@@ -294,6 +299,7 @@ def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
         ],
         [replace(marked, activity=strength, manual_link=True)],
     )
+    assert plans.save_change(base.id, 4, [], [], removed_at=AT)
     # A profile switch saves the lift and never drops its link, manual or not.
     gym = replace(marked, profile=EquipmentProfile.GYM, activity=None)
     switched = plans.save_lift(gym)
@@ -324,6 +330,17 @@ def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
         True,
     )
     assert plans.get(base.id) == replace(linked, state=PlanState.REPLACED)
+    activities = SqlActivityStore(migrated_engine)
+    later = STARTS_ON + timedelta(weeks=8)
+    LinkManager(plans, activities, today=lambda: later, now=lambda: AT).link()
+    relinked = _active(plans)
+    assert [(s.activity, s.manual_link) for s in relinked.sessions[:3]] == [
+        (run, True),
+        (None, False),
+        (None, False),
+    ]
+    assert (relinked.lifts[0].activity, relinked.lifts[0].manual_link) == (strength, True)
+    assert plans.unplanned_by_hand() == {4}
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

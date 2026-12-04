@@ -137,7 +137,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         zones=pace_zone_manager,
         now=now,
     )
-    link_manager = LinkManager(SqlPlanStore(engine), activities, today=date.today)
+    link_manager = LinkManager(SqlPlanStore(engine), activities, today=date.today, now=now)
+    app.state.link_manager = link_manager
     sync_manager = SyncManager(
         GarminActivitySource(token_cache, now),
         keys,

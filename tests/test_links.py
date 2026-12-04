@@ -5,6 +5,7 @@ from itertools import permutations
 
 import pytest
 
+from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
 from run_app.links import (
     choose_link,
     link_preview,
@@ -22,6 +23,7 @@ from run_app.models import (
     Lap,
     LiftExercise,
     LiftingSession,
+    LinkChoices,
     LinkPreview,
     PaceZone,
     PaceZoneName,
@@ -36,7 +38,14 @@ from run_app.models import (
     SessionState,
 )
 from run_app.plan import ZONE_OF
-from tests.fakes import FakeActivityLookup, FakePlanBuildStore, FakePlanStore, a_run, a_strength
+from tests.fakes import (
+    FakeActivityLookup,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeReplacedMeanwhilePlanStore,
+    a_run,
+    a_strength,
+)
 from tests.plans import HALF, MILE_M, STARTS_ON, day, design_plan, run
 
 TODAY = day(1, 3)
@@ -444,7 +453,7 @@ def test_the_manager_links_and_saves_only_the_sessions_that_changed() -> None:
     activities = FakeActivityLookup(
         ran(1, MON, 8000), ran(2, TUE, 5 * MILE_M), ran(3, WED, 3 * MILE_M), a_strength(4, MON, 40)
     )
-    manager = LinkManager(plans, activities, today=lambda: TODAY)
+    manager = LinkManager(plans, activities, today=lambda: TODAY, now=lambda: MARK.at)
 
     manager.link()
     manager.link()
@@ -458,7 +467,9 @@ def test_the_manager_links_and_saves_only_the_sessions_that_changed() -> None:
 def test_the_manager_does_nothing_with_no_active_plan() -> None:
     plans = _store(PlanState.PENDING)
 
-    LinkManager(plans, FakeActivityLookup(ran(1, TUE, 8000)), today=lambda: TODAY).link()
+    LinkManager(
+        plans, FakeActivityLookup(ran(1, TUE, 8000)), today=lambda: TODAY, now=lambda: MARK.at
+    ).link()
 
     assert plans.saved_links == []
 
@@ -466,7 +477,171 @@ def test_the_manager_does_nothing_with_no_active_plan() -> None:
 def test_after_downtime_one_link_misses_every_past_session() -> None:
     plans = _store()
 
-    LinkManager(plans, FakeActivityLookup(), today=lambda: day(2, 0)).link()
+    LinkManager(plans, FakeActivityLookup(), today=lambda: day(2, 0), now=lambda: MARK.at).link()
 
     assert _states(plans) == [SessionState.MISSED] * 7
     assert len(plans.saved_links) == 1
+
+
+def _manager(plans: FakePlanStore, *activities: Activity) -> LinkManager:
+    return LinkManager(
+        plans, FakeActivityLookup(*activities), today=lambda: TODAY, now=lambda: MARK.at
+    )
+
+
+def _runs(plans: FakePlanStore) -> list[tuple[int | None, SessionState, bool]]:
+    """The Garmin id, state and manual flag of the runs of week 1, from Tuesday to Sunday."""
+    plan = plans.get(1)
+    assert plan is not None
+    return [
+        (None if s.activity is None else s.activity.garmin_id, s.state, s.manual_link)
+        for s in plan.sessions[:5]
+    ]
+
+
+PLANNED, DONE, PARTIAL, MISSED = (
+    SessionState.PLANNED,
+    SessionState.COMPLETED,
+    SessionState.PARTIAL,
+    SessionState.MISSED,
+)
+
+
+def test_a_manual_link_stays_through_later_links_and_a_nearer_activity() -> None:
+    plans = _store()
+    tuesday = ran(1, TUE, 3 * MILE_M)
+    manager = _manager(plans, tuesday)
+    manager.link()
+
+    manager.change(1, 101)
+    saves = len(plans.saved_links)
+    manager.link()
+    manager.link()
+
+    assert len(plans.saved_links) == saves
+    assert _runs(plans)[:2] == [(None, MISSED, False), (1, PARTIAL, True)]
+    _manager(plans, tuesday, ran(2, TUE, 5 * MILE_M)).link()
+    assert _runs(plans)[:2] == [(2, DONE, False), (1, PARTIAL, True)]
+
+
+def test_a_manual_link_to_the_session_of_the_automatic_link_is_stored() -> None:
+    plans = _store()
+    manager = _manager(plans, ran(1, TUE, 3 * MILE_M))
+    manager.link()
+
+    preview = manager.change(1, 100)
+
+    assert _runs(plans)[0] == (1, PARTIAL, True)
+    assert [(c.before.manual_link, c.after.manual_link) for c in preview.sessions] == [
+        (False, True)
+    ]
+    _manager(plans, ran(1, TUE, 3 * MILE_M), ran(2, TUE, 5 * MILE_M)).link()
+    assert _runs(plans)[0] == (1, PARTIAL, True)
+
+
+def test_a_removal_leaves_the_activity_unplanned_and_the_session_missed_or_planned() -> None:
+    plans = _store()
+    manager = _manager(plans, ran(2, WED, 5 * MILE_M), ran(3, TODAY, 4 * MILE_M))
+    manager.link()
+
+    manager.change(2, None)
+    manager.change(3, None)
+    manager.link()
+
+    assert plans.unplanned == {2: MARK.at, 3: MARK.at}
+    assert _runs(plans)[1:3] == [(None, MISSED, False), (None, PLANNED, False)]
+    manager.change(3, 102)
+    assert (plans.unplanned_by_hand(), _runs(plans)[2]) == ({2}, (3, DONE, True))
+
+
+def test_the_preview_is_what_the_change_then_stores_and_writes_nothing() -> None:
+    plans = _store()
+    manager = _manager(plans, ran(1, TUE, 5 * MILE_M), ran(2, WED, 5 * MILE_M))
+    manager.link()
+    before, saves = plans.get(1), len(plans.saved_links)
+
+    preview = manager.preview(1, None)
+
+    assert (plans.get(1), len(plans.saved_links), plans.unplanned) == (before, saves, {})
+    assert preview == manager.change(1, None)
+    assert [m.session for m in preview.activities] == [None]
+    assert [c.after.state for c in preview.sessions] == [MISSED]
+
+
+def test_a_move_to_a_held_session_unplans_the_activity_that_it_held() -> None:
+    plans = _store()
+    tuesday, wednesday = ran(1, TUE, 5 * MILE_M), ran(2, WED, 5 * MILE_M)
+    manager = _manager(plans, tuesday, wednesday)
+    manager.link()
+
+    preview = manager.change(2, 100)
+
+    assert [(m.activity, m.session and m.session.id) for m in preview.activities] == [
+        (wednesday, 100),
+        (tuesday, None),
+    ]
+    assert _runs(plans)[:2] == [(2, DONE, True), (None, MISSED, False)]
+    manager.link()
+    assert plans.unplanned == {}
+    assert _runs(plans)[:2] == [(2, DONE, True), (None, MISSED, False)]
+
+
+@pytest.mark.parametrize(
+    ("activity", "session_id", "error"),
+    [
+        (ran(1, TUE, 8000), 105, LinkNotChangeableError("Pick a session in the week")),
+        (ran(1, TUE, 8000), 150, LinkNotChangeableError("A run links to a run session")),
+        (a_strength(1, MON, 30), 100, LinkNotChangeableError("A run links to a run session")),
+        (ran(1, STARTS_ON - timedelta(days=1), 8000), None, LinkNotChangeableError("not in the")),
+        (ran(1, day(17, 0), 8000), None, LinkNotChangeableError("not in the active plan")),
+        (ran(1, TUE, 8000), 999, SessionNotFoundError()),
+        (ran(2, TUE, 8000), None, ActivityNotFoundError()),
+    ],
+    ids=["other week", "lift", "strength", "before", "after", "no session", "no activity"],
+)
+def test_a_change_that_does_not_fit_is_refused_and_writes_nothing(
+    activity: Activity, session_id: int | None, error: Exception
+) -> None:
+    plans = _store()
+    manager = _manager(plans, replace(activity, garmin_id=1))
+    before = plans.get(1)
+
+    with pytest.raises(type(error), match=str(error) or None):
+        manager.preview(activity.garmin_id, session_id)
+    with pytest.raises(type(error), match=str(error) or None):
+        manager.change(activity.garmin_id, session_id)
+
+    assert (plans.get(1), plans.saved_links, plans.unplanned) == (before, [], {})
+
+
+def test_a_change_with_no_active_plan_is_refused() -> None:
+    manager = _manager(_store(PlanState.PENDING), ran(1, TUE, 8000))
+    with pytest.raises(LinkNotChangeableError, match="not in the active plan"):
+        manager.choices(1)
+    with pytest.raises(LinkNotChangeableError, match="not in the active plan"):
+        manager.change(1, None)
+
+
+def test_a_change_to_a_plan_replaced_meanwhile_is_refused() -> None:
+    plan = _store(PlanState.REPLACED).plans[0]
+    plans = FakeReplacedMeanwhilePlanStore(FakePlanBuildStore(), plan)
+
+    with pytest.raises(LinkNotChangeableError, match="The plan changed"):
+        _manager(plans, ran(1, TUE, 8000)).change(1, None)
+
+    assert plans.unplanned == {}
+
+
+def test_the_choices_are_the_sessions_of_the_week_that_fit_by_date() -> None:
+    plans = _store()
+    manager = _manager(plans, ran(1, WED, 5 * MILE_M), a_strength(2, day(1, 4), 30))
+    manager.link()
+    plan = plans.get(1)
+    assert plan is not None
+
+    runs = manager.choices(1)
+    lifts = manager.choices(2)
+
+    assert runs == LinkChoices(STARTS_ON, plan.sessions[:5], plan.sessions[1])
+    assert lifts == LinkChoices(STARTS_ON, plan.lifts[:2], plan.lifts[1])
+    assert [s.on for s in runs.sessions] == sorted(s.on for s in runs.sessions)
