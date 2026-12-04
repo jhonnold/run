@@ -260,6 +260,7 @@ export function Plan({
           builds={builds}
           predictions={predictions}
           editing={editable}
+          plans={plans}
           onClose={closeEdit}
           onStarted={(next) => {
             started(next);

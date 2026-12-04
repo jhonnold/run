@@ -3167,14 +3167,16 @@ describe("Maintenance plan", () => {
     expect(screen.queryByRole("region", { name: "Add an event" })).toBeNull();
   });
 
-  it("follows a running maintenance build, then shows its 4 weeks to review", async () => {
+  it("follows a running maintenance build, then shows its 4 weeks to review beside the event plan it replaces", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let reads = 0;
     const pending = { ...MAINTENANCE, state: "pending" as const };
     renderAt("/plan", {
       plans: plansWith(NO_PLANS, {
         get: () =>
-          Promise.resolve(reads++ ? { active: null, pending } : NO_PLANS),
+          Promise.resolve(
+            reads++ ? { active: PLAN_PLANS.active, pending } : NO_PLANS,
+          ),
       }),
       builds: buildsWith([
         maintenanceBuild(),
@@ -3204,9 +3206,9 @@ describe("Maintenance plan", () => {
     fireEvent.click(
       within(ready).getByRole("button", { name: "Review and approve" }),
     );
-    expect(
-      screen.getByText("New maintenance plan waiting for your approval"),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "New plan" })).toHaveTextContent(
+      "New maintenance plan waiting for your approvalIt passed the guardrails. Your event plan stays active until you approve this one.",
+    );
     expect(
       screen.getByText("New maintenance plan · no event"),
     ).toBeInTheDocument();
@@ -6143,6 +6145,9 @@ describe("Edit the event", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
 
     expect(save).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Remove event" }),
+    ).toBeDisabled();
     expect(calls).toBe(1);
     act(() => {
       fail(new PlansError("A plan build is already running."));
@@ -6232,5 +6237,88 @@ describe("Edit the event", () => {
     renderAt("/", { plans });
     await screen.findByRole("heading", { level: 1, name: "Spring Half" });
     expect(headerGoal()).toMatch(/^1:42:00/);
+  });
+
+  it("asks before it removes the event, with the saved target, keeps it with Keep, then builds a maintenance plan", async () => {
+    const removed: number[] = [];
+    const target = () => Promise.resolve(22 * METERS_PER_MILE);
+    const dialog = await openEdit({
+      plans: plansWith(RACE_PLANS, { target }),
+      builds: buildsWith([null], [], [], [], [], removed),
+    });
+    const remove = { name: "Remove event" };
+    fireEvent.click(within(dialog).getByRole("button", remove));
+
+    expect(dialog).toHaveTextContent(
+      "Remove Spring Half? Claude builds a maintenance plan from your current fitness. It starts next Monday. Your event plan stays active until you approve the new plan.",
+    );
+    const field = within(dialog).getByLabelText("Weekly volume target (mi)");
+    await waitFor(() => {
+      expect(field).toHaveValue(22);
+    });
+    expect(dialog).toHaveTextContent("Your baseline is 25 mi/week");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+    expect(within(dialog).getByLabelText("Goal time")).toHaveValue("1:39:00");
+    fireEvent.click(within(dialog).getByRole("button", remove));
+    await waitFor(() => {
+      expect(
+        within(dialog).getByLabelText("Weekly volume target (mi)"),
+      ).toHaveValue(22);
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove and rebuild" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Building your maintenance plan",
+      }),
+    ).toBeInTheDocument();
+    expect(removed).toEqual([22 * METERS_PER_MILE]);
+  });
+
+  it("starts the target from current fitness with none saved, ignores a close while it removes, and shows a refusal", async () => {
+    let calls = 0;
+    let fail: (error: Error) => void = () => undefined;
+    const dialog = await openEdit({
+      builds: {
+        ...buildsWith([null]),
+        removeEvent: () => {
+          calls += 1;
+          return new Promise((_, reject) => {
+            fail = reject;
+          });
+        },
+      },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove event" }),
+    );
+    const field = within(dialog).getByLabelText("Weekly volume target (mi)");
+    await waitFor(() => {
+      expect(field).toHaveValue(25);
+    });
+    const removeAndRebuild = within(dialog).getByRole("button", {
+      name: "Remove and rebuild",
+    });
+    fireEvent.change(field, { target: { value: "2" } });
+    expect(removeAndRebuild).toBeDisabled();
+    fireEvent.change(field, { target: { value: "24" } });
+    fireEvent.click(removeAndRebuild);
+    fireEvent.click(removeAndRebuild);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(within(dialog).getByRole("button", { name: "Keep" })).toBeDisabled();
+    expect(calls).toBe(1);
+    act(() => {
+      fail(new PlansError("There is no event to remove."));
+    });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "There is no event to remove.",
+    );
+    expect(removeAndRebuild).toBeEnabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
