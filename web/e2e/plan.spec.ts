@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 
 /** The local date some days from today, as YYYY-MM-DD. */
 function daysAhead(days: number): string {
@@ -116,6 +117,79 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
     }
   }
 
+  // Switch Tuesday's lift of week 1 to the gym: its exercises change, and Thursday's stay.
+  const card = page.getByRole("region", { name: "Lifting session" });
+  const exercises = card.getByRole("listitem");
+  const firstWeek = detail.getByRole("region", { name: "Week 1" });
+  const tuesday = firstWeek.getByRole("listitem").nth(1);
+  const thursday = firstWeek.getByRole("listitem").nth(3);
+  /** Show the lift of the day in the card, and wait for it. */
+  async function pick(day: Locator): Promise<void> {
+    const date = await day.locator(".label").first().textContent();
+    await day.getByRole("button", { name: /^LIFT/ }).click();
+    await expect(card.getByText(/ · Lifting$/)).toHaveText(
+      `${date ?? ""} · Lifting`,
+    );
+  }
+  await pick(thursday);
+  const thursdayBefore = await exercises.allTextContents();
+  await pick(tuesday);
+  const tuesdayBefore = await exercises.allTextContents();
+  const gymOnly = /Leg press|Back squat|Pallof press|Hanging knee raise/;
+  await expect(card).not.toContainText(gymOnly);
+  const equipment = card.getByLabel("Equipment");
+  await expect(equipment).toHaveValue("home");
+
+  await equipment.selectOption("Gym");
+  await expect(card).toContainText(gymOnly);
+  await expect(equipment).toHaveValue("gym");
+  await expect(equipment).toBeEnabled();
+  await expect(exercises).toHaveCount(4);
+  await expect(exercises).not.toHaveText(tuesdayBefore);
+  await expect(tuesday.getByRole("button", { name: /^LIFT/ })).toContainText(
+    "· gym",
+  );
+  await pick(thursday);
+  await expect(exercises).toHaveText(thursdayBefore);
+  await expect(card.getByLabel("Equipment")).toHaveValue("home");
+
+  // Back to the home gym: the gym-only exercises go.
+  await pick(tuesday);
+  await equipment.selectOption("Home gym");
+  await expect(equipment).toHaveValue("home");
+  await expect(equipment).toBeEnabled();
+  await expect(exercises).toHaveCount(4);
+  await expect(card).not.toContainText(gymOnly);
+
+  // Mark Thursday's lift completed by hand, then undo the mark.
+  await pick(thursday);
+  await card.getByRole("button", { name: "Mark completed" }).click();
+  const dialog = page.getByRole("dialog", { name: /^Mark .* completed$/ });
+  await dialog.getByLabel("Duration (min)").fill("35");
+  await dialog.getByRole("button", { name: "Mark completed" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(card).toContainText("Completed · marked by you · 35 min");
+  await expect(card.getByLabel("Equipment")).toBeDisabled();
+  await expect(
+    card.getByRole("button", { name: "Mark completed" }),
+  ).toBeHidden();
+  await expect(thursday.getByRole("button", { name: /^LIFT/ })).toContainText(
+    "Done",
+  );
+  // The mark is stored.
+  await page.reload();
+  await pick(thursday);
+  await expect(card).toContainText("Completed · marked by you · 35 min");
+
+  await card.getByRole("button", { name: "Undo" }).click();
+  await expect(
+    card.getByRole("button", { name: "Mark completed" }),
+  ).toBeVisible();
+  await expect(card).not.toContainText("marked by you");
+  await expect(
+    thursday.getByRole("button", { name: /^LIFT/ }),
+  ).not.toContainText("Done");
+
   const guardrails = page.getByRole("region", { name: "Guardrails" });
   await expect(guardrails).toContainText("Weekly increase limitmax +10%");
   await expect(guardrails).toContainText("Long run share of weekmax 33%");
@@ -123,7 +197,7 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
     "Taper before the eventwk 14–16 · each ≤ 85%",
   );
   await expect(guardrails).toContainText(
-    "Lifting exercisesapproved, and the home gym gear allows them",
+    "Lifting exercisesthe session's equipment profile allows them",
   );
   await expect(guardrails).toContainText(
     "Lifting sessions on lifting daysat most 1 a day",

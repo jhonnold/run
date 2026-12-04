@@ -49,7 +49,7 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       "Reduced disruption runs",
       `easy, ≤ ${String(limits.reducedRunMaxMin)} min`,
     ],
-    ["Lifting exercises", "approved, and the home gym gear allows them"],
+    ["Lifting exercises", "the session's equipment profile allows them"],
     ["Lifting sessions on lifting days", "at most 1 a day"],
     [
       "Lifting load in peak and taper",

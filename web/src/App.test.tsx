@@ -1342,7 +1342,7 @@ describe("Plan", () => {
       "No heavy legs the day before a hard session or long runheavy = ≥ 6 loaded legs sets",
     );
     expect(card).toHaveTextContent(
-      "Lifting exercisesapproved, and the home gym gear allows them",
+      "Lifting exercisesthe session's equipment profile allows them",
     );
     expect(card).toHaveTextContent(
       "Lifting sessions on lifting daysat most 1 a day",
