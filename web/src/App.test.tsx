@@ -58,6 +58,7 @@ import type {
   Prediction,
   PredictionsClient,
   RebuildOutcome,
+  RecoveryLength,
   ResultEntry,
   RunReview,
   ReviewLap,
@@ -230,6 +231,7 @@ function settingsWith(
   let savedTemplate = template;
   let savedHomeGym: HomeGym = { catalog: GEAR, gear: [], customGear: [] };
   let approved: Set<string> | null = null;
+  let savedLength: RecoveryLength = "by_distance";
   const suggested = (): ExerciseChoice[] =>
     EXERCISES.filter(({ needs }) =>
       needs.every((options) =>
@@ -278,6 +280,11 @@ function settingsWith(
       }
       savedBaseline = { ...savedBaseline, corrections };
       return Promise.resolve(savedBaseline);
+    },
+    getRecoveryLength: () => Promise.resolve(savedLength),
+    saveRecoveryLength: (length) => {
+      savedLength = length;
+      return Promise.resolve(length);
     },
   };
 }
@@ -3575,6 +3582,77 @@ describe("Settings", () => {
     expect(await within(empty).findByRole("alert")).toHaveTextContent(
       "A plan build is already running.",
     );
+  });
+
+  it("selects the recovery block length, saves it on change, and shows why it does not save", async () => {
+    const sent: RecoveryLength[] = [];
+    let finish = (): void => undefined;
+    const settings = settingsWith();
+    const saveRecoveryLength = settings.saveRecoveryLength;
+    renderAt("/settings", {
+      settings: {
+        ...settings,
+        saveRecoveryLength: (length) => {
+          sent.push(length);
+          if (length === "two_weeks") {
+            return Promise.reject(new SettingsError("Database unavailable"));
+          }
+          return new Promise<RecoveryLength>((resolve) => {
+            finish = () => {
+              resolve(saveRecoveryLength(length));
+            };
+          });
+        },
+      },
+    });
+    const section = screen.getByRole("region", { name: "Maintenance plan" });
+    const field = await within(section).findByLabelText(
+      "Recovery block after an event",
+    );
+
+    expect(field).toHaveDisplayValue("By distance");
+    expect(section).toHaveTextContent(
+      "By distance: 1 week up to 10K, 2 weeks for longer events.",
+    );
+    fireEvent.change(field, { target: { value: "one_week" } });
+    expect(field).toBeDisabled();
+    finish();
+    expect(await within(section).findByRole("status")).toHaveTextContent(
+      "Saved",
+    );
+    expect(field).toBeEnabled();
+    expect(field).toHaveDisplayValue("1 week");
+    fireEvent.change(field, { target: { value: "two_weeks" } });
+    expect(await within(section).findByRole("alert")).toHaveTextContent(
+      "Database unavailable",
+    );
+    expect(field).toHaveDisplayValue("1 week");
+    expect(within(section).queryByRole("status")).toBeNull();
+    expect(sent).toEqual(["one_week", "two_weeks"]);
+  });
+
+  it("shows a failed read of the recovery block length, and the rest of Settings still works", async () => {
+    renderAt("/settings", {
+      settings: {
+        ...settingsWith(),
+        getRecoveryLength: () =>
+          Promise.reject(new SettingsError("Database unavailable")),
+      },
+    });
+    const section = screen.getByRole("region", { name: "Maintenance plan" });
+
+    expect(await within(section).findByRole("alert")).toHaveTextContent(
+      "Database unavailable",
+    );
+    expect(
+      within(section).queryByRole("combobox", {
+        name: "Recovery block after an event",
+      }),
+    ).toBeNull();
+    expect(await screen.findByLabelText("Miles")).toBeInTheDocument();
+    expect(
+      await within(section).findByLabelText("Weekly volume target (mi)"),
+    ).toBeInTheDocument();
   });
 });
 

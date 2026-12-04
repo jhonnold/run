@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
@@ -8,8 +8,11 @@ import type {
   DistanceUnit,
   PlansClient,
   RebuildOutcome,
+  RecoveryLength,
+  SettingsClient,
   Units,
 } from "../api";
+import { RECOVERY_LENGTHS } from "../api";
 import { TargetField, parseTarget, targetText } from "../fields/TargetField";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
@@ -133,7 +136,11 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
           />
         )}
       </section>
-      <MaintenanceSection client={plans} unit={settings.units.distance} />
+      <MaintenanceSection
+        client={plans}
+        settings={settings.client}
+        unit={settings.units.distance}
+      />
       <HomeGymSection
         state={homeGym}
         onChange={(next) => {
@@ -171,6 +178,7 @@ const OUTCOMES: Record<RebuildOutcome, string | null> = {
 
 interface MaintenanceSectionProps {
   client: PlansClient;
+  settings: SettingsClient;
   /** The saved distance unit, not the draft: the target is entered in it. */
   unit: DistanceUnit;
 }
@@ -181,6 +189,7 @@ interface MaintenanceSectionProps {
  */
 function MaintenanceSection({
   client,
+  settings,
   unit,
 }: MaintenanceSectionProps): ReactElement {
   const [state, setState] = useState<TargetState>({ kind: "loading" });
@@ -288,7 +297,111 @@ function MaintenanceSection({
           {error}
         </p>
       )}
+      <RecoveryLengthField client={settings} />
     </section>
+  );
+}
+
+const RECOVERY_LENGTH_NAMES: Record<RecoveryLength, string> = {
+  by_distance: "By distance",
+  one_week: "1 week",
+  two_weeks: "2 weeks",
+};
+
+type LengthState =
+  | { kind: "loading" }
+  | { kind: "ready"; length: RecoveryLength }
+  | { kind: "error"; message: string };
+
+/** The length of the recovery block after a goal event. It saves on change. */
+function RecoveryLengthField({
+  client,
+}: {
+  client: SettingsClient;
+}): ReactElement {
+  const id = useId();
+  const [state, setState] = useState<LengthState>({ kind: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    client.getRecoveryLength().then(
+      (length) => {
+        if (active) setState({ kind: "ready", length });
+      },
+      (failure: unknown) => {
+        const message =
+          failure instanceof Error ? failure.message : "Unknown error.";
+        if (active) setState({ kind: "error", message });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  function save(length: RecoveryLength): void {
+    setBusy(true);
+    setSaved(false);
+    setError(null);
+    client.saveRecoveryLength(length).then(
+      (next) => {
+        setBusy(false);
+        setState({ kind: "ready", length: next });
+        setSaved(true);
+      },
+      (failure: unknown) => {
+        setBusy(false);
+        setError(failure instanceof Error ? failure.message : "Unknown error.");
+      },
+    );
+  }
+
+  return (
+    <div className="field">
+      <label htmlFor={`${id}-length`}>Recovery block after an event</label>
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "error" && (
+        <p role="alert" className="form-error">
+          {state.message}
+        </p>
+      )}
+      {state.kind === "ready" && (
+        <select
+          id={`${id}-length`}
+          className="input"
+          value={state.length}
+          disabled={busy}
+          onChange={(event) => {
+            const length = RECOVERY_LENGTHS.find(
+              (each) => each === event.target.value,
+            );
+            if (length !== undefined) save(length);
+          }}
+        >
+          {RECOVERY_LENGTHS.map((length) => (
+            <option key={length} value={length}>
+              {RECOVERY_LENGTH_NAMES[length]}
+            </option>
+          ))}
+        </select>
+      )}
+      <p className="muted">
+        By distance: 1 week up to 10K, 2 weeks for longer events.
+      </p>
+      {saved && (
+        <p role="status" className="muted">
+          Saved
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -16,6 +16,7 @@ from run_app.models import (
     ExerciseKey,
     GearKey,
     HomeGym,
+    RecoveryLength,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -41,6 +42,7 @@ def test_the_store_has_no_settings_before_the_first_save(migrated_engine: Engine
     assert store.load_approved_exercises() is None
     assert store.load_baseline() is None
     assert store.load_maintenance_target() is None
+    assert store.load_recovery_length() is None
 
 
 def test_the_store_keeps_the_last_units(migrated_engine: Engine) -> None:
@@ -105,12 +107,21 @@ def test_the_store_keeps_the_last_maintenance_target(migrated_engine: Engine) ->
     assert store.load_maintenance_target() == 40_233.6
 
 
+def test_the_store_keeps_the_last_recovery_length(migrated_engine: Engine) -> None:
+    store = SqlSettingsStore(migrated_engine)
+    store.save_recovery_length(RecoveryLength.ONE_WEEK)
+    store.save_recovery_length(RecoveryLength.TWO_WEEKS)
+
+    assert store.load_recovery_length() is RecoveryLength.TWO_WEEKS
+
+
 def test_the_defaults_apply_before_the_first_save() -> None:
     manager = SettingsManager(FakeSettingsStore())
 
     assert manager.units() == Units(DistanceUnit.MILES, WeightUnit.POUNDS)
     assert manager.weekly_template() == DEFAULT_WEEKLY_TEMPLATE
     assert manager.home_gym() == HomeGym(gear=frozenset())
+    assert manager.recovery_length() is RecoveryLength.BY_DISTANCE
     choices = manager.exercise_list()
     assert choices
     assert all(choice.approved and choice.exercise.needs == () for choice in choices)
@@ -221,6 +232,16 @@ def test_the_api_gives_the_defaults_before_the_first_save(client: TestClient) ->
         "max_session_min": 60,
         "max_long_run_min": 150,
     }
+    assert client.get("/api/settings/recovery-length").json() == {"length": "by_distance"}
+
+
+def test_the_api_saves_the_recovery_length_and_rejects_an_unknown_one(client: TestClient) -> None:
+    saved = client.put("/api/settings/recovery-length", json={"length": "one_week"})
+    unknown = client.put("/api/settings/recovery-length", json={"length": "three_weeks"})
+
+    assert saved.json() == {"length": "one_week"}
+    assert unknown.status_code == 422
+    assert client.get("/api/settings/recovery-length").json() == {"length": "one_week"}
 
 
 def test_the_api_saves_the_units(client: TestClient) -> None:

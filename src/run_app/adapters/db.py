@@ -42,6 +42,7 @@ from run_app.adapters.tables import (
     PlanRow,
     PlanSessionRow,
     PlanWeekRow,
+    RecoveryLengthRow,
     ResultRow,
     TuneUpRaceRow,
     UnitsRow,
@@ -90,6 +91,7 @@ from run_app.models import (
     PlanSession,
     PlanState,
     Proposal,
+    RecoveryLength,
     Result,
     RunSession,
     RunType,
@@ -173,8 +175,8 @@ class SqlGarminKeyStore:
 
 
 class SqlSettingsStore:
-    """Keep the runner's units, weekly template, home gym, exercise list, baseline corrections and
-    weekly volume target, one row each."""
+    """Keep the runner's units, weekly template, home gym, exercise list, baseline corrections,
+    weekly volume target and recovery block length, one row each."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -318,6 +320,21 @@ class SqlSettingsStore:
         try:
             with Session(self._engine) as session, session.begin():
                 session.merge(MaintenanceTargetRow(id=1, weekly_m=weekly_m))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_recovery_length(self) -> RecoveryLength | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(RecoveryLengthRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return None if row is None else RecoveryLength(row.length)
+
+    def save_recovery_length(self, length: RecoveryLength) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(RecoveryLengthRow(id=1, length=length.value))
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 

@@ -8,6 +8,7 @@ from run_app.models import (
     ExerciseChoice,
     ExerciseKey,
     HomeGym,
+    RecoveryLength,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -66,6 +67,14 @@ class SettingsStore(Protocol):
 
     def save_maintenance_target(self, weekly_m: float) -> None:
         """Save the weekly volume target in place of the earlier one."""
+        ...
+
+    def load_recovery_length(self) -> RecoveryLength | None:
+        """Return the saved recovery block length, or None before the first save."""
+        ...
+
+    def save_recovery_length(self, length: RecoveryLength) -> None:
+        """Save the recovery block length in place of the earlier one."""
         ...
 
 
@@ -160,3 +169,11 @@ class SettingsManager:
                 f"{MAX_TARGET_M / meters:.0f} {unit}."
             )
             raise InvalidTargetError(msg)
+
+    def recovery_length(self) -> RecoveryLength:
+        """The length of the next recovery block. By distance before the first save."""
+        return self._store.load_recovery_length() or RecoveryLength.BY_DISTANCE
+
+    def save_recovery_length(self, length: RecoveryLength) -> RecoveryLength:
+        self._store.save_recovery_length(length)
+        return length
