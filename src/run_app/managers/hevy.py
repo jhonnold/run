@@ -27,6 +27,7 @@ from run_app.hevy import (
     RoutineRecord,
     RoutineSlot,
     RoutineState,
+    RoutineStatus,
     StoredHevyKey,
     custom_template,
     removed_title,
@@ -163,6 +164,18 @@ def _is_sent(record: RoutineRecord | None, draft: RoutineDraft | None) -> bool:
     )
 
 
+def _status(
+    session_id: int, record: RoutineRecord | None, draft: RoutineDraft | None
+) -> RoutineStatus:
+    """Sent only while Hevy holds the routine as the app would send it now, so a routine that is
+    out of date is never shown as sent."""
+    if _is_sent(record, draft) and record is not None:
+        return RoutineStatus(session_id, "sent", sent_at=record.sent_at)
+    if record is not None and record.error is not None and record.state != RoutineState.REMOVED:
+        return RoutineStatus(session_id, "failed", error=record.error, retry_at=record.retry_at)
+    return RoutineStatus(session_id, "waiting")
+
+
 def _unknown_create(record: RoutineRecord | None) -> bool:
     """A create that may have reached Hevy: it stays sending, so a later run looks for it."""
     return record is not None and record.state == RoutineState.SENDING and record.routine_id is None
@@ -284,6 +297,26 @@ class HevyManager:
             self._store.save_template(exercise, template)
         return failures
 
+    def routines(self) -> tuple[bool, list[RoutineStatus]]:
+        """Whether Hevy is connected, and the routine of each lift of the active plan from today
+        on that is planned or was sent. A removed routine is never shown. Hevy is not called."""
+        if self._store.load_key() is None:
+            return False, []
+        records = self._store.routines()
+        templates = self._store.templates()
+        folder_id = self._store.folder_id()
+        found: list[RoutineStatus] = []
+        for slot, lift in self._slots().items():
+            record = records.get(slot)
+            if lift.id is None:
+                continue
+            if lift.state == SessionState.PLANNED:
+                draft = routine_draft(lift, slot.slot, templates, folder_id)
+                found.append(_status(lift.id, record, draft))
+            elif record is not None and record.state == RoutineState.SENT:
+                found.append(RoutineStatus(lift.id, "sent", sent_at=record.sent_at))
+        return True, found
+
     def send(self) -> None:
         """Send each planned lifting session of the active plan, from today on, as one routine,
         and retitle the routine of each session that left the plan.
@@ -336,7 +369,7 @@ class HevyManager:
             record = records.get(slot)
             if lift.id == session_id and record is not None:
                 state = RoutineState.SENDING if record.routine_id is not None else record.state
-                self._store.save_routine(replace(record, state=state, retry_at=None))
+                self._store.save_routine(replace(record, state=state, error=None, retry_at=None))
 
     def _send_all(
         self,
@@ -400,8 +433,14 @@ class HevyManager:
             for routine in made:
                 slot = wanted.pop((routine.title, routine.folder_id), None)
                 if slot is not None:
-                    state = RoutineState.SENT
-                    record = replace(records[slot], routine_id=routine.id, state=state, sent_at=now)
+                    record = replace(
+                        records[slot],
+                        routine_id=routine.id,
+                        state=RoutineState.SENT,
+                        sent_at=now,
+                        error=None,
+                        retry_at=None,
+                    )
                     records[slot] = record
                     self._store.save_routine(record)
             page += 1
