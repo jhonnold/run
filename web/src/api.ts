@@ -36,15 +36,22 @@ type ErrorClass = new (message: string, options?: ErrorOptions) => Error;
 const INVALID = "The backend returned an invalid response.";
 
 function errorDetail(body: unknown): string | null {
-  if (
-    typeof body === "object" &&
-    body !== null &&
-    "detail" in body &&
-    typeof body.detail === "string"
-  ) {
-    return body.detail;
+  if (typeof body !== "object" || body === null || !("detail" in body)) {
+    return null;
   }
-  return null;
+  if (typeof body.detail === "string") return body.detail;
+  if (!Array.isArray(body.detail)) return null;
+  // A failed field validation: a list of {loc, msg, type}.
+  const errors: unknown[] = body.detail;
+  const messages = errors.flatMap((error) =>
+    typeof error === "object" &&
+    error !== null &&
+    "msg" in error &&
+    typeof error.msg === "string"
+      ? [error.msg.replace(/^Value error, /, "")]
+      : [],
+  );
+  return messages.length > 0 ? messages.join(" ") : null;
 }
 
 async function requestJson(
@@ -969,5 +976,156 @@ export const settingsClient: SettingsClient = {
           easy_pace_s_per_km: corrections.easyPaceSPerKm,
         }),
       ),
+    ),
+};
+
+const PACE_ZONE_NAMES = [
+  "easy",
+  "threshold",
+  "interval",
+  "repetition",
+] as const;
+
+export type PaceZoneName = (typeof PACE_ZONE_NAMES)[number];
+
+export interface PaceZone {
+  name: PaceZoneName;
+  slowSPerKm: number;
+  fastSPerKm: number;
+}
+
+/** A race or time trial that the runner logged. */
+export interface Result {
+  name: string;
+  distanceM: number;
+  durationS: number;
+  /** The ISO date (YYYY-MM-DD) of the run. */
+  runOn: string;
+  garminId: number | null;
+}
+
+/** The pace zones from the most recent result, easy first. */
+export interface PaceZones {
+  result: Result;
+  zones: PaceZone[];
+}
+
+/** A result to log: a Garmin run, or a distance, time, date and name by hand. */
+export type ResultEntry =
+  | { garminId: number }
+  | { distanceM: number; durationS: number; runOn: string; name: string };
+
+export interface PaceZonesClient {
+  /** The pace zones, or null before the first result. */
+  get: () => Promise<PaceZones | null>;
+  /** The pace zones as they would be after a log. Saves nothing. */
+  preview: (entry: ResultEntry) => Promise<PaceZones>;
+  /** Rejects with the reason when the result breaks a rule. */
+  log: (entry: ResultEntry) => Promise<PaceZones>;
+}
+
+export class PaceZonesError extends Error {
+  override name = "PaceZonesError";
+}
+
+function isPaceZoneName(value: unknown): value is PaceZoneName {
+  return PACE_ZONE_NAMES.some((name) => name === value);
+}
+
+function parsePaceZone(item: unknown): PaceZone {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "name" in item &&
+    isPaceZoneName(item.name) &&
+    "slow_s_per_km" in item &&
+    typeof item.slow_s_per_km === "number" &&
+    "fast_s_per_km" in item &&
+    typeof item.fast_s_per_km === "number"
+  ) {
+    return {
+      name: item.name,
+      slowSPerKm: item.slow_s_per_km,
+      fastSPerKm: item.fast_s_per_km,
+    };
+  }
+  throw new PaceZonesError(INVALID);
+}
+
+function parseResult(item: unknown): Result {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "duration_s" in item &&
+    typeof item.duration_s === "number" &&
+    "run_on" in item &&
+    typeof item.run_on === "string" &&
+    "garmin_id" in item &&
+    isNumberOrNull(item.garmin_id)
+  ) {
+    return {
+      name: item.name,
+      distanceM: item.distance_m,
+      durationS: item.duration_s,
+      runOn: item.run_on,
+      garminId: item.garmin_id,
+    };
+  }
+  throw new PaceZonesError(INVALID);
+}
+
+function parsePaceZones(body: unknown): PaceZones {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "result" in body &&
+    "zones" in body &&
+    Array.isArray(body.zones)
+  ) {
+    return {
+      result: parseResult(body.result),
+      zones: body.zones.map(parsePaceZone),
+    };
+  }
+  throw new PaceZonesError(INVALID);
+}
+
+function postResult(entry: ResultEntry): RequestInit {
+  const body =
+    "garminId" in entry
+      ? { garmin_id: entry.garminId }
+      : {
+          distance_m: entry.distanceM,
+          duration_s: entry.durationS,
+          run_on: entry.runOn,
+          name: entry.name,
+        };
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export const paceZonesClient: PaceZonesClient = {
+  get: async () => {
+    const body = await requestJson("/api/pace-zones", PaceZonesError);
+    return body === null ? null : parsePaceZones(body);
+  },
+  preview: async (entry) =>
+    parsePaceZones(
+      await requestJson(
+        "/api/pace-zones/preview",
+        PaceZonesError,
+        postResult(entry),
+      ),
+    ),
+  log: async (entry) =>
+    parsePaceZones(
+      await requestJson("/api/results", PaceZonesError, postResult(entry)),
     ),
 };
