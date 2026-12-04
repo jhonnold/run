@@ -55,7 +55,9 @@ export function RunReviewPage({
   const garminId = Number(param);
   const [state, setState] = useState<ReviewState>({ kind: "loading" });
   const { distance } = useSettings().units;
-  const [linkDialog, setLinkDialog] = useState(false);
+  const [linkDialog, setLinkDialog] = useState<"change" | "remove" | null>(
+    null,
+  );
   // A saved link loads the review again. The old review shows until the new one comes.
   const [reloads, setReloads] = useState(0);
 
@@ -117,16 +119,16 @@ export function RunReviewPage({
       <LinkedSession
         review={state.review}
         unit={distance}
-        onRemove={() => {
-          setLinkDialog(true);
-        }}
+        onOpen={setLinkDialog}
       />
-      {linkDialog && (
+      {linkDialog !== null && (
         <ChangeLinkDialog
           activity={activity}
+          linked={state.review.session !== null}
+          start={linkDialog}
           links={links}
           onClose={() => {
-            setLinkDialog(false);
+            setLinkDialog(null);
           }}
           onSaved={() => {
             setReloads((count) => count + 1);
@@ -229,16 +231,16 @@ function Charts({
 /**
  * The session the activity links to: "Plan 7.5 mi · did 7.42" for a run. An unplanned activity
  * says so. An activity from before the first plan has no card. In a week of the active plan, the
- * runner may remove the link.
+ * runner may change or remove the link.
  */
 function LinkedSession({
   review: { activity, session, unplanned, linkable },
   unit,
-  onRemove,
+  onOpen,
 }: {
   review: RunReview;
   unit: DistanceUnit;
-  onRemove: () => void;
+  onOpen: (view: "change" | "remove") => void;
 }): ReactElement | null {
   if (session === null && !unplanned) return null;
   let name = "Lifting";
@@ -274,7 +276,22 @@ function LinkedSession({
       )}
       {linkable && session !== null && (
         <div className="linked-session__actions">
-          <button type="button" className="button" onClick={onRemove}>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              onOpen("change");
+            }}
+          >
+            Change link
+          </button>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              onOpen("remove");
+            }}
+          >
             Remove link
           </button>
         </div>

@@ -38,6 +38,7 @@ import type {
   HomeGym,
   LiftExercise,
   LiftingSession,
+  LinkChoices,
   LinkClient,
   LinkPreview,
   ListedActivity,
@@ -5181,14 +5182,199 @@ describe("Run review", () => {
   });
 
   it.each([
-    ["a run outside the active plan", { ...linked, linkable: false }],
-    ["an unplanned run", { ...intervals, unplanned: true, linkable: true }],
-  ])("offers no Remove link for %s", async (_name, review) => {
+    ["a run outside the active plan", { ...linked, linkable: false }, []],
+    ["a linked run", linked, ["Change link", "Remove link"]],
+    ["an unplanned run", { ...intervals, unplanned: true, linkable: true }, []],
+  ])("offers the link actions for %s", async (_name, review, actions) => {
     renderAt("/activities/1", { review: reviewOf(review) });
 
     const card = within(
       await screen.findByRole("region", { name: "Linked session" }),
     );
-    expect(card.queryByRole("button")).not.toBeInTheDocument();
+    expect(
+      card.queryAllByRole("button").map((button) => button.textContent),
+    ).toEqual(actions);
   });
+
+  const friday: ActivitySession = {
+    ...cruise,
+    id: 8,
+    on: "2026-11-06",
+    runType: "easy",
+    description: "",
+    distanceM: 3 * METERS_PER_MILE,
+    state: "missed",
+  };
+  const saturday: ActivitySession = {
+    ...friday,
+    id: 9,
+    on: "2026-11-07",
+    runType: "long",
+    distanceM: 10 * METERS_PER_MILE,
+    state: "completed",
+  };
+  const week: LinkChoices = {
+    weekStartsOn: "2026-11-02",
+    currentSessionId: 7,
+    sessions: [
+      { session: cruise, activityName: "1 km repeats" },
+      { session: friday, activityName: null },
+      { session: saturday, activityName: "Seeded run" },
+    ],
+  };
+  const toFriday = { ...friday, state: "completed", manualLink: true } as const;
+  const linkFriday: LinkPreview = {
+    activities: [{ garminId: run.garminId, name: run.name, session: toFriday }],
+    sessions: [{ before: "missed", session: toFriday, activityName: run.name }],
+  };
+
+  async function openChange(
+    review: RunReview,
+    links: LinkClient,
+  ): Promise<HTMLElement> {
+    renderAt("/activities/1", { review: reviewOf(review), links });
+    const card = within(
+      await screen.findByRole("region", { name: "Linked session" }),
+    );
+    fireEvent.click(card.getByRole("button", { name: "Change link" }));
+    return screen.getByRole("dialog", { name: "Link to a session" });
+  }
+
+  function radios(dialog: HTMLElement): string[] {
+    return within(dialog)
+      .getAllByRole("radio")
+      .map((radio) => {
+        const label = radio.closest("label");
+        const mark = radio instanceof HTMLInputElement && radio.checked;
+        return `${mark ? "(x) " : ""}${label?.textContent ?? ""}`;
+      });
+  }
+
+  it("shows the activity that a move displaces, a removal and the remove view before a save", async () => {
+    const toSaturday = { ...saturday, manualLink: true };
+    const previews: Record<string, LinkPreview> = {
+      "9": {
+        activities: [
+          { garminId: run.garminId, name: run.name, session: toSaturday },
+          { garminId: 5, name: "Seeded run", session: null },
+        ],
+        sessions: [
+          {
+            before: "completed",
+            session: { ...cruise, state: "missed" },
+            activityName: null,
+          },
+          { before: "completed", session: toSaturday, activityName: run.name },
+        ],
+      },
+      null: removal,
+    };
+    const links = linksWith({
+      choices: () => Promise.resolve(week),
+      preview: (_id, sessionId) =>
+        Promise.resolve(previews[String(sessionId)] ?? linkFriday),
+    });
+    const dialog = await openChange(linked, links);
+    await waitFor(() => {
+      expect(radios(dialog)[0]).toMatch(/^\(x\) Tue.*AUTO$/);
+    });
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Sat, Nov 7/ }));
+    await waitFor(() => {
+      expect(lines(dialog)).toEqual([
+        "Activity1 km repeats links to Sat · Long run.",
+        "ActivitySeeded run becomes unplanned. It still counts toward your load.",
+        "SessionTue · Cruise intervals becomes missed.",
+        "SessionSat · Long run stays completed.",
+      ]);
+    });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /No session/ }));
+    await waitFor(() => {
+      expect(lines(dialog)).toEqual([
+        "ActivityBecomes unplanned. It still counts toward your load.",
+        "SessionTue · Cruise intervals becomes missed.",
+      ]);
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove link" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Remove this link?" }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+    expect(radios(dialog)[3]).toMatch(/^\(x\) No session/);
+    expect(links.saves).toEqual([]);
+  });
+
+  it("never shows the preview of a session that the runner left", async () => {
+    let answerSaturday: (preview: LinkPreview) => void = () => undefined;
+    const links = linksWith({
+      choices: () => Promise.resolve(week),
+      preview: (_id, sessionId) =>
+        sessionId === 9
+          ? new Promise((resolve) => {
+              answerSaturday = resolve;
+            })
+          : Promise.resolve(linkFriday),
+    });
+    const dialog = await openChange(linked, links);
+    fireEvent.click(
+      await within(dialog).findByRole("radio", { name: /Fri, Nov 6/ }),
+    );
+    await waitFor(() => {
+      expect(lines(dialog)[1]).toBe("SessionFri · Easy run becomes completed.");
+    });
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Sat, Nov 7/ }));
+
+    expect(within(dialog).queryByRole("listitem")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Loading…")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Save link" }),
+    ).toBeDisabled();
+    answerSaturday(removal);
+    await waitFor(() => {
+      expect(lines(dialog)[1]).toBe(
+        "SessionTue · Cruise intervals becomes missed.",
+      );
+    });
+  });
+
+  it("shows a refusal of the choices in the dialog", async () => {
+    const links = linksWith({
+      choices: () =>
+        Promise.reject(new Error("This activity is not in the active plan.")),
+    });
+    const dialog = await openChange(linked, links);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This activity is not in the active plan.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([["a linked run", linked, ["Remove link", "Cancel"]]])(
+    "offers no session to %s whose type no session of the week fits",
+    async (_name, review, buttons) => {
+      const links = linksWith({
+        choices: () =>
+          Promise.resolve({ ...week, currentSessionId: null, sessions: [] }),
+      });
+      const dialog = await openChange({ ...review, linkable: true }, links);
+
+      expect(
+        await within(dialog).findByText(
+          "No session of this week fits this activity.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+      expect(
+        within(dialog)
+          .getAllByRole("button")
+          .slice(1)
+          .map((button) => button.textContent),
+      ).toEqual(buttons);
+    },
+  );
 });

@@ -2597,3 +2597,15 @@ a.activity-name:hover {
 .link-preview__state--missed {
   color: var(--error);
 }
+
+.link-pick__tag {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.link-dialog__remove {
+  margin-right: auto;
+  border-color: transparent;
+  color: var(--error);
+}
