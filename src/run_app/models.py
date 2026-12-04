@@ -210,6 +210,42 @@ class Baseline:
     corrections: BaselineCorrections
 
 
+@dataclass(frozen=True)
+class Result:
+    """The distance, time and date of a race or time trial, from a Garmin activity or by hand."""
+
+    distance_m: float
+    duration_s: float
+    run_on: date
+    name: str
+    garmin_id: int | None = None
+
+
+class PaceZoneName(StrEnum):
+    EASY = "easy"
+    THRESHOLD = "threshold"
+    INTERVAL = "interval"
+    REPETITION = "repetition"
+
+
+@dataclass(frozen=True)
+class PaceZone:
+    """A pace range in seconds per kilometer. The slow pace is the larger number."""
+
+    name: PaceZoneName
+    slow_s_per_km: float
+    fast_s_per_km: float
+
+
+@dataclass(frozen=True)
+class PaceZones:
+    """The pace zones from one result, easy first and repetition last."""
+
+    result: Result
+    vdot: float
+    zones: tuple[PaceZone, ...]
+
+
 class ActivityType(StrEnum):
     RUN = "run"
     STRENGTH = "strength"

@@ -92,7 +92,13 @@ A rule in code that every plan and every proposal must pass.
 
 ## Pace zone
 
-A pace range for one type of run. Code calculates the pace zones from a recent race or time trial.
+A pace range for one type of run. Code calculates the pace zones from a recent race or time trial. The pace zones are easy, threshold, interval and repetition. Code calculates them from the most recent result with the Daniels VDOT method.
+
+## Result
+
+The distance, time and date of a race or time trial that you log, from a Garmin activity or by hand. The pace zones come from the most recent result.
+
+_Avoid:_ time trial result, race (as the general term).
 
 ## Heart rate zone
 
