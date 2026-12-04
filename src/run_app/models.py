@@ -848,6 +848,26 @@ class PlanBuild:
     base_plan_id: int | None = None
 
 
+class RebuildOutcome(StrEnum):
+    """What a change to the weekly volume target did to the active maintenance plan."""
+
+    STARTED = "started"
+    """A build of the weeks that have not started began. Its plan waits for approval."""
+    UNCHANGED = "unchanged"
+    NO_MAINTENANCE_PLAN = "no_maintenance_plan"
+    PLAN_PENDING = "plan_pending"
+    BUILD_RUNNING = "build_running"
+
+
+@dataclass(frozen=True)
+class TargetChange:
+    """A saved weekly volume target in meters, and the build that it started, if one."""
+
+    weekly_target_m: float
+    outcome: RebuildOutcome
+    build: PlanBuild | None = None
+
+
 @dataclass(frozen=True)
 class ClaudeLogin:
     """The login state of the Claude CLI on the host."""
