@@ -321,3 +321,87 @@ test("removing the link of Thursday's run shows what it changes, then leaves the
   await expect(missed).toHaveCount(1);
   await expect(missed).toContainText("Cruise intervals · 5.0 mi");
 });
+
+interface EditedPlansBody {
+  active: {
+    event: { run_on: string; goal_s: number };
+    weeks: { number: number; starts_on: string }[];
+    sessions: (Linked & { run_type: string; distance_m: number })[];
+    lifts: (Linked & { marked_min: number | null })[];
+  };
+  pending: unknown;
+}
+
+/** The ISO date a week after an ISO date. */
+function weekAfter(isoDate: string): string {
+  const day = new Date(`${isoDate}T12:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + 7);
+  return day.toISOString().slice(0, 10);
+}
+
+test("a later date and a new goal rebuild the weeks that have not started, and the weeks that have keep their sessions, links and states", async ({
+  page,
+  request,
+}) => {
+  async function plans(): Promise<EditedPlansBody> {
+    return (await (await request.get("/api/plans")).json()) as EditedPlansBody;
+  }
+  /** The sessions and lifts of weeks 1 and 2, with no ids: the ids change on approval. */
+  function started(body: EditedPlansBody): unknown[] {
+    const third = body.active.weeks.find((week) => week.number === 3);
+    const before = (on: string) => on < (third?.starts_on ?? "");
+    return [
+      ...body.active.sessions
+        .filter((s) => before(s.on))
+        .map((s) => [s.on, s.run_type, s.distance_m, s.state, s.activity]),
+      ...body.active.lifts
+        .filter((s) => before(s.on))
+        .map((s) => [s.on, "lift", s.state, s.marked_min, s.activity]),
+    ];
+  }
+  const old = await plans();
+  const kept = started(old);
+  // Last week's four runs and lift, and today's run.
+  expect(kept).toHaveLength(6);
+  const runOn = weekAfter(old.active.event.run_on);
+
+  await page.goto("/plan");
+  await page.getByRole("button", { name: "Edit event or goal" }).click();
+  const form = page.getByRole("dialog", { name: "Edit event and goal" });
+  await expect(form.getByLabel("Goal time")).toHaveValue("1:45:00");
+  await form.getByLabel("Date").fill(runOn);
+  await form.getByLabel("Goal time").fill("1:50:00");
+  await form.getByRole("button", { name: "Save and rebuild" }).click();
+  await page
+    .getByRole("dialog", { name: "New plan ready to review" })
+    .getByRole("button", { name: "Review and approve" })
+    .click();
+  const banner = page.getByRole("region", { name: "New plan" });
+  await banner.getByRole("button", { name: "Approve" }).click();
+  await expect(banner).toBeHidden();
+
+  // AC3: the started weeks are those of before, with their links, states and the manual link.
+  const edited = await plans();
+  expect(edited.pending).toBeNull();
+  expect(edited.active.event).toMatchObject({ run_on: runOn, goal_s: 6600 });
+  expect(edited.active.weeks).toHaveLength(13);
+  expect(started(edited)).toEqual(kept);
+  await expect(
+    page.getByText("Goal", { exact: true }).locator(".."),
+  ).toContainText("1:50:00");
+  const week = days(page, 1);
+  await expect(
+    week.nth(1).locator(".session:not(.session--lift)"),
+  ).toContainText("Done");
+  await expect(
+    week.nth(1).getByRole("button", { name: /^LIFT/ }),
+  ).toContainText("Done");
+  await expect(week.nth(3)).toContainText("Missed");
+  await expect(week.nth(4)).toContainText("Done");
+  await expect(week.nth(5)).toContainText("Partial");
+  await expect(days(page, 2).nth(weekday)).toContainText("Done");
+  await page.goto("/activities/2002");
+  await expect(
+    page.getByRole("region", { name: "Linked session" }),
+  ).toContainText("Linked session · manual");
+});

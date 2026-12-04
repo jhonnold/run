@@ -416,3 +416,91 @@ test("tune-up races: the runner adds two, each stays as a fixed session through 
     expect.objectContaining({ on: fiveK, distance_m: 5000 }),
   ]);
 });
+
+interface GoalPlansBody {
+  active: { event: { goal_s: number; tune_ups: { name: string }[] } };
+  pending: { event: { goal_s: number; tune_ups: { name: string }[] } } | null;
+}
+
+test("the runner changes the goal: a rejected rebuild keeps the old goal, and an approved one shows the new goal with the tune-up race", async ({
+  page,
+  request,
+}) => {
+  async function plans(): Promise<GoalPlansBody> {
+    return (await (await request.get("/api/plans")).json()) as GoalPlansBody;
+  }
+  const goal = page.getByText("Goal", { exact: true }).locator("..");
+  const build = page.getByRole("dialog", { name: "New plan ready to review" });
+  const steps = build.getByRole("listitem");
+
+  /** Change the goal on the Plan page, and wait for the new plan of the rebuild. */
+  async function edit(time: string): Promise<void> {
+    await page.getByRole("button", { name: "Edit event or goal" }).click();
+    const form = page.getByRole("dialog", { name: "Edit event and goal" });
+    const field = form.getByLabel("Goal time");
+    await expect(field).toHaveValue("1:20:00");
+    await expect(form.getByLabel("Name")).toHaveValue("Spring Half");
+    await expect(form.getByLabel("Distance")).toHaveValue("Half marathon");
+    // The kept goal of the first test is faster than the predicted range, and is unchanged.
+    await expect(form.getByRole("alert")).toContainText(
+      "the predicted range is 1:29:59–1:33:40",
+    );
+    await expect(
+      form.getByRole("button", { name: "Keep 1:20:00 and continue" }),
+    ).toBeDisabled();
+    const save = form.getByRole("button", { name: "Save and rebuild" });
+    await expect(save).toBeDisabled();
+    await field.fill(time);
+    await save.click();
+    await expect(build).toBeVisible();
+    await expect(
+      steps.filter({ hasText: "Try 1 failed" }).locator(".plan-error"),
+    ).toHaveText([/The long run of week \d+ is \d+% of the week \(max 33%\)/]);
+    await expect(
+      steps.filter({ hasText: "Claude drafted a proposal" }),
+    ).toContainText("Try 2 of 3");
+  }
+
+  // AC2: a rejected rebuild leaves the old plan and the old goal (1:20:00 is 4800 s).
+  await page.goto("/plan");
+  await expect(goal).toContainText("1:20:00");
+  await edit("1:39:00");
+  await build.getByRole("button", { name: "Reject" }).click();
+  await expect(build).toBeHidden();
+  let body = await plans();
+  expect(body.pending).toBeNull();
+  expect(body.active.event.goal_s).toBe(4800);
+  await expect(goal).toContainText("1:20:00");
+
+  // The demo, and AC1: the old plan stays active until the runner approves the new goal.
+  await edit("1:42:00");
+  await build.getByRole("button", { name: "Review and approve" }).click();
+  const banner = page.getByRole("region", { name: "New plan" });
+  await expect(banner).toContainText(
+    "New event plan waiting for your approvalIt passed the guardrails. Your event plan stays active until you approve this one.",
+  );
+  body = await plans();
+  expect(body.active.event.goal_s).toBe(4800);
+  expect(body.pending?.event.goal_s).toBe(6120);
+  await expect(goal).toContainText("1:42:00");
+  await banner.getByRole("button", { name: "Show the active plan" }).click();
+  await expect(goal).toContainText("1:20:00");
+  await banner.getByRole("button", { name: "Show the new plan" }).click();
+  await expect(goal).toContainText("1:42:00");
+  await banner.getByRole("button", { name: "Approve" }).click();
+  await expect(banner).toBeHidden();
+
+  await expect(goal).toContainText("1:42:00");
+  await expect(
+    page.getByRole("region", { name: "Tune-up races" }).getByRole("listitem"),
+  ).toHaveText([/^Parkrun 5K · 5K · /]);
+  body = await plans();
+  expect(body.pending).toBeNull();
+  expect(body.active.event.goal_s).toBe(6120);
+  expect(body.active.event.tune_ups.map((race) => race.name)).toEqual([
+    "Parkrun 5K",
+  ]);
+  await expect(
+    page.getByRole("button", { name: "Edit event or goal" }),
+  ).toBeEnabled();
+});
