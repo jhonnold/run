@@ -31,6 +31,7 @@ from tests.fakes import (
     FakeClock,
     FakeGarminKeyStore,
     FakeHeartRateZoneSource,
+    FakeLinker,
     FakeRouteRecorder,
     a_run,
 )
@@ -56,6 +57,7 @@ def client_with(
         hr_zone_store=SqlHeartRateZoneStore(engine),
         now=clock.now,
         interval=timedelta(minutes=30),
+        linker=FakeLinker(),
     )
     app = build_app()
     app.dependency_overrides[sync_manager] = lambda: manager

@@ -4,19 +4,23 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import permutations
 
 from run_app.links import link_sessions, unplanned
+from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
     ExerciseKey,
     HandMark,
     LiftExercise,
     LiftingSession,
+    Plan,
+    PlanKind,
+    PlanState,
     RunSession,
     RunType,
     SessionState,
 )
 from run_app.plan import ZONE_OF
-from tests.fakes import a_run, a_strength
-from tests.plans import MILE_M, day, run
+from tests.fakes import FakeActivityLookup, FakePlanBuildStore, FakePlanStore, a_run, a_strength
+from tests.plans import HALF, MILE_M, STARTS_ON, day, design_plan, run
 
 TODAY = day(1, 3)
 """Thursday of week 1."""
@@ -225,3 +229,53 @@ def test_linking_its_own_output_again_changes_nothing() -> None:
     activities = [ran(1, MON, 6000), a_strength(2, MON, 25), ran(3, WED, 4000)]
     once = link_sessions(runs, lifts, activities, TODAY)
     assert link_sessions(*once, activities, TODAY) == once
+
+
+def _store(state: PlanState = PlanState.ACTIVE) -> FakePlanStore:
+    """The design plan with ids: runs from 100 and lifts from 150. Week 1 has runs from Tuesday
+    to Thursday and on Saturday and Sunday, and lifts on Monday and Friday."""
+    proposal = design_plan()
+    runs = tuple(replace(s, id=100 + i) for i, s in enumerate(proposal.sessions))
+    lifts = tuple(replace(s, id=150 + i) for i, s in enumerate(proposal.lifts))
+    plan = Plan(1, PlanKind.EVENT, state, HALF, STARTS_ON, 0, proposal.weeks, runs, MARK.at)
+    return FakePlanStore(FakePlanBuildStore(), replace(plan, lifts=lifts))
+
+
+def _states(plans: FakePlanStore) -> list[SessionState]:
+    plan = plans.get(1)
+    assert plan is not None
+    return [s.state for s in (*plan.sessions[:5], *plan.lifts)]
+
+
+def test_the_manager_links_and_saves_only_the_sessions_that_changed() -> None:
+    plans = _store()
+    # A run on Monday, a lifting day, does not take the lift. Wednesday's run is well short.
+    activities = FakeActivityLookup(
+        ran(1, MON, 8000), ran(2, TUE, 5 * MILE_M), ran(3, WED, 3 * MILE_M), a_strength(4, MON, 40)
+    )
+    manager = LinkManager(plans, activities, today=lambda: TODAY)
+
+    manager.link()
+    manager.link()
+
+    planned, done = SessionState.PLANNED, SessionState.COMPLETED
+    assert _states(plans) == [done, SessionState.PARTIAL, planned, planned, planned, done, planned]
+    [(runs, lifts)] = plans.saved_links
+    assert [s.id for s in (*runs, *lifts)] == [100, 101, 150]
+
+
+def test_the_manager_does_nothing_with_no_active_plan() -> None:
+    plans = _store(PlanState.PENDING)
+
+    LinkManager(plans, FakeActivityLookup(ran(1, TUE, 8000)), today=lambda: TODAY).link()
+
+    assert plans.saved_links == []
+
+
+def test_after_downtime_one_link_misses_every_past_session() -> None:
+    plans = _store()
+
+    LinkManager(plans, FakeActivityLookup(), today=lambda: day(2, 0)).link()
+
+    assert _states(plans) == [SessionState.MISSED] * 7
+    assert len(plans.saved_links) == 1

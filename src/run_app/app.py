@@ -50,9 +50,10 @@ from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.lifts import LiftManager
+from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
-from run_app.managers.poller import poll_garmin
+from run_app.managers.poller import link_once, link_sessions, poll_garmin
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
@@ -134,6 +135,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         hr_zones=SqlHeartRateZoneStore(engine),
         now=now,
     )
+    link_manager = LinkManager(SqlPlanStore(engine), activities, today=date.today)
     sync_manager = SyncManager(
         GarminActivitySource(token_cache, now),
         keys,
@@ -145,11 +147,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         hr_zone_store=SqlHeartRateZoneStore(engine),
         now=now,
         interval=timedelta(minutes=minutes) if minutes > 0 else None,
+        linker=link_manager,
     )
     app.state.sync_manager = sync_manager
     app.state.review_manager = review_manager
     poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
+    # The first link runs before the app answers, so that downtime is caught up at once.
+    linker = None
+    if config.link_job():
+        link_once(link_manager.link)
+        linker = asyncio.create_task(link_sessions(link_manager.link))
     yield
+    if linker is not None:
+        linker.cancel()
+        with suppress(asyncio.CancelledError):
+            await linker
     if poller is not None:
         poller.cancel()
         with suppress(asyncio.CancelledError):

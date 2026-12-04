@@ -62,6 +62,7 @@ export function LiftingCard({
   const [marking, setMarking] = useState(false);
   const liftId = lift.id;
   const planned = liftId !== null && lift.state === "planned";
+  const markable = liftId !== null && lift.state !== "completed";
   const canSwitch =
     planned &&
     (plan.state === "active" || plan.state === "pending") &&
@@ -144,7 +145,7 @@ export function LiftingCard({
           )}
         </div>
       )}
-      {active && planned && (
+      {active && markable && (
         <button
           type="button"
           className="button"

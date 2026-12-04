@@ -228,6 +228,19 @@ class FakeRouteRecorder:
         self.limits.append(limit)
 
 
+class FakeLinker:
+    """Count the calls, and raise the error on each one, if given."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.calls = 0
+        self.error = error
+
+    def link(self) -> None:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+
+
 class FakeActivityFileSource:
     """Return the given content for every activity, or raise the given error."""
 
@@ -488,10 +501,10 @@ class FakePlanStore:
         if plan is None or plan.state is not PlanState.ACTIVE:
             return
         self.saved_links.append((tuple(runs), tuple(lifts)))
-        new = {s.id: s for s in (*runs, *lifts)}
+        new = {s.id: s for s in (*runs, *lifts) if s.id is not None}
 
         def linked[S: RunSession | LiftingSession](old: S) -> S:
-            s = new.get(old.id)
+            s = None if old.id is None else new.get(old.id)
             if s is None:
                 return old
             keep = isinstance(old, LiftingSession) and old.mark is not None

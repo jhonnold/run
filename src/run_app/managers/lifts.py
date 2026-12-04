@@ -15,6 +15,7 @@ from run_app.errors import (
     SessionNotFoundError,
 )
 from run_app.guardrails import HARD_RUNS, check
+from run_app.links import lift_state
 from run_app.managers.plans import (
     PaceZoneSource,
     SettingsSource,
@@ -119,12 +120,13 @@ class LiftManager:
         return self.plans()
 
     def mark(self, session_id: int, minutes: int) -> Plans:
-        """Complete a planned lifting session of the active plan by the runner's hand mark."""
+        """Complete a planned or missed lifting session of the active plan by the runner's hand
+        mark."""
         if not 1 <= minutes <= MAX_MARK_MIN:
             msg = f"Enter a duration of 1 to {MAX_MARK_MIN} min."
             raise InvalidHandMarkError(msg)
         lift = self._in_active(session_id)
-        if lift.state is not SessionState.PLANNED:
+        if lift.state not in {SessionState.PLANNED, SessionState.MISSED}:
             msg = "This lifting session is already completed."
             raise LiftNotChangeableError(msg)
         mark = HandMark(minutes, self._now())
@@ -132,12 +134,14 @@ class LiftManager:
         return self.plans()
 
     def unmark(self, session_id: int) -> Plans:
-        """Undo the hand mark: the session is planned again."""
+        """Undo the hand mark. A linked session stays completed, a past one is missed, and
+        another is planned again."""
         lift = self._in_active(session_id)
         if lift.mark is None:
             msg = "This lifting session has no hand mark."
             raise LiftNotChangeableError(msg)
-        self._plans.save_lift(replace(lift, state=SessionState.PLANNED, mark=None))
+        unmarked = replace(lift, mark=None)
+        self._plans.save_lift(replace(unmarked, state=lift_state(unmarked, self._today())))
         return self.plans()
 
     def _find(self, session_id: int) -> tuple[Plan, LiftingSession]:

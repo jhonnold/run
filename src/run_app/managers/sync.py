@@ -1,3 +1,4 @@
+import logging
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
@@ -30,6 +31,8 @@ OVERLAP_DAYS = 7
 """Later syncs read again from a week before the last success, for late uploads and renames."""
 ROUTES_PER_POLL = 25
 """Each poll downloads at most this many activity files for route thumbnails."""
+
+logger = logging.getLogger(__name__)
 
 
 class ActivitySource(Protocol):
@@ -74,6 +77,12 @@ class RouteRecorder(Protocol):
         ...
 
 
+class Linker(Protocol):
+    def link(self) -> None:
+        """Link the activities to the sessions of the active plan and set the session states."""
+        ...
+
+
 class SyncManager:
     def __init__(  # noqa: PLR0913
         self,
@@ -88,6 +97,7 @@ class SyncManager:
         hr_zone_store: HeartRateZoneStore,
         now: Callable[[], datetime],
         interval: timedelta | None,
+        linker: Linker,
     ) -> None:
         self._source = source
         self._keys = keys
@@ -99,6 +109,7 @@ class SyncManager:
         self._hr_zone_store = hr_zone_store
         self._now = now
         self._interval = interval
+        self._linker = linker
         self._lock = threading.Lock()
 
     def sync(self) -> SyncStatus:
@@ -129,9 +140,18 @@ class SyncManager:
                 self._activities.upsert(fetched.activities)
                 self._sync_hr_zones(key.api_key)
             self._log.record(SyncAttempt(started_at, self._now(), error))
+            if error is None:
+                self._link()
         finally:
             self._lock.release()
         return self.status()
+
+    def _link(self) -> None:
+        """Link the new activities at once. A failure is logged and does not fail the sync."""
+        try:
+            self._linker.link()
+        except Exception:  # The sync succeeded. The job links again within a minute.
+            logger.exception("Linking after the sync failed")
 
     def _sync_hr_zones(self, api_key: str) -> None:
         """Read the heart rate zones. A failure keeps the old zones and does not fail the sync."""

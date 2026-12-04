@@ -62,6 +62,7 @@ from tests.fakes import (
     FakeResultStore,
     FakeSettingsStore,
     a_run,
+    a_strength,
 )
 from tests.plans import (
     GEAR,
@@ -595,8 +596,20 @@ def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
         *_from(lower, first_week).sessions,
     )
     assert pending.lifts == (*(kept.lifts if kept else ()), *_from(lower, first_week).lifts)
+    # Week 1 links after the build: a run well short, and a strength activity on the marked lift.
+    run, lift = base.sessions[0], base.lifts[0]
+    links = [replace(run, state=SessionState.PARTIAL, activity=a_run(1, 30))]
+    setup.plans.save_links(1, links, [replace(lift, activity=a_strength(2, lift.on, 40))])
     setup.manager.approve(pending.id)
-    assert [p.state for p in setup.plans.plans] == [PlanState.REPLACED, PlanState.ACTIVE]
+    replaced, active = setup.plans.plans
+    assert [replaced.state, active.state] == [PlanState.REPLACED, PlanState.ACTIVE]
+    if first_week > 1:
+        # The kept weeks hold the links, states and marks, under new ids.
+        assert active.sessions[0] == replace(replaced.sessions[0], id=active.sessions[0].id)
+        assert active.lifts[0] == replace(replaced.lifts[0], id=active.lifts[0].id)
+        assert (active.sessions[0].id, active.lifts[0].id) != (run.id, lift.id)
+        assert active.lifts[0].activity is not None
+        assert active.lifts[0].mark is not None
 
 
 @pytest.mark.parametrize("today", [date(2026, 12, 28), date(2027, 1, 3)])
@@ -726,6 +739,9 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     setup.manager.run(gone)
 
     setup.manager.run(setup.builds.start(event, NOW, base_plan_id=base.id).id)
+    # A link made after the build stays: approval takes the started weeks as they are now.
+    short = replace(base.sessions[0], state=SessionState.PARTIAL, activity=a_run(1, 30))
+    linked = setup.plans.plans[0] = replace(base, sessions=(short, *base.sessions[1:]))
 
     assert setup.builds.builds[gone].error == "The event plan to rebuild is gone."
     [request] = setup.proposer.requests
@@ -746,6 +762,8 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     setup.today = day(2, 2)
     active = setup.manager.approve(pending.id)
     assert (active.id, active.state) == (pending.id, PlanState.ACTIVE)
+    assert [replace(s, id=None) for s in active.sessions] == [*linked.sessions, race(RACE_B)]
+    assert active.sessions[0].activity is not None
 
 
 RACE_A2 = TuneUpRace("Spring 10K", 10_000, day(6, 5))

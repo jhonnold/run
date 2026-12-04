@@ -38,3 +38,8 @@ def claude_dir() -> Path:
 def proposer() -> str:
     """What proposes plans: `claude`, or `fake` and `fake-retry` for tests, which call no one."""
     return os.environ.get("RUN_PROPOSER", "claude")
+
+
+def link_job() -> bool:
+    """Whether the app links at startup and every minute. Tests turn it off with `0`."""
+    return os.environ.get("RUN_LINK_JOB", "1") != "0"

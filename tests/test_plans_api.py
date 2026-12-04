@@ -569,6 +569,32 @@ def test_a_plan_from_before_lifting_sessions_has_none(
     assert {w["lift_sets"] for w in pending["weeks"]} == {0}
 
 
+def test_the_app_links_at_startup_so_past_sessions_are_missed(
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan five weeks before the real today: every session is past, with no activity."""
+    early = STARTS_ON - timedelta(weeks=5)
+    plan = design_plan()
+    past = Proposal(
+        tuple(replace(w, starts_on=w.starts_on - timedelta(weeks=5)) for w in plan.weeks),
+        tuple(replace(s, on=s.on - timedelta(weeks=5)) for s in plan.sessions),
+        tuple(replace(s, on=s.on - timedelta(weeks=5)) for s in plan.lifts),
+    )
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    plans = SqlPlanStore(migrated_engine)
+    plans.approve(plans.add_pending(build.id, past, early, 24 * MILE_M, NOW).id, NOW)
+
+    def states() -> set[str]:
+        with TestClient(build_app()) as client:
+            active = client.get("/api/plans").json()["active"]
+        return {s["state"] for s in (*active["sessions"], *active["lifts"])}
+
+    # Tests turn the link job off.
+    assert states() == {"planned"}
+    monkeypatch.setenv("RUN_LINK_JOB", "1")
+    assert states() == {"missed"}
+
+
 def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(
     migrated_engine: Engine, tmp_path: Path
 ) -> None:
