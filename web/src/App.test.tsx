@@ -3601,17 +3601,55 @@ describe("Adjustments", () => {
     trigger: "heart_rate",
     triggerOn: "2026-11-30",
     triggerRunType: "easy",
+    facts: {
+      plannedM: 8046.72,
+      doneM: 8100,
+      pace: null,
+      heartRate: {
+        averageBpm: 158,
+        ceilingBpm: 151,
+        overBpm: 7,
+        limitBpm: 5,
+        fired: true,
+      },
+    },
     status: "failed",
     reason: "No valid adjustment after 3 tries.",
     tries: 3,
     sessionsChanged: 0,
     changes: [],
+    failures: [
+      {
+        number: 1,
+        failures: [
+          {
+            guardrail: "hard_days",
+            detail: "Hard days on Dec 2 and 3.",
+            week: 1,
+          },
+        ],
+      },
+    ],
   };
   const RUNNING: Adjustment = {
     ...FAILED,
     id: 4,
     at: "2026-12-04T06:00:00Z",
     trigger: "pace",
+    facts: {
+      plannedM: 8046.72,
+      doneM: 8100,
+      pace: {
+        basis: "average",
+        zone: "easy",
+        paceSPerKm: 290,
+        offSPerKm: 16.5,
+        direction: "fast",
+        limitSPerKm: 15,
+        fired: true,
+      },
+      heartRate: null,
+    },
     status: "running",
     reason: "",
     tries: 0,
@@ -3640,7 +3678,7 @@ describe("Adjustments", () => {
     ).toEqual([
       "Dec 3 · 7:02 AM",
       "MINOR",
-      "Missed threshold run · Wed Dec 2",
+      "Missed threshold run · Wed Dec 2" + "5.0 mi planned",
       "Thu Dec 3 Easy run → Fri Dec 4" + APPLIED.reason,
       "1",
       "Applied",
@@ -3650,26 +3688,35 @@ describe("Adjustments", () => {
     );
     // A running adjustment has no result yet.
     const running = row(await table(), /Pace off target/);
+    expect(running).toHaveTextContent(
+      "Averaged 7:47/mi, 27 s/mi fast of the easy zone (limit 24 s/mi)",
+    );
     expect(within(running).getByText("Running")).toBeInTheDocument();
     expect(within(running).getByText("No change")).toBeInTheDocument();
   });
 
-  it("shows a failed adjustment with its reason and no change", async () => {
+  it("shows a failed adjustment with its tries and the guardrails each broke", async () => {
     renderAt("/adjustments", { adjustments: logWith(FAILED) });
 
     const failed = row(await table(), /Heart rate off target/);
     expect(
       within(failed)
         .getAllByRole("cell")
-        .slice(1)
+        .slice(1, 3)
         .map((cell) => cell.textContent),
     ).toEqual([
       "—",
-      "Heart rate off target · Mon Nov 30",
-      "No change" + FAILED.reason,
-      "0",
-      "Failed",
+      "Heart rate off target · Mon Nov 30" +
+        "Average heart rate 158 bpm, 7 over the top of zone 2 (151; limit 5)",
     ]);
+    expect(within(failed).getByText("No change")).toBeInTheDocument();
+    expect(within(failed).getByText("Failed")).toBeInTheDocument();
+    const details = within(failed).getByText("Details").closest("details");
+    if (details === null) throw new Error("No details.");
+    expect(details).toHaveTextContent("3 calls to Claude.");
+    expect(details).toHaveTextContent(
+      "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
+    );
   });
 
   it("shows a card for each adjustment on a phone", async () => {
@@ -3679,9 +3726,57 @@ describe("Adjustments", () => {
     const card = screen.getByRole("article");
     expect(card).toHaveTextContent("MINOR · Dec 3 · 7:02 AM");
     expect(card).toHaveTextContent(
-      `Missed threshold run · Wed Dec 2 · ${APPLIED.reason}`,
+      `Missed threshold run · Wed Dec 2 · 5.0 mi planned · ${APPLIED.reason}`,
     );
     expect(within(card).getByText("Applied")).toBeInTheDocument();
+  });
+
+  it("filters by kind, status and trigger", async () => {
+    renderAt("/adjustments", {
+      adjustments: logWith(RUNNING, APPLIED, FAILED),
+    });
+    const names = async (): Promise<(string | undefined)[]> =>
+      within(await table())
+        .getAllByRole("row")
+        .slice(1)
+        .map((tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0]);
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
+    expect(await names()).toEqual(["Heart rate off target"]);
+    fireEvent.click(screen.getByRole("button", { name: "Minor" }));
+    expect(await names()).toEqual(["Missed threshold run"]);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "target" },
+    });
+    expect(await names()).toEqual(["Pace off target", "Heart rate off target"]);
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "session" },
+    });
+    expect(await names()).toEqual(["Missed threshold run"]);
+    fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
+    expect(
+      screen.getByText("No adjustments match the filters."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the trigger limits in the runner's unit", async () => {
+    renderAt("/adjustments", { adjustments: logWith() });
+
+    const card = await screen.findByRole("region", { name: "Trigger limits" });
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Missed hard session or long runcounts from 06:00 the morning after its day",
+      "Partial hard session or long rununder 80% of the planned distance",
+      "Easy run or long run pacemore than 24 s/mi faster than the easy zone",
+      "Reps of a hard sessiontogether more than 16 s/mi off their zone, either way",
+      "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 2",
+      "Sessions that countthe last 7 days",
+    ]);
   });
 
   it("says when no trigger has fired yet", async () => {
