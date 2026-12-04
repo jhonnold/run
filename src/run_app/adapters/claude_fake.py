@@ -8,7 +8,14 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 from run_app.errors import InvalidProposalError
-from run_app.guardrail_limits import LONG_RUN_SHARE_MAX, TAPER_WEEK_MAX, taper_weeks
+from run_app.guardrail_limits import (
+    LIGHT_QUALITY_SHARE_MAX,
+    LONG_RUN_SHARE_MAX,
+    MAINTENANCE_LIFTS,
+    TAPER_WEEK_MAX,
+    WEEKLY_INCREASE_MAX,
+    taper_weeks,
+)
 from run_app.lifting import exercise
 from run_app.models import (
     ClaudeLogin,
@@ -28,7 +35,7 @@ from run_app.models import (
     SkeletonWeek,
     Weekday,
 )
-from run_app.plan import DETAIL_WEEKS, ZONE_OF
+from run_app.plan import DETAIL_WEEKS, MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks
 from run_app.units import KG_PER_LB
 
 WEEKLY_GROWTH = 1.08
@@ -36,6 +43,9 @@ TAPER_SHARE = 0.8
 SAFETY = 0.95
 """The share of each limit that the plan uses, so that it passes with room to spare."""
 BROKEN_LONG_RUN_SHARE = 0.4
+BROKEN_WEEK_SHARE = 0.8
+"""The share of its volume that the last week of a maintenance plan keeps on a first `retry` try:
+below 90% of its aim."""
 FAKE_LOAD_LB = 25
 """The load of each exercise that needs gear."""
 LEG_SETS = 3
@@ -53,8 +63,13 @@ class GeneratedProposer:
     list. Legs get fewer sets on the day before a hard run or the long run, and every exercise
     gets 1 set in peak and taper weeks.
 
-    With `retry`, a first try breaks only `long_run_share`, in one week past the detail window, so
-    a build takes 2 tries.
+    A maintenance plan has the weeks from `first_week` to 4 in full. Each week takes its aim,
+    which ramps toward the target as the weekly target guardrail does, up to what the template
+    allows. It lifts on the first `MAINTENANCE_LIFTS` lifting days of each week.
+
+    With `retry`, a first try breaks only one guardrail, so a build takes 2 tries: for an event
+    plan `long_run_share`, in one week past the detail window; for a maintenance plan
+    `weekly_target`, in week 4.
     """
 
     def __init__(self, *, retry: bool = False) -> None:
@@ -62,10 +77,9 @@ class GeneratedProposer:
 
     def propose(self, request: ProposalRequest) -> Proposal:
         event = request.event
-        if event is None:  # The maintenance plan comes in a later change of #20.
-            msg = "The fake proposer builds event plans only."
-            raise InvalidProposalError(msg)
         first = self._retry and request.previous is None and not request.failures
+        if event is None:
+            return _maintenance(request, broken=first)
         broken = max(DETAIL_WEEKS, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
         sessions = [s for week in weeks[:DETAIL_WEEKS] for s in _sessions(request, week)]
@@ -102,9 +116,11 @@ class GeneratedProposer:
         return replace(request.session, exercises=tuple(picked), profile=request.profile)
 
 
-def _meters(request: ProposalRequest, minutes: int, zone: PaceZoneName) -> float:
+def _meters(
+    request: ProposalRequest, minutes: int, zone: PaceZoneName, safety: float = SAFETY
+) -> float:
     slow = next(z.slow_s_per_km for z in request.zones.zones if z.name == zone)
-    return minutes * 60 / slow * 1000 * SAFETY
+    return minutes * 60 / slow * 1000 * safety
 
 
 def _other_days(request: ProposalRequest) -> list[Weekday]:
@@ -156,6 +172,82 @@ def _sessions(request: ProposalRequest, week: SkeletonWeek) -> list[RunSession]:
     long_day = week.starts_on + timedelta(days=list(Weekday).index(request.template.long_run_day))
     long_run = RunSession(long_day, RunType.LONG, week.long_run_m, ZONE_OF[RunType.LONG])
     return sorted([*map(on, days), long_run], key=lambda s: s.on)
+
+
+def _maintenance(request: ProposalRequest, *, broken: bool) -> Proposal:
+    """The weeks from `first_week` to 4. The ramp starts from the baseline and the kept weeks."""
+    target = request.weekly_target_m
+    if target is None:
+        msg = "A maintenance plan needs a weekly volume target."
+        raise InvalidProposalError(msg)
+    kept = () if request.kept is None else request.kept.weeks
+    level = max([request.baseline.weekly_distance_m, *(week.volume_m for week in kept)])
+    template = request.template
+    # Each limit in full: the guardrails allow a little more, so the plan passes on the limit.
+    longest = _meters(request, template.max_long_run_min, PaceZoneName.EASY, 1)
+    session = _meters(request, template.max_session_min, PaceZoneName.EASY, 1)
+    quality = _meters(request, template.max_session_min, PaceZoneName.THRESHOLD, 1)
+    most = _most(request, longest, session, quality)
+    weeks = [
+        SkeletonWeek(n, request.starts_on + timedelta(weeks=n - 1), Phase.BASE, 0, 0)
+        for n in range(request.first_week, MAINTENANCE_WEEKS + 1)
+    ]
+    sessions: list[RunSession] = []
+    for week in weeks:
+        aim = target if level <= 0 else min(target, level * (1 + WEEKLY_INCREASE_MAX))
+        volume = min(aim, most)
+        level = max(level, volume, aim)
+        if broken and week.number == MAINTENANCE_WEEKS:
+            volume *= BROKEN_WEEK_SHARE
+        sessions.extend(_maintenance_runs(request, week.starts_on, volume, longest, quality))
+    hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}
+    lifts = [
+        lift for week in weeks for lift in _lifts(request, week, hard_or_long)[:MAINTENANCE_LIFTS]
+    ]
+    numbers = [week.number for week in weeks]
+    return Proposal(
+        maintenance_weeks(request.starts_on, numbers, sessions, lifts),
+        tuple(sessions),
+        tuple(lifts),
+    )
+
+
+def _most(request: ProposalRequest, longest: float, session: float, quality: float) -> float:
+    """The most volume a week can hold: a long run of a third of it at most, a threshold run of
+    `LIGHT_QUALITY_SHARE_MAX` at most, and each easy run within the session length."""
+    easy = max(len(_other_days(request)) - 1, 0) * session
+    return min(
+        easy / (1 - LONG_RUN_SHARE_MAX - LIGHT_QUALITY_SHARE_MAX),
+        (easy + longest) / (1 - LIGHT_QUALITY_SHARE_MAX),
+        (easy + quality) / (1 - LONG_RUN_SHARE_MAX),
+        easy + longest + quality,
+    )
+
+
+def _maintenance_runs(
+    request: ProposalRequest, monday: date, volume: float, longest: float, quality: float
+) -> list[RunSession]:
+    """The long run, one threshold run and easy runs that share the rest of the volume."""
+    days = _other_days(request)
+    hard = days[len(days) // 2] if days else None
+    easy_days = [d for d in days if d != hard]
+    long_run = min(volume * LONG_RUN_SHARE_MAX, longest)
+    threshold = min(volume * LIGHT_QUALITY_SHARE_MAX, quality) if hard else 0
+    each = (volume - long_run - threshold) / len(easy_days) if easy_days else 0
+
+    def on(day: Weekday) -> date:
+        return monday + timedelta(days=list(Weekday).index(day))
+
+    runs = [RunSession(on(d), RunType.EASY, each, ZONE_OF[RunType.EASY]) for d in easy_days]
+    if hard is not None:
+        runs.append(
+            RunSession(
+                on(hard), RunType.THRESHOLD, threshold, ZONE_OF[RunType.THRESHOLD], "Threshold run"
+            )
+        )
+    long_day = on(request.template.long_run_day)
+    runs.append(RunSession(long_day, RunType.LONG, long_run, ZONE_OF[RunType.LONG]))
+    return sorted(runs, key=lambda s: s.on)
 
 
 def _picks(exercises: tuple[Exercise, ...]) -> list[Exercise]:
