@@ -4,8 +4,15 @@ import type { DistanceUnit, Plan } from "../api";
 import { formatDay } from "../format";
 import { useSync } from "../sync";
 import { isoDate, sessionsPending } from "../weeks";
-import { RUN_TYPES, inUnit, liftDetail, paceRange } from "./DetailWindow";
+import {
+  RUN_TYPES,
+  inUnit,
+  liftDetail,
+  paceRange,
+  stateDetail,
+} from "./DetailWindow";
 import { ZONE_LABELS } from "./PaceZone";
+import { SessionChip } from "./SessionChip";
 import type { ZonesState } from "./PaceZonesPanel";
 
 /** What a week of the plan with no sessions yet says, in place of rest days. */
@@ -34,6 +41,7 @@ export function TodaySession({
     <section className="card today-session" aria-label="Today's session">
       {runs.map((session, index) => {
         const range = paceRange(session, current, unit);
+        const done = stateDetail(session, unit);
         return (
           <div key={index} className="today-session__item">
             <span className="label">
@@ -55,6 +63,8 @@ export function TodaySession({
                 </span>
               )}
             </div>
+            {done !== null && <span>{done}</span>}
+            <SessionChip state={session.state} labels="plan" />
           </div>
         );
       })}
@@ -63,7 +73,7 @@ export function TodaySession({
           <span className="label">Today · Lifting session</span>
           <b>{lift.description || "Lifting"}</b>
           <span>{liftDetail(lift)}</span>
-          {lift.state === "completed" && <span className="chip">Done</span>}
+          <SessionChip state={lift.state} labels="plan" />
         </div>
       ))}
       {empty && pending && (

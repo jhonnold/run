@@ -8,10 +8,16 @@ import type {
   RunSession,
   RunType,
 } from "../api";
-import { formatShortDate, metersPer } from "../format";
+import {
+  formatDistance,
+  formatPace,
+  formatShortDate,
+  metersPer,
+} from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
+import { SessionChip } from "./SessionChip";
 
 /** The tag and name of each run type, for example ["LONG", "Long run"]. */
 export const RUN_TYPES: Record<RunType, [string, string]> = {
@@ -28,6 +34,34 @@ export function inUnit(meters: number, unit: DistanceUnit): string {
   return `${(meters / metersPer(unit)).toFixed(1)} ${unit}`;
 }
 
+/** How far a run went against its plan, for example "7.1 of 9.0 mi". */
+export function shortOf(
+  doneM: number,
+  plannedM: number,
+  unit: DistanceUnit,
+): string {
+  return `${(doneM / metersPer(unit)).toFixed(1)} of ${inUnit(plannedM, unit)}`;
+}
+
+/**
+ * What the linked run did, or that there was none: "did 7.42 mi · 7:55 /mi", "7.1 of 9.0 mi" or
+ * "No activity". Null for a planned or skipped session, and for a link with no distance.
+ */
+export function stateDetail(
+  session: RunSession,
+  unit: DistanceUnit,
+): string | null {
+  if (session.state === "missed") return "No activity";
+  const doneM = session.activity?.distanceM ?? null;
+  if (session.activity === null || doneM === null) return null;
+  if (session.state === "partial") {
+    return shortOf(doneM, session.distanceM, unit);
+  }
+  if (session.state !== "completed") return null;
+  const pace = formatPace(session.activity.durationS, doneM, unit);
+  return `did ${formatDistance(doneM, unit)} ${unit} · ${pace} /${unit}`;
+}
+
 /** The pace range of the session's zone now, for example "9:05–9:35 /mi", or null with no zones. */
 export function paceRange(
   session: RunSession,
@@ -40,13 +74,15 @@ export function paceRange(
 
 /**
  * The distance, zone code and pace range of a run session, for example "8.0 mi · E 9:05–9:35 /mi".
- * A tune-up race has no pace: "6.2 mi · fixed session".
+ * A tune-up race has no pace: "6.2 mi · fixed session". A done or missed session says so instead.
  */
 export function runDetail(
   session: RunSession,
   zones: PaceZones | null,
   unit: DistanceUnit,
 ): string {
+  const done = stateDetail(session, unit);
+  if (done !== null) return done;
   if (session.runType === "race") {
     return `${inUnit(session.distanceM, unit)} · fixed session`;
   }
@@ -134,6 +170,7 @@ export function DetailWindow({
                         <span className="muted">
                           {runDetail(session, zones, unit)}
                         </span>
+                        <SessionChip state={session.state} labels="plan" />
                       </div>
                     ))}
                   {plan.lifts
@@ -151,9 +188,7 @@ export function DetailWindow({
                         <span className="session__tag">LIFT</span>
                         <b>{lift.description || "Lifting"}</b>
                         <span className="muted">{liftDetail(lift)}</span>
-                        {lift.state === "completed" && (
-                          <span className="chip">Done</span>
-                        )}
+                        <SessionChip state={lift.state} labels="plan" />
                       </button>
                     ))}
                 </li>
