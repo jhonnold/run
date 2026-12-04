@@ -332,7 +332,9 @@ function RecoveryLengthField({
         if (active) setState({ kind: "ready", length });
       },
       (failure: unknown) => {
-        if (active) setState({ kind: "error", message: errorText(failure) });
+        const message =
+          failure instanceof Error ? failure.message : "Unknown error.";
+        if (active) setState({ kind: "error", message });
       },
     );
     return () => {
@@ -352,7 +354,7 @@ function RecoveryLengthField({
       },
       (failure: unknown) => {
         setBusy(false);
-        setError(errorText(failure));
+        setError(failure instanceof Error ? failure.message : "Unknown error.");
       },
     );
   }
@@ -401,10 +403,6 @@ function RecoveryLengthField({
       )}
     </div>
   );
-}
-
-function errorText(failure: unknown): string {
-  return failure instanceof Error ? failure.message : "Unknown error.";
 }
 
 function GarminRow({ state }: { state: GarminState }): ReactElement {
