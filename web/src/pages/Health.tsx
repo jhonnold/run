@@ -23,6 +23,7 @@ import type {
 } from "../healthSignalsApi";
 import { useSettings } from "../settings";
 import { isoDate } from "../weeks";
+import { HealthTile } from "./HealthTile";
 
 const RANGE_LABELS: Record<RangeDays, string> = {
   14: "14 d",
@@ -78,6 +79,23 @@ function HealthView({
           {syncFailure(sync)}
         </p>
       )}
+      <section aria-label="Today">
+        <ul className="health-tiles">
+          {CHART_SIGNALS.map((signal) => {
+            const series = seriesOf(signals, signal);
+            return (
+              series !== undefined && (
+                <HealthTile
+                  key={signal}
+                  series={series}
+                  signals={signals}
+                  unit={unit}
+                />
+              )
+            );
+          })}
+        </ul>
+      </section>
       <div className="health-charts">
         {CHART_SIGNALS.map((signal) => {
           const series = seriesOf(signals, signal);

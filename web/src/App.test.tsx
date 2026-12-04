@@ -10883,14 +10883,27 @@ function region(name: string): HTMLElement {
   return screen.getByRole("region", { name });
 }
 
+/** The tile of a signal in a region. */
+function tile(container: HTMLElement, label: string): HTMLElement {
+  const item = within(container).getByText(label).closest("li");
+  if (item === null) throw new Error(`No tile for ${label}`);
+  return item;
+}
+
 describe("Health page", () => {
-  it("shows the chart of each signal over 90 days", async () => {
+  it("shows today's value and the chart of each signal over 90 days", async () => {
     const calls: number[] = [];
     renderAt("/health", { healthSignals: healthSignalsWith({}, calls) });
 
     expect(
       await screen.findAllByRole("img", { name: /over 90 days$/ }),
     ).toHaveLength(8);
+    expect(within(region("Today")).getAllByRole("listitem")).toHaveLength(8);
+    expect(tile(region("Today"), "HRV")).toHaveTextContent(
+      "HRV51 ms7-day avg 51",
+    );
+    expect(tile(region("Today"), "Sleep")).toHaveTextContent("7:12 h");
+    expect(tile(region("Today"), "Steps")).toHaveTextContent("6,210");
     expect(calls).toEqual([90]);
     expect(screen.getByRole("button", { name: "90 d" })).toHaveAttribute(
       "aria-pressed",
@@ -10911,6 +10924,10 @@ describe("Health page", () => {
     expect(
       await screen.findByRole("region", { name: "Weight · lb" }),
     ).toHaveTextContent("Avg 172.4 · BMI 24.1");
+    const weight = tile(region("Today"), "Weight");
+    expect(within(weight).getByText("172.4")).toBeInTheDocument();
+    expect(within(weight).getByText("lb")).toBeInTheDocument();
+    expect(weight).toHaveTextContent("7-day avg 172.4 · BMI 24.1");
     cleanup();
 
     renderAt("/health", {
@@ -10921,9 +10938,13 @@ describe("Health page", () => {
     const chart = await screen.findByRole("region", { name: "Weight · kg" });
     expect(chart).toHaveTextContent("Avg 78.2");
     expect(chart).not.toHaveTextContent("BMI");
+    const kg = tile(region("Today"), "Weight");
+    expect(within(kg).getByText("78.2")).toBeInTheDocument();
+    expect(within(kg).getByText("kg")).toBeInTheDocument();
+    expect(kg).not.toHaveTextContent("BMI");
   });
 
-  it("shows a day with no value as a gap", async () => {
+  it("shows a day with no value as a gap, and a signal with no value in 7 days as —", async () => {
     renderAt("/health", {
       healthSignals: healthSignalsWith({
         values: { vo2_max: null },
@@ -10937,6 +10958,13 @@ describe("Health page", () => {
       }),
     ).toBeInTheDocument();
     expect(region("HRV · ms")).toHaveTextContent("Avg 51");
+    // Today has no HRV, so the tile shows yesterday's, a Saturday.
+    expect(tile(region("Today"), "HRV")).toHaveTextContent(
+      "51 ms7-day avg 51 · Sat",
+    );
+    expect(tile(region("Today"), "VO2 max")).toHaveTextContent(
+      "VO2 max—No value in 7 days",
+    );
     expect(
       screen.getByRole("img", {
         name: "VO2 max over 90 days, 90 days with no value",
@@ -10995,9 +11023,7 @@ describe("Health page", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       `Health signals could not sync: ${error} Last synced Mon, Nov 23.`,
     );
-    expect(screen.getAllByRole("img", { name: /over 90 days$/ })).toHaveLength(
-      8,
-    );
+    expect(within(region("Today")).getAllByRole("listitem")).toHaveLength(8);
     cleanup();
 
     renderAt("/health", {
