@@ -70,6 +70,7 @@ from tests.fakes import (
     FakeHeartRateZoneStore,
     FakePlanBuildStore,
     FakePlanStore,
+    FakeRacingAdjustmentStore,
     FakeReplacedMeanwhilePlanStore,
     FakeRepSource,
     FakeResultStore,
@@ -415,11 +416,12 @@ class Adjust:
         plans: FakePlanStore | None = None,
         reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
+        store: Callable[[FakePlanStore], FakeAdjustmentStore] = FakeAdjustmentStore,
     ) -> None:
         self.proposer = FakeAdjustmentProposer(*answers)
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
         self.before = list(self.plans.plans)
-        self.store = FakeAdjustmentStore(self.plans)
+        self.store = store(self.plans)
         self.reps = FakeRepSource(reps)
         self.builds, self.syncs = FakePlanBuildStore(), FakeSyncHistory()
         self.local_now = local_now
@@ -660,6 +662,17 @@ def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> No
     assert second.plan.sessions[3].on == day(3, 4)
     assert [s.on for s in adjust.plans.plans[0].sessions[3::3]] == [day(3, 4), day(4, 4)]
     assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED] * 2
+
+
+@pytest.mark.parametrize("taken_first", [True, False], ids=["taken", "started elsewhere"])
+def test_a_cause_that_another_run_took_makes_no_request(*, taken_first: bool) -> None:
+    adjust = Adjust(
+        VALID, store=lambda plans: FakeRacingAdjustmentStore(plans, taken_first=taken_first)
+    )
+
+    adjust.manager.check()
+
+    assert adjust.proposer.requests == []
 
 
 def test_an_outage_stops_the_check_and_the_other_causes_wait_for_the_next() -> None:

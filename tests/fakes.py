@@ -757,6 +757,22 @@ class FakeAdjustmentStore:
         )
 
 
+class FakeRacingAdjustmentStore(FakeAdjustmentStore):
+    """`taken` and `start` disagree, as when another run takes a cause between them. With
+    `taken_first`, `taken` gives every key and `start` still starts. Otherwise `taken` gives
+    none and `start` gives None."""
+
+    def __init__(self, plans: FakePlanStore, *, taken_first: bool) -> None:
+        super().__init__(plans)
+        self.taken_first = taken_first
+
+    def taken(self, keys: Collection[str]) -> frozenset[str]:
+        return frozenset(keys) if self.taken_first else frozenset()
+
+    def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
+        return super().start(trigger, plan_id, at) if self.taken_first else None
+
+
 def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:
     """The content of a session as the log keeps it: no id, state, link or hand mark."""
     if s is None:
