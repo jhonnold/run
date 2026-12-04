@@ -5542,6 +5542,7 @@ describe("Run review", () => {
     overLimit: [],
     fired: null,
     adjustment: null,
+    jobOn: true,
   };
   const tooFast: AdjustmentCheck = {
     ...onTarget,
@@ -5622,6 +5623,16 @@ describe("Run review", () => {
         "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
         "Average heart rate 158 bpm was 7 bpm over the top of zone 2 (151; limit 5).",
         "Code adjusts the plan at its next check, after a sync or in the morning.",
+      ],
+    ],
+    [
+      "fired, with the trigger checks off",
+      { ...tooFast, jobOn: false },
+      [
+        "A trigger fired · Pace off target",
+        "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
+        "Average heart rate 150 bpm was at or under the top of zone 2 (151).",
+        "Trigger checks are off.",
       ],
     ],
     [

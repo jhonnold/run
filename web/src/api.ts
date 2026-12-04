@@ -1896,6 +1896,8 @@ export interface AdjustmentCheck {
     status: AdjustmentStatus;
     kind: AdjustmentKind | null;
   } | null;
+  /** Whether the job checks the triggers. */
+  jobOn: boolean;
 }
 
 export type AdjustmentCheckClient = (
@@ -1939,7 +1941,9 @@ export function parseAdjustmentCheck(body: unknown): AdjustmentCheck {
     body.over_limit.every((kind) => isOneOf(TRIGGER_KINDS, kind)) &&
     "fired" in body &&
     (body.fired === null || isOneOf(TRIGGER_KINDS, body.fired)) &&
-    "adjustment" in body
+    "adjustment" in body &&
+    "job_on" in body &&
+    typeof body.job_on === "boolean"
   ) {
     return {
       notChecked: parseNoCheck(body.not_checked),
@@ -1950,6 +1954,7 @@ export function parseAdjustmentCheck(body: unknown): AdjustmentCheck {
       overLimit: body.over_limit,
       fired: body.fired,
       adjustment: parseAdjustmentRef(body.adjustment),
+      jobOn: body.job_on,
     };
   }
   throw new AdjustmentsError(INVALID);
