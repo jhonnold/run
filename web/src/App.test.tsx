@@ -1622,6 +1622,24 @@ describe("Plan", () => {
       "Parkrun · 5K · Sun Dec 6 · fixed sessionRemove",
       "City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
     ]);
+    cleanup();
+
+    // On Sunday of week 1, the parkrun is in a week that has started: it stays.
+    renderAt("/plan", {
+      plans: plansWith(RACE_PLANS),
+      now: new Date(2026, 11, 6, 7),
+    });
+    const started = await screen.findByRole("region", {
+      name: "Tune-up races",
+    });
+    expect(
+      within(started)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Parkrun · 5K · Sun Dec 6 · fixed session",
+      "City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
+    ]);
   });
 
   it("removes a tune-up race once the runner confirms, and keeps it with Keep", async () => {

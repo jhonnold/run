@@ -4,11 +4,16 @@ import type { ReactElement } from "react";
 import type { BuildsClient, PlanBuild, TuneUpRace } from "../api";
 import { distanceName, formatDay } from "../format";
 import { useSettings } from "../settings";
+import { useSync } from "../sync";
+import { isoDate, weekStart } from "../weeks";
 
 interface TuneUpCardProps {
   races: TuneUpRace[];
   builds: BuildsClient;
-  /** The runner can remove a race: the plan is the active event plan, and nothing is pending. */
+  /**
+   * The runner can remove a race: the plan is the active event plan, and nothing is pending. A
+   * race in a week that has started stays.
+   */
   editable: boolean;
   onStarted: (build: PlanBuild) => void;
 }
@@ -21,6 +26,7 @@ export function TuneUpCard({
   onStarted,
 }: TuneUpCardProps): ReactElement {
   const unit = useSettings().units.distance;
+  const nextMonday = isoDate(weekStart(useSync().now, -1));
   const [asking, setAsking] = useState<TuneUpRace | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +57,7 @@ export function TuneUpCard({
             <span className="row__text">
               {`${race.name} · ${distanceName(race.distanceM, unit)} · ${formatDay(race.runOn).replace(",", "")} · fixed session`}
             </span>
-            {editable && (
+            {editable && race.runOn >= nextMonday && (
               <span className="row__actions">
                 {asking === race ? (
                   <>
