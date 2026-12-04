@@ -737,6 +737,11 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     assert pending.weeks == design_plan().weeks
     assert pending.sessions == (*base.sessions, race(RACE_B))
     assert pending.lifts == base.lifts
+    # Approved on Monday of week 12, week 12 would come from the active plan, with no race B.
+    setup.today = day(12, 0)
+    with pytest.raises(MissingPlanInputError, match="out of date"):
+        setup.manager.approve(pending.id)
+    setup.today = day(2, 2)
     active = setup.manager.approve(pending.id)
     assert (active.id, active.state) == (pending.id, PlanState.ACTIVE)
 

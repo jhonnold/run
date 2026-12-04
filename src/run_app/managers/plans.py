@@ -42,6 +42,7 @@ from run_app.models import (
     ProposalRequest,
     RebuildOutcome,
     TargetChange,
+    TuneUpRace,
     Units,
     WeeklyTemplate,
 )
@@ -333,7 +334,8 @@ class PlanManager:
         and the setting may have moved since. `_first_week_to_check` says which weeks count. A
         rebuild takes the weeks before it from the active plan as it is now, so that marks,
         profiles and weeks that started since the build stay. A plan that fails stays pending, and
-        the active plan stays active.
+        the active plan stays active. So does a rebuild whose tune-up races differ from the active
+        plan's in those weeks: their race sessions would be missing or left over.
         """
         plan = self._pending(plan_id)
         active = self._plans.active()
@@ -357,6 +359,13 @@ class PlanManager:
             if first_week == 1 or active is None
             else _merged(_split(active, first_week)[0], _split(plan, first_week)[1])
         )
+        if (
+            active is not None
+            and merged is not None
+            and _kept_races(plan, first_week) != _kept_races(active, first_week)
+        ):
+            msg = "This plan is out of date. Build it again."
+            raise MissingPlanInputError(msg)
         failures = check(whole if merged is None else merged, context)
         if failures:
             raise GuardrailsFailedError(failures)
@@ -543,6 +552,12 @@ def _split(plan: Plan, first_week: int) -> tuple[Proposal, Proposal]:
         )
 
     return part(before=True), part(before=False)
+
+
+def _kept_races(plan: Plan, first_week: int) -> frozenset[TuneUpRace]:
+    """The tune-up races of the plan's event in the weeks before `first_week`."""
+    races = () if plan.event is None else plan.event.tune_ups
+    return frozenset(race for race in races if week_of(plan.starts_on, race.run_on) < first_week)
 
 
 def _merged(kept: Proposal | None, proposal: Proposal) -> Proposal:
