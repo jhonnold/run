@@ -109,11 +109,24 @@ export function formatClock(isoTime: string): string {
 
 export const FEET_PER_METER = 3.28084;
 
-/** Format a change in height as feet with a sign, for example "+12" or "−8". */
-export function formatElevationChange(meters: number): string {
-  const feet = Math.round(meters * FEET_PER_METER);
-  if (feet > 0) return `+${String(feet)}`;
-  if (feet < 0) return `−${String(-feet)}`;
+/** A height in feet with miles, or in meters with kilometers. */
+export function elevationIn(meters: number, unit: DistanceUnit): number {
+  return unit === "mi" ? meters * FEET_PER_METER : meters;
+}
+
+/** The unit of heights with the distance unit: "ft" or "m". */
+export function elevationUnit(unit: DistanceUnit): "ft" | "m" {
+  return unit === "mi" ? "ft" : "m";
+}
+
+/** Format a change in height in feet or meters with a sign, for example "+12" or "−8". */
+export function formatElevationChange(
+  meters: number,
+  unit: DistanceUnit,
+): string {
+  const height = Math.round(elevationIn(meters, unit));
+  if (height > 0) return `+${String(height)}`;
+  if (height < 0) return `−${String(-height)}`;
   return "0";
 }
 

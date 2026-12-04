@@ -1274,7 +1274,16 @@ describe("Run review", () => {
         elevationChangeM: null,
       },
     ],
-    kmSplits: [],
+    kmSplits: [
+      { distanceM: 1000, timerS: 330, averageHr: 131, elevationChangeM: -1.2 },
+      { distanceM: 1000, timerS: 290, averageHr: 160, elevationChangeM: 0.8 },
+      {
+        distanceM: 420.5,
+        timerS: 140,
+        averageHr: null,
+        elevationChangeM: null,
+      },
+    ],
     route: null,
     chart: [],
     hrZones: null,
@@ -1342,6 +1351,45 @@ describe("Run review", () => {
     expect(
       screen.queryByRole("region", { name: "Route map" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows the summary, the laps and the splits in kilometers when the runner picked them", async () => {
+    renderAt("/activities/24951635703", {
+      review: reviewOf(intervals),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    await waitFor(() => {
+      expect(summary()).toEqual([
+        "6.95 km",
+        "38:11",
+        "5:30 /km",
+        "153 bpm",
+        "175 bpm",
+        "26 m",
+        "162 spm",
+      ]);
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
+    const table = within(screen.getByRole("table"));
+    expect(table.getByRole("columnheader", { name: "Km" })).toBeInTheDocument();
+    expect(
+      table
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => row.textContent),
+    ).toEqual([
+      "Warm-up1.619:365:58131",
+      "Rep 11.004:474:47161",
+      "Cool-down0.000:02——",
+    ]);
+    const splits = within(
+      screen.getByRole("region", { name: "Kilometer splits" }),
+    )
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+    expect(splits).toEqual(["15:30131−1", "24:50160+1", "0.425:33——"]);
+    expect(screen.queryByText("Mile splits")).not.toBeInTheDocument();
   });
 
   const route: Route = {

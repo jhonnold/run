@@ -2,19 +2,27 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Link, useParams } from "react-router";
 
-import type { ReviewLap, RunReview, RunReviewClient, Split } from "../api";
+import type {
+  DistanceUnit,
+  ReviewLap,
+  RunReview,
+  RunReviewClient,
+  Split,
+} from "../api";
 import {
-  FEET_PER_METER,
-  METERS_PER_MILE,
+  elevationIn,
+  elevationUnit,
+  formatDistance,
   formatElevationChange,
   formatDuration,
-  formatMiles,
   formatPace,
   formatStart,
+  metersPer,
 } from "../format";
 import { HrZones } from "../charts/HrZones";
 import { RunCharts } from "../charts/RunCharts";
 import type { MapViewComponent } from "../map/MapView";
+import { useSettings } from "../settings";
 import { ReviewTabs } from "./ReviewTabs";
 import type { ReviewTab } from "./ReviewTabs";
 import { RouteMap } from "./RouteMap";
@@ -36,6 +44,7 @@ export function RunReviewPage({
   const { garminId: param } = useParams();
   const garminId = Number(param);
   const [state, setState] = useState<ReviewState>({ kind: "loading" });
+  const { distance } = useSettings().units;
 
   useEffect(() => {
     let active = true;
@@ -80,7 +89,7 @@ export function RunReviewPage({
         <h1 className="page-title">{activity.name}</h1>
       </header>
       <dl aria-label="Summary" className="stats">
-        {stats(state.review).map((stat) => (
+        {stats(state.review, distance).map((stat) => (
           <div key={stat.label} className="stat">
             <dt className="label">{stat.label}</dt>
             <dd className="kpi__value">
@@ -102,7 +111,7 @@ export function RunReviewPage({
         </p>
       )}
       {run && file === "read" && (
-        <ReviewTabs tabs={reviewTabs(state.review, MapView)} />
+        <ReviewTabs tabs={reviewTabs(state.review, MapView, distance)} />
       )}
       <a
         href={`https://connect.garmin.com/modern/activity/${String(activity.garminId)}`}
@@ -114,9 +123,11 @@ export function RunReviewPage({
 }
 
 function reviewTabs(
-  { laps, splits, route, chart, hrZones }: RunReview,
+  { laps, splits, kmSplits, route, chart, hrZones }: RunReview,
   MapView: MapViewComponent,
+  unit: DistanceUnit,
 ): ReviewTab[] {
+  const unitSplits = unit === "km" ? kmSplits : splits;
   const tabs: ReviewTab[] = [
     {
       id: "overview",
@@ -133,8 +144,8 @@ function reviewTabs(
       label: "Laps",
       panel: (
         <div className="review-grid">
-          {laps.length > 0 && <LapTable laps={laps} />}
-          {splits.length > 0 && <MileSplits splits={splits} />}
+          {laps.length > 0 && <LapTable laps={laps} unit={unit} />}
+          {unitSplits.length > 0 && <Splits splits={unitSplits} unit={unit} />}
         </div>
       ),
     },
@@ -180,18 +191,22 @@ interface Stat {
   unit: string;
 }
 
-function stats({ activity, totals }: RunReview): Stat[] {
+function stats({ activity, totals }: RunReview, unit: DistanceUnit): Stat[] {
   const { distanceM, durationS, averageHr } = activity;
   const list: Stat[] = [];
   if (distanceM !== null) {
-    list.push({ label: "Distance", value: formatMiles(distanceM), unit: "mi" });
+    list.push({
+      label: "Distance",
+      value: formatDistance(distanceM, unit),
+      unit,
+    });
   }
   list.push({ label: "Time", value: formatDuration(durationS), unit: "" });
   if (activity.type === "run" && distanceM !== null) {
     list.push({
       label: "Avg pace",
-      value: formatPace(durationS, distanceM),
-      unit: "/mi",
+      value: formatPace(durationS, distanceM, unit),
+      unit: `/${unit}`,
     });
   }
   const bpm = (label: string, value: number | null): void => {
@@ -201,8 +216,8 @@ function stats({ activity, totals }: RunReview): Stat[] {
   bpm("Max HR", totals?.maxHr ?? null);
   const ascentM = totals?.ascentM ?? null;
   if (ascentM !== null) {
-    const feet = String(Math.round(ascentM * FEET_PER_METER));
-    list.push({ label: "Elev gain", value: feet, unit: "ft" });
+    const height = String(Math.round(elevationIn(ascentM, unit)));
+    list.push({ label: "Elev gain", value: height, unit: elevationUnit(unit) });
   }
   const cadence = totals?.cadenceSpm ?? null;
   if (cadence !== null) {
@@ -211,7 +226,13 @@ function stats({ activity, totals }: RunReview): Stat[] {
   return list;
 }
 
-function LapTable({ laps }: { laps: ReviewLap[] }): ReactElement {
+function LapTable({
+  laps,
+  unit,
+}: {
+  laps: ReviewLap[];
+  unit: DistanceUnit;
+}): ReactElement {
   return (
     <section aria-label="Laps" className="card card--flush">
       <div className="section-head">
@@ -224,7 +245,7 @@ function LapTable({ laps }: { laps: ReviewLap[] }): ReactElement {
         <thead>
           <tr>
             <th scope="col">Lap</th>
-            <th scope="col">Mi</th>
+            <th scope="col">{unit === "mi" ? "Mi" : "Km"}</th>
             <th scope="col">Time</th>
             <th scope="col">Pace</th>
             <th scope="col">HR</th>
@@ -235,11 +256,11 @@ function LapTable({ laps }: { laps: ReviewLap[] }): ReactElement {
             // Lap names repeat, so the position is the key.
             <tr key={index}>
               <th scope="row">{lap.name}</th>
-              <td>{formatMiles(lap.distanceM)}</td>
+              <td>{formatDistance(lap.distanceM, unit)}</td>
               <td>{formatDuration(lap.timerS)}</td>
               <td className="lap-table__pace">
                 {lap.distanceM > 0
-                  ? formatPace(lap.timerS, lap.distanceM)
+                  ? formatPace(lap.timerS, lap.distanceM, unit)
                   : "—"}
               </td>
               <td>{lap.averageHr ?? "—"}</td>
@@ -251,23 +272,32 @@ function LapTable({ laps }: { laps: ReviewLap[] }): ReactElement {
   );
 }
 
-function MileSplits({ splits }: { splits: Split[] }): ReactElement {
+function Splits({
+  splits,
+  unit,
+}: {
+  splits: Split[];
+  unit: DistanceUnit;
+}): ReactElement {
   const paces = splits.map((split) => split.timerS / split.distanceM);
   const fastest = Math.min(...paces);
+  const title = unit === "mi" ? "Mile splits" : "Kilometer splits";
   return (
-    <section aria-label="Mile splits" className="card splits">
+    <section aria-label={title} className="card splits">
       <div className="section-head section-head--inset">
-        <h2 className="label">Mile splits</h2>
+        <h2 className="label">{title}</h2>
         <span className="muted">Pace · HR · elev</span>
       </div>
       <ol className="splits__list">
         {splits.map((split, index) => {
-          const whole = split.distanceM >= METERS_PER_MILE - 1;
+          const whole = split.distanceM >= metersPer(unit) - 1;
           return (
             // Splits have no id, and their order never changes.
             <li key={index} className="split">
               <span className="split__mi">
-                {whole ? String(index + 1) : formatMiles(split.distanceM)}
+                {whole
+                  ? String(index + 1)
+                  : formatDistance(split.distanceM, unit)}
               </span>
               <span className="split__track" aria-hidden="true">
                 <span
@@ -278,13 +308,13 @@ function MileSplits({ splits }: { splits: Split[] }): ReactElement {
                 />
               </span>
               <span className="split__pace">
-                {formatPace(split.timerS, split.distanceM)}
+                {formatPace(split.timerS, split.distanceM, unit)}
               </span>
               <span className="split__hr">{split.averageHr ?? "—"}</span>
               <span className="split__elev">
                 {split.elevationChangeM === null
                   ? "—"
-                  : formatElevationChange(split.elevationChangeM)}
+                  : formatElevationChange(split.elevationChangeM, unit)}
               </span>
             </li>
           );
