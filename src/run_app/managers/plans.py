@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from run_app.baseline import effective_values
@@ -15,6 +15,7 @@ from run_app.errors import (
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
+    PlanPendingError,
 )
 from run_app.fitness import current_fitness
 from run_app.guardrails import check
@@ -261,6 +262,25 @@ class PlanManager:
                 return TargetChange(weekly_target_m, RebuildOutcome.STARTED, build)
         self._settings.save_maintenance_target(weekly_target_m)
         return TargetChange(weekly_target_m, outcome)
+
+    def change_tune_ups(self, races: Sequence[TuneUpRace]) -> PlanBuild:
+        """Save the tune-up races of the active event plan, and rebuild its weeks that have not
+        started. The new plan waits for approval like any new plan. `run` does the build.
+
+        Each race that the runner adds or removes is in a week that has not started, before the
+        event week. A race that does not change stays as it is.
+        """
+        new = sorted((replace(r, name=r.name.strip()) for r in races), key=lambda r: r.run_on)
+        active = self._plans.active()
+        if active is None or active.event is None:
+            msg = "Tune-up races need an event plan. Add a goal event first."
+            raise MissingPlanInputError(msg)
+        if self._plans.pending() is not None:
+            raise PlanPendingError
+        _check_tune_ups(new, active, active.event, self._today())
+        event = replace(active.event, tune_ups=tuple(new))
+        self._event_rebuild_request(event, active)
+        return self._builds.start(event, self._now(), base_plan_id=active.id)
 
     def run(self, build_id: int) -> None:
         """Do the build. An unexpected error fails it, so that a new build can start."""
@@ -579,12 +599,35 @@ def _fitness(baseline: Baseline, zones: PaceZones) -> CurrentFitness:
     return fitness
 
 
-def _check_event(event: Event, starts_on: date, weeks: int) -> None:
-    if not 1 <= len(event.name.strip()) <= MAX_EVENT_NAME:
+def _check_name_and_distance(name: str, distance_m: float) -> None:
+    if not 1 <= len(name.strip()) <= MAX_EVENT_NAME:
         msg = f"Enter a name of 1 to {MAX_EVENT_NAME} characters."
         raise InvalidEventError(msg)
-    if not MIN_EVENT_M <= event.distance_m <= MAX_EVENT_M:
+    if not MIN_EVENT_M <= distance_m <= MAX_EVENT_M:
         raise InvalidEventError(EVENT_DISTANCE)
+
+
+def _check_tune_ups(races: Sequence[TuneUpRace], plan: Plan, event: Event, today: date) -> None:
+    """One race a day at most. Each race that is added or removed is in a week of the plan that
+    has not started, before the event week."""
+    for race in races:
+        _check_name_and_distance(race.name, race.distance_m)
+    if len({race.run_on for race in races}) < len(races):
+        msg = "Pick one tune-up race a day at most."
+        raise InvalidEventError(msg)
+    first = plan.starts_on + timedelta(weeks=first_open_week(plan.starts_on, today) - 1)
+    event_week = plan.starts_on + timedelta(weeks=week_count(plan.starts_on, event.run_on) - 1)
+    if any(not first <= race.run_on < event_week for race in set(races) ^ set(event.tune_ups)):
+        last = event_week - timedelta(days=1)
+        msg = (
+            f"Pick a date for the tune-up race from Monday {first:%B} {first.day} to Sunday "
+            f"{last:%B} {last.day}: in a week that has not started, before the event week."
+        )
+        raise InvalidEventError(msg)
+
+
+def _check_event(event: Event, starts_on: date, weeks: int) -> None:
+    _check_name_and_distance(event.name, event.distance_m)
     if event.goal_s <= 0:
         msg = "Enter a goal time above zero."
         raise InvalidEventError(msg)

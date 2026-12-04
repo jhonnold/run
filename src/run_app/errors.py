@@ -99,6 +99,10 @@ class PlanNotPendingError(Exception):
     """The plan is not waiting for approval: it is active, replaced or rejected."""
 
 
+class PlanPendingError(Exception):
+    """A new plan waits for approval, so no other plan can be built."""
+
+
 class GuardrailsFailedError(Exception):
     """The plan breaks the guardrails. The message gives each failure, for the runner."""
 
