@@ -5633,6 +5633,20 @@ describe("Run review", () => {
       ],
     ],
     [
+      "handled, then unlinked",
+      {
+        ...onTarget,
+        notChecked: "unlinked",
+        pace: null,
+        adjustment: { id: 4, status: "applied", kind: "minor" },
+      },
+      [
+        "A trigger fired",
+        "No run session of the active plan links to this activity, so code checks no trigger on it.",
+        "Applied See the adjustment log",
+      ],
+    ],
+    [
       "a hard session with no stored file",
       { ...onTarget, pace: null, paceNotChecked: "no_file" },
       [
