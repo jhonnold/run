@@ -5,6 +5,7 @@ import pytest
 
 from run_app.errors import ActivityNotFoundError, GarminUnavailableError
 from run_app.managers.charts import STOPPED_S_PER_M, chart_points, time_in_hr_zones
+from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.route import EVEN_PACE_S_PER_M, THUMBNAIL_POINTS, route, thumbnail
 from run_app.managers.splits import distance_splits
@@ -20,9 +21,16 @@ from run_app.models import (
     LapIntensity,
     LatLon,
     PaceBand,
+    PaceZoneName,
+    Plan,
+    PlanKind,
+    PlanState,
     Recording,
+    RepVerdict,
+    Result,
     ReviewLap,
     RunReview,
+    RunType,
     Sample,
     SessionTotals,
     StoredGarminKey,
@@ -36,9 +44,13 @@ from tests.fakes import (
     FakeClock,
     FakeGarminKeyStore,
     FakeHeartRateZoneStore,
+    FakePlanBuildStore,
+    FakePlanStore,
     FakeRecordingReader,
+    FakeResultStore,
     a_run,
 )
+from tests.plans import HALF, ZONES, lift, run
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 TOTALS = SessionTotals(max_hr=175, ascent_m=26, cadence_spm=162)
@@ -48,6 +60,7 @@ RECORDING = Recording(
     totals=TOTALS,
 )
 RUN = a_run(1, 24)
+RUN_DAY = RUN.started_at_local.date()
 LIFT = Activity(
     garmin_id=2,
     type=ActivityType.STRENGTH,
@@ -66,6 +79,8 @@ def manager_with(  # noqa: PLR0913
     routes: FakeActivityRouteStore | None = None,
     *,
     hr_zones: FakeHeartRateZoneStore | None = None,
+    sessions: FakePlanStore | None = None,
+    results: tuple[Result, ...] = (),
 ) -> ReviewManager:
     return ReviewManager(
         FakeActivityLookup(RUN, LIFT),
@@ -75,6 +90,10 @@ def manager_with(  # noqa: PLR0913
         FakeGarminKeyStore(key),
         routes=routes if routes is not None else FakeActivityRouteStore(),
         hr_zones=hr_zones if hr_zones is not None else FakeHeartRateZoneStore(),
+        sessions=sessions if sessions is not None else FakePlanStore(FakePlanBuildStore()),
+        zones=PaceZoneManager(
+            FakeResultStore(*results), FakeActivityLookup(), lambda: RUN_DAY, FakeClock().now
+        ),
         now=FakeClock().now,
     )
 
@@ -188,6 +207,16 @@ def test_a_strength_activity_shows_no_laps_and_is_not_downloaded() -> None:
 
     assert review == RunReview(LIFT, FileState.NONE)
     assert source.downloads == []
+    # Linked to a lift, it shows the lift and is not unplanned.
+    plans = plan_with(strength=LIFT)
+    linked = manager_with(source, sessions=plans).review(2)
+    assert (linked.session, linked.unplanned) == (plans.sessions_of([2])[2], False)
+    assert source.downloads == []
+
+
+def test_a_run_with_no_session_is_unplanned_from_the_first_plan_day() -> None:
+    assert manager_with(FakeActivityFileSource(), sessions=plan_with()).review(1).unplanned
+    assert not manager_with(FakeActivityFileSource()).review(1).unplanned
 
 
 def test_garmin_down_keeps_the_summary_and_tries_again() -> None:
@@ -198,6 +227,13 @@ def test_garmin_down_keeps_the_summary_and_tries_again() -> None:
     review = manager.review(1)
 
     assert (review.activity, review.file, review.laps) == (RUN, FileState.UNAVAILABLE, ())
+    # The linked session shows while Garmin is down.
+    down_source = FakeActivityFileSource(error=GarminUnavailableError())
+    down = manager_with(down_source, sessions=plan_with(RunType.EASY)).review(1)
+    assert (down.file, down.session) == (
+        FileState.UNAVAILABLE,
+        plan_with(RunType.EASY).sessions_of([1])[1],
+    )
     assert files.files == {}
     source.error = None
     assert manager.review(1).file == FileState.READ
@@ -241,6 +277,112 @@ def test_laps_are_named_by_workout_step_or_by_number(
     review = manager_with(FakeActivityFileSource(), recording=recording).review(1)
 
     assert [lap.name for lap in review.laps] == names
+    # An activity with no linked session gets no scores.
+    assert {lap.score for lap in review.laps} == {None}
+    assert review.rep_zone is None
+
+
+def plan_with(
+    run_type: RunType | None = None, *, strength: Activity | None = None
+) -> FakePlanStore:
+    """An active plan from November 16 whose session on the day of RUN links to it, and whose
+    lift links to `strength`."""
+    runs = () if run_type is None else (replace(run(RUN_DAY, run_type, 6), id=1, activity=RUN),)
+    lifts = (
+        () if strength is None else (replace(lift(RUN_DAY, "Lift A", []), id=2, activity=strength),)
+    )
+    plan = Plan(
+        1,
+        PlanKind.EVENT,
+        PlanState.ACTIVE,
+        HALF,
+        date(2026, 11, 16),
+        0,
+        (),
+        runs,
+        FakeClock.START,
+        lifts=lifts,
+    )
+    return FakePlanStore(FakePlanBuildStore(), plan)
+
+
+def zone_of(name: PaceZoneName) -> tuple[float, float]:
+    """The slow and the fast bound of a zone of ZONES, in seconds per kilometer."""
+    zone = next(z for z in ZONES.zones if z.name == name)
+    return zone.slow_s_per_km, zone.fast_s_per_km
+
+
+def workout(name: PaceZoneName) -> Recording:
+    """Warm-up, then three 1 km reps: in the middle of the zone, 5 s/km fast and 6 s/km slow,
+    with recoveries between them, then a cool-down."""
+    slow, fast = zone_of(name)
+    reps = [
+        Lap(t, 1000.0, 160, LapIntensity.ACTIVE) for t in [(slow + fast) / 2, fast - 5, slow + 6]
+    ]
+    easy = Lap(360.0, 1000.0, 140, LapIntensity.WARMUP)
+    rest = Lap(120.0, 300.0, 140, LapIntensity.RECOVERY)
+    cool = Lap(360.0, 1000.0, 140, LapIntensity.COOLDOWN)
+    return Recording((easy, reps[0], rest, reps[1], rest, reps[2], cool), (), SessionTotals())
+
+
+@pytest.mark.parametrize("run_type", [RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION])
+def test_each_rep_of_a_hard_session_is_scored_against_its_pace_zone(run_type: RunType) -> None:
+    name = PaceZoneName(run_type.value)
+    manager = manager_with(
+        FakeActivityFileSource(),
+        recording=workout(name),
+        sessions=plan_with(run_type),
+        results=(ZONES.result,),
+    )
+
+    review = manager.review(1)
+
+    assert [(lap.name, lap.score and lap.score.verdict) for lap in review.laps] == [
+        ("Warm-up", None),
+        ("Rep 1", RepVerdict.IN_ZONE),
+        ("Recovery", None),
+        ("Rep 2", RepVerdict.FAST),
+        ("Recovery", None),
+        ("Rep 3", RepVerdict.SLOW),
+        ("Cool-down", None),
+    ]
+    offs = [lap.score.off_s_per_km for lap in review.laps if lap.score is not None]
+    assert offs == pytest.approx([0.0, 5.0, 6.0])
+    assert review.rep_zone == next(z for z in ZONES.zones if z.name == name)
+    assert review.session == plan_with(run_type).sessions_of([1])[1]
+
+
+@pytest.mark.parametrize(
+    ("run_type", "results", "intensities"),
+    [
+        (RunType.EASY, (ZONES.result,), None),
+        (RunType.LONG, (ZONES.result,), None),
+        (RunType.RACE, (ZONES.result,), None),
+        (RunType.THRESHOLD, (), None),
+        (RunType.THRESHOLD, (ZONES.result,), LapIntensity.INTERVAL),
+    ],
+    ids=["easy run", "long run", "race", "no pace zones", "auto laps"],
+)
+def test_only_the_workout_reps_of_a_hard_session_with_pace_zones_are_scored(
+    run_type: RunType, results: tuple[Result, ...], intensities: LapIntensity | None
+) -> None:
+    recording = workout(PaceZoneName.THRESHOLD)
+    if intensities is not None:
+        recording = replace(
+            recording, laps=tuple(replace(lap, intensity=intensities) for lap in recording.laps)
+        )
+    manager = manager_with(
+        FakeActivityFileSource(),
+        recording=recording,
+        sessions=plan_with(run_type),
+        results=results,
+    )
+
+    review = manager.review(1)
+
+    assert {lap.score for lap in review.laps} == {None}
+    assert review.rep_zone is None
+    assert review.session is not None
 
 
 def even_run(miles: float, seconds_per_mile: float) -> list[Sample]:

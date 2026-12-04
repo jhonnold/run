@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
+from run_app.api.pace_zones import PaceZoneBody
 from run_app.errors import (
     ActivityNotFoundError,
     DatabaseUnavailableError,
@@ -18,6 +19,7 @@ from run_app.models import (
     HrZoneTime,
     LiftingSession,
     ListedActivity,
+    RepScore,
     Route,
     RunReview,
     RunSession,
@@ -66,11 +68,19 @@ class ActivitiesResponse(BaseModel):
     activities: list[ListedActivityResponse]
 
 
+class RepScoreBody(BaseModel):
+    verdict: Literal["in_zone", "fast", "slow"]
+    off_s_per_km: float
+    """The distance to the nearer bound of the zone. 0 in the zone."""
+
+
 class LapResponse(BaseModel):
     name: str
     distance_m: float
     timer_s: float
     average_hr: int | None
+    score: RepScoreBody | None
+    """Only for a rep of an activity linked to a hard session."""
 
 
 class SplitResponse(BaseModel):
@@ -116,6 +126,12 @@ class RunReviewResponse(BaseModel):
     """Distance in meters, pace in seconds per meter, heart rate and altitude in meters."""
     hr_zones: list[HrZoneResponse] | None
     """The time in each heart rate zone. None with no heart rate or no zones from Garmin."""
+    session: ActivitySessionBody | None
+    """The linked session: in the active plan, else in the replaced plan approved last."""
+    unplanned: bool
+    """No session links to the activity, and it started on or after the first plan day."""
+    rep_zone: PaceZoneBody | None
+    """The pace zone that the reps are scored against. None when no lap has a score."""
 
 
 class SyncStatusResponse(BaseModel):
@@ -212,6 +228,7 @@ def _review(review: RunReview) -> RunReviewResponse:
                 distance_m=lap.distance_m,
                 timer_s=lap.timer_s,
                 average_hr=lap.average_hr,
+                score=_score(lap.score),
             )
             for lap in review.laps
         ],
@@ -220,7 +237,22 @@ def _review(review: RunReview) -> RunReviewResponse:
         route=_route(review.route) if review.route is not None else None,
         chart=[_chart_point(p) for p in review.chart],
         hr_zones=[_hr_zone(z) for z in review.hr_zones] if review.hr_zones is not None else None,
+        session=_session_body(review.session),
+        unplanned=review.unplanned,
+        rep_zone=PaceZoneBody(
+            name=zone.name,
+            slow_s_per_km=zone.slow_s_per_km,
+            fast_s_per_km=zone.fast_s_per_km,
+        )
+        if (zone := review.rep_zone) is not None
+        else None,
     )
+
+
+def _score(score: RepScore | None) -> RepScoreBody | None:
+    if score is None:
+        return None
+    return RepScoreBody(verdict=score.verdict.value, off_s_per_km=score.off_s_per_km)
 
 
 def _split(split: Split) -> SplitResponse:

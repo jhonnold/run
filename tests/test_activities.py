@@ -12,12 +12,14 @@ from run_app.adapters.db import (
     SqlHeartRateZoneStore,
     SqlPlanBuildStore,
     SqlPlanStore,
+    SqlResultStore,
     SqlSyncLog,
 )
 from run_app.adapters.fit import FitRecordingReader
 from run_app.api.activities import review_manager, sync_manager
 from run_app.app import build_app
 from run_app.errors import GarminUnavailableError
+from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
 from run_app.models import (
@@ -190,6 +192,10 @@ def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestCli
         FakeGarminKeyStore(KEY),
         routes=SqlActivityRouteStore(engine),
         hr_zones=SqlHeartRateZoneStore(engine),
+        sessions=SqlPlanStore(engine),
+        zones=PaceZoneManager(
+            SqlResultStore(engine), activities, lambda: date(2026, 11, 25), FakeClock().now
+        ),
         now=FakeClock().now,
     )
     app = build_app()
@@ -216,10 +222,11 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     assert body["activity"]["distance_m"] == 6470.0
     assert body["file"] == "read"
     assert body["totals"] == {"max_hr": 150, "ascent_m": 26.0, "cadence_spm": 161}
-    assert [(lap["name"], lap["average_hr"]) for lap in body["laps"]] == [
-        ("Warm-up", 130),
-        ("Rep 1", 150),
+    assert [(lap["name"], lap["average_hr"], lap["score"]) for lap in body["laps"]] == [
+        ("Warm-up", 130, None),
+        ("Rep 1", 150, None),
     ]
+    assert (body["session"], body["unplanned"], body["rep_zone"]) == (None, False, None)
     assert len(body["splits"]) == 5
     assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
     assert sum(split["timer_s"] for split in body["splits"]) == 2227.0
@@ -255,7 +262,28 @@ def test_a_run_with_no_gps_has_no_route(migrated_engine: Engine) -> None:
 def test_a_strength_review_has_no_laps(migrated_engine: Engine) -> None:
     files = FakeActivityFileSource(RUN_FILE)
     with review_client_with(migrated_engine, files) as client:
+        # The strength activity links to the first lift of an active plan.
+        plans = SqlPlanStore(migrated_engine)
+        build = SqlPlanBuildStore(migrated_engine).start(HALF, FakeClock.START)
+        pending = plans.add_pending(build.id, design_plan(), date(2026, 11, 16), 0, FakeClock.START)
+        plan = plans.approve(pending.id, FakeClock.START)
+        strength = SqlActivityStore(migrated_engine).get(2)
+        lift = replace(plan.lifts[0], activity=strength, state=SessionState.COMPLETED)
+        plans.save_links(plan.id, [], [lift])
         body = client.get("/api/activities/2").json()
+
+    assert (body["session"], body["unplanned"]) == (
+        {
+            "id": lift.id,
+            "on": lift.on.isoformat(),
+            "kind": "lift",
+            "run_type": None,
+            "description": lift.description,
+            "distance_m": None,
+            "state": "completed",
+        },
+        False,
+    )
 
     assert (
         body["file"],

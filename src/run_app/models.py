@@ -472,12 +472,31 @@ class FileState(StrEnum):
     """Garmin did not send the file this time. The next open tries again."""
 
 
+class RepVerdict(StrEnum):
+    """Where the pace of a rep falls against the pace zone of its hard session."""
+
+    IN_ZONE = "in_zone"
+    FAST = "fast"
+    SLOW = "slow"
+
+
+@dataclass(frozen=True)
+class RepScore:
+    """The verdict of a rep and how far its pace is from the nearer bound of the zone."""
+
+    verdict: RepVerdict
+    off_s_per_km: float
+    """0 in the zone."""
+
+
 @dataclass(frozen=True)
 class ReviewLap:
     name: str
     distance_m: float
     timer_s: float
     average_hr: int | None = None
+    score: RepScore | None = None
+    """Only for a rep of an activity linked to a hard session."""
 
 
 @dataclass(frozen=True)
@@ -551,6 +570,12 @@ class RunReview:
     chart: tuple[ChartPoint, ...] = ()
     hr_zones: tuple[HrZoneTime, ...] | None = None
     """None when the run has no heart rate, or Garmin has sent no heart rate zones."""
+    session: "RunSession | LiftingSession | None" = None
+    """The session that the activity links to, as in the activity list."""
+    unplanned: bool = False
+    """No session links to the activity, and it started on or after the first plan day."""
+    rep_zone: PaceZone | None = None
+    """The pace zone that the reps are scored against. None when no lap has a score."""
 
 
 @dataclass(frozen=True)

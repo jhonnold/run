@@ -133,6 +133,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         keys,
         routes=SqlActivityRouteStore(engine),
         hr_zones=SqlHeartRateZoneStore(engine),
+        sessions=SqlPlanStore(engine),
+        zones=pace_zone_manager,
         now=now,
     )
     link_manager = LinkManager(SqlPlanStore(engine), activities, today=date.today)
