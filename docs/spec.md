@@ -102,6 +102,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - The Personal API has no lap endpoint. To score an interval session, the app downloads the activity file and reads the laps from it.
 - The API key expires after 1 year at most. The app shows the expiry date and warns in the 2 weeks before it.
 - The app does not send workouts to the watch. See [ADR 1](adr/0001-garmin-read-only-official-api.md).
+- The app reads the health signals every 6 hours, apart from the activity sync. The first read covers 365 days. Each later read starts 3 days before the last good read, for late sleep and weight entries. A failed read keeps the stored values and shows its error.
 
 ### Plan generation
 
@@ -190,6 +191,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - After a disruption ends, the plan continues from the level before it. The weekly increase limit counts from the highest week before the disruption, and the plan does not add the missed sessions. If you reject Claude's proposal, the weeks after the disruption stay as planned.
 - You can edit a disruption, or delete one that has not started. A delete puts back each session that the rules changed and that is still as they left it. An edit puts back the sessions from today on, then applies the new range and mode. A started disruption keeps its start date: to end it early, move its end date. An edit of the dates or the mode, and a delete, end its waiting proposal.
 - Health signals are soft inputs. They cause suggestions only.
+- The Health page charts each health signal with its 7-day average and its normal range. A day with no value is a gap, not a zero. Weight shows in the runner's weight unit.
 
 ### Lifting
 
