@@ -36,20 +36,26 @@ from run_app.models import (
     Guardrail,
     GuardrailFailure,
     HandMark,
+    HeartRateCheck,
+    PaceCheck,
+    PaceZoneName,
     Plan,
     PlanKind,
     PlanState,
     Proposal,
+    RepVerdict,
     RunSession,
     RunType,
+    SessionCheck,
     SessionMove,
     SessionState,
     Trigger,
+    TriggerFacts,
     TriggerKind,
     Weekday,
 )
 from run_app.plan import week_of
-from tests.fakes import FakeAdjustmentStore, FakePlanBuildStore, FakePlanStore, a_strength
+from tests.fakes import FakeAdjustmentStore, FakePlanBuildStore, FakePlanStore, a_run, a_strength
 from tests.plans import (
     HALF,
     MILE_M,
@@ -259,7 +265,14 @@ def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Eng
     adjustments.add_try(first, [days, days])
     adjustments.add_try(first, [shape])
     adjustments.finish(first, AdjustmentStatus.FAILED, "No valid adjustment after 3 tries.")
-    later = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT + timedelta(hours=1))
+    # The facts keep what the trigger measured, in SI units.
+    pace = PaceCheck("average", PaceZoneName.EASY, 290.5, 16.5, RepVerdict.FAST, 15, fired=True)
+    check = SessionCheck(
+        partial=False, pace=pace, heart_rate=HeartRateCheck(150, 151, -1, 5, fired=False)
+    )
+    ran = replace(MISSED.session, activity=a_run(7, 30))
+    fast = Trigger(TriggerKind.PACE, "activity:7", ran, check)
+    later = adjustments.start(fast, plan.id, AT + timedelta(hours=1))
     assert later is not None
 
     # The same cause never starts again, whatever the status of its adjustment.
@@ -273,7 +286,7 @@ def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Eng
             later,
             AT + timedelta(hours=1),
             plan.id,
-            TriggerKind.MISSED,
+            TriggerKind.PACE,
             day(1, 2),
             RunType.THRESHOLD,
             None,
@@ -282,6 +295,7 @@ def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Eng
             0,
             (),
             (),
+            TriggerFacts(MISSED.session.distance_m, 6470.0, pace, check.heart_rate),
         ),
         Adjustment(
             first,
@@ -296,6 +310,7 @@ def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Eng
             2,
             (BuildTry(1, (days, days)), BuildTry(2, (shape,))),
             (),
+            TriggerFacts(MISSED.session.distance_m, None, None, None),
         ),
     )
 

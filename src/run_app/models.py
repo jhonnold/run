@@ -651,6 +651,28 @@ class Trigger:
     session: "RunSession"
     check: SessionCheck | None = None
 
+    @property
+    def facts(self) -> "TriggerFacts":
+        activity, check = self.session.activity, self.check
+        return TriggerFacts(
+            self.session.distance_m,
+            None if activity is None else activity.distance_m,
+            None if check is None else check.pace,
+            None if check is None else check.heart_rate,
+        )
+
+
+@dataclass(frozen=True)
+class TriggerFacts:
+    """What a trigger measured, in SI units, for the log: the planned distance of its session, the
+    distance of its activity, and the checks of the activity. A missed session has only the first.
+    """
+
+    planned_m: float
+    done_m: float | None
+    pace: PaceCheck | None
+    heart_rate: HeartRateCheck | None
+
 
 @dataclass(frozen=True)
 class TuneUpRace:
@@ -1129,6 +1151,8 @@ class Adjustment:
     tries: int
     failures: tuple[BuildTry, ...]
     changes: tuple[AdjustedSession, ...]
+    facts: TriggerFacts | None = None
+    """None for a row from before the facts were stored."""
 
 
 @dataclass(frozen=True)

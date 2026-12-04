@@ -5,7 +5,7 @@ from typing import Literal
 
 from alembic import command
 from alembic.config import Config
-from pydantic import BaseModel, Field, JsonValue, ValidationError
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import (
     ColumnElement,
     Engine,
@@ -97,6 +97,7 @@ from run_app.models import (
     SyncAttempt,
     SyncHistory,
     Trigger,
+    TriggerFacts,
     TriggerKind,
     TuneUpRace,
     Units,
@@ -1321,6 +1322,7 @@ class SqlAdjustmentStore:
             tries=0,
             failures=[],
             changes=[],
+            trigger_facts=_FACTS.dump_python(trigger.facts, mode="json"),
         )
         try:
             with Session(self._engine) as session, session.begin():
@@ -1457,6 +1459,9 @@ def _move(session: Session, plan: PlanRow, weeks: dict[int, int], change: Adjust
     row.state = SessionState.PLANNED.value
 
 
+_FACTS = TypeAdapter(TriggerFacts)
+
+
 class _ExerciseJson(BaseModel):
     exercise: ExerciseKey
     sets: int
@@ -1544,6 +1549,7 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         tries=row.tries,
         failures=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
         changes=tuple(_change(item) for item in row.changes),
+        facts=None if row.trigger_facts is None else _FACTS.validate_python(row.trigger_facts),
     )
 
 
