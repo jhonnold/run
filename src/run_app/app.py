@@ -58,7 +58,7 @@ from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
-from run_app.managers.poller import link_once, link_sessions, poll_garmin
+from run_app.managers.poller import link_once, link_sessions, poll_garmin, poll_hevy
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
@@ -160,7 +160,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     )
     app.state.sync_manager = sync_manager
     app.state.review_manager = review_manager
-    app.state.hevy_manager = HevyManager(
+    app.state.hevy_manager = hevy_manager = HevyManager(
         HevyApi(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
     )
     poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
@@ -169,6 +169,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if config.link_job():
         link_once(link_manager.link)
         linker = asyncio.create_task(link_sessions(link_manager.link))
+    hevy_sender = asyncio.create_task(poll_hevy(hevy_manager.send)) if config.hevy_send() else None
     yield
     if linker is not None:
         linker.cancel()
@@ -178,6 +179,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         poller.cancel()
         with suppress(asyncio.CancelledError):
             await poller
+    if hevy_sender is not None:
+        hevy_sender.cancel()
+        with suppress(asyncio.CancelledError):
+            await hevy_sender
     engine.dispose()
 
 

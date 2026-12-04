@@ -10,6 +10,7 @@ from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.errors import (
     HevyKeyRejectedError,
+    HevyNotFoundError,
     HevyRateLimitedError,
     HevyRequestRejectedError,
     HevyUnavailableError,
@@ -17,16 +18,25 @@ from run_app.errors import (
 from run_app.hevy import (
     FOLDER_TITLE,
     HEVY_TITLES,
+    REMOVED_NOTE,
     HevyFolder,
+    HevyRoutine,
     HevyTemplate,
     HevyUser,
     RoutineDraft,
+    RoutineRecord,
     RoutineSlot,
     RoutineState,
     StoredHevyKey,
     custom_template,
 )
-from run_app.managers.hevy import BUDGET_WINDOW, RETRY, HevyManager
+from run_app.managers.hevy import (
+    BUDGET_WINDOW,
+    RECOVERY_PAGES,
+    RETRY,
+    TOO_MANY_ROUTINES,
+    HevyManager,
+)
 from run_app.models import (
     BuildState,
     EquipmentProfile,
@@ -500,3 +510,227 @@ def test_a_key_of_another_account_stored_during_a_run_is_not_overwritten_by_the_
     assert {(r.state, r.routine_id) for r in store.routines().values()} == {
         (RoutineState.SENDING, None)
     }
+
+
+def test_a_lift_that_leaves_the_plan_has_its_routine_retitled_once(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.calls.clear()
+    approved(migrated_engine, LIFTS[:3])
+    manager.send()
+    calls = list(hevy.calls)
+    manager.send()
+
+    assert [(name, args[1]) for name, args in calls] == [("update_routine", "r3")]
+    draft = calls[0][1][2]
+    assert isinstance(draft, RoutineDraft)
+    assert (draft.title, draft.notes) == ("RUN · not in the plan · Fri Dec 18", REMOVED_NOTE)
+    assert len(draft.exercises) == 1
+    assert hevy.calls == calls
+    removed = store.routines()[FUTURE[2]]
+    assert (removed.state, removed.routine_id) == (RoutineState.REMOVED, "r3")
+
+
+def test_a_past_routine_and_a_kept_lift_are_not_removed(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    plan = approved(migrated_engine)
+    clock = FakeClock()
+    HevyManager(
+        hevy,
+        SqlHevyStore(migrated_engine),
+        SqlPlanStore(migrated_engine),
+        today=lambda: day(1, 0),
+        now=clock.now,
+    ).send()
+    mark = HandMark(40, FakeClock.START)
+    SqlPlanStore(migrated_engine).save_lift(
+        replace(plan.lifts[1], state=SessionState.COMPLETED, mark=mark)
+    )
+    hevy.calls.clear()
+
+    manager_with(migrated_engine, hevy, clock).send()
+
+    assert hevy.calls == []
+    assert {r.state for r in store.routines().values()} == {RoutineState.SENT}
+
+
+@pytest.mark.parametrize("at_new_date", [(), (RoutineState.SENDING,)])
+def test_a_new_lift_reuses_a_removed_routine(
+    migrated_engine: Engine,
+    store: SqlHevyStore,
+    hevy: FakeHevyClient,
+    at_new_date: tuple[RoutineState, ...],
+) -> None:
+    """With or without a routine at the new date that is sending and has no id."""
+    approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    approved(migrated_engine, LIFTS[:3])
+    manager.send()
+    new = RoutineSlot(day(3, 0), 0)
+    for state in at_new_date:
+        store.save_routine(RoutineRecord(new, None, "RUN · Legs · Mon Dec 21", state, None))
+    hevy.calls.clear()
+    approved(migrated_engine, (*LIFTS[:3], lift(new.on, "Legs", [(_X.STEP_UP, 3, 8, 0)])))
+    manager.send()
+
+    assert [(name, args[1]) for name, args in _sends(hevy)] == [("update_routine", "r3")]
+    routines = store.routines()
+    assert FUTURE[2] not in routines
+    assert (routines[new].routine_id, routines[new].state) == ("r3", RoutineState.SENT)
+    assert routines[new].title == "RUN · Legs · Mon Dec 21"
+
+
+def test_a_lift_moved_to_another_day_keeps_its_routine(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.calls.clear()
+    approved(migrated_engine, (*LIFTS[:3], replace(LIFTS[3], on=day(2, 5))))
+    manager.send()
+    moved = list(hevy.calls)
+    manager.send()
+
+    assert [(name, args[1]) for name, args in moved] == [("update_routine", "r3")]
+    assert hevy.calls == moved
+    routines = store.routines()
+    assert FUTURE[2] not in routines
+    saturday = routines[RoutineSlot(day(2, 5), 0)]
+    assert (saturday.routine_id, saturday.title) == ("r3", "RUN · Upper · Sat Dec 19")
+
+
+def test_a_lift_that_leaves_the_plan_before_its_routine_is_made_is_removed_with_no_call(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyRequestRejectedError(400)
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    hevy.calls.clear()
+    approved(migrated_engine, LIFTS[:1])
+    clock.advance(10)
+    manager.send()
+
+    assert hevy.calls == []
+    assert store.routines()[FUTURE[0]].state == RoutineState.REMOVED
+
+
+def test_a_routine_deleted_in_hevy_is_made_again(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    plan = approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.fail["update_routine"] = HevyNotFoundError()
+    SqlPlanStore(migrated_engine).save_lift(_heavier(plan.lifts[3]))
+    hevy.calls.clear()
+    manager.send()
+
+    assert [name for name, _ in _sends(hevy)] == ["update_routine", "create_routine"]
+    sent = store.routines()[FUTURE[2]]
+    assert (sent.state, sent.routine_id) == (RoutineState.SENT, "r4")
+
+
+@pytest.mark.parametrize(("made", "creates"), [(["r9"], 1), ([], 2)])
+def test_a_create_that_was_cut_short_is_found_by_its_title_and_not_made_twice(
+    migrated_engine: Engine,
+    store: SqlHevyStore,
+    hevy: FakeHevyClient,
+    made: list[str],
+    creates: int,
+) -> None:
+    """Hevy made the routine before the cut, or it did not."""
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyUnavailableError()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    cut = store.routines()[FUTURE[0]]
+    del hevy.fail["create_routine"]
+    hevy.known_routines.extend(HevyRoutine(made_id, cut.title, 9) for made_id in made)
+    clock.advance(5)
+    manager.send()
+
+    assert (cut.state, cut.error) == (RoutineState.SENDING, "Hevy is not reachable.")
+    assert cut.retry_at == FakeClock.START + RETRY
+    assert len(_calls(hevy, "routines")) == 1
+    assert len(_calls(hevy, "create_routine")) == creates
+    sent = store.routines()[FUTURE[0]]
+    assert (sent.state, sent.routine_id) == (RoutineState.SENT, (*made, "r1")[0])
+
+
+@pytest.mark.parametrize(("before", "listed"), [(14, 15), (RECOVERY_PAGES, RECOVERY_PAGES)])
+def test_a_cut_short_create_is_looked_for_page_by_page_and_never_made_twice(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient, before: int, listed: int
+) -> None:
+    """With one routine a page, the one made is on page 15, or past the last page read."""
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyUnavailableError()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    title = store.routines()[FUTURE[0]].title
+    del hevy.fail["create_routine"]
+    hevy.routines_per_page = 1
+    others = [HevyRoutine(f"x{n}", "Mine", None) for n in range(before)]
+    hevy.known_routines = [*others, HevyRoutine("r9", title, 9), HevyRoutine("x", "Mine", None)]
+    hevy.calls.clear()
+    clock.advance(5)
+    manager.send()
+
+    assert len(_calls(hevy, "routines")) == listed
+    assert _calls(hevy, "create_routine") == []
+    found = store.routines()[FUTURE[0]]
+    if listed < RECOVERY_PAGES:
+        assert (found.state, found.routine_id) == (RoutineState.SENT, "r9")
+    else:
+        assert (found.state, found.routine_id) == (RoutineState.SENDING, None)
+        assert (found.error, found.retry_at) == (TOO_MANY_ROUTINES, clock.moment + RETRY)
+
+
+@pytest.mark.parametrize("made", [["r9"], []])
+def test_a_create_that_was_cut_short_and_then_left_the_plan_is_looked_for_and_retitled(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient, made: list[str]
+) -> None:
+    """Hevy made the routine before the cut, or it did not."""
+    approved(migrated_engine, LIFTS[:2])
+    hevy.fail["create_routine"] = HevyUnavailableError()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    cut = store.routines()[FUTURE[0]]
+    del hevy.fail["create_routine"]
+    hevy.known_routines.extend(HevyRoutine(made_id, cut.title, 9) for made_id in made)
+    approved(migrated_engine, LIFTS[:1])
+    hevy.calls.clear()
+    clock.advance(5)
+    manager.send()
+
+    assert [name for name, _ in hevy.calls] == ["routines"] + ["update_routine"] * len(made)
+    removed = store.routines()[FUTURE[0]]
+    assert (removed.state, removed.routine_id) == (RoutineState.REMOVED, (*made, None)[0])
+    assert [r.title for r in hevy.known_routines] == ["RUN · not in the plan · Fri Dec 11"] * len(
+        made
+    )
+
+
+@pytest.mark.usefixtures("store")
+def test_send_again_updates_the_routine_of_the_session_on_the_next_run(
+    migrated_engine: Engine, hevy: FakeHevyClient
+) -> None:
+    plan = approved(migrated_engine)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
+    manager.send()
+    hevy.calls.clear()
+
+    manager.send_again(plan.lifts[2].id or 0)
+    manager.send()
+
+    assert [(name, args[1]) for name, args in hevy.calls] == [("update_routine", "r2")]

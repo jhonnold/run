@@ -618,6 +618,8 @@ class FakeHevyClient:
         self.known_templates: list[HevyTemplate] = []
         self.known_folders: list[HevyFolder] = []
         self.known_routines: list[HevyRoutine] = []
+        self.routines_per_page = 0
+        """0 lists every routine on one page."""
         self.fail: dict[str, Exception] = {}
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self._ids = count(1)
@@ -654,7 +656,9 @@ class FakeHevyClient:
 
     def routines(self, api_key: str, page: int) -> tuple[list[HevyRoutine], int]:
         self._call("routines", api_key, page)
-        return list(self.known_routines), 1
+        size = self.routines_per_page or max(len(self.known_routines), 1)
+        pages = max(-(-len(self.known_routines) // size), 1)
+        return self.known_routines[(page - 1) * size : page * size], pages
 
     def create_routine(self, api_key: str, draft: RoutineDraft) -> str:
         self._call("create_routine", api_key, draft)

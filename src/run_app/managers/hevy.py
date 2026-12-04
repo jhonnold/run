@@ -16,6 +16,7 @@ from run_app.errors import (
 from run_app.hevy import (
     FOLDER_TITLE,
     HEVY_TITLES,
+    REMOVED_NOTE,
     CustomTemplate,
     HevyConnection,
     HevyFolder,
@@ -28,6 +29,7 @@ from run_app.hevy import (
     RoutineState,
     StoredHevyKey,
     custom_template,
+    removed_title,
     routine_draft,
     routine_title,
     slots,
@@ -38,6 +40,9 @@ from run_app.models import ExerciseKey, LiftingSession, Plan, SessionState
 MAX_LIST_PAGES = 10
 """The most pages of one Hevy list that a run reads."""
 UNREACHABLE = "Hevy is not reachable."
+RECOVERY_PAGES = 100
+"""The most pages of routines a run reads to find a create that was cut short."""
+TOO_MANY_ROUTINES = "Hevy has too many routines to check whether this one was made."
 RETRY = timedelta(minutes=5)
 """How long a slot that failed waits before the app sends it again."""
 CREATE_BUDGET = 30
@@ -280,10 +285,11 @@ class HevyManager:
         return failures
 
     def send(self) -> None:
-        """Send each planned lifting session of the active plan, from today on, as one routine.
+        """Send each planned lifting session of the active plan, from today on, as one routine,
+        and retitle the routine of each session that left the plan.
 
-        Hevy is called only for a slot whose routine is missing, changed or failed, and a failed
-        slot only after its retry time. With no key, nothing is called.
+        Hevy is called only for a slot whose routine is missing, changed, failed or removed, and
+        a failed slot only after its retry time. With no key, nothing is called.
         """
         with self._run:
             self._send()
@@ -296,11 +302,25 @@ class HevyManager:
         if self._paused_until is not None and now < self._paused_until:
             return
         records = self._store.routines()
-        pending = sorted(self._todo(records, now).items())
-        if not pending:
+        current = self._slots()
+        pending = sorted(self._todo(records, now, current).items())
+        removed = self._removed(records, current, now)
+        if not pending and not removed:
             return
         try:
-            self._send_all(key, pending, records, now)
+            self._recover(
+                key, [slot for slot, _ in pending] + [r.slot for r in removed], records, now
+            )
+            pending[:] = [
+                (slot, lift) for slot, lift in pending if not _waiting(records.get(slot), now)
+            ]
+            if self._send_all(key, pending, records, now, current):
+                left = [
+                    records[record.slot]
+                    for record in removed
+                    if record.slot in records and not _waiting(records[record.slot], now)
+                ]
+                self._remove_all(key, left, now)
         except _RUN_ERRORS as error:
             if isinstance(error, HevyKeyRejectedError | HevyRateLimitedError):
                 self._paused_until = now + RETRY
@@ -309,15 +329,27 @@ class HevyManager:
                     _retry(_base(records.get(slot), slot, lift), _reason(error), now)
                 )
 
+    def send_again(self, session_id: int) -> None:
+        """Send the routine of the lifting session on the next run, even when Hevy has it."""
+        records = self._store.routines()
+        for slot, lift in self._slots().items():
+            record = records.get(slot)
+            if lift.id == session_id and record is not None:
+                state = RoutineState.SENDING if record.routine_id is not None else record.state
+                self._store.save_routine(replace(record, state=state, retry_at=None))
+
     def _send_all(
         self,
         key: StoredHevyKey,
         pending: list[tuple[RoutineSlot, LiftingSession]],
         records: dict[RoutineSlot, RoutineRecord],
         now: datetime,
-    ) -> None:
-        """Send the slots in order, and take each one done off `pending`. Stop when a budget is
-        spent: the rest is sent by a later run."""
+        current: dict[RoutineSlot, LiftingSession],
+    ) -> bool:
+        """Send the slots in order, and take each one done off `pending`. Return False when a
+        budget is spent: the rest is sent by a later run."""
+        if not pending:
+            return True
         folder_id = self.ensure_folder(key)
         failures = self.ensure_templates(
             key, {planned.exercise for _, lift in pending for planned in lift.exercises}
@@ -331,9 +363,48 @@ class HevyManager:
                 reasons = (failures[p.exercise] for p in lift.exercises if p.exercise in failures)
                 failed = _retry(_base(record, slot, lift), next(reasons, UNREACHABLE), now)
                 self._store.save_routine(failed)
-            elif not self._send_one(key, slot, draft, record, now):
-                return
+            elif not _is_sent(record, draft) and not self._send_one(
+                key, slot, draft, records, now, spare=self._spare(records, current)
+            ):
+                return False
             pending.pop(0)
+        return True
+
+    def _recover(
+        self,
+        key: StoredHevyKey,
+        pending: list[RoutineSlot],
+        records: dict[RoutineSlot, RoutineRecord],
+        now: datetime,
+    ) -> None:
+        """Adopt the routine of each create that was cut short and that Hevy made after all, for
+        a slot to send or to retitle. It is found by its title, which holds the date and slot, in
+        the folder of its draft.
+
+        Hevy never deletes a routine, so the list is read until every one is found or the list
+        ends. Past RECOVERY_PAGES pages the slot fails and waits, so no second routine is made.
+        """
+        wanted = {
+            (record.title, None if record.draft is None else record.draft.folder_id): slot
+            for slot in pending
+            if _unknown_create(record := records.get(slot)) and record is not None
+        }
+        page, page_count = 1, 1
+        while wanted and page <= page_count:
+            if page > RECOVERY_PAGES:
+                for slot in wanted.values():
+                    records[slot] = _retry(records[slot], TOO_MANY_ROUTINES, now)
+                    self._store.save_routine(records[slot])
+                return
+            made, page_count = self._client.routines(key.api_key, page)
+            for routine in made:
+                slot = wanted.pop((routine.title, routine.folder_id), None)
+                if slot is not None:
+                    state = RoutineState.SENT
+                    record = replace(records[slot], routine_id=routine.id, state=state, sent_at=now)
+                    records[slot] = record
+                    self._store.save_routine(record)
+            page += 1
 
     def _slots(self) -> dict[RoutineSlot, LiftingSession]:
         """Every lift of the active plan from today on, by slot. The slots count every lift of the
@@ -344,32 +415,72 @@ class HevyManager:
         return {slot: lift for slot, lift in found.items() if slot.on >= today}
 
     def _todo(
-        self, records: dict[RoutineSlot, RoutineRecord], now: datetime
+        self,
+        records: dict[RoutineSlot, RoutineRecord],
+        now: datetime,
+        current: dict[RoutineSlot, LiftingSession],
     ) -> dict[RoutineSlot, LiftingSession]:
         """The planned lifts whose routine is not sent as it is now, and not waiting to retry."""
         templates = self._store.templates()
         folder_id = self._store.folder_id()
         return {
             slot: lift
-            for slot, lift in self._slots().items()
+            for slot, lift in current.items()
             if lift.state == SessionState.PLANNED
             and not _waiting(record := records.get(slot), now)
             and not _is_sent(record, routine_draft(lift, slot.slot, templates, folder_id))
         }
 
-    def _send_one(
+    def _removed(
+        self,
+        records: dict[RoutineSlot, RoutineRecord],
+        current: dict[RoutineSlot, LiftingSession],
+        now: datetime,
+    ) -> list[RoutineRecord]:
+        """The routines from today on whose session left the active plan and that are not
+        retitled yet. A past routine is kept as it is."""
+        today = self._today()
+        return [
+            record
+            for slot, record in sorted(records.items())
+            if slot.on >= today
+            and slot not in current
+            and (record.state != RoutineState.REMOVED or record.error is not None)
+            and not _waiting(record, now)
+        ]
+
+    def _spare(
+        self, records: dict[RoutineSlot, RoutineRecord], current: dict[RoutineSlot, LiftingSession]
+    ) -> RoutineRecord | None:
+        """The earliest routine from today on that no session of the plan has, removed or about
+        to be, to reuse in place of a new one. A past routine is never reused: a workout may
+        belong to it."""
+        today = self._today()
+        spares = [
+            record
+            for slot, record in records.items()
+            if record.routine_id is not None and slot.on >= today and slot not in current
+        ]
+        return min(spares, key=lambda record: record.slot, default=None)
+
+    def _send_one(  # noqa: PLR0913 - the run's state, passed rather than kept on the manager
         self,
         key: StoredHevyKey,
         slot: RoutineSlot,
         draft: RoutineDraft,
-        record: RoutineRecord | None,
+        records: dict[RoutineSlot, RoutineRecord],
         now: datetime,
+        *,
+        spare: RoutineRecord | None,
     ) -> bool:
-        """Update the routine of the slot, or make it, or return False when the budget for it is
-        spent. The slot is saved as sending before a create, so a create that is cut short is
-        not made twice."""
-        routine_id = None if record is None else record.routine_id
-        base = RoutineRecord(slot, routine_id, draft.title, RoutineState.FAILED, draft)
+        """Update the routine of the slot, or reuse a removed one, or make one. Return False when
+        the budget for it is spent. The slot is saved as sending before a create, so a create
+        that is cut short is found by a later run and not made twice."""
+        record = records.get(slot)
+        own_id = None if record is None else record.routine_id
+        reused = None if own_id is not None else spare
+        routine_id = own_id if reused is None else reused.routine_id
+        base = RoutineRecord(slot, own_id, draft.title, RoutineState.FAILED, draft)
         if not (self._creates if routine_id is None else self._updates).take():
             return False
         try:
@@ -379,13 +490,47 @@ class HevyManager:
                 base = replace(base, state=RoutineState.SENDING)
                 self._store.save_routine(base)
                 routine_id = self._client.create_routine(key.api_key, draft)
+        except HevyNotFoundError:
+            gone = reused or record
+            if gone is not None:
+                records[gone.slot] = replace(gone, routine_id=None)
+                self._store.save_routine(records[gone.slot])
+            return self._send_one(key, slot, draft, records, now, spare=None)
         except HevyUnavailableError:
             self._store.save_routine(_retry(base, UNREACHABLE, now))
             return True
-        except (HevyRequestRejectedError, HevyNotFoundError) as error:
+        except HevyRequestRejectedError as error:
             failed = replace(base, state=RoutineState.FAILED)
             self._store.save_routine(_retry(failed, _reason(error), now))
             return True
-        sent = RoutineRecord(slot, routine_id, draft.title, RoutineState.SENT, draft, sent_at=now)
-        self._store.save_routine(sent)
+        records[slot] = RoutineRecord(
+            slot, routine_id, draft.title, RoutineState.SENT, draft, sent_at=now
+        )
+        if reused is None:
+            self._store.save_routine(records[slot])
+        else:
+            del records[reused.slot]
+            self._store.move_routine(reused.slot, records[slot])
         return True
+
+    def _remove_all(self, key: StoredHevyKey, removed: list[RoutineRecord], now: datetime) -> None:
+        """Retitle the routine of each removed session, so the runner sees it is not in the plan.
+        Hevy cannot delete a routine. A routine that is gone, or that was never made, needs no
+        call."""
+        for record in removed:
+            title = removed_title(record.slot.on)
+            done = replace(
+                record, title=title, state=RoutineState.REMOVED, error=None, retry_at=None
+            )
+            if record.routine_id is not None and record.draft is not None:
+                if not self._updates.take():
+                    return
+                draft = replace(record.draft, title=title, notes=REMOVED_NOTE)
+                done = replace(done, draft=draft, sent_at=now)
+                try:
+                    self._client.update_routine(key.api_key, record.routine_id, draft)
+                except HevyNotFoundError:
+                    done = replace(done, routine_id=None)
+                except (HevyUnavailableError, HevyRequestRejectedError) as error:
+                    done = replace(done, error=_reason(error), retry_at=now + RETRY)
+            self._store.save_routine(done)

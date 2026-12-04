@@ -28,6 +28,12 @@ def no_link_job(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_hevy_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the Hevy send off, so that no test calls Hevy."""
+    monkeypatch.setenv("RUN_HEVY_SEND", "off")
+
+
+@pytest.fixture(autouse=True)
 def no_claude(monkeypatch: pytest.MonkeyPatch) -> None:
     """Build plans with the fake proposer and read a fake login, so that no test runs Claude."""
     monkeypatch.setenv("RUN_PROPOSER", "fake")
