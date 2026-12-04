@@ -517,7 +517,7 @@ def test_the_guardrail_values(client: TestClient) -> None:
 
     assert (limits["weekly_increase_max"], limits["start_volume_min"]) == (0.1, 0.75)
     assert (limits["heavy_leg_sets"], limits["lifting_drop_max"]) == (6, 0.75)
-    assert limits["minutes_per_set"] == 2.5
+    assert (limits["minutes_per_set"], limits["tune_up_easy_days"]) == (2.5, 1)
     assert limits["long_run_share_max"] == pytest.approx(1 / 3)
     assert limits["taper_weeks"][1] == {"max_distance_m": 21_100, "weeks": 3}
     assert (limits["weekly_target_match"], limits["light_quality_share_max"]) == (0.1, 0.2)

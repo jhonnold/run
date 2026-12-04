@@ -15,6 +15,9 @@ LONG_RUN_SHARE_MAX = 1 / 3
 MAX_HARD_DAYS_IN_A_ROW = 1
 """Hard sessions may fall on this many consecutive days at most."""
 
+TUNE_UP_EASY_DAYS = 1
+"""No hard session falls on this many days before a tune-up race."""
+
 TAPER_WEEKS: tuple[tuple[float, int], ...] = ((10_000, 2), (21_100, 3), (42_195, 4))
 """The taper weeks before an event, the event week included, by the most distance in meters."""
 

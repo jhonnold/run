@@ -5,6 +5,7 @@ It never raises on a malformed proposal. It reports what it can check and skips 
 
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 
 from run_app.guardrail_limits import (
@@ -18,6 +19,7 @@ from run_app.guardrail_limits import (
     REDUCED_RUN_MAX_MIN,
     START_VOLUME_MIN,
     TAPER_WEEK_MAX,
+    TUNE_UP_EASY_DAYS,
     VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
@@ -154,6 +156,46 @@ def _heavy_legs(proposal: Proposal, context: GuardrailContext) -> list[Guardrail
         for lift in proposal.lifts
         if heavy_legs(lift) and lift.on + timedelta(days=1) in hard_or_long
     ]
+
+
+def _tune_up(proposal: Proposal, context: GuardrailContext, event: Event) -> list[GuardrailFailure]:
+    """Each tune-up race is one race session on its date with its distance, alone on its day, and
+    with no hard session in the `TUNE_UP_EASY_DAYS` before it. Every race session is a tune-up
+    race. A hard session before a race fails in its own week."""
+    failures: list[GuardrailFailure] = []
+
+    def fail(detail: str, on: date) -> None:
+        failures.append(GuardrailFailure(Guardrail.TUNE_UP, detail, week_of(context.starts_on, on)))
+
+    races = [s for s in proposal.sessions if s.run_type == RunType.RACE]
+    for race in event.tune_ups:
+        same = [
+            s for s in races if s.on == race.run_on and abs(s.distance_m - race.distance_m) <= 1
+        ]
+        if len(same) != 1:
+            fail(
+                f"The tune-up race {race.name} must be one fixed session on {race.run_on}.",
+                race.run_on,
+            )
+        if any(
+            s.on == race.run_on and s.run_type != RunType.RACE for s in proposal.sessions
+        ) or any(lift.on == race.run_on for lift in proposal.lifts):
+            fail(
+                f"Another session on {race.run_on}, the day of the tune-up race {race.name}.",
+                race.run_on,
+            )
+        for s in proposal.sessions:
+            if s.run_type in HARD_RUNS and 0 < (race.run_on - s.on).days <= TUNE_UP_EASY_DAYS:
+                fail(
+                    f"A hard session on {s.on.strftime('%A')} {s.on}, before the tune-up race "
+                    f"{race.name} on {race.run_on}.",
+                    s.on,
+                )
+    dates = {(race.run_on, race.distance_m) for race in event.tune_ups}
+    for s in races:
+        if not any(on == s.on and abs(s.distance_m - m) <= 1 for on, m in dates):
+            fail(f"A race session on {s.on} that is not a tune-up race.", s.on)
+    return failures
 
 
 def _taper(proposal: Proposal, event: Event) -> list[GuardrailFailure]:
@@ -296,7 +338,11 @@ def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int
 
 
 def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Tune-up races are fixed sessions: they may fall in any week, and do not fill a week."""
     window = _window(context)
+    proposal = replace(
+        proposal, sessions=tuple(s for s in proposal.sessions if s.run_type != RunType.RACE)
+    )
     failures = [
         GuardrailFailure(
             Guardrail.DETAIL_WINDOW,
@@ -332,7 +378,8 @@ def _run_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFa
             week_of(context.starts_on, session.on),
         )
         for session in proposal.sessions
-        if _weekday(session.on) not in context.template.run_days
+        if session.run_type != RunType.RACE
+        and _weekday(session.on) not in context.template.run_days
     ]
 
 
@@ -359,6 +406,7 @@ def _lifting_days(proposal: Proposal, context: GuardrailContext) -> list[Guardra
 
 
 def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """A week with a tune-up race may have no long run."""
     day = context.template.long_run_day
     return [
         GuardrailFailure(
@@ -368,7 +416,8 @@ def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         )
         for number, sessions in sorted(_sessions_by_week(proposal, context).items())
         if number in _window(context)
-        and [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG] != [day]
+        and (longs := [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG]) != [day]
+        and not (longs == [] and any(s.run_type == RunType.RACE for s in sessions))
     ]
 
 
@@ -382,7 +431,8 @@ def _session_length(proposal: Proposal, context: GuardrailContext) -> list[Guard
             week_of(context.starts_on, session.on),
         )
         for session in proposal.sessions
-        if (minutes := session_minutes(session, context.zones)) is not None
+        if session.run_type != RunType.RACE
+        and (minutes := session_minutes(session, context.zones)) is not None
         and not within(
             minutes,
             limit := template.max_long_run_min
@@ -593,10 +643,9 @@ STRUCTURE_RULES: dict[Guardrail, Rule] = {
 def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
     """The rules of the plan's kind. This is the one place that picks rules by kind.
 
-    An event plan starts near the baseline, tapers and lowers its lifting load in the peak and
-    taper weeks. A maintenance
-    plan, with no event, holds its weekly volume target, one light quality session and its
-    lifting sessions each week.
+    An event plan starts near the baseline, holds its tune-up races, tapers and lowers its
+    lifting load in the peak and taper weeks. A maintenance plan, with no event, holds its weekly
+    volume target, one light quality session and its lifting sessions each week.
     """
     event = context.event
     if event is None:
@@ -607,6 +656,7 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
         }
     return {
         Guardrail.START_VOLUME: _start_volume,
+        Guardrail.TUNE_UP: lambda proposal, context: _tune_up(proposal, context, event),
         Guardrail.TAPER: lambda proposal, _: _taper(proposal, event),
         Guardrail.LIFTING_LOAD: _lifting_load,
     }

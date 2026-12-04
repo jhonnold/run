@@ -114,6 +114,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - a first week of an event plan of at least 75% of the baseline weekly volume
   - a limit on the long run as a share of weekly volume
   - no hard run sessions on consecutive days
+  - no hard run session on the day before a tune-up race, and no other session on its day
   - no heavy leg lifting on the day before a hard run session or a long run
   - only approved exercises that the gear of the equipment profile allows
   - lower lifting load in the peak and taper weeks than in the build weeks
@@ -121,7 +122,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - no session that breaks a disruption, a sick entry or a niggle entry
 - The guardrail values live in one module in code. The Plan page shows them.
 - Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.
-- Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions.
+- Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions, apart from fixed sessions.
 - A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only.
 - An event plan that the runner adds during maintenance starts from current fitness: the weekly volume and longest run of the last 4 full weeks of runs, or the baseline with too little history. The maintenance plan stays active until the runner approves the event plan.

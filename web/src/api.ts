@@ -1262,6 +1262,7 @@ const RUN_TYPES = [
   "threshold",
   "interval",
   "repetition",
+  "race",
 ] as const;
 
 export type RunType = (typeof RUN_TYPES)[number];
@@ -1371,6 +1372,8 @@ export interface GuardrailLimits {
   weeklyIncreaseMax: number;
   longRunShareMax: number;
   maxHardDaysInARow: number;
+  /** The days before a tune-up race with no hard session. */
+  tuneUpEasyDays: number;
   taperWeeks: TaperWeeks[];
   taperWeekMax: number;
   reducedRunMaxMin: number;
@@ -1700,6 +1703,8 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     typeof body.long_run_share_max === "number" &&
     "max_hard_days_in_a_row" in body &&
     typeof body.max_hard_days_in_a_row === "number" &&
+    "tune_up_easy_days" in body &&
+    typeof body.tune_up_easy_days === "number" &&
     "taper_weeks" in body &&
     Array.isArray(body.taper_weeks) &&
     "taper_week_max" in body &&
@@ -1725,6 +1730,7 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
       weeklyIncreaseMax: body.weekly_increase_max,
       longRunShareMax: body.long_run_share_max,
       maxHardDaysInARow: body.max_hard_days_in_a_row,
+      tuneUpEasyDays: body.tune_up_easy_days,
       taperWeeks: body.taper_weeks.map(parseTaperWeeks),
       taperWeekMax: body.taper_week_max,
       reducedRunMaxMin: body.reduced_run_max_min,

@@ -1130,7 +1130,21 @@ describe("the plans client", () => {
     );
   });
 
-  it("fails on a run type or an exercise group it does not know", async () => {
+  it("reads a tune-up race, and fails on a run type or an exercise group it does not know", async () => {
+    const race = { ...session, run_type: "race", description: "City 10K" };
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          active: { ...plan, sessions: [race] },
+          pending: null,
+        }),
+      ),
+    );
+
+    const plans = await plansClient.get();
+
+    expect(plans.active?.sessions[0]?.runType).toBe("race");
+
     const odd = { ...plan, sessions: [{ ...session, run_type: "tempo" }] };
     stubFetch(() =>
       Promise.resolve(Response.json({ active: odd, pending: null })),
@@ -1189,6 +1203,7 @@ describe("the plans client", () => {
           weekly_increase_max: 0.1,
           long_run_share_max: 1 / 3,
           max_hard_days_in_a_row: 1,
+          tune_up_easy_days: 1,
           taper_weeks: [{ max_distance_m: 10_000, weeks: 2 }],
           taper_week_max: 0.85,
           reduced_run_max_min: 30,
@@ -1207,6 +1222,7 @@ describe("the plans client", () => {
       weeklyIncreaseMax: 0.1,
       longRunShareMax: 1 / 3,
       maxHardDaysInARow: 1,
+      tuneUpEasyDays: 1,
       taperWeeks: [{ maxDistanceM: 10_000, weeks: 2 }],
       taperWeekMax: 0.85,
       reducedRunMaxMin: 30,

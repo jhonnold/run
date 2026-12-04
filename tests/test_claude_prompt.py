@@ -35,7 +35,7 @@ from run_app.models import (
     Weekday,
     WeightUnit,
 )
-from run_app.plan import week_of
+from run_app.plan import CLAUDE_RUN_TYPES, week_of
 from tests.plans import (
     GEAR,
     HALF,
@@ -112,7 +112,8 @@ def test_the_valid_proposal_gets_dates_pace_zones_and_meters_from_code() -> None
 
 def test_code_sets_the_pace_zone_of_each_run_type() -> None:
     sessions = [
-        {**SESSION, "weekday": list(Weekday)[i], "run_type": t} for i, t in enumerate(RunType)
+        {**SESSION, "weekday": list(Weekday)[i], "run_type": t}
+        for i, t in enumerate(CLAUDE_RUN_TYPES)
     ]
 
     proposal = parse_proposal(
@@ -170,6 +171,7 @@ def test_pounds_turn_into_kilograms_and_timed_reps_stay_seconds() -> None:
         {"weeks": [], "sessions": [{**SESSION, "distance": 0}], "lifts": []},
         {"weeks": [], "sessions": [{**SESSION, "description": "x" * 61}], "lifts": []},
         {"weeks": [], "sessions": [{**SESSION, "pace": "8:00"}], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "run_type": "race"}], "lifts": []},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "week": 3}]},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": []}]},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "minutes": 40}]},
@@ -202,8 +204,10 @@ def test_an_answer_off_the_schema_is_invalid(data: JsonValue) -> None:
         parse_proposal(data, STARTS_ON, MILES, LB)
 
 
-def test_the_schema_allows_sessions_in_the_detail_window_only() -> None:
+def test_the_schema_allows_sessions_in_the_detail_window_only_and_no_race() -> None:
     assert json.dumps(PROPOSAL_SCHEMA).count('"week": {"enum": [1, 2]}') == 2
+    assert '"race"' not in json.dumps(PROPOSAL_SCHEMA)
+    assert '"threshold"' in json.dumps(PROPOSAL_SCHEMA)
 
 
 def test_a_proposal_turns_back_into_the_answer() -> None:
@@ -223,6 +227,8 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
     assert "Start volume" not in maintenance_system_prompt()
     assert "6 or more sets of legs exercises under load" in prompt
     assert "2.5 min a set" in prompt
+    assert "no hard run in the 1 day before" in prompt
+    assert "Tune-up race" not in maintenance_system_prompt()
     assert "legs and core first, a small amount of upper body" in prompt
 
 
