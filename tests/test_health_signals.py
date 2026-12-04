@@ -4,6 +4,7 @@ import pytest
 
 from run_app.health_signals import (
     HealthPoint,
+    HealthSeries,
     HealthSignal,
     HealthValue,
     NormalRange,
@@ -80,6 +81,12 @@ def test_a_series_has_one_point_per_day_ending_today_and_a_gap_for_a_missing_day
     assert hr.points[-3] == HealthPoint(ago(2), None, None)
     assert hr.latest == HealthValue(TODAY, HealthSignal.RESTING_HR, 48.0)
     assert hr.normal_range is not None
+    assert series(HealthSignal.WEIGHT, values, TODAY, 14) == HealthSeries(
+        HealthSignal.WEIGHT,
+        None,
+        None,
+        tuple(HealthPoint(point.day, None, None) for point in hr.points),
+    )
 
 
 def test_the_points_needed_cover_the_first_average_and_the_normal_range() -> None:
