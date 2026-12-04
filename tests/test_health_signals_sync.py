@@ -9,9 +9,15 @@ from run_app.adapters.health_signals_db import SqlHealthSignalStore
 from run_app.adapters.tables import GarminResponseRow
 from run_app.errors import GarminKeyRejectedError, GarminNotConnectedError, GarminUnavailableError
 from run_app.health_signals import HealthSignal, HealthSyncState, HealthSyncStatus, HealthValue
-from run_app.managers.health_signals import HEALTH_SYNC_HOURS, HealthSignalsManager
+from run_app.managers.health_signals import HEALTH_SYNC_HOURS, HealthSignalsManager, ResponseLog
 from run_app.models import StoredGarminKey
-from tests.fakes import FakeActivitySource, FakeClock, FakeGarminKeyStore, FakeHealthSignalSource
+from tests.fakes import (
+    FakeActivitySource,
+    FakeClock,
+    FakeGarminKeyStore,
+    FakeHealthSignalSource,
+    UnavailableResponseLog,
+)
 from tests.test_sync import manager_with as activity_sync_with
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
@@ -24,12 +30,13 @@ def manager_with(
     source: FakeHealthSignalSource,
     clock: FakeClock,
     key: StoredGarminKey | None = KEY,
+    log: ResponseLog | None = None,
 ) -> HealthSignalsManager:
     return HealthSignalsManager(
         source,
         FakeGarminKeyStore(key),
         SqlHealthSignalStore(engine),
-        SqlSyncLog(engine),
+        log if log is not None else SqlSyncLog(engine),
         today=lambda: clock.now().date(),
         now=clock.now,
     )
@@ -132,6 +139,19 @@ def test_a_failed_read_keeps_the_old_values_and_records_the_error(
     assert status == HealthSyncStatus(HealthSyncState.FAILED, clock.START, text)
     assert SqlHealthSignalStore(migrated_engine).values(DAY, DAY) == [HRV]
     assert responses(migrated_engine) == 1
+
+
+def test_a_read_that_cannot_be_stored_is_a_failed_attempt(migrated_engine: Engine) -> None:
+    source = FakeHealthSignalSource((HRV,))
+    manager = manager_with(migrated_engine, source, FakeClock(), log=UnavailableResponseLog())
+
+    status = manager.sync()
+    manager.poll()
+
+    assert status == HealthSyncStatus(
+        HealthSyncState.FAILED, None, "The app could not store the health data."
+    )
+    assert len(source.windows) == 1
 
 
 def test_the_health_reads_and_the_activity_sync_keep_their_own_status(

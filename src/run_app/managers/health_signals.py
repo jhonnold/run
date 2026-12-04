@@ -2,7 +2,12 @@ from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
-from run_app.errors import GarminKeyRejectedError, GarminNotConnectedError, GarminUnavailableError
+from run_app.errors import (
+    DatabaseUnavailableError,
+    GarminKeyRejectedError,
+    GarminNotConnectedError,
+    GarminUnavailableError,
+)
 from run_app.health_signals import (
     HealthFetch,
     HealthSyncAttempt,
@@ -83,8 +88,12 @@ class HealthSignalsManager:
         except GarminUnavailableError:
             error = "Garmin is not reachable or sent health data the app cannot read."
         else:
-            self._store.upsert(fetched.values, started_at)
-            self._log.add_responses(fetched.responses)
+            try:
+                self._store.upsert(fetched.values, started_at)
+                self._log.add_responses(fetched.responses)
+            except DatabaseUnavailableError:
+                # Record the attempt, so that the next poll does not repeat the read at once.
+                error = "The app could not store the health data."
         self._store.record(HealthSyncAttempt(started_at, self._now(), error))
         return self.status()
 

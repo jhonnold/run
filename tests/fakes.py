@@ -19,6 +19,7 @@ from run_app.errors import (
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
+    DatabaseUnavailableError,
     DisruptionNotFoundError,
     DisruptionOverlapError,
     GarminKeyRejectedError,
@@ -1816,3 +1817,11 @@ class FakeHealthSignalSource:
         del api_key
         response = GarminResponse("/health", FakeClock.START, "{}")
         return HealthFetch(responses=(response,), values=self.values)
+
+
+class UnavailableResponseLog:
+    """A response log whose database is down."""
+
+    def add_responses(self, responses: Sequence[GarminResponse]) -> None:
+        del responses
+        raise DatabaseUnavailableError
