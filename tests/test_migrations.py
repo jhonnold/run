@@ -548,3 +548,19 @@ def test_a_downgrade_to_0025_drops_the_plan_a_roll_came_from(database_path: Path
     assert plans == 1
     assert "rolled_from_id" not in {c["name"] for c in inspect(engine).get_columns("plan")}
     engine.dispose()
+
+
+def test_a_downgrade_drops_the_health_signal_tables(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    upgrade_to_head(engine)
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0024")
+
+    tables = inspect(engine).get_table_names()
+    assert "health_signal_value" not in tables
+    assert "health_signal_sync" not in tables
+    assert "tune_up_race" in tables
+    engine.dispose()
