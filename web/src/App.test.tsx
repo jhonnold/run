@@ -4165,6 +4165,124 @@ describe("Adjustments", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a waiting proposal above the log, with its changes day by day", async () => {
+    renderAt("/adjustments", { waiting: waitingWith([WAITING]) });
+
+    const card = await screen.findByRole("region", {
+      name: "Adjustment waiting for approval",
+    });
+    expect(card).toHaveTextContent(
+      "Major adjustment · waiting for you · since Dec 3",
+    );
+    expect(
+      within(card).getByRole("heading", {
+        name: "Partial long run · Wed Dec 2",
+      }),
+    ).toBeInTheDocument();
+    expect(card).toHaveTextContent(WAITING.reason);
+    for (const tile of [
+      "Week 3 · 18.0 → 17.0 mi",
+      "Long run · 9.9 → 8.9 mi",
+      "Goal chance · unchanged",
+    ]) {
+      expect(within(card).getByText(tile)).toBeInTheDocument();
+    }
+    expect(card).toHaveTextContent(
+      "Major: it changes weekly volume and changes the long run progression.",
+    );
+    const changes = within(card).getByRole("list", {
+      name: "Changed sessions",
+    });
+    expect(
+      within(changes)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sat Dec 19 Long run 9.9 → 8.9 mi"]);
+    expect(card).toHaveTextContent("Decide before Sat Dec 19");
+    // The buttons come with their dialogs.
+    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("shows a proposal that may change the goal, with the note it answers", async () => {
+    const threshold: ActivitySession = {
+      ...LONG_RUN,
+      id: 9,
+      on: "2026-12-16",
+      runType: "threshold",
+      description: "Hill reps",
+      distanceM: 8046.72,
+    };
+    const easier: Adjustment = {
+      ...WAITING,
+      changes: [
+        {
+          before: threshold,
+          after: {
+            ...threshold,
+            on: "2026-12-17",
+            runType: "easy",
+            description: "",
+          },
+        },
+        { before: LONG_RUN, after: { ...LONG_RUN, on: "2026-12-20" } },
+      ],
+      weeks: [],
+      rules: ["goal"],
+      note: "Keep the long run",
+      followsId: 5,
+    };
+    renderAt("/adjustments", { waiting: waitingWith([easier]) });
+
+    const card = await screen.findByRole("region", {
+      name: "Adjustment waiting for approval",
+    });
+    expect(
+      within(card).getByText("Goal chance · may change"),
+    ).toBeInTheDocument();
+    expect(card).toHaveTextContent("Your note: “Keep the long run”");
+    expect(card).toHaveTextContent(
+      "Major: it may change the chance of the goal.",
+    );
+    expect(
+      within(within(card).getByRole("list", { name: "Changed sessions" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Wed Dec 16 Hill reps 5.0 mi → Thu Dec 17 Easy run 5.0 mi",
+      "Sat Dec 19 Long run → Sun Dec 20",
+    ]);
+  });
+
+  it("shows an approved edit in the log, and the Major chip shows only major ones", async () => {
+    const approved: Adjustment = {
+      ...WAITING,
+      status: "approved",
+      expiresOn: null,
+    };
+    renderAt("/adjustments", { adjustments: logWith(approved, APPLIED) });
+
+    const row = within(await table()).getByRole("row", {
+      name: /Partial long run/,
+    });
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .slice(1)
+        .map((cell) => cell.textContent),
+    ).toEqual([
+      "MAJOR",
+      "Partial long run · Wed Dec 2" + "9.3 of 12.4 mi",
+      "Sat Dec 19 Long run 9.9 → 8.9 mi" + WAITING.reason,
+      "1",
+      "Approved",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Major" }));
+    expect(within(await table()).getAllByRole("row")).toHaveLength(2);
+    expect(
+      screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows the trigger limits in the runner's unit", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
 
