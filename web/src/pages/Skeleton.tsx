@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
 import type { DistanceUnit, Plan, SkeletonWeek } from "../api";
-import { formatShortDate, metersPer } from "../format";
+import { formatShortDate, metersPer, unitName } from "../format";
 
 /** The weeks of the plan with full sessions. */
 export const DETAIL_WEEKS = 2;
@@ -17,7 +17,7 @@ function status(week: SkeletonWeek, last: number): string {
   return week.number <= DETAIL_WEEKS ? "Detail window" : "Skeleton";
 }
 
-/** The week-level outline: a row per week. */
+/** The week-level outline: a bar per week with its long run, then a table. */
 export function Skeleton({
   plan,
   unit,
@@ -25,9 +25,39 @@ export function Skeleton({
   plan: Plan;
   unit: DistanceUnit;
 }): ReactElement {
+  const peak = Math.max(...plan.weeks.map((week) => week.volumeM));
+  const top = plan.weeks.find((week) => week.volumeM === peak);
   const last = plan.weeks.length;
   return (
     <>
+      <section className="card skeleton" aria-label="Skeleton">
+        <span className="label">Skeleton · weekly {unitName(unit)}</span>
+        <div
+          className="skeleton__bars"
+          role="img"
+          aria-label={`Weekly ${unitName(unit)} across ${String(last)} weeks, peaking at ${inUnit(peak, unit, 0)} in week ${String(top?.number ?? 1)}.`}
+        >
+          {plan.weeks.map((week) => (
+            <div key={week.number} className="skeleton__col">
+              <span>{inUnit(week.volumeM, unit, 0)}</span>
+              <div className="skeleton__track">
+                <div
+                  className={`skeleton__bar phase--${week.phase}`}
+                  style={{ height: `${String((week.volumeM / peak) * 100)}%` }}
+                >
+                  <span
+                    className="skeleton__long"
+                    style={{
+                      bottom: `${String((week.longRunM / week.volumeM) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+              <span>{week.number}</span>
+            </div>
+          ))}
+        </div>
+      </section>
       <section className="card card--flush" aria-label="Skeleton by week">
         <div className="table-scroll">
           <table className="activity-table skeleton-table">
