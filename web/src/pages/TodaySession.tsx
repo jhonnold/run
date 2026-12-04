@@ -24,7 +24,7 @@ interface TodaySessionProps {
   unit: DistanceUnit;
 }
 
-/** The run and lifting sessions of today, with the pace range of each run's zone now. */
+/** The run, lifting and mobility sessions of today, with the pace range of each run's zone now. */
 export function TodaySession({
   plan,
   zones,
@@ -34,8 +34,10 @@ export function TodaySession({
   const today = isoDate(now);
   const runs = plan.sessions.filter((session) => session.on === today);
   const lifts = plan.lifts.filter((lift) => lift.on === today);
+  const mobility = plan.mobility.filter((item) => item.on === today);
   const current = zones.kind === "ready" ? zones.zones : null;
-  const empty = runs.length === 0 && lifts.length === 0;
+  const empty =
+    runs.length === 0 && lifts.length === 0 && mobility.length === 0;
   const pending = sessionsPending(plan, now);
   return (
     <section className="card today-session" aria-label="Today's session">
@@ -74,6 +76,14 @@ export function TodaySession({
           <b>{lift.description || "Lifting"}</b>
           <span>{liftDetail(lift)}</span>
           <SessionChip state={lift.state} labels="plan" />
+        </div>
+      ))}
+      {mobility.map((item) => (
+        <div key={item.on} className="today-session__item">
+          <span className="label">Today · Mobility session</span>
+          <b>Mobility · {item.minutes} min</b>
+          <span>{item.description}</span>
+          <SessionChip state={item.state} labels="plan" />
         </div>
       ))}
       {empty && pending && (

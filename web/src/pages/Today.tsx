@@ -18,9 +18,11 @@ import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
 import { useBuild } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
+import { EventResultCard, useEventResult } from "./EventResultCard";
 import { LatestActivity, RecentActivities } from "./LatestActivity";
 import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
+import { blockEnd, blockWhere } from "./RecoveryCard";
 import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
 import { WeekStrip } from "./WeekStrip";
@@ -45,6 +47,9 @@ interface TodayProps {
  */
 function headerLabel(plan: Plan, now: Date): string {
   const today = isoDate(now);
+  if (plan.kind === "recovery") {
+    return `${formatFullDay(today)} · Recovery block · ${blockWhere(plan, now)}`;
+  }
   const week = planWeek(plan, now);
   const maintenance = plan.kind === "maintenance";
   const phase = week === null || maintenance ? "" : ` · ${PHASES[week.phase]}`;
@@ -132,6 +137,16 @@ export function Today({
     state.plans.pending === null &&
     build?.state !== "running";
   const fitness = useFitness(plans, canAdd);
+  // The goal event of the last recovery block, during the block and the maintenance plan after it.
+  const recovery = plan?.kind === "recovery";
+  const eventResult = useEventResult(plans, maintenance || recovery);
+  // After the block, code builds the maintenance plan; a failed build waits for the next day.
+  const ended =
+    recovery &&
+    state.kind === "ready" &&
+    state.plans.pending === null &&
+    isoDate(now) > blockEnd(plan);
+  const failed = build?.state === "failed" && build.kind === "maintenance";
   return (
     <div className="today">
       {plan === null ? (
@@ -155,6 +170,18 @@ export function Today({
       {plan !== null && (
         <TodaySession plan={plan} zones={zones} unit={units.distance} />
       )}
+      {ended && (
+        <section className="card" aria-label="Next plan">
+          <span className="muted">
+            {failed
+              ? "The recovery block has ended, and your maintenance plan could not be built. Code tries again once a day."
+              : "The recovery block has ended. Code builds your maintenance plan now."}
+          </span>
+          <Link to="/plan">
+            {failed ? "Try again on the Plan page" : "Open the plan"}
+          </Link>
+        </section>
+      )}
       {/* The adjustment that waits for approval (#26) and the sick state (#32) go here. */}
       {plan !== null && (
         <WeekStrip
@@ -164,13 +191,16 @@ export function Today({
           unit={units.distance}
         />
       )}
+      {plan !== null && (
+        <EventResultCard state={eventResult} unit={units.distance} compact />
+      )}
       {plan !== null && acts.kind === "ready" && (
         <>
           <LatestActivity activities={acts.activities} />
           <RecentActivities activities={acts.activities} />
         </>
       )}
-      {plan !== null && !maintenance && (
+      {plan !== null && !maintenance && !recovery && (
         <SkeletonChart
           plan={plan}
           unit={units.distance}

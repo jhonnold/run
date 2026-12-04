@@ -7605,4 +7605,175 @@ describe("a recovery block", () => {
     expect(await screen.findByText("Mobility · 20 min")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   });
+
+  it("shows today's mobility, the week with mobility and the last event on Today", async () => {
+    renderAt("/", {
+      plans: plansWith(RECOVERY_PLANS, {
+        eventResult: () => Promise.resolve(RESULT),
+      }),
+      now: TUESDAY,
+    });
+
+    expect(
+      await screen.findByText("Tuesday, Dec 1 · Recovery block · week 1 of 2"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Recovery block" }),
+    ).toBeVisible();
+    const today = screen.getByRole("region", { name: "Today's session" });
+    expect(within(today).getByText("Today · Mobility session")).toBeVisible();
+    expect(within(today).getByText("Mobility · 20 min")).toBeVisible();
+    expect(within(today).queryByText("Rest day")).toBeNull();
+    const week = screen.getByRole("region", { name: "This week" });
+    expect(within(week).getByText("MOB")).toBeVisible();
+    expect(within(week).getAllByText("Rest")).toHaveLength(4);
+    const last = await screen.findByRole("region", { name: "Last event" });
+    expect(within(last).getByText("Last event · Nov 29")).toBeVisible();
+    expect(within(last).getByText("Spring Half")).toBeVisible();
+    expect(within(last).getByText("1:38:42")).toBeVisible();
+    expect(within(last).getByText("goal 1:39:00")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Skeleton" })).toBeNull();
+    expect(screen.queryByText(/Event plan/)).toBeNull();
+  });
+
+  it.each([
+    [new Date(2026, 11, 2, 7), "Today · Easy run"],
+    [new Date(2026, 11, 3, 7), "Rest day"],
+  ])("on %s, today's session of the block is %s", async (now, text) => {
+    renderAt("/", { plans: plansWith(RECOVERY_PLANS), now });
+
+    const today = await screen.findByRole("region", {
+      name: "Today's session",
+    });
+    expect(within(today).getByText(text)).toBeVisible();
+    expect(within(today).queryByText(/Mobility/)).toBeNull();
+  });
+
+  it("before the block starts, Today says when", async () => {
+    renderAt("/", { plans: plansWith(RECOVERY_PLANS) });
+
+    expect(
+      await screen.findByText(
+        "Sunday, Nov 29 · Recovery block · starts Mon, Nov 30",
+      ),
+    ).toBeVisible();
+  });
+
+  it("shows the skipped sessions of week 1 as skipped on Today", async () => {
+    const skipped = { state: "skipped" as const };
+    const plans = changeRuns(RECOVERY_PLANS, {
+      "2026-12-02": skipped,
+      "2026-12-04": skipped,
+    });
+    const mobility = BLOCK.mobility.map((m) => ({ ...m, ...skipped }));
+    renderAt("/", {
+      plans: plansWith({
+        active: plans.active && { ...plans.active, mobility },
+        pending: null,
+      }),
+      now: new Date(2026, 11, 6, 7),
+    });
+
+    const week = await screen.findByRole("region", { name: "This week" });
+    expect(within(week).getAllByText("Skipped")).toHaveLength(3);
+    expect(within(week).queryByText("Missed")).toBeNull();
+  });
+
+  it.each([
+    ["maintenance", RESULT, true],
+    ["maintenance", null, false],
+    ["event", RESULT, false],
+  ] as const)(
+    "with a %s plan and the result %o, Today shows the last event: %s",
+    async (kind, result, shown) => {
+      const plan: Plan = {
+        ...BLOCK,
+        kind,
+        mobility: [],
+        weeklyTargetM: 20 * METERS_PER_MILE,
+      };
+      renderAt("/", {
+        plans: plansWith(
+          { active: plan, pending: null },
+          { eventResult: () => Promise.resolve(result) },
+        ),
+        now: TUESDAY,
+      });
+
+      await screen.findByRole("region", { name: "This week" });
+      if (shown) {
+        const last = await screen.findByRole("region", { name: "Last event" });
+        expect(within(last).getByText("1:38:42")).toBeVisible();
+      } else {
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("region", { name: "Last event" }),
+          ).toBeNull();
+        });
+      }
+    },
+  );
+
+  it("shows why the last event cannot load, and the rest of Today", async () => {
+    renderAt("/", {
+      plans: plansWith(RECOVERY_PLANS, {
+        eventResult: () => Promise.reject(new PlansError("Network error.")),
+      }),
+      now: TUESDAY,
+    });
+
+    expect(
+      await screen.findByText("The event result cannot load. Network error."),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent("Mobility · 20 min");
+    expect(screen.getByRole("region", { name: "This week" })).toBeVisible();
+  });
+
+  it.each([
+    [
+      null,
+      "The recovery block has ended. Code builds your maintenance plan now.",
+      "Open the plan",
+    ],
+    [
+      maintenanceBuild({ state: "failed" }),
+      "The recovery block has ended, and your maintenance plan could not be built. Code tries again once a day.",
+      "Try again on the Plan page",
+    ],
+  ])(
+    "after the block, with the build %o, Today says what comes next",
+    async (build, text, link) => {
+      renderAt("/", {
+        plans: plansWith(RECOVERY_PLANS),
+        builds: buildsWith([build]),
+        now: new Date(2026, 11, 14, 7),
+      });
+
+      const next = await screen.findByRole("region", { name: "Next plan" });
+      expect(await within(next).findByText(text)).toBeVisible();
+      expect(within(next).getByRole("link", { name: link })).toHaveAttribute(
+        "href",
+        "/plan",
+      );
+    },
+  );
+
+  it.each([
+    ["during the block", TUESDAY, null],
+    ["after the block with a plan waiting", new Date(2026, 11, 14, 7), PLAN],
+  ])("%s, Today says nothing of the next plan", async (_, now, pending) => {
+    renderAt("/", { plans: plansWith({ active: BLOCK, pending }), now });
+
+    await screen.findByRole("region", { name: "Today's session" });
+    await screen.findByRole("region", { name: "This week" });
+    expect(screen.queryByRole("region", { name: "Next plan" })).toBeNull();
+    expect(screen.queryByText(/Code builds your maintenance plan/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Lifting session" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Lifting session|Hevy/)).toBeNull();
+  });
 });

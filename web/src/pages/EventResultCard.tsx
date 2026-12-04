@@ -3,7 +3,12 @@ import type { ReactElement } from "react";
 import { Link } from "react-router";
 
 import type { DistanceUnit, EventResult, PlansClient } from "../api";
-import { formatDay, formatDuration, formatPace } from "../format";
+import {
+  formatDay,
+  formatDuration,
+  formatMonthDay,
+  formatPace,
+} from "../format";
 import { inUnit } from "./DetailWindow";
 
 export type EventResultState =
@@ -44,6 +49,8 @@ export function useEventResult(
 interface EventResultCardProps {
   state: EventResultState;
   unit: DistanceUnit;
+  /** The short card of Today: the name, the finish time and the goal. */
+  compact?: boolean;
 }
 
 /**
@@ -53,6 +60,7 @@ interface EventResultCardProps {
 export function EventResultCard({
   state,
   unit,
+  compact = false,
 }: EventResultCardProps): ReactElement | null {
   if (state.kind === "error") {
     return <p role="alert">The event result cannot load. {state.message}</p>;
@@ -62,6 +70,26 @@ export function EventResultCard({
   // A goal event always has a goal today; a result with none shows no goal and no chip.
   const goal = event.goalS > 0 ? event.goalS : null;
   const goalText = goal === null ? null : `goal ${formatDuration(goal)}`;
+  if (compact) {
+    return (
+      <section className="card" aria-label="Last event">
+        <span className="label">
+          Last event · {formatMonthDay(event.runOn)}
+        </span>
+        <b>{event.name}</b>
+        <div className="lift__mark">
+          {activity === null ? (
+            <span className="muted">No finish found.</span>
+          ) : (
+            <span className="result__time">
+              {formatDuration(activity.durationS)}
+            </span>
+          )}
+          {goalText !== null && <span className="muted">{goalText}</span>}
+        </div>
+      </section>
+    );
+  }
   const pace =
     activity === null
       ? null
