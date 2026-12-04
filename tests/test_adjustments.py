@@ -97,7 +97,8 @@ def _missed(plan: Plan) -> Trigger:
 
 
 def test_only_open_sessions_from_today_on_may_move() -> None:
-    plan = _week_1(_plan())
+    week_1 = _week_1(_plan())
+    plan = replace(week_1, lifts=(replace(week_1.lifts[0], on=day(1, 1)), week_1.lifts[1]))
 
     movable = movable_sessions(plan, TODAY, _pace(plan))
 
