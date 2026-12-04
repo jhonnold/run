@@ -7148,15 +7148,14 @@ describe("a recovery block", () => {
     renderBlock();
 
     await screen.findByRole("region", { name: "Event result" });
-    for (const name of [
-      "Skeleton",
-      "Tune-up races",
-      "Guardrails",
-      "Add an event",
-    ]) {
+    for (const name of ["Skeleton", "Tune-up races", "Guardrails"]) {
       expect(screen.queryByRole("region", { name })).toBeNull();
     }
-    for (const name of ["Add tune-up race", "Edit event or goal"]) {
+    for (const name of [
+      "Add tune-up race",
+      "Edit event or goal",
+      "Add an event",
+    ]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     for (const text of [
@@ -7185,6 +7184,15 @@ describe("a recovery block", () => {
     expect(within(result).getByText("1:40:00")).toBeVisible();
     expect(within(result).getByText("1:00 slower than the goal")).toBeVisible();
     expect(within(result).queryByText("Goal met")).toBeNull();
+  });
+
+  it("says the goal is met by a finish exactly at the goal", async () => {
+    renderBlock({ ...RESULT, activity: { ...RACE, durationS: 5940 } });
+
+    const result = await screen.findByRole("region", { name: "Event result" });
+    expect(within(result).getByText("Goal met")).toBeVisible();
+    expect(within(result).getByText("1:39:00")).toBeVisible();
+    expect(within(result).queryByText(/slower than the goal/)).toBeNull();
   });
 
   it("with no finish yet, says a late upload becomes the result and shows no time", async () => {
