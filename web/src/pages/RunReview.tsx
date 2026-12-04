@@ -274,7 +274,7 @@ function LinkedSession({
           <p className="muted">{detail}</p>
         </>
       )}
-      {linkable && session !== null && (
+      {linkable && (
         <div className="linked-session__actions">
           <button
             type="button"
@@ -283,17 +283,19 @@ function LinkedSession({
               onOpen("change");
             }}
           >
-            Change link
+            {session === null ? "Link to a session" : "Change link"}
           </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              onOpen("remove");
-            }}
-          >
-            Remove link
-          </button>
+          {session !== null && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                onOpen("remove");
+              }}
+            >
+              Remove link
+            </button>
+          )}
         </div>
       )}
     </section>

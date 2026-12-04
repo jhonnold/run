@@ -5097,7 +5097,7 @@ describe("Run review", () => {
     ]);
     const card = within(screen.getByRole("region", { name: "Linked session" }));
     expect(await card.findByText("Unplanned")).toBeInTheDocument();
-    expect(card.queryByRole("button")).not.toBeInTheDocument();
+    expect(card.getByRole("button")).toHaveTextContent("Link to a session");
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -5184,7 +5184,11 @@ describe("Run review", () => {
   it.each([
     ["a run outside the active plan", { ...linked, linkable: false }, []],
     ["a linked run", linked, ["Change link", "Remove link"]],
-    ["an unplanned run", { ...intervals, unplanned: true, linkable: true }, []],
+    [
+      "an unplanned run",
+      { ...intervals, unplanned: true, linkable: true },
+      ["Link to a session"],
+    ],
   ])("offers the link actions for %s", async (_name, review, actions) => {
     renderAt("/activities/1", { review: reviewOf(review) });
 
@@ -5236,7 +5240,9 @@ describe("Run review", () => {
     const card = within(
       await screen.findByRole("region", { name: "Linked session" }),
     );
-    fireEvent.click(card.getByRole("button", { name: "Change link" }));
+    fireEvent.click(
+      card.getByRole("button", { name: /Change link|Link to a session/ }),
+    );
     return screen.getByRole("dialog", { name: "Link to a session" });
   }
 
@@ -5249,6 +5255,64 @@ describe("Run review", () => {
         return `${mark ? "(x) " : ""}${label?.textContent ?? ""}`;
       });
   }
+
+  it("links an unplanned run to a session of its week, and the session becomes completed", async () => {
+    const unplanned = { ...intervals, unplanned: true, linkable: true };
+    const links = linksWith({
+      choices: () => Promise.resolve({ ...week, currentSessionId: null }),
+      preview: () => Promise.resolve(linkFriday),
+      save: () => Promise.resolve(linkFriday),
+    });
+    renderAt("/activities/1", {
+      review: vi
+        .fn<RunReviewClient>()
+        .mockResolvedValueOnce(unplanned)
+        .mockResolvedValue({ ...unplanned, session: toFriday }),
+      links,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Link to a session" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Link to a session" });
+    expect(within(dialog).getByText("Loading…")).toBeInTheDocument();
+
+    expect(
+      await within(dialog).findByText("Run sessions from Nov 2 to Nov 8"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Activity · Tue Nov 3 · 4.32 mi · 38:11"),
+    ).toBeInTheDocument();
+    expect(radios(dialog)).toEqual([
+      "Tue, Nov 3 · Cruise intervals5.0 mi · Linked to 1 km repeatsCOMPLETED",
+      "Fri, Nov 6 · Easy run3.0 mi · No activityMISSED",
+      "Sat, Nov 7 · Long run10.0 mi · Linked to Seeded runCOMPLETED",
+      "No session · leave unplannedCounts toward load only",
+    ]);
+    const saveLink = within(dialog).getByRole("button", { name: "Save link" });
+    expect(saveLink).toBeDisabled();
+    expect(
+      within(dialog).queryByRole("button", { name: "Remove link" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Fri, Nov 6/ }));
+    await waitFor(() => {
+      expect(lines(dialog)).toEqual([
+        "Activity1 km repeats links to Fri · Easy run.",
+        "SessionFri · Easy run becomes completed.",
+      ]);
+    });
+    fireEvent.click(saveLink);
+
+    expect(
+      await screen.findByRole("heading", { name: "Link saved" }),
+    ).toBeInTheDocument();
+    expect(links.saves).toEqual([[run.garminId, 8]]);
+    const card = within(screen.getByRole("region", { name: "Linked session" }));
+    expect(
+      await card.findByText("Linked session · manual"),
+    ).toBeInTheDocument();
+    expect(card.getByText("Completed")).toBeInTheDocument();
+  });
 
   it("shows the activity that a move displaces, a removal and the remove view before a save", async () => {
     const toSaturday = { ...saturday, manualLink: true };
@@ -5366,7 +5430,10 @@ describe("Run review", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it.each([["a linked run", linked, ["Remove link", "Cancel"]]])(
+  it.each([
+    ["a linked run", linked, ["Remove link", "Cancel"]],
+    ["an unplanned run", { ...intervals, unplanned: true }, ["Cancel"]],
+  ])(
     "offers no session to %s whose type no session of the week fits",
     async (_name, review, buttons) => {
       const links = linksWith({
