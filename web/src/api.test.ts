@@ -1499,6 +1499,14 @@ describe("the adjustments client", () => {
       "a change with no after",
       { adjustments: [{ ...applied, changes: [{ before: session }] }] },
     ],
+    [
+      "a done distance that is not a number",
+      {
+        adjustments: [
+          { ...applied, facts: { ...applied.facts, done_m: "8100" } },
+        ],
+      },
+    ],
     ["no limits", { limits: undefined }],
     ["no job state", { job_on: undefined }],
   ])("fails on %s", async (_, change) => {

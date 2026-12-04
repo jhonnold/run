@@ -3661,6 +3661,40 @@ describe("Adjustments", () => {
     failures: [],
   };
 
+  const REJECTED: Adjustment = {
+    ...RUNNING,
+    id: 1,
+    triggerRunType: "threshold",
+    facts: {
+      plannedM: 8046.72,
+      doneM: 8046.72,
+      pace: {
+        basis: "reps",
+        zone: "threshold",
+        paceSPerKm: 290,
+        offSPerKm: 16.5,
+        direction: "slow",
+        limitSPerKm: 10,
+        fired: true,
+      },
+      heartRate: null,
+    },
+    status: "rejected",
+    reason: "You rejected the change.",
+  };
+  const SKIPPED: Adjustment = {
+    ...APPLIED,
+    id: 5,
+    kind: null,
+    trigger: "partial",
+    facts: { plannedM: 8046.72, doneM: 4828.03, pace: null, heartRate: null },
+    status: "skipped",
+    reason: "No session can move to a later day of its week.",
+    tries: 0,
+    sessionsChanged: 0,
+    changes: [],
+  };
+
   async function table(): Promise<HTMLElement> {
     const log = screen.getByRole("region", { name: "Adjustment log" });
     return within(log).findByRole("table");
@@ -3750,9 +3784,23 @@ describe("Adjustments", () => {
     expect(within(card).getByText("Applied")).toBeInTheDocument();
   });
 
+  it("shows a skipped and a rejected adjustment with what their triggers measured", async () => {
+    renderAt("/adjustments", { adjustments: logWith(SKIPPED, REJECTED) });
+
+    const skipped = row(await table(), /Partial threshold run/);
+    expect(skipped).toHaveTextContent("3.0 of 5.0 mi");
+    expect(skipped).toHaveTextContent(SKIPPED.reason);
+    expect(within(skipped).getByText("Skipped")).toBeInTheDocument();
+    const rejected = row(await table(), /Pace off target/);
+    expect(rejected).toHaveTextContent(
+      "The reps averaged 7:47/mi, 27 s/mi slow of the threshold zone (limit 16 s/mi)",
+    );
+    expect(within(rejected).getByText("Rejected")).toBeInTheDocument();
+  });
+
   it("filters by kind, status and trigger", async () => {
     renderAt("/adjustments", {
-      adjustments: logWith(RUNNING, APPLIED, FAILED),
+      adjustments: logWith(RUNNING, APPLIED, FAILED, REJECTED),
     });
     const names = async (): Promise<(string | undefined)[]> =>
       within(await table())
@@ -3762,14 +3810,18 @@ describe("Adjustments", () => {
     await table();
 
     fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
-    expect(await names()).toEqual(["Heart rate off target"]);
+    expect(await names()).toEqual(["Heart rate off target", "Pace off target"]);
     fireEvent.click(screen.getByRole("button", { name: "Minor" }));
     expect(await names()).toEqual(["Missed threshold run"]);
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     fireEvent.change(screen.getByLabelText("Trigger"), {
       target: { value: "target" },
     });
-    expect(await names()).toEqual(["Pace off target", "Heart rate off target"]);
+    expect(await names()).toEqual([
+      "Pace off target",
+      "Heart rate off target",
+      "Pace off target",
+    ]);
     fireEvent.change(screen.getByLabelText("Trigger"), {
       target: { value: "session" },
     });
