@@ -187,6 +187,46 @@ _MODELED: tuple[_Modeled, ...] = (
 """The range endpoints that give the health signals, each with its parser."""
 
 
+_RAW_RANGE: tuple[Callable[[date, date], _Call], ...] = (
+    lambda s, e: _Call(f"/usersummary-service/stats/stress/daily/{s}/{e}"),
+    lambda s, e: _Call(f"/usersummary-service/stats/steps/daily/{s}/{e}"),
+    lambda s, e: _Call(f"/usersummary-service/stats/hydration/daily/{s}/{e}"),
+    lambda s, e: _Call(f"/goal-service/goal/user/effective/weightgoal/{s}/{e}"),
+    lambda s, e: _Call("/wellness-service/wellness/bodyBattery/reports/daily", _dates(s, e)),
+    lambda s, e: _Call(f"/wellnessactivity-service/activity/summary/range/{s}/{e}"),
+)
+"""The range endpoints that are kept raw only, called once for the last `CHUNK_DAYS` days."""
+
+_RAW_DAY: tuple[Callable[[date, date], _Call], ...] = (
+    lambda d, _: _Call("/sleep-service/sleep/dailySleep", {"date": d.isoformat()}),
+    lambda d, _: _Call("/wellness-service/wellness/dailyHeartRate", {"date": d.isoformat()}),
+    lambda d, _: _Call(f"/hrv-service/hrv/{d}"),
+    lambda d, _: _Call(f"/nutrition-service/food/logs/{d}"),
+    lambda d, _: _Call(f"/fitnessage-service/fitnessage/v2/{d}"),
+    lambda d, _: _Call(f"/wellness-service/wellness/daily/spo2acclimation/{d}"),
+    lambda d, _: _Call(f"/periodichealth-service/menstrualcycle/summary/{d}"),
+    lambda d, today: _Call(
+        f"/periodichealth-service/menstrualcycle/dayview/{d}", {"todayDate": today.isoformat()}
+    ),
+)
+"""The endpoints of one day that are kept raw only, each called with the day and the last day of
+the window."""
+
+_PROFILE_SETTINGS = _Call("/userprofile-service/userprofile/settings")
+
+
+def _raw_calls(start: date, end: date) -> list[_Call]:
+    """The calls of the endpoints that are kept raw only: the range ones over the last
+    `CHUNK_DAYS` days of the window, the day ones for its last 2 days, and the profile settings."""
+    first = max(start, end - timedelta(days=CHUNK_DAYS - 1))
+    days = (end, end - timedelta(days=1))
+    return [
+        *(call_for(first, end) for call_for in _RAW_RANGE),
+        *(call_for(day, end) for day in days for call_for in _RAW_DAY),
+        _PROFILE_SETTINGS,
+    ]
+
+
 def _chunks(start: date, end: date) -> Iterator[tuple[date, date]]:
     """Windows of at most `CHUNK_DAYS` days from `start` to `end`, inclusive."""
     while start <= end:
@@ -209,9 +249,11 @@ class GarminHealthSignalSource:
         self._session = session
 
     def fetch(self, api_key: str, start: date, end: date) -> HealthFetch:
-        """Read the health signals from `start` to `end`, inclusive.
+        """Read the health signals from `start` to `end`, inclusive, and keep the raw response
+        of every other health endpoint.
 
-        Any failure, including a body that the models cannot read, raises a domain error.
+        Any failure of a modeled endpoint, including a body that the models cannot read, raises a
+        domain error. A failure of an endpoint that is kept raw only is logged and skipped.
         """
         try:
             token = bearer_token(api_key, self._token_cache_file, self._session)
@@ -233,4 +275,12 @@ class GarminHealthSignalSource:
                 except ValidationError as error:
                     _LOG.warning("Garmin sent health data of another shape: %s", call.endpoint)
                     raise GarminUnavailableError from error
+        for call in _raw_calls(start, end):
+            try:
+                body = client.get(call.path, params=call.params or None)
+            except (GarminPersonalApiError, requests.RequestException) as error:
+                # Food logs, hydration, SpO2 and the menstrual cycle may not be open to the key.
+                _LOG.warning("Skipped the Garmin health endpoint %s: %s", call.endpoint, error)
+                continue
+            responses.append(GarminResponse(call.endpoint, self._now(), json.dumps(body)))
         return HealthFetch(responses=tuple(responses), values=tuple(values))

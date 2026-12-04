@@ -525,7 +525,8 @@ HEALTH_PATHS_BY_NAME = {name.removesuffix(".json"): prefix for prefix, name in H
 
 
 class PathTransport(BaseAdapter):
-    """Answer the key exchange with a token, and each other request by the prefix of its path.
+    """Answer the key exchange with a token, and each other request by the longest prefix of its
+    path.
 
     A path with no reply fails the test.
     """
@@ -545,11 +546,12 @@ class PathTransport(BaseAdapter):
         path = urlsplit(str(request.url)).path
         if KEY_EXCHANGE_URL.endswith(path):
             return ReplayTransport(*TOKEN).send(request)
-        replies = [reply for prefix, reply in self._replies.items() if path.startswith(prefix)]
-        assert replies, f"no reply for {path}"
-        if isinstance(replies[0], Exception):
-            return ReplayTransport(error=replies[0]).send(request)
-        return ReplayTransport(*replies[0]).send(request)
+        prefixes = [prefix for prefix in self._replies if path.startswith(prefix)]
+        assert prefixes, f"no reply for {path}"
+        reply = self._replies[max(prefixes, key=len)]
+        if isinstance(reply, Exception):
+            return ReplayTransport(error=reply).send(request)
+        return ReplayTransport(*reply).send(request)
 
     def close(self) -> None:
         pass
@@ -569,6 +571,7 @@ def recorded_health(**changes: Reply) -> dict[str, Reply]:
     replies: dict[str, Reply] = {
         prefix: (200, (HEALTH_FIXTURES / name).read_text()) for prefix, name in HEALTH_PATHS.items()
     }
+    replies["/"] = (200, "{}")  # Each endpoint that is kept raw only.
     return replies | {HEALTH_PATHS_BY_NAME[name]: reply for name, reply in changes.items()}
 
 
@@ -600,10 +603,9 @@ def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: P
     }
     assert [r.endpoint for r in fetched.responses] == transport.calls()
     assert (
-        transport.calls()[-1]
-        == "/weight-service/weight/range/2026-12-01/2026-12-03?includeAll=true"
+        transport.calls()[4] == "/weight-service/weight/range/2026-12-01/2026-12-03?includeAll=true"
     )
-    assert [json.loads(r.body) for r in fetched.responses] == [
+    assert [json.loads(r.body) for r in fetched.responses[:5]] == [
         json.loads((HEALTH_FIXTURES / name).read_text()) for name in HEALTH_PATHS.values()
     ]
     assert {r.fetched_at for r in fetched.responses} == {FETCHED_AT}
@@ -649,14 +651,14 @@ def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) ->
     health_with(transport, tmp_path).fetch("key", date(2026, 10, 5), date(2026, 12, 3))
 
     windows = ["2026-10-05/2026-11-01", "2026-11-02/2026-11-29", "2026-11-30/2026-12-03"]
-    assert [c for c in transport.calls() if c.startswith("/hrv-service")] == [
+    assert [c for c in transport.calls() if c.startswith("/hrv-service/hrv/daily")] == [
         f"/hrv-service/hrv/daily/{window}" for window in windows
     ]
-    assert [c for c in transport.calls() if c.startswith("/usersummary-service")] == [
+    assert [c for c in transport.calls() if c.startswith("/usersummary-service/v2")] == [
         "/usersummary-service/v2/dailysummaries?startDate={}&endDate={}".format(*w.split("/"))
         for w in windows
     ]
-    assert len(transport.calls()) == 5 * 3
+    assert len(transport.calls()) == 5 * 3 + len(RAW_ENDPOINTS)
 
 
 DATE_KEYS = {
@@ -703,3 +705,57 @@ def test_a_failed_health_read_raises_a_domain_error(
 
     with pytest.raises(expected):
         health_with(transport, tmp_path).fetch("key", date(2026, 12, 1), date(2026, 12, 3))
+
+
+RAW_ENDPOINTS = [
+    "/usersummary-service/stats/stress/daily/2026-11-06/2026-12-03",
+    "/usersummary-service/stats/steps/daily/2026-11-06/2026-12-03",
+    "/usersummary-service/stats/hydration/daily/2026-11-06/2026-12-03",
+    "/goal-service/goal/user/effective/weightgoal/2026-11-06/2026-12-03",
+    "/wellness-service/wellness/bodyBattery/reports/daily?startDate=2026-11-06&endDate=2026-12-03",
+    "/wellnessactivity-service/activity/summary/range/2026-11-06/2026-12-03",
+    *(
+        call
+        for day in ("2026-12-03", "2026-12-02")
+        for call in (
+            f"/sleep-service/sleep/dailySleep?date={day}",
+            f"/wellness-service/wellness/dailyHeartRate?date={day}",
+            f"/hrv-service/hrv/{day}",
+            f"/nutrition-service/food/logs/{day}",
+            f"/fitnessage-service/fitnessage/v2/{day}",
+            f"/wellness-service/wellness/daily/spo2acclimation/{day}",
+            f"/periodichealth-service/menstrualcycle/summary/{day}",
+            f"/periodichealth-service/menstrualcycle/dayview/{day}?todayDate=2026-12-03",
+        )
+    ),
+    "/userprofile-service/userprofile/settings",
+]
+"""The endpoints that are kept raw only, for a window from 2026-10-05 to 2026-12-03."""
+
+
+def test_the_health_source_keeps_the_raw_response_of_every_other_endpoint(tmp_path: Path) -> None:
+    transport = PathTransport(recorded_health())
+
+    fetched = health_with(transport, tmp_path).fetch("key", date(2026, 10, 5), date(2026, 12, 3))
+
+    assert transport.calls()[15:] == RAW_ENDPOINTS
+    assert [r.endpoint for r in fetched.responses[15:]] == RAW_ENDPOINTS
+    assert {r.body for r in fetched.responses[15:]} == {"{}"}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [(404, "Not found"), (401, "Unauthorized"), requests.ConnectionError("no route")],
+    ids=["not found", "rejected", "connection error"],
+)
+def test_a_failed_raw_only_endpoint_is_skipped(tmp_path: Path, reply: Reply) -> None:
+    replies = recorded_health() | {"/periodichealth-service/": reply, "/nutrition-service/": reply}
+    transport = PathTransport(replies)
+
+    fetched = health_with(transport, tmp_path).fetch("key", date(2026, 12, 1), date(2026, 12, 3))
+
+    assert len(fetched.values) == 16
+    skipped = ("/periodichealth-service/", "/nutrition-service/")
+    kept = [call for call in transport.calls() if not call.startswith(skipped)]
+    assert [r.endpoint for r in fetched.responses] == kept
+    assert len(kept) == 5 + len(RAW_ENDPOINTS) - 6
