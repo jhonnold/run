@@ -2218,33 +2218,53 @@ describe("Plan build", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("tries a failed tune-up rebuild again with the same races, beside the active event plan", async () => {
-    const started: GoalEvent[] = [];
-    const saved: TuneUpRace[][] = [];
+  it("tries a failed event build again: the same tune-up races beside an event plan, a new event beside maintenance", async () => {
+    // The active plan has City 10K; the failed build added a parkrun. Beside an active
+    // maintenance plan, the failed build was a new goal event, which starts again as one.
+    const parkrun = { name: "Parkrun", distanceM: 5000, runOn: "2026-12-12" };
     const failed = buildOf(EVENT, {
       state: "failed",
-      event: { ...EVENT, tuneUps: [CITY_10K] },
+      event: { ...EVENT, tuneUps: [CITY_10K, parkrun] },
       error: "Claude is not logged in.",
     });
-    renderAt("/plan", {
-      plans: plansWith(TUNE_UP_PLANS),
-      builds: buildsWith([failed], started, [], saved),
-    });
+    const active = TUNE_UP_PLANS.active;
+    const maintenance = active && {
+      ...active,
+      kind: "maintenance" as const,
+      event: null,
+    };
+    for (const [plans, sent] of [
+      [TUNE_UP_PLANS, "saved"],
+      [{ active: maintenance, pending: null }, "started"],
+    ] as const) {
+      const started: GoalEvent[] = [];
+      const saved: TuneUpRace[][] = [];
+      renderAt("/plan", {
+        plans: plansWith(plans),
+        builds: buildsWith([failed], started, [], saved),
+      });
 
-    const status = await screen.findByRole("region", { name: "Plan build" });
-    fireEvent.click(
-      within(status).getByRole("button", { name: "Show each try" }),
-    );
-    const dialog = screen.getByRole("dialog", {
-      name: "Claude is not logged in.",
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+      const status = await screen.findByRole("region", { name: "Plan build" });
+      fireEvent.click(
+        within(status).getByRole("button", { name: "Show each try" }),
+      );
+      const dialog = screen.getByRole("dialog", {
+        name: "Claude is not logged in.",
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      );
 
-    expect(
-      await screen.findByRole("dialog", { name: "Building your event plan" }),
-    ).toBeInTheDocument();
-    expect(saved).toEqual([[CITY_10K]]);
-    expect(started).toEqual([]);
+      expect(
+        await screen.findByRole("dialog", { name: "Building your event plan" }),
+      ).toBeInTheDocument();
+      expect({ saved, started }).toEqual(
+        sent === "saved"
+          ? { saved: [[CITY_10K, parkrun]], started: [] }
+          : { saved: [], started: [EVENT] },
+      );
+      cleanup();
+    }
   });
 
   it("warns about a goal faster than the predicted range, and uses a goal in it or keeps the goal", async () => {
