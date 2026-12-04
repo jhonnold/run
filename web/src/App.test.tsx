@@ -2518,10 +2518,12 @@ describe("Plan build", () => {
     pending: null,
   };
 
-  it("offers a tune-up race on the Plan page beside the active event plan alone", async () => {
+  it("offers a tune-up race and a change of the event on the Plan page beside the active event plan alone", async () => {
     const addTuneUp = { name: "Add tune-up race" };
+    const editEvent = { name: "Edit event or goal" };
     renderAt("/plan", { plans: plansWith(TUNE_UP_PLANS) });
     expect(await screen.findByRole("button", addTuneUp)).toBeEnabled();
+    expect(screen.getByRole("button", editEvent)).toBeEnabled();
     cleanup();
 
     const active = TUNE_UP_PLANS.active;
@@ -2544,6 +2546,7 @@ describe("Plan build", () => {
       });
       if (builds !== idle) await screen.findByRole("status");
       expect(screen.queryByRole("button", addTuneUp)).toBeNull();
+      expect(screen.queryByRole("button", editEvent)).toBeNull();
       cleanup();
     }
   });
@@ -6027,4 +6030,207 @@ describe("Hevy on the lifting card", () => {
       expect(hevy.routineCalls()).toBe(0);
     },
   );
+});
+
+describe("Edit the event", () => {
+  const SAVE = { name: "Save and rebuild" };
+  const field = (dialog: HTMLElement, label: string) =>
+    within(dialog).getByLabelText(label);
+
+  /** Open the edit of the event of the active event plan on the Plan page. */
+  async function openEdit(clients: Clients = {}): Promise<HTMLElement> {
+    renderAt("/plan", { plans: plansWith(RACE_PLANS), ...clients });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit event or goal" }),
+    );
+    return screen.getByRole("dialog", { name: "Edit event and goal" });
+  }
+
+  /** The goal in the header, for example "1:39:00 7:33 /mi". */
+  function headerGoal(): string {
+    return screen.getByText("Goal").nextSibling?.textContent ?? "";
+  }
+
+  it("opens with the event and the goal, sends no unchanged event, and rebuilds with a new goal", async () => {
+    const changed: GoalEvent[] = [];
+    const dialog = await openEdit({
+      builds: buildsWith([null], [], [], [], changed),
+    });
+
+    expect(field(dialog, "Name")).toHaveValue("Spring Half");
+    expect(field(dialog, "Distance")).toHaveValue("Half marathon");
+    expect(field(dialog, "Date")).toHaveValue("2027-03-20");
+    expect(field(dialog, "Goal time")).toHaveValue("1:39:00");
+    expect(dialog).toHaveTextContent(
+      "Saving rebuilds the plan. Claude proposes a new skeleton and detail window, the guardrails check it, and you approve it. Your current plan stays active until then.",
+    );
+    const save = within(dialog).getByRole("button", SAVE);
+    expect(save).toBeDisabled();
+    fireEvent.change(field(dialog, "Name"), {
+      target: { value: " Spring Half " },
+    });
+    expect(save).toBeDisabled();
+    fireEvent.change(field(dialog, "Goal time"), {
+      target: { value: "1:42:00" },
+    });
+    fireEvent.click(save);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(changed).toEqual([{ ...EVENT, goalS: 6120 }]);
+  });
+
+  it.each([
+    "A new plan waits for your approval. Approve or reject it first.",
+    "A plan build is already running.",
+    "Pick a date from Monday March 1 on: the whole taper must be in weeks that have not started.",
+    "Remove the tune-up race City 10K first: it is not before the new event week.",
+    "The event and the goal did not change.",
+  ])(
+    "shows the refusal %s in the dialog, which stays usable",
+    async (reason) => {
+      let calls = 0;
+      const dialog = await openEdit({
+        builds: {
+          ...buildsWith([null]),
+          changeEvent: () => {
+            calls += 1;
+            return Promise.reject(new PlansError(reason));
+          },
+        },
+      });
+      fireEvent.change(field(dialog, "Date"), {
+        target: { value: "2027-02-27" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", SAVE));
+
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        reason,
+      );
+      fireEvent.change(field(dialog, "Date"), {
+        target: { value: "2027-04-03" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", SAVE));
+      await waitFor(() => {
+        expect(calls).toBe(2);
+      });
+    },
+  );
+
+  it("sends once and ignores a close while it saves, then closes with Escape", async () => {
+    let calls = 0;
+    let fail: (error: Error) => void = () => undefined;
+    const dialog = await openEdit({
+      builds: {
+        ...buildsWith([null]),
+        changeEvent: () => {
+          calls += 1;
+          return new Promise((_, reject) => {
+            fail = reject;
+          });
+        },
+      },
+    });
+    fireEvent.change(field(dialog, "Goal time"), {
+      target: { value: "1:42:00" },
+    });
+    const save = within(dialog).getByRole("button", SAVE);
+    fireEvent.click(save);
+    fireEvent.click(save);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(save).toBeDisabled();
+    expect(calls).toBe(1);
+    act(() => {
+      fail(new PlansError("A plan build is already running."));
+    });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "A plan build is already running.",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("warns about a goal faster than the predicted range, and keeps an unchanged goal from being sent", async () => {
+    const changed: GoalEvent[] = [];
+    const fast = { ...EVENT, goalS: 5520, tuneUps: [] };
+    const active = PLAN_PLANS.active && { ...PLAN_PLANS.active, event: fast };
+    const dialog = await openEdit({
+      plans: plansWith({ active, pending: null }),
+      builds: buildsWith([null], [], [], [], changed),
+      predictions: predictionsWith(PREDICTION),
+    });
+
+    const warning = await within(dialog).findByRole("alert");
+    expect(warning).toHaveTextContent("the predicted range is 1:38:44–1:42:46");
+    const keep = within(warning).getByRole("button", {
+      name: "Keep 1:32:00 and continue",
+    });
+    expect(keep).toBeDisabled();
+    fireEvent.click(keep);
+    fireEvent.click(
+      within(warning).getByRole("button", { name: "Use 1:39:00" }),
+    );
+    expect(field(dialog, "Goal time")).toHaveValue("1:39:00");
+    expect(within(dialog).getByRole("button", SAVE)).toBeEnabled();
+    fireEvent.change(field(dialog, "Goal time"), {
+      target: { value: "1:35:00" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Keep 1:35:00 and continue" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(changed).toEqual([{ ...EVENT, goalS: 5700 }]);
+  });
+
+  it("compares the new plan with the active one, shows an out-of-date approval, then approves it, and Today shows the new goal", async () => {
+    const reason =
+      "This plan is out of date: its taper starts in a week that has started. Change the event again.";
+    const edited = {
+      ...PLAN,
+      id: 4,
+      event: { ...EVENT, goalS: 6120, tuneUps: [] },
+    };
+    const base = plansWith({ active: PLAN_PLANS.active, pending: edited });
+    let approvals = 0;
+    const plans = {
+      ...base,
+      approve: (id: number) =>
+        approvals++ === 0
+          ? Promise.reject(new PlansError(reason))
+          : base.approve(id),
+    };
+    renderAt("/plan", { plans });
+
+    const banner = await screen.findByRole("region", { name: "New plan" });
+    expect(banner).toHaveTextContent(
+      "New event plan waiting for your approvalIt passed the guardrails. Your event plan stays active until you approve this one.",
+    );
+    expect(headerGoal()).toMatch(/^1:42:00/);
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "Show the active plan" }),
+    );
+    expect(headerGoal()).toMatch(/^1:39:00/);
+    fireEvent.click(within(banner).getByRole("button", { name: "Approve" }));
+    expect(await within(banner).findByRole("alert")).toHaveTextContent(reason);
+    fireEvent.click(within(banner).getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
+    });
+    expect(headerGoal()).toMatch(/^1:42:00/);
+    expect(
+      screen.getByRole("button", { name: "Edit event or goal" }),
+    ).toBeEnabled();
+    cleanup();
+    renderAt("/", { plans });
+    await screen.findByRole("heading", { level: 1, name: "Spring Half" });
+    expect(headerGoal()).toMatch(/^1:42:00/);
+  });
 });

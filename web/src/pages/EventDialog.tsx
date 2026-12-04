@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import type {
   BuildsClient,
   CurrentFitness,
+  GoalEvent,
   PlanBuild,
   PredictionsClient,
 } from "../api";
@@ -12,6 +13,7 @@ import {
   EventFields,
   distanceOf,
   goalTooFast,
+  toDraft,
   toGoalEvent,
 } from "../fields/EventFields";
 import { targetText } from "../fields/TargetField";
@@ -24,27 +26,40 @@ interface EventDialogProps {
   predictions: PredictionsClient;
   /** Current fitness, when the event plan replaces a maintenance plan. */
   fitness?: CurrentFitness | null;
+  /** The event of the active event plan, to change it and rebuild the plan. */
+  editing?: GoalEvent | undefined;
   onClose: () => void;
   onStarted: (build: PlanBuild) => void;
 }
 
 const NOTHING = (): void => undefined;
 
-/** Add a goal event and start a plan build for it. */
+/** Whether two drafts hold the same goal event, as the server compares them. */
+function sameEvent(a: GoalEvent | null, b: GoalEvent | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Add a goal event and start a plan build for it, or change the event and rebuild its plan. */
 export function EventDialog({
   builds,
   predictions,
   fitness = null,
+  editing,
   onClose,
   onStarted,
 }: EventDialogProps): ReactElement {
   const id = useId();
   const unit = useSettings().units.distance;
-  const [draft, setDraft] = useState(EMPTY_EVENT);
+  const [draft, setDraft] = useState(() =>
+    editing === undefined ? EMPTY_EVENT : toDraft(editing),
+  );
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const event = toGoalEvent(draft);
   const prediction = usePrediction(predictions, distanceOf(draft));
+  // An edit that changes nothing is not sent: the server refuses it.
+  const unchanged =
+    editing !== undefined && sameEvent(event, toGoalEvent(toDraft(editing)));
   // While the start request runs, the dialog stays open to show a failure.
   const close = starting ? NOTHING : onClose;
 
@@ -62,7 +77,9 @@ export function EventDialog({
     if (event === null) return;
     setStarting(true);
     setError(null);
-    builds.start(event).then(onStarted, (failure: unknown) => {
+    const request =
+      editing === undefined ? builds.start(event) : builds.changeEvent(event);
+    request.then(onStarted, (failure: unknown) => {
       setStarting(false);
       setError(failure instanceof Error ? failure.message : "Unknown error.");
     });
@@ -80,7 +97,7 @@ export function EventDialog({
           <div>
             <p className="label">Event plan</p>
             <h2 id={`${id}-title`} className="dialog__title">
-              Add an event
+              {editing === undefined ? "Add an event" : "Edit event and goal"}
             </h2>
           </div>
           <button
@@ -97,12 +114,14 @@ export function EventDialog({
           onChange={setDraft}
           prediction={prediction}
           onKeep={start}
-          busy={starting}
+          busy={starting || unchanged}
         />
         <p className="dialog__note">
-          {fitness === null
-            ? "Claude drafts the plan from your baseline and pace zones, and the guardrails check it. The new plan waits for your approval."
-            : `The event plan starts from your current fitness (${targetText(fitness.weeklyDistanceM, unit)} ${unit}/week, long run ${targetText(fitness.longestRunM, unit)} ${unit}). The maintenance plan stays active until you approve the new plan.`}
+          {editing !== undefined
+            ? "Saving rebuilds the plan. Claude proposes a new skeleton and detail window, the guardrails check it, and you approve it. Your current plan stays active until then."
+            : fitness === null
+              ? "Claude drafts the plan from your baseline and pace zones, and the guardrails check it. The new plan waits for your approval."
+              : `The event plan starts from your current fitness (${targetText(fitness.weeklyDistanceM, unit)} ${unit}/week, long run ${targetText(fitness.longestRunM, unit)} ${unit}). The maintenance plan stays active until you approve the new plan.`}
         </p>
         {error !== null && (
           <p role="alert" className="form-error plan-error">
@@ -117,11 +136,14 @@ export function EventDialog({
             type="button"
             className="button button--primary"
             disabled={
-              event === null || starting || goalTooFast(event, prediction)
+              event === null ||
+              starting ||
+              unchanged ||
+              goalTooFast(event, prediction)
             }
             onClick={start}
           >
-            Build my plan
+            {editing === undefined ? "Build my plan" : "Save and rebuild"}
           </button>
         </div>
       </div>
