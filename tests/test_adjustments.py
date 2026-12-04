@@ -672,3 +672,12 @@ def test_a_linked_run_far_from_target_fires_and_only_a_hard_session_reads_its_re
     assert trigger.check.heart_rate == HeartRateCheck(150, 151, -1, 5, fired=False)
     assert [s.run_type for s in adjust.reps.sessions] == [RunType.THRESHOLD]
     assert adjust.row().status is AdjustmentStatus.APPLIED
+
+
+def test_a_linked_hard_session_older_than_the_last_7_days_is_not_read() -> None:
+    a_day_late = SEED_NOW + timedelta(days=1)
+    adjust = Adjust(plans=_linked_plan(EASY_FAST + 1), reps=(IN_ZONE_REP,), local_now=a_day_late)
+
+    adjust.manager.check()
+
+    assert adjust.reps.sessions == []

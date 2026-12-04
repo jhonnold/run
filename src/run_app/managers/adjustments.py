@@ -2,7 +2,7 @@ import logging
 import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from run_app.adjustments import (
@@ -41,6 +41,7 @@ from run_app.models import (
     Trigger,
 )
 from run_app.plan import MAX_TRIES
+from run_app.trigger_limits import LOOKBACK_DAYS
 from run_app.triggers import AVERAGE_RUNS, fired_triggers, session_check
 
 NOTHING_MOVES = "No session can move to a later day of its week."
@@ -155,7 +156,8 @@ class AdjustmentManager:
             if plan is None or zones is None:
                 return
             local_now = self._local_now()
-            triggers = fired_triggers(plan, local_now, self._checks(plan, zones))
+            checks = self._checks(plan, zones, local_now.date())
+            triggers = fired_triggers(plan, local_now, checks)
             taken = self._store.taken([t.key for t in triggers])
             for trigger in triggers:
                 if trigger.key in taken:
@@ -166,14 +168,16 @@ class AdjustmentManager:
                     return
                 self._adjust(plan, trigger, zones, local_now.date())
 
-    def _checks(self, plan: Plan, zones: PaceZones) -> dict[int, SessionCheck]:
-        """The check of each linked run. Only a hard session reads its stored reps."""
+    def _checks(self, plan: Plan, zones: PaceZones, today: date) -> dict[int, SessionCheck]:
+        """The check of each linked run of the last 7 days. Only a hard session reads its stored
+        reps."""
+        since = today - timedelta(days=LOOKBACK_DAYS)
         floors = next(
             (z.floors_bpm for sport in RUN_SPORTS if (z := self._hr_zones.get(sport))), None
         )
         checks: dict[int, SessionCheck] = {}
         for s in plan.sessions:
-            if s.activity is not None:
+            if s.activity is not None and s.on >= since:
                 reps = None if s.run_type in AVERAGE_RUNS else self._reps.stored_reps(s)
                 checks[s.activity.garmin_id] = session_check(s, reps, zones, floors)
         return checks
