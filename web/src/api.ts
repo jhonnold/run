@@ -1175,3 +1175,303 @@ export const claudeClient: ClaudeClient = {
   get: async () =>
     parseClaudeStatus(await requestJson("/api/claude", ClaudeError)),
 };
+
+/** A race with a distance, a date and a goal time. */
+export interface GoalEvent {
+  name: string;
+  distanceM: number;
+  /** The ISO date (YYYY-MM-DD) of the race. */
+  runOn: string;
+  goalS: number;
+}
+
+const PHASES = ["base", "build", "peak", "taper"] as const;
+
+export type Phase = (typeof PHASES)[number];
+
+const RUN_TYPES = [
+  "easy",
+  "long",
+  "threshold",
+  "interval",
+  "repetition",
+] as const;
+
+export type RunType = (typeof RUN_TYPES)[number];
+
+const PLAN_STATES = ["pending", "active", "replaced", "rejected"] as const;
+
+export type PlanState = (typeof PLAN_STATES)[number];
+
+/** One week of the skeleton. Distances in meters. */
+export interface SkeletonWeek {
+  number: number;
+  /** The ISO date (YYYY-MM-DD) of the week's Monday. */
+  startsOn: string;
+  phase: Phase;
+  volumeM: number;
+  longRunM: number;
+}
+
+/** A run session of the detail window. Its paces come from the pace zones. */
+export interface RunSession {
+  id: number | null;
+  /** The ISO date (YYYY-MM-DD) of the run. */
+  on: string;
+  runType: RunType;
+  distanceM: number;
+  paceZone: PaceZoneName;
+  description: string;
+  state: "planned";
+}
+
+export interface Plan {
+  id: number;
+  kind: "event";
+  state: PlanState;
+  event: GoalEvent | null;
+  /** The ISO date (YYYY-MM-DD) of the plan's first Monday. */
+  startsOn: string;
+  baselineWeeklyM: number;
+  weeks: SkeletonWeek[];
+  sessions: RunSession[];
+  /** UTC times with no offset. */
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+/** The active plan, and the new plan that waits for approval. */
+export interface Plans {
+  active: Plan | null;
+  pending: Plan | null;
+}
+
+/** The taper weeks of an event up to `maxDistanceM`, the event week included. */
+export interface TaperWeeks {
+  maxDistanceM: number;
+  weeks: number;
+}
+
+/** The values of the guardrails. Shares are fractions: 0.1 is 10%. */
+export interface GuardrailLimits {
+  weeklyIncreaseMax: number;
+  longRunShareMax: number;
+  maxHardDaysInARow: number;
+  taperWeeks: TaperWeeks[];
+  taperWeekMax: number;
+  reducedRunMaxMin: number;
+}
+
+export interface PlansClient {
+  get: () => Promise<Plans>;
+  /** Rejects with the failures when the plan no longer passes the guardrails. */
+  approve: (planId: number) => Promise<Plans>;
+  reject: (planId: number) => Promise<Plans>;
+  guardrails: () => Promise<GuardrailLimits>;
+}
+
+export class PlansError extends Error {
+  override name = "PlansError";
+}
+
+function isOneOf<T extends string>(
+  values: readonly T[],
+  value: unknown,
+): value is T {
+  return values.some((item) => item === value);
+}
+
+function parseGoalEvent(item: unknown): GoalEvent {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "run_on" in item &&
+    typeof item.run_on === "string" &&
+    "goal_s" in item &&
+    typeof item.goal_s === "number"
+  ) {
+    return {
+      name: item.name,
+      distanceM: item.distance_m,
+      runOn: item.run_on,
+      goalS: item.goal_s,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseSkeletonWeek(item: unknown): SkeletonWeek {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "number" in item &&
+    typeof item.number === "number" &&
+    "starts_on" in item &&
+    typeof item.starts_on === "string" &&
+    "phase" in item &&
+    isOneOf(PHASES, item.phase) &&
+    "volume_m" in item &&
+    typeof item.volume_m === "number" &&
+    "long_run_m" in item &&
+    typeof item.long_run_m === "number"
+  ) {
+    return {
+      number: item.number,
+      startsOn: item.starts_on,
+      phase: item.phase,
+      volumeM: item.volume_m,
+      longRunM: item.long_run_m,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseRunSession(item: unknown): RunSession {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    isNumberOrNull(item.id) &&
+    "on" in item &&
+    typeof item.on === "string" &&
+    "run_type" in item &&
+    isOneOf(RUN_TYPES, item.run_type) &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "pace_zone" in item &&
+    isPaceZoneName(item.pace_zone) &&
+    "description" in item &&
+    typeof item.description === "string" &&
+    "state" in item &&
+    item.state === "planned"
+  ) {
+    return {
+      id: item.id,
+      on: item.on,
+      runType: item.run_type,
+      distanceM: item.distance_m,
+      paceZone: item.pace_zone,
+      description: item.description,
+      state: item.state,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parsePlan(item: unknown): Plan | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "id" in item &&
+    typeof item.id === "number" &&
+    "kind" in item &&
+    item.kind === "event" &&
+    "state" in item &&
+    isOneOf(PLAN_STATES, item.state) &&
+    "event" in item &&
+    "starts_on" in item &&
+    typeof item.starts_on === "string" &&
+    "baseline_weekly_m" in item &&
+    typeof item.baseline_weekly_m === "number" &&
+    "weeks" in item &&
+    Array.isArray(item.weeks) &&
+    "sessions" in item &&
+    Array.isArray(item.sessions) &&
+    "created_at" in item &&
+    typeof item.created_at === "string" &&
+    "approved_at" in item &&
+    isNullableString(item.approved_at)
+  ) {
+    return {
+      id: item.id,
+      kind: item.kind,
+      state: item.state,
+      event: item.event === null ? null : parseGoalEvent(item.event),
+      startsOn: item.starts_on,
+      baselineWeeklyM: item.baseline_weekly_m,
+      weeks: item.weeks.map(parseSkeletonWeek),
+      sessions: item.sessions.map(parseRunSession),
+      createdAt: item.created_at,
+      approvedAt: item.approved_at,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parsePlans(body: unknown): Plans {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "active" in body &&
+    "pending" in body
+  ) {
+    return { active: parsePlan(body.active), pending: parsePlan(body.pending) };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseTaperWeeks(item: unknown): TaperWeeks {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "max_distance_m" in item &&
+    typeof item.max_distance_m === "number" &&
+    "weeks" in item &&
+    typeof item.weeks === "number"
+  ) {
+    return { maxDistanceM: item.max_distance_m, weeks: item.weeks };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseGuardrailLimits(body: unknown): GuardrailLimits {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "weekly_increase_max" in body &&
+    typeof body.weekly_increase_max === "number" &&
+    "long_run_share_max" in body &&
+    typeof body.long_run_share_max === "number" &&
+    "max_hard_days_in_a_row" in body &&
+    typeof body.max_hard_days_in_a_row === "number" &&
+    "taper_weeks" in body &&
+    Array.isArray(body.taper_weeks) &&
+    "taper_week_max" in body &&
+    typeof body.taper_week_max === "number" &&
+    "reduced_run_max_min" in body &&
+    typeof body.reduced_run_max_min === "number"
+  ) {
+    return {
+      weeklyIncreaseMax: body.weekly_increase_max,
+      longRunShareMax: body.long_run_share_max,
+      maxHardDaysInARow: body.max_hard_days_in_a_row,
+      taperWeeks: body.taper_weeks.map(parseTaperWeeks),
+      taperWeekMax: body.taper_week_max,
+      reducedRunMaxMin: body.reduced_run_max_min,
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+async function decidePlan(
+  planId: number,
+  decision: "approve" | "reject",
+): Promise<Plans> {
+  return parsePlans(
+    await requestJson(`/api/plans/${String(planId)}/${decision}`, PlansError, {
+      method: "POST",
+    }),
+  );
+}
+
+export const plansClient: PlansClient = {
+  get: async () => parsePlans(await requestJson("/api/plans", PlansError)),
+  approve: (planId) => decidePlan(planId, "approve"),
+  reject: (planId) => decidePlan(planId, "reject"),
+  guardrails: async () =>
+    parseGuardrailLimits(await requestJson("/api/guardrails", PlansError)),
+};
