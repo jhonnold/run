@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
@@ -16,13 +16,14 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from run_app.adapters.tables import (
     ActivityFileRow,
     ActivityRouteRow,
     ActivityRow,
+    AdjustmentRow,
     Base,
     BaselineRow,
     EventRow,
@@ -55,6 +56,9 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    Adjustment,
+    AdjustmentKind,
+    AdjustmentStatus,
     BaselineCorrections,
     BuildState,
     BuildTry,
@@ -87,6 +91,8 @@ from run_app.models import (
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
+    Trigger,
+    TriggerKind,
     TuneUpRace,
     Units,
     Weekday,
@@ -1270,9 +1276,136 @@ class SqlPlanBuildStore:
                 rebuilds = select(func.sum(LiftRebuildRow.tries)).where(
                     LiftRebuildRow.at >= _to_db(at)
                 )
-                return (session.scalar(builds) or 0) + (session.scalar(rebuilds) or 0)
+                adjustments = select(func.sum(AdjustmentRow.tries)).where(
+                    AdjustmentRow.at >= _to_db(at)
+                )
+                return (
+                    (session.scalar(builds) or 0)
+                    + (session.scalar(rebuilds) or 0)
+                    + (session.scalar(adjustments) or 0)
+                )
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+
+LOG_ROWS = 100
+"""The newest adjustments that the log shows."""
+
+
+class SqlAdjustmentStore:
+    """Keep the log of adjustments. A cause starts one adjustment at most: its key is unique.
+
+    `tries` counts the calls to Claude, the last one included, whatever its outcome.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
+        """Store a running adjustment for the trigger, before any call to Claude, and give its
+        id. None when an adjustment of the same cause exists, in any status."""
+        row = AdjustmentRow(
+            at=_to_db(at),
+            plan_id=plan_id,
+            trigger=trigger.kind.value,
+            trigger_key=trigger.key,
+            trigger_on=trigger.session.on,
+            trigger_run_type=trigger.session.run_type.value,
+            status=AdjustmentStatus.RUNNING.value,
+            reason="",
+            tries=0,
+            failures=[],
+            changes=[],
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.add(row)
+                session.flush()
+                return row.id
+        except IntegrityError:
+            return None
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def taken(self, keys: Collection[str]) -> frozenset[str]:
+        """The keys among `keys` whose cause has an adjustment."""
+        query = select(AdjustmentRow.trigger_key).where(AdjustmentRow.trigger_key.in_(keys))
+        try:
+            with Session(self._engine) as session:
+                return frozenset(key for key in session.scalars(query) if key is not None)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def add_try(self, adjustment_id: int, failures: Sequence[GuardrailFailure]) -> None:
+        """Count one more call to Claude, and keep the failures of its proposal."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get_one(AdjustmentRow, adjustment_id)
+                row.tries += 1
+                row.failures = [
+                    *row.failures,
+                    *([row.tries, f.guardrail.value, f.week, f.detail] for f in failures),
+                ]
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def finish(
+        self,
+        adjustment_id: int,
+        status: AdjustmentStatus,
+        reason: str,
+        kind: AdjustmentKind | None = None,
+    ) -> None:
+        """End an adjustment with no change to the plan: failed or skipped, with the reason."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get_one(AdjustmentRow, adjustment_id)
+                row.status = status.value
+                row.reason = reason
+                row.kind = None if kind is None else kind.value
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def list(self) -> tuple[Adjustment, ...]:
+        """The newest adjustments first."""
+        query = select(AdjustmentRow).order_by(AdjustmentRow.at.desc(), AdjustmentRow.id.desc())
+        try:
+            with Session(self._engine) as session:
+                return tuple(_adjustment(row) for row in session.scalars(query.limit(LOG_ROWS)))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def abandon_running(self, error: str) -> None:
+        """Fail each running adjustment, with the error as its reason."""
+        query = select(AdjustmentRow).where(AdjustmentRow.status == AdjustmentStatus.RUNNING.value)
+        try:
+            with Session(self._engine) as session, session.begin():
+                for row in session.scalars(query):
+                    row.status = AdjustmentStatus.FAILED.value
+                    row.reason = error
+        except SQLAlchemyError as error_:
+            raise DatabaseUnavailableError from error_
+
+
+def _adjustment(row: AdjustmentRow) -> Adjustment:
+    tries: dict[int, list[GuardrailFailure]] = {}
+    for number, guardrail, week, detail in row.failures:
+        failure = GuardrailFailure(Guardrail(guardrail), str(detail), _optional_int(week))
+        tries.setdefault(int(number or 0), []).append(failure)
+    return Adjustment(
+        id=row.id,
+        at=_from_db(row.at),
+        plan_id=row.plan_id,
+        trigger=TriggerKind(row.trigger),
+        trigger_on=row.trigger_on,
+        trigger_run_type=None if row.trigger_run_type is None else RunType(row.trigger_run_type),
+        kind=None if row.kind is None else AdjustmentKind(row.kind),
+        status=AdjustmentStatus(row.status),
+        reason=row.reason,
+        tries=row.tries,
+        failures=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
+        changes=(),
+    )
 
 
 def _build(session: Session, row: PlanBuildRow) -> PlanBuild:

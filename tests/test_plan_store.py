@@ -6,13 +6,20 @@ import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from run_app.adapters.db import SqlActivityStore, SqlPlanBuildStore, SqlPlanStore
+from run_app.adapters.db import (
+    SqlActivityStore,
+    SqlAdjustmentStore,
+    SqlPlanBuildStore,
+    SqlPlanStore,
+)
 from run_app.adapters.tables import PlanExerciseRow, PlanSessionRow, PlanWeekRow
 from run_app.errors import BuildInProgressError, SessionNotFoundError
 from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
     ActivityType,
+    Adjustment,
+    AdjustmentStatus,
     BuildState,
     BuildTry,
     EquipmentProfile,
@@ -24,7 +31,10 @@ from run_app.models import (
     PlanState,
     Proposal,
     RunSession,
+    RunType,
     SessionState,
+    Trigger,
+    TriggerKind,
 )
 from run_app.plan import week_of
 from tests.fakes import FakePlanBuildStore, FakePlanStore, a_strength
@@ -44,6 +54,7 @@ if TYPE_CHECKING:
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
 MARK = HandMark(38, AT)
+MISSED = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", design_plan().sessions[1])
 BASELINE_M = 24 * MILE_M
 
 
@@ -190,6 +201,15 @@ def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> 
     )
     assert builds.calls_since(AT) == 3
     assert builds.calls_since(AT + timedelta(seconds=1)) == 0
+    # The calls of the adjustments count too, from their time.
+    adjustments = SqlAdjustmentStore(migrated_engine)
+    for key, at in (("a", AT), ("b", AT - timedelta(days=8))):
+        adjustment = adjustments.start(replace(MISSED, key=key), base.id, at)
+        assert adjustment is not None
+        adjustments.add_try(adjustment, [])
+        adjustments.add_try(adjustment, [share])
+    assert builds.calls_since(AT) == 5
+    assert builds.calls_since(AT - timedelta(days=8)) == 7
     plan = plans.add_pending(build.id, design_plan(), STARTS_ON, BASELINE_M, AT)
     assert plan.event == half
 
@@ -213,6 +233,67 @@ def test_a_restart_fails_the_running_build(migrated_engine: Engine) -> None:
         error="The app restarted during the build.",
         finished_at=AT,
     )
+
+
+def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    adjustments = SqlAdjustmentStore(migrated_engine)
+    plan = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    days = GuardrailFailure(Guardrail.HARD_DAYS, "Hard days on 2026-12-09 and 2026-12-10.", 1)
+    shape = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "Session 9 is not a number from the list.")
+
+    first = adjustments.start(MISSED, plan.id, AT)
+    assert first is not None
+    adjustments.add_try(first, [days, days])
+    adjustments.add_try(first, [shape])
+    adjustments.finish(first, AdjustmentStatus.FAILED, "No valid adjustment after 3 tries.")
+    later = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT + timedelta(hours=1))
+    assert later is not None
+
+    # The same cause never starts again, whatever the status of its adjustment.
+    assert adjustments.start(MISSED, plan.id, AT + timedelta(days=1)) is None
+    assert adjustments.taken([MISSED.key, "activity:7", "activity:8"]) == {
+        MISSED.key,
+        "activity:7",
+    }
+    assert adjustments.list() == (
+        Adjustment(
+            later,
+            AT + timedelta(hours=1),
+            plan.id,
+            TriggerKind.MISSED,
+            day(1, 2),
+            RunType.THRESHOLD,
+            None,
+            AdjustmentStatus.RUNNING,
+            "",
+            0,
+            (),
+            (),
+        ),
+        Adjustment(
+            first,
+            AT,
+            plan.id,
+            TriggerKind.MISSED,
+            day(1, 2),
+            RunType.THRESHOLD,
+            None,
+            AdjustmentStatus.FAILED,
+            "No valid adjustment after 3 tries.",
+            2,
+            (BuildTry(1, (days, days)), BuildTry(2, (shape,))),
+            (),
+        ),
+    )
+
+    # A restart fails the running adjustment.
+    adjustments.abandon_running("The app restarted during the adjustment.")
+
+    assert [(a.status, a.reason) for a in adjustments.list()] == [
+        (AdjustmentStatus.FAILED, "The app restarted during the adjustment."),
+        (AdjustmentStatus.FAILED, "No valid adjustment after 3 tries."),
+    ]
 
 
 def test_a_maintenance_build_makes_a_maintenance_plan(migrated_engine: Engine) -> None:
