@@ -1,6 +1,7 @@
 import json
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from run_app.adapters.db import (
 from run_app.api.plans import plan_manager
 from run_app.app import build_app
 from run_app.guardrails import check
+from run_app.lifting import suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
@@ -31,15 +33,17 @@ from run_app.models import (
     BaselineValues,
     DistanceUnit,
     Event,
+    GearKey,
     Guardrail,
     GuardrailContext,
     HomeGym,
     PlanState,
     ProposalRequest,
     Result,
+    Weekday,
     WeightUnit,
 )
-from run_app.plan import plan_start
+from run_app.plan import DETAIL_WEEKS, plan_start
 from tests.plans import GEAR, HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 TODAY = date(2026, 12, 4)
@@ -216,6 +220,11 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
     assert latest["state"] == "ready"
     [first] = latest["tries"]
     assert {f["guardrail"] for f in first["failures"]} == {"long_run_share"}
+    # The default template lifts on Tuesday and Thursday, with body weight exercises only.
+    plan = SqlPlanStore(migrated_engine).get(latest["plan_id"])
+    assert plan is not None
+    assert [lift.on.strftime("%a") for lift in plan.lifts] == ["Tue", "Thu"] * 2
+    assert all(e.load_kg == 0 for lift in plan.lifts for e in lift.exercises)
 
 
 @pytest.mark.parametrize(
@@ -226,22 +235,54 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
         (HALF.distance_m, 16, 18),
         (42_195, 30, 24),
         (42_195, 4, 24),
+        (HALF.distance_m, 4, 24),
         (5000, 16, 60),
     ],
 )
+@pytest.mark.parametrize(
+    ("lifting_days", "gear"),
+    [
+        (TEMPLATE.lifting_days, GEAR),
+        # The day before the threshold run and the day before the long run: light legs.
+        (frozenset({Weekday.WEDNESDAY, Weekday.SATURDAY}), GEAR),
+        (frozenset[Weekday](), GEAR),
+        (TEMPLATE.lifting_days, None),
+    ],
+)
 def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_run(
-    distance_m: float, weeks: int, weekly_mi: float
+    distance_m: float,
+    weeks: int,
+    weekly_mi: float,
+    lifting_days: frozenset[Weekday],
+    gear: frozenset[GearKey] | None,
 ) -> None:
     event = Event("Race", distance_m, STARTS_ON + timedelta(weeks=weeks - 1, days=6), 3600 * 4)
     baseline = BaselineValues(weekly_mi * MILE_M, 5, 10 * MILE_M, 372.8)
+    template = replace(TEMPLATE, lifting_days=lifting_days)
+    exercises = () if gear is None else tuple(suggest(gear))
     request = ProposalRequest(
-        event, STARTS_ON, weeks, DistanceUnit.MILES, baseline, ZONES, TEMPLATE
+        event,
+        STARTS_ON,
+        weeks,
+        DistanceUnit.MILES,
+        baseline,
+        ZONES,
+        template,
+        exercises=exercises,
     )
-    context = GuardrailContext(event, STARTS_ON, TEMPLATE, baseline.weekly_distance_m, ZONES)
+    context = GuardrailContext(
+        event,
+        STARTS_ON,
+        template,
+        baseline.weekly_distance_m,
+        ZONES,
+        frozenset(e.key for e in exercises),
+    )
 
     proposal = GeneratedProposer().propose(request)
 
     assert check(proposal, context) == []
     assert len(proposal.weeks) == weeks
+    assert len(proposal.lifts) == len(lifting_days) * DETAIL_WEEKS * bool(exercises)
     broken = GeneratedProposer(retry=True).propose(request)
     assert [f.guardrail for f in check(broken, context)] == [Guardrail.LONG_RUN_SHARE]
