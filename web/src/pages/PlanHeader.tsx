@@ -76,7 +76,8 @@ function FitnessFigures({
 
 /**
  * The event name, the goal, the predicted range, the event date and the weeks to go. A
- * maintenance plan has no goal and no weeks to go: it shows its weekly volume target instead.
+ * maintenance plan has no goal and no weeks to go: it shows its weekly volume target instead. A
+ * recovery block shows its name only.
  */
 export function PlanHeader({
   plan,
@@ -95,6 +96,14 @@ export function PlanHeader({
   const tooFast =
     event !== null && prediction !== null && event.goalS < prediction.fastS;
   const toGo = event === null ? 0 : weeksToGo(event.runOn, now);
+  if (plan.kind === "recovery") {
+    return (
+      <div>
+        <p className="label">{label}</p>
+        <h1 className="page-title">Recovery block</h1>
+      </div>
+    );
+  }
   if (plan.kind === "maintenance") {
     const unit = units.distance;
     const target = plan.weeklyTargetM;

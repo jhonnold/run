@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import type {
   ActivitiesClient,
   BuildsClient,
+  EventResult,
   PaceZonesClient,
   Plan as PlanModel,
   Plans,
@@ -11,12 +12,15 @@ import type {
   PredictionsClient,
 } from "../api";
 import { useFitness } from "../fitness";
-import { formatDate } from "../format";
+import { formatDate, formatFullDay } from "../format";
 import { useHevy } from "../hevy";
 import { useSettings } from "../settings";
+import { useSync } from "../sync";
+import { isoDate } from "../weeks";
 import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
+import { EventResultCard, useEventResult } from "./EventResultCard";
 import { GuardrailCard } from "./GuardrailCard";
 import { LiftingCard } from "./LiftingCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
@@ -43,8 +47,20 @@ interface PlanProps {
   predictions: PredictionsClient;
 }
 
-/** The line above the plan's name: its kind, and whether it waits for approval. */
-function planLabel(plan: PlanModel): string {
+/**
+ * The line above the plan's name: its kind, and whether it waits for approval. A recovery block
+ * names its goal event once the event result is read.
+ */
+function planLabel(
+  plan: PlanModel,
+  result: EventResult | null,
+  now: Date,
+): string {
+  if (plan.kind === "recovery") {
+    return result === null
+      ? "Recovery block"
+      : `${formatFullDay(isoDate(now))} · after the ${result.event.name}`;
+  }
   const pending = plan.state === "pending";
   if (plan.kind === "maintenance") {
     return pending
@@ -66,6 +82,7 @@ export function Plan({
   predictions,
 }: PlanProps): ReactElement {
   const { units } = useSettings();
+  const { now } = useSync();
   const { refresh } = useHevy();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
   const [zones, setZones] = usePaceZones(paceZones);
@@ -112,6 +129,8 @@ export function Plan({
   const pending = state.kind === "ready" ? state.plans.pending : null;
   const running = build?.state === "running";
   const maintenance = shown?.kind === "maintenance";
+  const recovery = shown?.kind === "recovery";
+  const eventResult = useEventResult(plans, active?.kind === "recovery");
   const shownEvent = shown?.event ?? null;
   const canAdd = maintenance && pending === null && !running;
   const fitness = useFitness(plans, canAdd);
@@ -143,7 +162,11 @@ export function Plan({
         <PlanHeader
           plan={shown}
           predictions={predictions}
-          label={planLabel(shown)}
+          label={planLabel(
+            shown,
+            eventResult.kind === "ready" ? eventResult.result : null,
+            now,
+          )}
           onAddEvent={
             canAdd
               ? () => {
@@ -269,8 +292,11 @@ export function Plan({
           }}
         />
       )}
-      {shown !== null && !maintenance && (
+      {shown !== null && !maintenance && !recovery && (
         <Skeleton plan={shown} unit={units.distance} />
+      )}
+      {shown !== null && recovery && (
+        <EventResultCard state={eventResult} unit={units.distance} />
       )}
       {shown !== null && (
         <DetailWindow
@@ -290,7 +316,7 @@ export function Plan({
           state={zones}
           onSaved={setZones}
         />
-        <GuardrailCard client={plans} plan={shown} />
+        {!recovery && <GuardrailCard client={plans} plan={shown} />}
         {shownEvent !== null && (
           <TuneUpCard
             races={shownEvent.tuneUps}

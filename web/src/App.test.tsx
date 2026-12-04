@@ -7037,48 +7037,195 @@ describe("Edit the event", () => {
 });
 
 describe("a recovery block", () => {
-  /** The active block after a goal event: 2 easy weeks from Mon Nov 30, mobility on Tuesday. */
-  const RECOVERY_PLANS: Plans = {
-    active: {
-      ...PLAN,
-      kind: "recovery",
-      state: "active",
-      event: null,
-      weeks: PLAN.weeks
-        .slice(0, 2)
-        .map((week) => ({ ...week, phase: "base", liftSets: 0 })),
-      sessions: [
-        run("2026-12-02", "easy", 4, "easy"),
-        run("2026-12-04", "easy", 4, "easy"),
-        run("2026-12-08", "easy", 5, "easy"),
-      ],
-      lifts: [],
-      mobility: [
-        {
-          id: 41,
-          on: "2026-12-01",
-          minutes: 20,
-          description: "Mobility: hips, calves and ankles",
-          state: "planned",
-          markedAt: null,
-        },
-      ],
-      approvedAt: "2026-11-30T05:00:00",
-    },
-    pending: null,
+  type EventResult = NonNullable<
+    Awaited<ReturnType<PlansClient["eventResult"]>>
+  >;
+
+  /**
+   * The active block after a goal event: 2 easy weeks from Mon Nov 30, mobility on Tuesday of
+   * week 1.
+   */
+  const BLOCK: Plan = {
+    ...PLAN,
+    kind: "recovery",
+    state: "active",
+    event: null,
+    weeks: PLAN.weeks
+      .slice(0, 2)
+      .map((week) => ({ ...week, phase: "base", liftSets: 0 })),
+    sessions: [
+      run("2026-12-02", "easy", 4, "easy", "Optional · easy, by feel"),
+      run("2026-12-04", "easy", 4, "easy", "Optional · easy, by feel"),
+      run("2026-12-08", "easy", 5, "easy", "Easy"),
+    ],
+    lifts: [],
+    mobility: [
+      {
+        id: 41,
+        on: "2026-12-01",
+        minutes: 20,
+        description: "Mobility: hips, calves and ankles",
+        state: "planned",
+        markedAt: null,
+      },
+    ],
+    approvedAt: "2026-11-30T05:00:00",
   };
+  const RECOVERY_PLANS: Plans = { active: BLOCK, pending: null };
+
+  const RACE = {
+    garminId: 3001,
+    name: "Spring Half",
+    distanceM: 21_300,
+    durationS: 5922,
+    averageHr: 168,
+  };
+
+  /** The Spring Half on Sunday Nov 29 in 1:38:42, against a goal of 1:39:00. */
+  const RESULT: EventResult = {
+    planId: 3,
+    event: {
+      name: "Spring Half",
+      distanceM: 21_097.5,
+      runOn: "2026-11-29",
+      goalS: 5940,
+    },
+    activity: RACE,
+    met: true,
+  };
+
+  /** Tuesday of week 1 of the block. */
+  const TUESDAY = new Date(2026, 11, 1, 7);
+
+  function renderBlock(
+    result: EventResult | null = RESULT,
+    now = TUESDAY,
+    plans = RECOVERY_PLANS,
+  ): void {
+    renderAt("/plan", {
+      plans: plansWith(plans, {
+        eventResult: () => Promise.resolve(result),
+      }),
+      now,
+    });
+  }
 
   it.each(["/", "/plan"])(
     "%s renders a recovery block with no event and mobility",
     async (path) => {
       renderAt(path, {
         plans: plansWith(RECOVERY_PLANS),
-        now: new Date(2026, 11, 1, 7),
+        now: TUESDAY,
       });
 
-      // The real layouts come later: the page parses the block and shows its runs.
-      expect(await screen.findAllByText("Easy run")).not.toHaveLength(0);
+      expect(await screen.findAllByText(/Optional · easy/)).not.toHaveLength(0);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     },
   );
+
+  it("shows the result of the goal event on the Plan page", async () => {
+    renderBlock();
+
+    expect(
+      await screen.findByText("Tuesday, Dec 1 · after the Spring Half"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Recovery block" }),
+    ).toBeInTheDocument();
+    const result = screen.getByRole("region", { name: "Event result" });
+    expect(within(result).getByText("Goal event · Sun, Nov 29")).toBeVisible();
+    expect(within(result).getByText("Goal met")).toBeVisible();
+    expect(within(result).getByText("1:38:42")).toBeVisible();
+    expect(within(result).getByText("goal 1:39:00")).toBeVisible();
+    expect(within(result).getByText("7:32 /mi · HR 168")).toBeVisible();
+    expect(within(result).queryByText(/slower than the goal/)).toBeNull();
+    expect(
+      within(result).getByRole("link", { name: "Review the race" }),
+    ).toHaveAttribute("href", "/activities/3001");
+  });
+
+  it("shows no part of an event plan or a maintenance plan", async () => {
+    renderBlock();
+
+    await screen.findByRole("region", { name: "Event result" });
+    for (const name of [
+      "Skeleton",
+      "Tune-up races",
+      "Guardrails",
+      "Add an event",
+    ]) {
+      expect(screen.queryByRole("region", { name })).toBeNull();
+    }
+    for (const name of ["Add tune-up race", "Edit event or goal"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    for (const text of [
+      "Goal",
+      "Predicted",
+      "Event",
+      "To go",
+      "Weekly target",
+      "Training for something?",
+      "2 weeks · all full sessions",
+    ]) {
+      expect(screen.queryByText(text)).toBeNull();
+    }
+    expect(screen.queryByText(/rolls forward/)).toBeNull();
+  });
+
+  it("says by how much a finish missed the goal", async () => {
+    renderBlock({
+      ...RESULT,
+      activity: { ...RACE, durationS: 6000 },
+      met: false,
+    });
+
+    const result = await screen.findByRole("region", { name: "Event result" });
+    expect(within(result).getByText("Goal missed")).toBeVisible();
+    expect(within(result).getByText("1:40:00")).toBeVisible();
+    expect(within(result).getByText("1:00 slower than the goal")).toBeVisible();
+    expect(within(result).queryByText("Goal met")).toBeNull();
+  });
+
+  it("with no finish yet, says a late upload becomes the result and shows no time", async () => {
+    renderBlock({ ...RESULT, activity: null, met: null });
+
+    const result = await screen.findByRole("region", { name: "Event result" });
+    expect(
+      within(result).getByText(
+        "No finish found yet. A run of about 13.1 mi on Sun, Nov 29 becomes the result when it syncs.",
+      ),
+    ).toBeVisible();
+    expect(within(result).getByText("goal 1:39:00")).toBeVisible();
+    expect(within(result).queryByText(/Goal met|Goal missed/)).toBeNull();
+    expect(within(result).queryByText(/slower/)).toBeNull();
+    expect(within(result).queryByText("1:38:42")).toBeNull();
+    expect(within(result).queryByRole("link")).toBeNull();
+    expect(result.querySelector(".result__time")).toBeNull();
+  });
+
+  it("shows the finish with no chip when the event has no goal", async () => {
+    renderBlock({ ...RESULT, event: { ...RESULT.event, goalS: 0 } });
+
+    const result = await screen.findByRole("region", { name: "Event result" });
+    expect(within(result).getByText("1:38:42")).toBeVisible();
+    expect(within(result).queryByText(/Goal met|Goal missed/)).toBeNull();
+    expect(within(result).queryByText(/goal/)).toBeNull();
+  });
+
+  it("shows why the result cannot load, and the rest of the block", async () => {
+    renderAt("/plan", {
+      plans: plansWith(RECOVERY_PLANS, {
+        eventResult: () => Promise.reject(new PlansError("Network error.")),
+      }),
+      now: TUESDAY,
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The event result cannot load. Network error.",
+    );
+    expect(screen.getByText("Recovery block", { selector: "p" })).toBeVisible();
+    expect(screen.queryByText(/No finish found/)).toBeNull();
+    expect(screen.getByRole("region", { name: "Detail window" })).toBeVisible();
+  });
 });
