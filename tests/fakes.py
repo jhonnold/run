@@ -407,7 +407,8 @@ class FakePlanStore:
     `builds`.
 
     `rebuilds` holds the session id, tries and time of each lift rebuild, and `saved_links` the
-    sessions of each `save_links` that changed a plan.
+    sessions of each `save_links` that changed a plan. `unplanned` holds the Garmin ids of the
+    activities that the runner unplanned, with the time.
     """
 
     def __init__(self, builds: FakePlanBuildStore, *plans: Plan) -> None:
@@ -415,6 +416,7 @@ class FakePlanStore:
         self.plans = list(plans)
         self.rebuilds: list[tuple[int, int, datetime]] = []
         self.saved_links: list[tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]] = []
+        self.unplanned: dict[int, datetime] = {}
 
     def add_pending(
         self,
@@ -509,13 +511,36 @@ class FakePlanStore:
                 return old
             keep = isinstance(old, LiftingSession) and old.mark is not None
             state = old.state if keep and s.state is not SessionState.COMPLETED else s.state
-            return replace(old, activity=s.activity, state=state)
+            return replace(old, activity=s.activity, state=state, manual_link=s.manual_link)
 
         self.plans[self.plans.index(plan)] = replace(
             plan,
             sessions=tuple(linked(s) for s in plan.sessions),
             lifts=tuple(linked(lift) for lift in plan.lifts),
         )
+
+    def unplanned_by_hand(self) -> frozenset[int]:
+        return frozenset(self.unplanned)
+
+    def save_change(
+        self,
+        plan_id: int,
+        garmin_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        *,
+        removed_at: datetime | None,
+    ) -> bool:
+        """Like the database: nothing changes, and False, unless the plan is active."""
+        plan = self.get(plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            return False
+        self.save_links(plan_id, runs, lifts)
+        if removed_at is None:
+            self.unplanned.pop(garmin_id, None)
+        else:
+            self.unplanned.setdefault(garmin_id, removed_at)
+        return True
 
     def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
         """Like the database: the active plan, else the replaced plan approved last, before the

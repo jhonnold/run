@@ -280,3 +280,33 @@ def test_a_downgrade_to_0015_plans_the_new_states_and_drops_the_link(database_pa
     ]
     assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
     engine.dispose()
+
+
+def test_a_downgrade_to_0016_drops_manual_links_and_keeps_the_links(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0017",
+        """
+        UPDATE plan_session SET state = 'completed', garmin_id = 5, manual_link = 1 WHERE id = 1;
+        INSERT INTO unplanned_activity (garmin_id, at) VALUES (6, '2026-12-08 18:00:00');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0016")
+        links = connection.execute(text("SELECT id, state, garmin_id FROM plan_session")).all()
+
+    assert links == [(1, "completed", 5)]
+    tables = inspect(engine)
+    assert "unplanned_activity" not in tables.get_table_names()
+    assert "manual_link" not in {column["name"] for column in tables.get_columns("plan_session")}
+    assert {i["name"] for i in tables.get_indexes("plan_session")} == {
+        "ix_plan_session_plan_id_on_date",
+        "uq_plan_session_plan_id_garmin_id",
+    }
+    assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
+    engine.dispose()

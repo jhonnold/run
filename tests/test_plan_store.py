@@ -22,6 +22,7 @@ from run_app.models import (
     PlanKind,
     PlanState,
     Proposal,
+    RunSession,
     SessionState,
 )
 from run_app.plan import week_of
@@ -288,17 +289,19 @@ def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
     plans.save_links(
         base.id,
         [
-            replace(base.sessions[0], state=SessionState.PARTIAL, activity=run),
+            replace(base.sessions[0], state=SessionState.PARTIAL, activity=run, manual_link=True),
             replace(base.sessions[1], state=SessionState.MISSED),
         ],
-        [replace(marked, activity=strength)],
+        [replace(marked, activity=strength, manual_link=True)],
     )
-    # A profile switch saves the lift and never drops its link.
+    # A profile switch saves the lift and never drops its link, manual or not.
     gym = replace(marked, profile=EquipmentProfile.GYM, activity=None)
-    assert plans.save_lift(gym).activity == strength
+    switched = plans.save_lift(gym)
+    assert (switched.activity, switched.manual_link) == (strength, True)
     linked = plans.get(base.id)
     assert linked is not None
     assert (linked.sessions[0].activity, linked.lifts[0].activity) == (run, strength)
+    assert (linked.sessions[0].manual_link, linked.sessions[1].manual_link) == (True, False)
     # The rebuild keeps every week. The pending plan holds the same links, as a copy.
     kept = Proposal(linked.weeks, linked.sessions, linked.lifts)
     rebuild = plans.add_pending(_built(builds, kind), kept, STARTS_ON, BASELINE_M, AT)
@@ -309,14 +312,16 @@ def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
     assert not {s.id for s in (*active.sessions, *active.lifts)} & {
         s.id for s in (*linked.sessions, *linked.lifts)
     }
-    assert [(s.state, s.activity) for s in active.sessions[:2]] == [
-        (SessionState.PARTIAL, run),
-        (SessionState.MISSED, None),
+    assert [(s.state, s.activity, s.manual_link) for s in active.sessions[:2]] == [
+        (SessionState.PARTIAL, run, True),
+        (SessionState.MISSED, None, False),
     ]
-    assert (active.lifts[0].state, active.lifts[0].mark, active.lifts[0].activity) == (
+    lift = active.lifts[0]
+    assert (lift.state, lift.mark, lift.activity, lift.manual_link) == (
         SessionState.COMPLETED,
         MARK,
         strength,
+        True,
     )
     assert plans.get(base.id) == replace(linked, state=PlanState.REPLACED)
 
@@ -334,14 +339,17 @@ def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
     plan = plans.approve(pending.id, AT, design_plan())
     a, b = plan.sessions[:2]
     marked = plans.save_lift(replace(plan.lifts[0], state=SessionState.COMPLETED, mark=MARK))
-    plans.save_links(plan.id, [replace(b, state=SessionState.COMPLETED, activity=run)], [])
+    plans.save_links(
+        plan.id, [replace(b, state=SessionState.COMPLETED, activity=run, manual_link=True)], []
+    )
+    assert _active(plans).sessions[1].manual_link
 
     # The link moves from b to a in one call. An unknown id is skipped, and the marked lift
     # stays completed.
     plans.save_links(
         plan.id,
         [
-            replace(a, state=SessionState.COMPLETED, activity=run),
+            replace(a, state=SessionState.COMPLETED, activity=run, manual_link=True),
             replace(b, state=SessionState.MISSED),
             replace(a, id=9999, activity=run),
         ],
@@ -349,9 +357,9 @@ def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
     )
 
     moved = _active(plans)
-    assert [(s.state, s.activity) for s in moved.sessions[:2]] == [
-        (SessionState.COMPLETED, run),
-        (SessionState.MISSED, None),
+    assert [(s.state, s.activity, s.manual_link) for s in moved.sessions[:2]] == [
+        (SessionState.COMPLETED, run, True),
+        (SessionState.MISSED, None, False),
     ]
     assert moved.lifts[0] == marked
     new = plans.approve(
@@ -362,6 +370,45 @@ def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
     plans.save_links(new.id, [replace(a, state=SessionState.MISSED)], [])
     assert plans.get(plan.id) == replace(moved, state=PlanState.REPLACED)
     assert plans.get(new.id) == new
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_save_change_records_an_activity_unplanned_by_hand(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    fakes = FakePlanBuildStore()
+    builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
+    plans = SqlPlanStore(migrated_engine) if sql else FakePlanStore(fakes)
+    run = _ran(1, day(1, 1), 8000)
+    SqlActivityStore(migrated_engine).upsert([run])
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, design_plan())
+    a = plan.sessions[0]
+    plans.save_links(plan.id, [replace(a, state=SessionState.COMPLETED, activity=run)], [])
+
+    # A removal writes the links and adds the activity once, even with no session to write.
+    missed = replace(a, state=SessionState.MISSED)
+    assert plans.save_change(plan.id, 1, [missed], [], removed_at=AT)
+    assert plans.save_change(plan.id, 1, [], [], removed_at=AT + timedelta(hours=1))
+    assert plans.unplanned_by_hand() == {1}
+    assert _active(plans).sessions[0] == missed
+
+    # A manual link takes the activity out again.
+    linked = replace(a, state=SessionState.COMPLETED, activity=run, manual_link=True)
+    assert plans.save_change(plan.id, 1, [linked], [], removed_at=None)
+    assert (plans.unplanned_by_hand(), _active(plans).sessions[0]) == (frozenset(), linked)
+
+    # Nothing changes on a replaced plan.
+    plans.approve(
+        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id, AT
+    )
+    assert not plans.save_change(plan.id, 1, [missed], [], removed_at=AT)
+    assert plans.unplanned_by_hand() == frozenset()
+    assert plans.get(plan.id) == replace(_plan_with(plan, linked), state=PlanState.REPLACED)
+
+
+def _plan_with(plan: Plan, run: RunSession) -> Plan:
+    return replace(plan, sessions=tuple(run if s.id == run.id else s for s in plan.sessions))
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
