@@ -1,9 +1,11 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
+import pytest
 from sqlalchemy import Engine, text
 
 from run_app.adapters.hevy_db import SqlHevyStore
+from run_app.errors import DatabaseUnavailableError
 from run_app.hevy import (
     HevyConnection,
     HevyTemplate,
@@ -119,6 +121,16 @@ def test_saving_a_routine_twice_keeps_one_row_and_its_draft(migrated_engine: Eng
     assert store.routines()[TUESDAY].draft == DRAFT
     with migrated_engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM hevy_routine")).scalar_one() == 1
+
+
+def test_a_stored_draft_that_no_longer_reads_is_a_database_error(migrated_engine: Engine) -> None:
+    store = _connected(migrated_engine)
+    store.save_routine(SENT)
+    with migrated_engine.begin() as connection:
+        connection.execute(text("UPDATE hevy_routine SET draft = '{\"title\": 1}'"))
+
+    with pytest.raises(DatabaseUnavailableError):
+        store.routines()
 
 
 def test_moving_a_routine_keeps_its_id_and_replaces_a_row_without_one(

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Engine, delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -35,7 +35,10 @@ def _draft_json(draft: RoutineDraft | None) -> dict[str, object] | None:
 
 
 def _draft(stored: dict[str, object] | None) -> RoutineDraft | None:
-    return None if stored is None else _DRAFT.validate_python(stored)
+    try:
+        return None if stored is None else _DRAFT.validate_python(stored)
+    except ValidationError as error:
+        raise DatabaseUnavailableError from error
 
 
 def _record(row: HevyRoutineRow) -> RoutineRecord:
