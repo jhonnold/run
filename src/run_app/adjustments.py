@@ -85,8 +85,11 @@ def apply_moves(
 ) -> Proposal:
     """The whole plan with the moved sessions, in the plan's order. Each session moves to the
     day of its own week, and a moved missed session becomes planned. Raise
-    `InvalidProposalError`, with a sentence for Claude, when a number is out of range, a session
-    is named twice, or a day is not after today or is its own day."""
+    `InvalidProposalError`, with a sentence for Claude, with no move, a number out of range, a
+    session named twice, a day not after today or its own, or a run moved onto another run."""
+    if not proposal.moves:
+        msg = "Give at least one move."
+        raise InvalidProposalError(msg)
     moved: dict[int, date] = {}
     for move in proposal.moves:
         if not 1 <= move.index <= len(movable):
@@ -109,9 +112,12 @@ def apply_moves(
         on = moved.get(s.id or 0)
         return s if on is None else replace(s, on=on, state=SessionState.PLANNED)
 
-    return Proposal(
-        plan.weeks, tuple(at(s) for s in plan.sessions), tuple(at(s) for s in plan.lifts)
-    )
+    sessions = tuple(at(s) for s in plan.sessions)
+    for s in sessions:
+        if (s.id or 0) in moved and sum(r.on == s.on for r in sessions) > 1:
+            msg = f"{s.on:%A} already has a run. Move that run too, or pick a day with no run."
+            raise InvalidProposalError(msg)
+    return Proposal(plan.weeks, sessions, tuple(at(s) for s in plan.lifts))
 
 
 def classify(before: Plan, after: Proposal) -> AdjustmentKind:

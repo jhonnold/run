@@ -168,6 +168,9 @@ def test_a_move_keeps_the_session_and_its_id_on_another_day_of_its_week() -> Non
         pytest.param([(1, Weekday.TUESDAY)], "after today", id="before today"),
         pytest.param([(1, Weekday.WEDNESDAY)], "after today", id="today"),
         pytest.param([(1, Weekday.THURSDAY)], "already on thursday", id="own day"),
+        pytest.param([], "at least one move", id="no move"),
+        pytest.param([(1, Weekday.SATURDAY)], "Saturday already has a run", id="on a run"),
+        pytest.param([(1, Weekday.SUNDAY)], "Sunday already has a run", id="on the long run"),
     ],
 )
 def test_a_move_that_breaks_a_rule_is_refused(
@@ -178,6 +181,14 @@ def test_a_move_that_breaks_a_rule_is_refused(
 
     with pytest.raises(InvalidProposalError, match=message):
         apply_moves(plan, movable_sessions(plan, TODAY, _pace(plan)), proposal, TODAY)
+
+
+def test_two_runs_may_swap_days() -> None:
+    plan = _week_1(_plan())
+    moves = (SessionMove(1, Weekday.SUNDAY), SessionMove(2, Weekday.THURSDAY))
+    movable = movable_sessions(plan, TODAY, _pace(plan))
+    after = apply_moves(plan, movable, AdjustmentProposal(moves, "-"), TODAY)
+    assert [s.on for s in after.sessions[2:5]] == [day(1, 6), day(1, 5), day(1, 3)]
 
 
 def test_a_move_is_possible_only_to_a_later_day_of_the_week() -> None:
