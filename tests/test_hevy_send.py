@@ -1,13 +1,18 @@
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import Engine
 
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
 from run_app.adapters.hevy_db import SqlHevyStore
-from run_app.errors import HevyRequestRejectedError, HevyUnavailableError
+from run_app.errors import (
+    HevyKeyRejectedError,
+    HevyRateLimitedError,
+    HevyRequestRejectedError,
+    HevyUnavailableError,
+)
 from run_app.hevy import (
     FOLDER_TITLE,
     HEVY_TITLES,
@@ -19,7 +24,7 @@ from run_app.hevy import (
     StoredHevyKey,
     custom_template,
 )
-from run_app.managers.hevy import RETRY, HevyManager
+from run_app.managers.hevy import BUDGET_WINDOW, RETRY, HevyManager
 from run_app.models import (
     BuildState,
     EquipmentProfile,
@@ -352,3 +357,104 @@ def test_an_update_hevy_cannot_take_is_failed_and_keeps_its_routine(
     failed = store.routines()[FUTURE[2]]
     assert (failed.state, failed.routine_id) == (RoutineState.FAILED, "r3")
     assert failed.error == "Hevy is not reachable."
+
+
+def test_a_run_sends_no_more_than_the_budgets_and_a_later_run_sends_the_rest(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    on = [TODAY + timedelta(days=n) for n in range(40)]
+    approved(migrated_engine, tuple(lift(d, "Legs", [(_X.GOBLET_SQUAT, 3, 8, 25)]) for d in on))
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    first = len(_sends(hevy))
+    clock.advance(4)
+    manager.send()
+    spent = len(_sends(hevy))
+    clock.moment = FakeClock.START + BUDGET_WINDOW
+    manager.send()
+    created = len(_sends(hevy))
+    heavier = tuple(lift(d, "Legs", [(_X.GOBLET_SQUAT, 3, 8, 30)]) for d in on)
+    approved(migrated_engine, heavier)
+    manager.send()
+
+    assert (first, spent, created) == (30, 30, 40)
+    assert len(_calls(hevy, "update_routine")) == 15
+    assert len(store.routines()) == 40
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (HevyRateLimitedError(), "Hevy's limit for routines was reached (429)."),
+        (HevyKeyRejectedError(401), "Hevy rejected the key (401). Replace it in Settings."),
+    ],
+)
+def test_a_rate_limit_or_a_rejected_key_stops_the_run_and_pauses_the_next(
+    migrated_engine: Engine,
+    store: SqlHevyStore,
+    hevy: FakeHevyClient,
+    error: Exception,
+    reason: str,
+) -> None:
+    plan = approved(migrated_engine)
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    for one in plan.lifts[1:3]:
+        SqlPlanStore(migrated_engine).save_lift(_heavier(one))
+    hevy.fail["update_routine"] = error
+    hevy.calls.clear()
+    manager.send()
+    stopped = list(hevy.calls)
+    failed = [r.error for r in store.routines().values() if r.state == RoutineState.FAILED]
+    SqlPlanStore(migrated_engine).save_lift(_heavier(plan.lifts[3]))
+    clock.advance(4)
+    manager.send()
+    paused = len(hevy.calls)
+    del hevy.fail["update_routine"]
+    clock.advance(1)
+    manager.send()
+
+    assert [name for name, _ in stopped] == ["update_routine"]
+    assert failed == [reason, reason]
+    assert paused == 1
+    routines = store.routines()
+    assert [routines[slot].routine_id for slot in FUTURE] == ["r1", "r2", "r3"]
+    assert {(r.state, r.error) for r in routines.values()} == {(RoutineState.SENT, None)}
+    assert len(_calls(hevy, "update_routine")) == 4
+
+
+def test_each_slot_a_stopped_run_did_not_send_shows_the_reason(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    hevy.fail["create_routine"] = HevyKeyRejectedError(401)
+
+    manager_with(migrated_engine, hevy, FakeClock()).send()
+
+    assert len(_sends(hevy)) == 1
+    routines = store.routines()
+    assert sorted(routines) == FUTURE
+    assert {(r.state, r.routine_id, r.retry_at) for r in routines.values()} == {
+        (RoutineState.FAILED, None, FakeClock.START + RETRY)
+    }
+    assert {r.error for r in routines.values()} == {
+        "Hevy rejected the key (401). Replace it in Settings."
+    }
+
+
+def test_hevy_out_of_reach_before_any_routine_fails_each_slot_until_the_retry_time(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    hevy.known_folders = []
+    hevy.fail["folders"] = HevyUnavailableError()
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    clock.advance(1)
+    manager.send()
+
+    assert len(hevy.calls) == 1
+    assert {r.error for r in store.routines().values()} == {"Hevy is not reachable."}
