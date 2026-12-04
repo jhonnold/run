@@ -951,6 +951,83 @@ describe("Today", () => {
     expect(card).toHaveTextContent("8.0 miPace zone · Easy");
   });
 
+  it("shows the latest activity with a link to its review, and the newest 6 on the desktop", async () => {
+    const latest: ListedActivity = {
+      ...activity("2026-12-01T06:30:00", 3.1),
+      garminId: 7,
+      name: "Easy run",
+      durationS: 1860,
+      averageHr: 138,
+      thumbnail: [
+        [40, -74],
+        [40.01, -74.01],
+      ],
+    };
+    const older = [1, 2, 3, 4, 5, 6].map((day) =>
+      activity(`2026-11-2${String(day)}T06:30:00`, 4),
+    );
+    renderAt("/", {
+      plans: plansWith(PLAN_PLANS),
+      activities: () => Promise.resolve([latest, ...older.reverse()]),
+      now: new Date(2026, 11, 1, 7),
+    });
+
+    const card = await screen.findByRole("region", { name: "Latest activity" });
+    expect(card).toHaveTextContent(
+      "Latest activityTue Dec 1 · 6:30 AMEasy run" +
+        "Dist3.10 miTime31:00Pace10:00 /miAvg HR138Review run",
+    );
+    expect(card.querySelector(".route-thumbnail polyline")).not.toBeNull();
+    expect(
+      within(card).getByRole("link", { name: "Review run" }),
+    ).toHaveAttribute("href", "/activities/7");
+    const recent = screen.getByRole("region", { name: "Recent activities" });
+    const rows = within(recent).getAllByRole("listitem");
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toHaveTextContent("Tue 12/1Easy run3.10 mi10:00 /mi");
+    expect(
+      within(recent).getByRole("link", { name: /Easy run/ }),
+    ).toHaveAttribute("href", "/activities/7");
+    expect(
+      within(recent).getByRole("link", { name: "All activities" }),
+    ).toHaveAttribute("href", "/activities");
+  });
+
+  it("shows a strength activity with no review link, and a short text with no activities", async () => {
+    const lift = activity("2026-12-01T18:00:00", null);
+    renderAt("/", {
+      plans: plansWith(PLAN_PLANS),
+      activities: () => Promise.resolve([lift]),
+      now: new Date(2026, 11, 1, 20),
+    });
+    const card = await screen.findByRole("region", { name: "Latest activity" });
+    expect(card).toHaveTextContent("StrengthDist—Time40:00Pace—Avg HR140");
+    expect(within(card).queryByRole("link")).toBeNull();
+    cleanup();
+
+    renderAt("/", { plans: plansWith(PLAN_PLANS) });
+    for (const name of ["Latest activity", "Recent activities"]) {
+      expect(await screen.findByRole("region", { name })).toHaveTextContent(
+        "No activities in the last 12 weeks.",
+      );
+    }
+  });
+
+  it("marks this week in the skeleton chart", async () => {
+    await sessionOn(1);
+    expect(
+      screen.getByRole("img", { name: /^Weekly miles across 16 weeks/ }),
+    ).toHaveAccessibleName(/ Week 1 is this week\.$/);
+    cleanup();
+
+    renderAt("/", { plans: plansWith(PLAN_PLANS) });
+    const chart = await screen.findByRole("img", {
+      name: /^Weekly miles across 16 weeks/,
+    });
+    expect(chart).not.toHaveAccessibleName(/is this week/);
+    expect(document.querySelector(".skeleton__col--current")).toBeNull();
+  });
+
   it("adds an event with no active plan, then shows the build on the Plan page", async () => {
     const started: GoalEvent[] = [];
     renderAt("/", { builds: buildsWith([buildOf(EVENT)], started) });

@@ -16,9 +16,10 @@ import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
 import { EventDialog } from "./EventDialog";
+import { LatestActivity, RecentActivities } from "./LatestActivity";
 import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
-import { PHASES } from "./Skeleton";
+import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
 import { WeekStrip } from "./WeekStrip";
 import type { ActivitiesState } from "./WeekStrip";
@@ -132,6 +133,19 @@ export function Today({
           activities={acts}
           zones={zones.kind === "ready" ? zones.zones : null}
           unit={units.distance}
+        />
+      )}
+      {plan !== null && acts.kind === "ready" && (
+        <>
+          <LatestActivity activities={acts.activities} />
+          <RecentActivities activities={acts.activities} />
+        </>
+      )}
+      {plan !== null && (
+        <SkeletonChart
+          plan={plan}
+          unit={units.distance}
+          current={planWeek(plan, now)?.number}
         />
       )}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
