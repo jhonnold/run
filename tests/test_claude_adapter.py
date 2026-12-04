@@ -19,6 +19,7 @@ from claude_agent_sdk import (
 from run_app.adapters.claude import ClaudeLoginProbe, ClaudeProposer
 from run_app.adapters.claude_lift_prompt import LIFT_SCHEMA, lift_system_prompt
 from run_app.adapters.claude_prompt import (
+    event_schema,
     maintenance_body,
     maintenance_schema,
     maintenance_system_prompt,
@@ -103,6 +104,18 @@ def test_a_result_turns_into_a_proposal_and_the_call_reads_nothing_from_the_host
     assert (tmp_path / "claude").is_dir()
     assert options.output_format is not None
     assert options.output_format["type"] == "json_schema"
+
+
+def test_a_rebuild_asks_for_the_weeks_that_have_not_started(tmp_path: Path) -> None:
+    answer = json.loads((FIXTURES / "proposal-valid.json").read_text())
+    query = FakeQuery(_result(output=answer))
+
+    # The answer holds week 1, which has started.
+    with pytest.raises(InvalidProposalError):
+        _proposer(query, tmp_path).propose(replace(REQUEST, first_week=2))
+
+    [(_, options)] = query.calls
+    assert options.output_format == {"type": "json_schema", "schema": event_schema(2)}
 
 
 def test_a_request_with_no_event_asks_for_a_maintenance_plan(tmp_path: Path) -> None:

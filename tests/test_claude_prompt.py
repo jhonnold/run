@@ -8,6 +8,7 @@ from pydantic import JsonValue
 from run_app.adapters.claude_lift_prompt import lift_system_prompt, lift_user_prompt, parse_lift
 from run_app.adapters.claude_prompt import (
     PROPOSAL_SCHEMA,
+    event_schema,
     maintenance_body,
     maintenance_schema,
     maintenance_system_prompt,
@@ -209,6 +210,24 @@ def test_the_schema_allows_sessions_in_the_detail_window_only_and_no_race() -> N
     assert json.dumps(PROPOSAL_SCHEMA).count('"week": {"enum": [1, 2]}') == 2
     assert '"race"' not in json.dumps(PROPOSAL_SCHEMA)
     assert '"threshold"' in json.dumps(PROPOSAL_SCHEMA)
+    # A rebuild asks for the weeks that have not started.
+    assert json.dumps(event_schema(2)).count('"week": {"enum": [2]}') == 2
+    assert '"minimum": 3, "maximum": 30' in json.dumps(event_schema(3))
+    assert json.dumps(event_schema(3)).count('{"type": "array", "maxItems": 0}') == 2
+
+
+def test_a_rebuild_answer_has_no_week_that_has_started() -> None:
+    later = Proposal(design_plan().weeks[2:], (), ())
+    body = proposal_body(later, STARTS_ON, MILES, LB).model_dump()
+
+    assert parse_proposal(body, STARTS_ON, MILES, LB, first_week=3) == later
+    for data in (
+        {**body, "weeks": [{**WEEK, "week": 2}]},
+        {**body, "sessions": [{**SESSION, "week": 2}]},
+        {**body, "lifts": [{**LIFT, "week": 2}]},
+    ):
+        with pytest.raises(InvalidProposalError):
+            parse_proposal(data, STARTS_ON, MILES, LB, first_week=3)
 
 
 def test_a_proposal_turns_back_into_the_answer() -> None:
@@ -256,6 +275,19 @@ def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
         "(week 1); Winter Half, 13.1 mi on Friday 2027-02-26 (week 12). Give no session of your "
         "own on the day of a tune-up race and no hard run in the 1 day before it."
     ) in with_races
+    assert "Give the skeleton for weeks 1 to 16 and sessions for weeks 1 to 2 only." in prompt
+
+
+def test_a_rebuild_prompt_lists_the_weeks_that_have_started() -> None:
+    kept = Proposal(design_plan().weeks[:2], design_plan().sessions, design_plan().lifts)
+    prompt = user_prompt(replace(_request(), first_week=3, kept=kept))
+
+    assert (
+        "The weeks before week 3 have started and stay: week 1, base, 26.0 mi, long run 8.0 mi; "
+        "week 2, base, 28.0 mi, long run 9.0 mi."
+    ) in prompt
+    assert "Week 1: from" not in prompt
+    assert "Give the skeleton for weeks 3 to 16 and no sessions or lifting sessions." in prompt
 
 
 def test_with_no_exercises_the_user_prompt_asks_for_no_lifts() -> None:

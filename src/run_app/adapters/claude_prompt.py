@@ -58,7 +58,6 @@ from run_app.plan import (
 )
 from run_app.units import METERS_PER_KM, kg_per, meters_per
 
-DETAIL_WEEK_NUMBERS: list[JsonValue] = list(range(1, DETAIL_WEEKS + 1))
 DESCRIPTION_MAX = 60
 MAX_LIFT_SETS = 60
 MAX_SETS = 6
@@ -125,35 +124,47 @@ def _lifts_schema(weeks: list[JsonValue]) -> dict[str, JsonValue]:
     }
 
 
-PROPOSAL_SCHEMA: dict[str, JsonValue] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["weeks", "sessions", "lifts"],
-    "properties": {
-        "weeks": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["week", "phase", "volume", "long_run", "lift_sets"],
-                "properties": {
-                    "week": {"type": "integer", "minimum": 1, "maximum": MAX_PLAN_WEEKS},
-                    "phase": {"enum": [phase.value for phase in Phase]},
-                    "volume": _POSITIVE,
-                    "long_run": _POSITIVE,
-                    "lift_sets": {"type": "integer", "minimum": 0, "maximum": MAX_LIFT_SETS},
+def event_schema(first_week: int) -> dict[str, JsonValue]:
+    """The JSON schema of Claude's answer for an event plan: the skeleton weeks from
+    `first_week`, and the sessions and lifts of the detail weeks from it. Distances and loads
+    are in the runner's units.
+
+    The exercise key may be any of the catalog: a guardrail checks the exercise list.
+    """
+    detail: list[JsonValue] = list(range(first_week, DETAIL_WEEKS + 1))
+    none: dict[str, JsonValue] = {"type": "array", "maxItems": 0}
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["weeks", "sessions", "lifts"],
+        "properties": {
+            "weeks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["week", "phase", "volume", "long_run", "lift_sets"],
+                    "properties": {
+                        "week": {
+                            "type": "integer",
+                            "minimum": first_week,
+                            "maximum": MAX_PLAN_WEEKS,
+                        },
+                        "phase": {"enum": [phase.value for phase in Phase]},
+                        "volume": _POSITIVE,
+                        "long_run": _POSITIVE,
+                        "lift_sets": {"type": "integer", "minimum": 0, "maximum": MAX_LIFT_SETS},
+                    },
                 },
             },
+            "sessions": _sessions_schema(detail) if detail else none,
+            "lifts": _lifts_schema(detail) if detail else none,
         },
-        "sessions": _sessions_schema(DETAIL_WEEK_NUMBERS),
-        "lifts": _lifts_schema(DETAIL_WEEK_NUMBERS),
-    },
-}
-"""The JSON schema of Claude's answer for an event plan. Distances and loads are in the runner's
-units.
+    }
 
-The exercise key may be any of the catalog: a guardrail checks the exercise list.
-"""
+
+PROPOSAL_SCHEMA = event_schema(1)
+"""The schema of a new event plan."""
 
 
 def maintenance_schema(first_week: int) -> dict[str, JsonValue]:
@@ -216,7 +227,7 @@ class LiftBody(BaseModel):
 
 
 class ProposalBody(BaseModel):
-    """Claude's answer, as `PROPOSAL_SCHEMA` describes it."""
+    """Claude's answer, as `event_schema` describes it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -251,14 +262,17 @@ def _on(starts_on: date, week: int, weekday: Weekday) -> date:
 
 
 def parse_proposal(
-    data: object, starts_on: date, unit: DistanceUnit, weight: WeightUnit
+    data: object, starts_on: date, unit: DistanceUnit, weight: WeightUnit, first_week: int = 1
 ) -> Proposal:
     """Turn Claude's answer into a proposal in meters and kilograms, with dates and pace zones
-    from code."""
+    from code. A rebuild has no week before `first_week`."""
     try:
         body = ProposalBody.model_validate(data)
     except ValidationError as error:
         raise InvalidProposalError(str(error)) from error
+    if any(item.week < first_week for item in (*body.weeks, *body.sessions, *body.lifts)):
+        msg = f"Weeks before week {first_week} have started: give weeks from week {first_week}."
+        raise InvalidProposalError(msg)
     meters = meters_per(unit)
     weeks = tuple(
         SkeletonWeek(
@@ -434,10 +448,10 @@ def system_prompt() -> str:
 
 {_JSON_ONLY}
 
-Give a skeleton week for every week from 1 to the event week: its phase (base, build, peak or \
-taper), its volume, its long run and its lifting load (lift_sets: the sets of its lifting \
-sessions). Give run sessions for weeks 1 to {DETAIL_WEEKS} only, each with a short description \
-such as "6 x 800 m". Distances are in the runner's unit.
+Give a skeleton week for every week from the first week asked for to the event week: its \
+phase (base, build, peak or taper), its volume, its long run and its lifting load (lift_sets: the \
+sets of its lifting sessions). Give run sessions for weeks 1 to {DETAIL_WEEKS} only, each with a \
+short description such as "6 x 800 m". Distances are in the runner's unit.
 
 Give one lifting session on each lifting day of weeks 1 to {DETAIL_WEEKS}, {_EXERCISE_LIST}
 
@@ -454,7 +468,8 @@ and no hard run in the {TUNE_UP_EASY_DAYS} day before; count its distance in the
 - Taper: the last weeks, the event week included, have the phase taper ({tapers}). Each taper \
 week is at most {_percent(TAPER_WEEK_MAX)} of the week before.
 {_DISRUPTIONS}
-- Skeleton weeks: one skeleton week for each week from 1 to the event week.
+- Skeleton weeks: one skeleton week for each week from the first week asked for to the event \
+week.
 - Detail window: sessions in weeks 1 to {DETAIL_WEEKS} only, and each of them has sessions.
 {_TEMPLATE_DAYS}
 - Long run day: each of weeks 1 to {DETAIL_WEEKS} has one long run, on the long run day.
@@ -564,24 +579,42 @@ of a tune-up race and no hard run in the {TUNE_UP_EASY_DAYS} day before it. Coun
 its week's volume. A week with a tune-up race may skip its long run."""
 
 
+def _kept_weeks(request: ProposalRequest) -> str:
+    """The skeleton of the weeks that have started, from `request.kept`: its weeks only."""
+    kept = () if request.kept is None else sorted(request.kept.weeks, key=lambda w: w.number)
+    if not kept:
+        return ""
+    weeks = "; ".join(
+        f"week {w.number}, {w.phase}, {_distance(w.volume_m, request.unit)}, long run "
+        f"{_distance(w.long_run_m, request.unit)}"
+        for w in kept
+    )
+    return f"\nThe weeks before week {request.first_week} have started and stay: {weeks}."
+
+
 def _event_prompt(request: ProposalRequest, event: Event) -> str:
-    unit, baseline = request.unit, request.baseline.weekly_distance_m
+    unit, baseline, first = request.unit, request.baseline.weekly_distance_m, request.first_week
     # Week 1 between the start volume and the weekly increase over the baseline, as the rules say.
-    first = (
+    start = (
         f"\nWeek 1: from {_distance(baseline * START_VOLUME_MIN, unit)} to "
         f"{_distance(baseline * (1 + WEEKLY_INCREASE_MAX), unit)}."
-        if baseline > 0
-        else ""
+        if baseline > 0 and first == 1
+        else _kept_weeks(request)
+    )
+    sessions = (
+        f"sessions for weeks {first} to {DETAIL_WEEKS} only"
+        if first <= DETAIL_WEEKS
+        else "no sessions or lifting sessions"
     )
     return f"""Goal event: {event.name}, {_distance(event.distance_m, unit)} on \
 {event.run_on.strftime("%A")} {event.run_on}, goal time {_duration(event.goal_s)}.
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
 {taper_weeks(event.distance_m)} weeks taper.
-{_runner(request)}{first}{_tune_ups(request, event)}
+{_runner(request)}{start}{_tune_ups(request, event)}
 If the exercise list is empty or there are no lifting days, give no lifting sessions and \
 lift_sets 0.
-Give the skeleton for weeks 1 to {request.weeks} and sessions for weeks 1 to {DETAIL_WEEKS} only."""
+Give the skeleton for weeks {first} to {request.weeks} and {sessions}."""
 
 
 def _aims(request: ProposalRequest) -> str:

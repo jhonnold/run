@@ -807,8 +807,8 @@ class ProposalRequest:
     """What Claude needs to propose a plan. A retry holds the previous proposal and its failures.
 
     An event plan has an event. A maintenance plan has none, and has a weekly volume target in
-    meters. A rebuild of a maintenance plan keeps the weeks before `first_week`: `kept` holds
-    them, and Claude proposes the weeks from `first_week`.
+    meters. A rebuild of an event or a maintenance plan keeps the weeks before `first_week`:
+    `kept` holds them, and Claude proposes the weeks from `first_week`.
     """
 
     event: Event | None

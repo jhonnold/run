@@ -68,6 +68,9 @@ class GeneratedProposer:
     list. Legs get fewer sets on the day before a hard run or the long run, and every exercise
     gets 1 set in peak and taper weeks.
 
+    A rebuild of an event plan gives the weeks from `first_week`, the same as a new plan from
+    the base plan's baseline would hold.
+
     A maintenance plan has the weeks from `first_week` to 4 in full. Each week takes its aim,
     which ramps toward the target as the weekly target guardrail does, up to what the template
     allows. It lifts on the first `MAINTENANCE_LIFTS` lifting days of each week.
@@ -101,7 +104,18 @@ class GeneratedProposer:
             for week, week_lifts in zip(weeks, lifts, strict=True)
         ]
         detail = [lift for week_lifts in lifts[:DETAIL_WEEKS] for lift in week_lifts]
-        return Proposal(tuple(weeks), tuple(sessions), tuple(detail))
+        # A rebuild builds every week from the same baseline, and gives the weeks from
+        # `first_week` only.
+        first = request.first_week
+
+        def open_week(on: date) -> bool:
+            return week_of(request.starts_on, on) >= first
+
+        return Proposal(
+            tuple(week for week in weeks if week.number >= first),
+            tuple(s for s in sessions if open_week(s.on)),
+            tuple(lift for lift in detail if open_week(lift.on)),
+        )
 
     def propose_lift(self, request: LiftRequest) -> LiftingSession:
         """Rebuild the session slot by slot: the same group, sets and load, and the last exercise

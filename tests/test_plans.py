@@ -712,6 +712,35 @@ def test_approval_takes_the_weeks_that_have_started_from_the_active_plan() -> No
     assert marked.mark in [lift.mark for lift in active.lifts]
 
 
+def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
+    """On Wednesday of week 2, a rebuild of the active event plan with a tune-up race in week 12:
+    weeks 1 and 2 stay, and Claude proposes the skeleton from week 3."""
+    setup = Setup(Proposal(design_plan().weeks[2:], (), ()))
+    setup.manager.reject(2)
+    base = setup.plans.plans[0] = replace(setup.plans.plans[0], baseline_weekly_m=20 * MILE_M)
+    setup.today = day(2, 2)
+    event = replace(HALF, tune_ups=(RACE_B,))
+    gone = setup.builds.start(event, NOW, base_plan_id=99).id
+    setup.manager.run(gone)
+
+    setup.manager.run(setup.builds.start(event, NOW, base_plan_id=base.id).id)
+
+    assert setup.builds.builds[gone].error == "The event plan to rebuild is gone."
+    [request] = setup.proposer.requests
+    assert (request.event, request.starts_on, request.weeks) == (event, STARTS_ON, 16)
+    assert request.baseline == replace(BASELINE, weekly_distance_m=20 * MILE_M)
+    assert request.first_week == 3
+    assert request.kept == Proposal(design_plan().weeks[:2], base.sessions, base.lifts)
+    pending = setup.plans.pending()
+    assert pending is not None
+    assert (pending.starts_on, pending.baseline_weekly_m) == (STARTS_ON, 20 * MILE_M)
+    assert pending.weeks == design_plan().weeks
+    assert pending.sessions == (*base.sessions, race(RACE_B))
+    assert pending.lifts == base.lifts
+    active = setup.manager.approve(pending.id)
+    assert (active.id, active.state) == (pending.id, PlanState.ACTIVE)
+
+
 def _weeks_of_runs(easy_mi: float) -> tuple[Activity, ...]:
     """The 4 full weeks before this week, from Monday, November 2: 4 easy runs and a 10 mi long
     run each week."""
