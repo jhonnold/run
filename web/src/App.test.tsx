@@ -3733,10 +3733,16 @@ describe("Adjustments", () => {
   });
 
   it("shows a card for each adjustment on a phone", async () => {
-    renderAt("/adjustments", { adjustments: logWith(APPLIED) });
+    renderAt("/adjustments", { adjustments: logWith(APPLIED, RUNNING) });
 
     await table();
-    const card = screen.getByRole("article");
+    const [card, running] = screen.getAllByRole("article");
+    if (card === undefined || running === undefined)
+      throw new Error("No card.");
+    // A running adjustment has no reason yet, and no separator for it.
+    expect(within(running).getByText(/^Pace off target/).textContent).toBe(
+      "Pace off target · Mon Nov 30 · Averaged 7:47/mi, 27 s/mi fast of the easy zone (limit 24 s/mi)",
+    );
     expect(card).toHaveTextContent("MINOR · Dec 3 · 7:02 AM");
     expect(card).toHaveTextContent(
       `Missed threshold run · Wed Dec 2 · 5.0 mi planned · ${APPLIED.reason}`,

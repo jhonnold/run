@@ -193,7 +193,8 @@ function Card({ adjustment }: { adjustment: Adjustment }): ReactElement {
         <span className="activity-name">{changeText(adjustment)}</span>
         <span className="activity-sub">
           {triggerText(adjustment)}
-          {facts === null ? "" : ` · ${facts}`} · {adjustment.reason}
+          {facts === null ? "" : ` · ${facts}`}
+          {adjustment.reason === "" ? "" : ` · ${adjustment.reason}`}
         </span>
         {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </div>
