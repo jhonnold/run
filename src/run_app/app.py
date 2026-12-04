@@ -39,6 +39,7 @@ from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.adapters.hevy_fake import FakeHevyApi
 from run_app.api import (
     activities,
+    adjustments,
     claude,
     garmin,
     health,
@@ -259,6 +260,7 @@ def build_app() -> FastAPI:
     app.include_router(lifts.router, prefix="/api")
     app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
+    app.include_router(adjustments.router, prefix="/api")
     app.include_router(links.router, prefix="/api")
     app.include_router(hevy.router, prefix="/api")
     web_dir = config.web_dir()
