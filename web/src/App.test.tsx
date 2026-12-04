@@ -1164,7 +1164,7 @@ describe("Plan", () => {
       "Lifting sessions on lifting daysat most 1 a day",
     );
     expect(card).toHaveTextContent(
-      "Lifting load in peak and taper≤ 75% of the lowest build week's sets",
+      "Lifting load in peak and taper≤ 75% of the sets of the lowest build week with lifting",
     );
     expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
   });

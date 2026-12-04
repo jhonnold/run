@@ -53,7 +53,7 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
     ["Lifting sessions on lifting days", "at most 1 a day"],
     [
       "Lifting load in peak and taper",
-      `≤ ${percent(limits.liftingDropMax)} of the lowest build week's sets`,
+      `≤ ${percent(limits.liftingDropMax)} of the sets of the lowest build week with lifting`,
     ],
   ];
 }
