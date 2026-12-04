@@ -232,3 +232,74 @@ test("just keep training at 20 miles: the build tries twice, the Plan page shows
   expect(first?.volume_m).toBeGreaterThanOrEqual(0.75 * 29_000);
   expect(first?.volume_m).toBeLessThanOrEqual(1.1 * 29_000);
 });
+
+test("removing the Fall 10K asks first, then a maintenance plan from current fitness waits beside the event plan and replaces it on approval", async ({
+  page,
+  request,
+}) => {
+  async function plans(): Promise<PlansBody> {
+    return (await (await request.get("/api/plans")).json()) as PlansBody;
+  }
+  const fitness = (await (
+    await request.get("/api/fitness")
+  ).json()) as FitnessBody;
+  // The plan starts on the Monday after today, as the event plan did.
+  const nextMonday = daysAhead(7 - ((new Date().getDay() + 6) % 7));
+
+  await page.goto("/plan");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Fall 10K" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit event or goal" }).click();
+  const form = page.getByRole("dialog", { name: "Edit event and goal" });
+  await form.getByRole("button", { name: "Remove event" }).click();
+  await expect(form).toContainText(
+    "Remove Fall 10K? Claude builds a maintenance plan from your current fitness. It starts next Monday. Your event plan stays active until you approve the new plan.",
+  );
+  // The first test saved a target of 22 miles.
+  await expect(form.getByLabel("Weekly volume target (mi)")).toHaveValue("22");
+  await form.getByRole("button", { name: "Keep" }).click();
+  await expect(form.getByLabel("Goal time")).toHaveValue("55:00");
+  await form.getByRole("button", { name: "Remove event" }).click();
+  await expect(form.getByLabel("Weekly volume target (mi)")).toHaveValue("22");
+  await form.getByRole("button", { name: "Remove and rebuild" }).click();
+
+  // This server's proposer breaks the weekly volume target on the first try.
+  const build = page.getByRole("dialog", { name: "New plan ready to review" });
+  await expect(build).toBeVisible();
+  await expect(
+    build
+      .getByRole("listitem")
+      .filter({ hasText: "Try 1 failed" })
+      .locator(".plan-error"),
+  ).toHaveText([/^Week 4 is \d+% of its aim/]);
+  await build.getByRole("button", { name: "Review and approve" }).click();
+
+  // AC1 and AC4: the event plan stays active while the maintenance plan waits.
+  const banner = page.getByRole("region", { name: "New plan" });
+  await expect(banner).toContainText(
+    "New maintenance plan waiting for your approvalIt passed the guardrails. Your event plan stays active until you approve this one.",
+  );
+  const waiting = await plans();
+  expect(waiting.active?.kind).toBe("event");
+  expect(waiting.pending?.kind).toBe("maintenance");
+  expect(waiting.pending?.weekly_target_m).toBeCloseTo(22 * METERS_PER_MILE);
+  expect(waiting.pending?.baseline_weekly_m).toBeCloseTo(
+    fitness.weekly_distance_m,
+  );
+  expect(waiting.pending?.starts_on).toBe(nextMonday);
+
+  await banner.getByRole("button", { name: "Approve" }).click();
+  await expect(banner).toBeHidden();
+  await expectNoEventParts(page);
+  await expect(page.getByText("Weekly target").locator("..")).toContainText(
+    "22 mi/week",
+  );
+  await expect(
+    page.getByRole("region", { name: "Detail window" }).getByRole("region"),
+  ).toHaveCount(4);
+  const approved = await plans();
+  expect(approved.active?.kind).toBe("maintenance");
+  expect(approved.active?.starts_on).toBe(nextMonday);
+  expect(approved.pending).toBeNull();
+});
