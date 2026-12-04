@@ -13,7 +13,13 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { App } from "./App";
-import { GarminError, HealthError, PaceZonesError, SettingsError } from "./api";
+import {
+  GarminError,
+  HealthError,
+  PaceZonesError,
+  PlansError,
+  SettingsError,
+} from "./api";
 import type {
   ActivitiesClient,
   Activity,
@@ -30,6 +36,9 @@ import type {
   ListedActivity,
   PaceZones,
   PaceZonesClient,
+  Plan,
+  Plans,
+  PlansClient,
   ResultEntry,
   RunReview,
   Route,
@@ -325,6 +334,66 @@ function claudeWith(status: ClaudeStatus): ClaudeClient {
   return { get: () => Promise.resolve(status) };
 }
 
+const VOLUMES_MI = [
+  26, 28, 30, 33, 28, 34, 36, 30, 38, 40, 33, 42, 40, 32, 26, 18,
+];
+const LONG_RUNS_MI = [
+  8, 9, 9, 10, 8, 11, 12, 9, 12, 13, 10, 14, 12, 10, 8, 13.1,
+];
+
+/** The design's 16-week half marathon plan, from Mon Nov 30, the day after `NOW`. */
+const PLAN: Plan = {
+  id: 3,
+  kind: "event",
+  state: "pending",
+  event: {
+    name: "Spring Half",
+    distanceM: 21_097.5,
+    runOn: "2027-03-20",
+    goalS: 5940,
+  },
+  startsOn: "2026-11-30",
+  baselineWeeklyM: 24 * METERS_PER_MILE,
+  weeks: VOLUMES_MI.map((miles, index) => ({
+    number: index + 1,
+    startsOn: isoDate(new Date(2026, 10, 30 + 7 * index)),
+    phase:
+      index < 5 ? "base" : index < 11 ? "build" : index < 13 ? "peak" : "taper",
+    volumeM: miles * METERS_PER_MILE,
+    longRunM: (LONG_RUNS_MI[index] ?? 0) * METERS_PER_MILE,
+  })),
+  sessions: [],
+  createdAt: "2026-11-29T16:00:00",
+  approvedAt: null,
+};
+
+const NO_PLANS: Plans = { active: null, pending: null };
+
+/** Plans kept in memory: approve makes the pending plan active, reject drops it. */
+function plansWith(
+  plans: Plans,
+  overrides: Partial<PlansClient> = {},
+): PlansClient {
+  let current = plans;
+  return {
+    get: () => Promise.resolve(current),
+    approve: () => {
+      const { pending } = current;
+      current = {
+        active: pending && { ...pending, state: "active", approvedAt: "x" },
+        pending: null,
+      };
+      return Promise.resolve(current);
+    },
+    reject: () => {
+      current = { ...current, pending: null };
+      return Promise.resolve(current);
+    },
+    guardrails: () => Promise.reject(new PlansError("Not used.")),
+    ...overrides,
+  };
+}
+
 interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
@@ -333,8 +402,10 @@ interface Clients {
   review?: RunReviewClient;
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
+  plans?: PlansClient;
   claude?: ClaudeClient;
   mapView?: MapViewComponent;
+  now?: Date;
 }
 
 function renderAt(
@@ -347,8 +418,10 @@ function renderAt(
     review = () => Promise.reject(new Error("No such activity.")),
     settings = settingsWith(),
     paceZones = paceZonesWith(null),
+    plans = plansWith(NO_PLANS),
     claude = claudeWith(LOGGED_IN),
     mapView = FakeMapView,
+    now = NOW,
   }: Clients = {},
 ): void {
   render(
@@ -361,9 +434,10 @@ function renderAt(
         review={review}
         settings={settings}
         paceZones={paceZones}
+        plans={plans}
         claude={claude}
         mapView={mapView}
-        clock={() => NOW}
+        clock={() => now}
       />
     </MemoryRouter>,
   );
@@ -747,6 +821,19 @@ describe("Pace zones", () => {
     expect(parseDuration(text)).toBe(seconds);
   });
 
+  it("shows why the zones cannot load", async () => {
+    renderAt("/plan", {
+      paceZones: {
+        ...paceZonesWith(null),
+        get: () => Promise.reject(new PaceZonesError("Database unavailable")),
+      },
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Database unavailable",
+    );
+  });
+
   it("asks for a result before the first one", async () => {
     renderAt("/plan");
 
@@ -755,6 +842,101 @@ describe("Pace zones", () => {
         "Log a race or time trial to calculate your pace zones.",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Plan", () => {
+  function banner(): HTMLElement {
+    return screen.getByRole("region", { name: "New plan" });
+  }
+
+  it("shows the event, the goal, the weeks to go and a row for each week", async () => {
+    renderAt("/plan", { plans: plansWith({ active: null, pending: PLAN }) });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Spring Half" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("New event plan · 16 weeks · starts Nov 30, 2026"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1:39:00")).toBeInTheDocument();
+    expect(screen.getByText("7:33 /mi")).toBeInTheDocument();
+    expect(screen.getByText("Mar 20, 2027")).toBeInTheDocument();
+    expect(screen.getByText("To go").parentElement).toHaveTextContent(
+      "To go16 weeks",
+    );
+    const rows = within(
+      screen.getByRole("region", { name: "Skeleton by week" }),
+    ).getAllByRole("row");
+    expect(rows).toHaveLength(17);
+    expect(rows[1]).toHaveTextContent("1Mon 11/30Base268.0Detail window");
+    expect(rows[12]).toHaveTextContent("12Mon 2/15Peak4214.0Skeleton");
+    expect(rows[16]).toHaveTextContent("16Mon 3/15Taper1813.1Event week");
+  });
+
+  it("counts the weeks to go from this week's Monday", async () => {
+    const monday = new Date("2026-11-30T12:00:00Z");
+    renderAt("/plan", {
+      plans: plansWith({ active: null, pending: PLAN }),
+      now: monday,
+    });
+
+    expect((await screen.findByText("To go")).parentElement).toHaveTextContent(
+      "To go15 weeks",
+    );
+  });
+
+  it("approves the new plan and shows it as the active plan", async () => {
+    let reads = 0;
+    const plans = plansWith({ active: null, pending: PLAN });
+    renderAt("/plan", {
+      plans: {
+        ...plans,
+        get: () => {
+          reads += 1;
+          return plans.get();
+        },
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+
+    expect(
+      await screen.findByText("Event plan · 16 weeks · starts Nov 30, 2026"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
+    expect(reads).toBe(1);
+  });
+
+  it("rejects the new plan and shows the page with no plan", async () => {
+    renderAt("/plan", { plans: plansWith({ active: null, pending: PLAN }) });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reject" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Plan" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^No event plan yet/)).toBeInTheDocument();
+  });
+
+  it("shows why the plan cannot become active and keeps it waiting", async () => {
+    const detail =
+      "The plan breaks the guardrails now.\nThe long run of week 9 is 34% of the week.";
+    renderAt("/plan", {
+      plans: plansWith(
+        { active: null, pending: PLAN },
+        { approve: () => Promise.reject(new PlansError(detail)) },
+      ),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+
+    expect(await within(banner()).findByRole("alert")).toHaveTextContent(
+      "The long run of week 9 is 34% of the week.",
+    );
+    expect(
+      within(banner()).getByRole("button", { name: "Approve" }),
+    ).toBeEnabled();
   });
 });
 

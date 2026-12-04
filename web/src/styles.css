@@ -1716,3 +1716,19 @@ a.activity-name:hover {
   font-weight: 600;
   cursor: pointer;
 }
+
+/* Plan page */
+
+.skeleton-table td:nth-child(3) {
+  font-weight: 600;
+}
+
+.plan-error {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skeleton-table td {
+  white-space: nowrap;
+}

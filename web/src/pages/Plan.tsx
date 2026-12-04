@@ -1,20 +1,212 @@
+import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { ActivitiesClient, PaceZonesClient } from "../api";
+import type {
+  ActivitiesClient,
+  PaceZonesClient,
+  Plan as EventPlan,
+  Plans,
+  PlansClient,
+} from "../api";
+import { formatDate, formatDuration, formatPace } from "../format";
+import { useSettings } from "../settings";
+import { useSync } from "../sync";
+import { fromIsoDate, weekStart } from "../weeks";
 import { PaceZonesPanel } from "./PaceZonesPanel";
+import { Skeleton } from "./Skeleton";
+
+type PlansState =
+  | { kind: "loading" }
+  | { kind: "ready"; plans: Plans }
+  | { kind: "error"; message: string };
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error.";
+}
+
+const DAY_MS = 86_400_000;
 
 interface PlanProps {
   paceZones: PaceZonesClient;
   activities: ActivitiesClient;
+  plans: PlansClient;
 }
 
-/** The Plan route before the event plan: the pace zones only. */
-export function Plan({ paceZones, activities }: PlanProps): ReactElement {
+/** The event plan: the new plan that waits for approval, else the active plan. */
+export function Plan({
+  paceZones,
+  activities,
+  plans,
+}: PlanProps): ReactElement {
+  const { units } = useSettings();
+  const [state, setState] = useState<PlansState>({ kind: "loading" });
+
+  useEffect(() => {
+    let active = true;
+    plans.get().then(
+      (loaded) => {
+        if (active) setState({ kind: "ready", plans: loaded });
+      },
+      (error: unknown) => {
+        if (active) setState({ kind: "error", message: messageOf(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [plans]);
+
+  const shown =
+    state.kind === "ready" ? (state.plans.pending ?? state.plans.active) : null;
+
   return (
     <>
-      <h1 className="page-title">Plan</h1>
-      <p className="muted">The full plan comes with the event plan.</p>
+      {shown === null ? (
+        <h1 className="page-title">Plan</h1>
+      ) : (
+        <PlanHeader plan={shown} />
+      )}
+      {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {state.kind === "error" && <p role="alert">{state.message}</p>}
+      {state.kind === "ready" && state.plans.pending !== null && (
+        <PendingBanner
+          client={plans}
+          planId={state.plans.pending.id}
+          onDecided={(next) => {
+            setState({ kind: "ready", plans: next });
+          }}
+        />
+      )}
+      {state.kind === "ready" && shown === null && (
+        <p className="muted">
+          No event plan yet. Plans for a goal event come from Claude, and the
+          guardrails check each one.
+        </p>
+      )}
+      {shown !== null && <Skeleton plan={shown} unit={units.distance} />}
       <PaceZonesPanel client={paceZones} activities={activities} />
     </>
+  );
+}
+
+function PlanHeader({ plan }: { plan: EventPlan }): ReactElement {
+  const { units } = useSettings();
+  const { now } = useSync();
+  const event = plan.event;
+  // Whole weeks from this week's Monday to the event week's Monday.
+  const weeksToGo =
+    event === null
+      ? 0
+      : Math.max(
+          0,
+          Math.round(
+            (weekStart(fromIsoDate(event.runOn)).getTime() -
+              weekStart(now).getTime()) /
+              (7 * DAY_MS),
+          ),
+        );
+  return (
+    <>
+      <div>
+        <p className="label">
+          {plan.state === "pending" ? "New event plan" : "Event plan"} ·{" "}
+          {plan.weeks.length} weeks · starts {formatDate(plan.startsOn)}
+        </p>
+        <h1 className="page-title">{event?.name ?? "Plan"}</h1>
+      </div>
+      {event !== null && (
+        <dl className="kpis">
+          <div className="kpi">
+            <dt className="label">Goal</dt>
+            <dd className="kpi__value">
+              {formatDuration(event.goalS)}{" "}
+              <span className="kpi__unit">
+                {formatPace(event.goalS, event.distanceM, units.distance)} /
+                {units.distance}
+              </span>
+            </dd>
+          </div>
+          <div className="kpi">
+            <dt className="label">Event</dt>
+            <dd className="kpi__value">{formatDate(event.runOn)}</dd>
+          </div>
+          <div className="kpi">
+            <dt className="label">To go</dt>
+            <dd className="kpi__value">
+              {weeksToGo} <span className="kpi__unit">weeks</span>
+            </dd>
+          </div>
+        </dl>
+      )}
+    </>
+  );
+}
+
+interface PendingBannerProps {
+  client: PlansClient;
+  planId: number;
+  onDecided: (plans: Plans) => void;
+}
+
+/** Approve or reject the new plan. A plan that breaks the guardrails now does not become active. */
+function PendingBanner({
+  client,
+  planId,
+  onDecided,
+}: PendingBannerProps): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function decide(decision: "approve" | "reject"): void {
+    setBusy(true);
+    setError(null);
+    client[decision](planId).then(
+      (next) => {
+        setBusy(false);
+        onDecided(next);
+      },
+      (failure: unknown) => {
+        setBusy(false);
+        setError(messageOf(failure));
+      },
+    );
+  }
+
+  return (
+    <section className="row row--warn" aria-label="New plan">
+      <div className="row__text">
+        <span className="row__title">New plan waiting for your approval</span>
+        <span className="muted">
+          It passed the guardrails. Approve it to make it your active plan.
+        </span>
+      </div>
+      <div className="row__actions">
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={() => {
+            decide("reject");
+          }}
+        >
+          Reject
+        </button>
+        <button
+          type="button"
+          className="button button--primary"
+          disabled={busy}
+          onClick={() => {
+            decide("approve");
+          }}
+        >
+          Approve
+        </button>
+      </div>
+      {error !== null && (
+        <p role="alert" className="form-error plan-error">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }

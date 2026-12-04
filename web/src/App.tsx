@@ -9,6 +9,7 @@ import {
   fetchRunReview,
   garminClient,
   paceZonesClient,
+  plansClient,
   settingsClient,
   syncClient,
 } from "./api";
@@ -18,6 +19,7 @@ import type {
   GarminClient,
   HealthClient,
   PaceZonesClient,
+  PlansClient,
   RunReviewClient,
   SettingsClient,
   SyncClient,
@@ -49,6 +51,7 @@ interface AppProps {
   review?: RunReviewClient;
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
+  plans?: PlansClient;
   claude?: ClaudeClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
@@ -68,6 +71,7 @@ export function App({
   review = fetchRunReview,
   settings = settingsClient,
   paceZones = paceZonesClient,
+  plans = plansClient,
   claude = claudeClient,
   mapView = MapView,
   clock = systemClock,
@@ -90,7 +94,13 @@ export function App({
               />
               <Route
                 path="/plan"
-                element={<Plan paceZones={paceZones} activities={activities} />}
+                element={
+                  <Plan
+                    paceZones={paceZones}
+                    activities={activities}
+                    plans={plans}
+                  />
+                }
               />
               <Route path="/settings" element={<Settings claude={claude} />} />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
