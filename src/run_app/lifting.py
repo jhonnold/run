@@ -111,6 +111,11 @@ _GROUP_ORDER = (ExerciseGroup.LEGS, ExerciseGroup.CORE, ExerciseGroup.UPPER)
 _BY_KEY: dict[ExerciseKey, Exercise] = {exercise.key: exercise for exercise in EXERCISES}
 
 
+def exercise_name(key: ExerciseKey) -> str:
+    """The name of the exercise in the catalog."""
+    return _BY_KEY[key].name
+
+
 def allows(gear: frozenset[GearKey], exercise: Exercise) -> bool:
     """Whether the gear holds at least one item of each set that the exercise needs."""
     return all(options & gear for options in exercise.needs)

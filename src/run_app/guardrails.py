@@ -20,7 +20,7 @@ from run_app.guardrail_limits import (
     taper_weeks,
     within,
 )
-from run_app.lifting import heavy_legs
+from run_app.lifting import exercise_name, heavy_legs
 from run_app.lifting import minutes as lift_minutes
 from run_app.models import (
     Disruption,
@@ -201,8 +201,8 @@ def _exercises(proposal: Proposal, context: GuardrailContext) -> list[GuardrailF
     return [
         GuardrailFailure(
             Guardrail.EXERCISES,
-            f"The lifting session on {lift.on} has {e.exercise}, which is not an approved exercise "
-            "that the home gym gear allows.",
+            f"The lifting session on {lift.on} has {exercise_name(e.exercise)}, which is not an "
+            "approved exercise that the home gym gear allows.",
             week_of(context.starts_on, lift.on),
         )
         for lift in proposal.lifts
@@ -212,19 +212,20 @@ def _exercises(proposal: Proposal, context: GuardrailContext) -> list[GuardrailF
 
 
 def _lifting_load(proposal: Proposal, _: GuardrailContext) -> list[GuardrailFailure]:
-    build = [week.lift_sets for week in proposal.weeks if week.phase == Phase.BUILD]
+    build = [w.lift_sets for w in proposal.weeks if w.phase == Phase.BUILD and w.lift_sets > 0]
     if not build:
         return []
+    lowest = min(build)
     return [
         GuardrailFailure(
             Guardrail.LIFTING_LOAD,
             f"The lifting load of {week.phase} week {week.number} is {week.lift_sets} sets (max "
-            f"{_percent(LIFTING_DROP_MAX)} of the lowest build week, {min(build)} sets).",
+            f"{_percent(LIFTING_DROP_MAX)} of the lowest build week with lifting, {lowest} sets).",
             week.number,
         )
         for week in sorted(proposal.weeks, key=lambda w: w.number)
         if week.phase in {Phase.PEAK, Phase.TAPER}
-        and not within(week.lift_sets, min(build) * LIFTING_DROP_MAX)
+        and not within(week.lift_sets, lowest * LIFTING_DROP_MAX)
     ]
 
 

@@ -166,6 +166,8 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(lambda p: _lift_sets(p, 11, 16)),
         # Taper week 14 at 20 sets is equal to the lowest build week.
         _plan(lambda p: _lift_sets(p, 14, 20)),
+        # Build week 6 drops to 14 sets: the 12 sets of the peak and taper weeks are over 75%.
+        _plan(lambda p: _lift_sets(p, 6, 14)),
     ],
     Guardrail.SKELETON_WEEKS: [
         # Week 8 is missing.
@@ -235,11 +237,14 @@ def test_the_design_plan_passes() -> None:
     assert check(without_lifts(design_plan()), context()) == []
 
 
-def test_with_no_build_weeks_any_lifting_load_passes() -> None:
+def test_build_weeks_without_lifting_do_not_set_the_lifting_load() -> None:
     weeks = tuple(
         replace(w, phase=Phase.BASE) if w.phase == Phase.BUILD else w for w in design_plan().weeks
     )
 
+    # Build week 7 has no lifting, so the lowest build week with lifting is 20 sets.
+    assert check(_lift_sets(design_plan(), 7, 0), context()) == []
+    # With no build weeks, any lifting load passes.
     assert check(_lift_sets(replace(design_plan(), weeks=weeks), 11, 20), context()) == []
 
 
