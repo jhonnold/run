@@ -1,0 +1,5 @@
+{"page": 1, "page_count": 2, "exercise_templates": [
+  {"id": "D04AC939", "title": "Squat (Barbell)", "type": "weight_reps", "primary_muscle_group": "quadriceps", "secondary_muscle_groups": ["glutes"], "equipment": "barbell", "is_custom": false, "thumbnail_url": null},
+  {"id": "3BC06AD3", "title": "Goblet Squat", "type": "weight_reps", "primary_muscle_group": "quadriceps", "secondary_muscle_groups": [], "equipment": "dumbbell", "is_custom": false, "thumbnail_url": null},
+  {"id": "99", "title": "Copenhagen plank", "type": "duration", "primary_muscle_group": "abdominals", "secondary_muscle_groups": [], "equipment": "none", "is_custom": true, "thumbnail_url": null}
+]}
