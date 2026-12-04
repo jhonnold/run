@@ -131,7 +131,7 @@ def _heavy_legs(proposal: Proposal, context: GuardrailContext) -> list[Guardrail
             Guardrail.HEAVY_LEGS,
             f"Heavy legs lifting on {lift.on.strftime('%A')} {lift.on}, the day before a hard "
             "session or a long run.",
-            week_of(context.starts_on, lift.on),
+            week_of(context.starts_on, lift.on + timedelta(days=1)),
         )
         for lift in proposal.lifts
         if heavy_legs(lift) and lift.on + timedelta(days=1) in hard_or_long

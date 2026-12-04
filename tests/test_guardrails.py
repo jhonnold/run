@@ -290,7 +290,7 @@ MAINTENANCE_BREAKERS: dict[Guardrail, list[Breaker]] = {
         # A 30 mi target from a 24 mi baseline: week 2 aims at 29 mi and stays at 24.
         _target(30, 24),
         # A 30 mi target with no baseline: week 1 aims at 30 mi.
-        _target(30, 0),
+        _target(30, 0, [20, 22, 24.2, 26.6]),
         # A 25 mi target from 18 mi: flat at 19.8 mi falls behind the ramp in week 3.
         _target(25, 18, [19.8] * 4),
     ],
