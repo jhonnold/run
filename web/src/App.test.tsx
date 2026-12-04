@@ -4459,6 +4459,11 @@ describe("Activities", () => {
       fireEvent.click(screen.getByRole("button", { name: filter }));
 
       expect(names()).toEqual(shown);
+      expect(
+        within(screen.getByRole("table"))
+          .queryAllByRole("link")
+          .map((link) => link.textContent),
+      ).toEqual(shown.filter((name) => name !== "No activity"));
     });
 
     it("shows the partial activities and the missed sessions on the phone with that filter", async () => {
