@@ -224,9 +224,25 @@ export interface Activity {
 /** [latitude, longitude] pairs along a route. */
 export type Thumbnail = [number, number][];
 
+/** The session that an activity links to. A lifting session has no run type or distance. */
+export interface ActivitySession {
+  id: number | null;
+  /** The ISO date (YYYY-MM-DD) of the session. */
+  on: string;
+  kind: "run" | "lift";
+  runType: RunType | null;
+  description: string;
+  distanceM: number | null;
+  state: SessionState;
+}
+
 /** An activity in the list, with its route thumbnail once its file has been read. */
 export interface ListedActivity extends Activity {
   thumbnail: Thumbnail | null;
+  /** The linked session: in the active plan, else in the replaced plan approved last. */
+  session: ActivitySession | null;
+  /** No session links to the activity, and it started on or after the first plan day. */
+  unplanned: boolean;
 }
 
 /** Read the activities that started on or after an ISO date, or all of them. */
@@ -288,11 +304,56 @@ function parseThumbnail(item: unknown): Thumbnail | null {
   });
 }
 
+/** The linked session of an activity, or null. A bad body throws `Failure`. */
+export function parseActivitySession(
+  item: unknown,
+  Failure: new (message: string) => Error,
+): ActivitySession | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "id" in item &&
+    isNumberOrNull(item.id) &&
+    "on" in item &&
+    typeof item.on === "string" &&
+    "kind" in item &&
+    (item.kind === "run" || item.kind === "lift") &&
+    "run_type" in item &&
+    (item.run_type === null || isOneOf(RUN_TYPES, item.run_type)) &&
+    "description" in item &&
+    typeof item.description === "string" &&
+    "distance_m" in item &&
+    isNumberOrNull(item.distance_m) &&
+    "state" in item &&
+    isOneOf(SESSION_STATES, item.state)
+  ) {
+    return {
+      id: item.id,
+      on: item.on,
+      kind: item.kind,
+      runType: item.run_type,
+      description: item.description,
+      distanceM: item.distance_m,
+      state: item.state,
+    };
+  }
+  throw new Failure(INVALID);
+}
+
 function parseListedActivity(item: unknown): ListedActivity {
-  if (typeof item === "object" && item !== null && "thumbnail" in item) {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "thumbnail" in item &&
+    "session" in item &&
+    "unplanned" in item &&
+    typeof item.unplanned === "boolean"
+  ) {
     return {
       ...parseActivity(item),
       thumbnail: parseThumbnail(item.thumbnail),
+      session: parseActivitySession(item.session, ActivitiesError),
+      unplanned: item.unplanned,
     };
   }
   throw new ActivitiesError(INVALID);

@@ -364,6 +364,62 @@ def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
     assert plans.get(new.id) == new
 
 
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_activity_shows_its_session_of_the_active_plan_else_of_the_last_replaced(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    fakes = FakePlanBuildStore()
+    builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
+    plans = SqlPlanStore(migrated_engine) if sql else FakePlanStore(fakes)
+    x, y, strength = (
+        _ran(1, day(1, 1), 8000),
+        _ran(2, day(1, 2), 8000),
+        a_strength(3, day(1, 0), 30),
+    )
+    z = _ran(4, day(1, 3), 8000)
+    SqlActivityStore(migrated_engine).upsert([x, y, strength, z])
+    early = STARTS_ON - timedelta(weeks=1)
+    pending = plans.add_pending(_built(builds), design_plan(), early, BASELINE_M, AT)
+    assert (plans.first_plan_day(), plans.sessions_of([1, 2, 3])) == (None, {})
+    first = plans.approve(pending.id, AT, design_plan())  # The fake gives ids this way.
+    a, b = first.sessions[:2]
+    plans.save_links(
+        first.id,
+        [replace(a, activity=x), replace(b, activity=y)],
+        [replace(first.lifts[0], activity=strength)],
+    )
+    first = plans.get(first.id)
+    assert first is not None
+    # A pending plan holds the links the other way round, and one more, and is never read.
+    swapped = design_plan()
+    sessions = (
+        replace(swapped.sessions[0], activity=y),
+        replace(swapped.sessions[1], activity=x),
+        replace(swapped.sessions[2], activity=z),
+    )
+    swapped = replace(swapped, sessions=sessions + swapped.sessions[3:])
+    second = plans.add_pending(_built(builds), swapped, STARTS_ON, BASELINE_M, AT)
+
+    assert plans.sessions_of([1, 2, 3, 4]) == {
+        1: first.sessions[0],
+        2: first.sessions[1],
+        3: first.lifts[0],
+    }
+
+    second = plans.approve(second.id, AT + timedelta(hours=1))
+    plans.approve(
+        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id,
+        AT + timedelta(hours=2),
+    )
+    # Two replaced plans link x: the one approved last shows. Only the first links the lift.
+    assert plans.sessions_of([1, 2, 3]) == {
+        1: second.sessions[1],
+        2: second.sessions[0],
+        3: first.lifts[0],
+    }
+    assert plans.first_plan_day() == early
+
+
 def _active(plans: SqlPlanStore | FakePlanStore) -> Plan:
     plan = plans.active()
     assert plan is not None

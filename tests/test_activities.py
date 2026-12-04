@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -9,6 +10,8 @@ from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlHeartRateZoneStore,
+    SqlPlanBuildStore,
+    SqlPlanStore,
     SqlSyncLog,
 )
 from run_app.adapters.fit import FitRecordingReader
@@ -23,6 +26,7 @@ from run_app.models import (
     ActivityType,
     HeartRateZones,
     LatLon,
+    SessionState,
     StoredGarminKey,
 )
 from tests.fakes import (
@@ -36,6 +40,7 @@ from tests.fakes import (
     a_run,
 )
 from tests.fit_files import START_LAT, START_LON, FitLap, north_of_start, recorded_run
+from tests.plans import HALF, design_plan
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 
@@ -58,6 +63,7 @@ def client_with(
         now=clock.now,
         interval=timedelta(minutes=30),
         linker=FakeLinker(),
+        sessions=SqlPlanStore(engine),
     )
     app = build_app()
     app.dependency_overrides[sync_manager] = lambda: manager
@@ -99,6 +105,13 @@ def test_the_activities_show_once_after_two_syncs(migrated_engine: Engine) -> No
     with client_with(migrated_engine, source, FakeClock()) as client:
         client.post("/api/garmin/sync")
         client.post("/api/garmin/sync")
+        # A plan from Monday, November 16, whose first session links to the run of the 24th.
+        plans = SqlPlanStore(migrated_engine)
+        build = SqlPlanBuildStore(migrated_engine).start(HALF, FakeClock.START)
+        pending = plans.add_pending(build.id, design_plan(), date(2026, 11, 16), 0, FakeClock.START)
+        plan = plans.approve(pending.id, FakeClock.START)
+        linked = replace(plan.sessions[0], activity=a_run(1, 24), state=SessionState.PARTIAL)
+        plans.save_links(plan.id, [linked], [])
 
         everything = client.get("/api/activities").json()["activities"]
         recent = client.get("/api/activities", params={"since": "2026-11-25"}).json()
@@ -113,8 +126,22 @@ def test_the_activities_show_once_after_two_syncs(migrated_engine: Engine) -> No
         "distance_m": 6470.0,
         "average_hr": 138,
         "thumbnail": None,
+        "session": None,
+        "unplanned": True,
     }
     assert everything[1]["thumbnail"] == [[40.0, -74.0], [40.12346, -74.0]]
+    assert (everything[1]["session"], everything[1]["unplanned"]) == (
+        {
+            "id": linked.id,
+            "on": linked.on.isoformat(),
+            "kind": "run",
+            "run_type": "easy",
+            "description": linked.description,
+            "distance_m": linked.distance_m,
+            "state": "partial",
+        },
+        False,
+    )
     assert [a["garmin_id"] for a in recent["activities"]] == [2]
 
 

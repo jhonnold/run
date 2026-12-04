@@ -994,6 +994,8 @@ describe("Today", () => {
       distanceM: miles === null ? null : miles * METERS_PER_MILE,
       averageHr: 140,
       thumbnail: null,
+      session: null,
+      unplanned: false,
     };
   }
 
@@ -1425,6 +1427,8 @@ describe("Pace zones", () => {
       startedAt: "2026-11-28T08:00:00",
       averageHr: 160,
       thumbnail: null,
+      session: null,
+      unplanned: false,
     };
     const strides = { ...park, garminId: 7, name: "Strides", distanceM: 800 };
     const lift = {
@@ -4033,6 +4037,8 @@ describe("Activities", () => {
       [40.01, -74.01],
       [40.02, -74],
     ],
+    session: null,
+    unplanned: false,
   };
   const lift: ListedActivity = {
     garminId: 1,
@@ -4043,6 +4049,8 @@ describe("Activities", () => {
     distanceM: null,
     averageHr: 112,
     thumbnail: null,
+    session: null,
+    unplanned: false,
   };
   const synced: SyncStatus = {
     lastSyncedAt: "2026-11-29T16:12:00Z",
@@ -4521,7 +4529,10 @@ describe("Run review", () => {
 
   it("opens from the activity list and links back", async () => {
     renderAt("/activities", {
-      activities: () => Promise.resolve([{ ...run, thumbnail: null }]),
+      activities: () =>
+        Promise.resolve([
+          { ...run, thumbnail: null, session: null, unplanned: false },
+        ]),
       review: reviewOf(intervals),
     });
 

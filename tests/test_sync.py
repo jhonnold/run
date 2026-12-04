@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -21,16 +22,32 @@ from run_app.errors import (
 )
 from run_app.managers.poller import CHECK_SECONDS, LINK_SECONDS, link_sessions, poll_garmin
 from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
-from run_app.models import GarminFetch, HeartRateZones, StoredGarminKey, SyncStatus
+from run_app.models import (
+    ExerciseKey,
+    GarminFetch,
+    HandMark,
+    HeartRateZones,
+    Plan,
+    PlanKind,
+    PlanState,
+    RunType,
+    SessionState,
+    StoredGarminKey,
+    SyncStatus,
+)
 from tests.fakes import (
     FakeActivitySource,
     FakeClock,
     FakeGarminKeyStore,
     FakeHeartRateZoneSource,
     FakeLinker,
+    FakePlanBuildStore,
+    FakePlanStore,
     FakeRouteRecorder,
     a_run,
+    a_strength,
 )
+from tests.plans import HALF, lift, run
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 INTERVAL = timedelta(minutes=30)
@@ -45,6 +62,7 @@ def manager_with(  # noqa: PLR0913
     *,
     hr_zones: FakeHeartRateZoneSource | None = None,
     linker: FakeLinker | None = None,
+    sessions: FakePlanStore | None = None,
 ) -> SyncManager:
     return SyncManager(
         source,
@@ -58,6 +76,7 @@ def manager_with(  # noqa: PLR0913
         now=clock.now,
         interval=INTERVAL,
         linker=linker if linker is not None else FakeLinker(),
+        sessions=sessions if sessions is not None else FakePlanStore(FakePlanBuildStore()),
     )
 
 
@@ -89,6 +108,46 @@ def test_a_second_sync_adds_no_duplicate(migrated_engine: Engine) -> None:
     with Session(migrated_engine) as session:
         # Each sync keeps the search response and the heart rate zones response.
         assert session.scalar(select(func.count()).select_from(GarminResponseRow)) == 4
+
+
+def test_each_activity_has_its_session_or_is_unplanned_from_the_first_plan_day(
+    migrated_engine: Engine,
+) -> None:
+    before, linked, unlinked = a_run(1, 10), a_run(2, 24), a_run(3, 25)
+    strength = a_strength(4, date(2026, 11, 25), 40)
+    session = replace(
+        run(date(2026, 11, 24), RunType.EASY, 4), id=7, activity=linked, state=SessionState.PARTIAL
+    )
+    # A strength activity on the day of a marked lift links to it, so it is not unplanned.
+    marked = replace(
+        lift(date(2026, 11, 25), "Lift A", [(ExerciseKey.GOBLET_SQUAT, 3, 8, 25)]),
+        id=8,
+        state=SessionState.COMPLETED,
+        mark=HandMark(38, FakeClock.START),
+        activity=strength,
+    )
+    plan = Plan(
+        1,
+        PlanKind.EVENT,
+        PlanState.ACTIVE,
+        HALF,
+        date(2026, 11, 16),
+        0,
+        (),
+        (session,),
+        FakeClock.START,
+    )
+    plans = FakePlanStore(FakePlanBuildStore(), replace(plan, lifts=(marked,)))
+    source = FakeActivitySource((before, linked, unlinked, strength))
+    manager = manager_with(migrated_engine, source, FakeClock(), sessions=plans)
+    manager.sync()
+
+    listed = {a.activity.garmin_id: (a.session, a.unplanned) for a in manager.activities()}
+
+    assert listed == {1: (None, False), 2: (session, False), 3: (None, True), 4: (marked, False)}
+    # Before the first plan, no activity is unplanned.
+    alone = manager_with(migrated_engine, source, FakeClock())
+    assert {a.unplanned for a in alone.activities()} == {False}
 
 
 def test_a_sync_keeps_the_heart_rate_zones(migrated_engine: Engine) -> None:
