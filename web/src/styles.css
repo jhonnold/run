@@ -2718,3 +2718,13 @@ a.activity-name:hover {
   font-size: 15px;
   font-weight: 600;
 }
+
+/* Recovery block */
+
+.result__time {
+  font-family: var(--font-display);
+  font-size: 40px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
