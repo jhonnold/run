@@ -5,6 +5,7 @@ from itertools import count
 
 import pytest
 
+from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adjustments import (
     added_failures,
     apply_moves,
@@ -20,6 +21,8 @@ from run_app.models import (
     AdjustedSession,
     AdjustmentKind,
     AdjustmentProposal,
+    AdjustmentRequest,
+    DistanceUnit,
     Guardrail,
     HandMark,
     Plan,
@@ -34,9 +37,23 @@ from run_app.models import (
     TriggerKind,
     Weekday,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, context, day, design_plan, run, with_week
+from run_app.plan import ZONE_OF, maintenance_weeks
+from tests.plans import (
+    HALF,
+    MILE_M,
+    STARTS_ON,
+    TEMPLATE,
+    active,
+    context,
+    day,
+    design_plan,
+    maintenance_context,
+    run,
+    with_week,
+)
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
+MILES, FRI = DistanceUnit.MILES, Weekday.FRIDAY
 TODAY = day(1, 2)
 """Wednesday of week 1."""
 
@@ -248,3 +265,92 @@ def test_only_the_failures_that_a_move_adds_count() -> None:
         Guardrail.LONG_RUN_DAY
     ]
     assert added_failures(plan, sunday_long, saturday) == ()
+
+
+SEED_TEMPLATE = replace(
+    TEMPLATE,
+    run_days=frozenset({Weekday.MONDAY, Weekday.WEDNESDAY, Weekday.FRIDAY, Weekday.SATURDAY}),
+    long_run_day=Weekday.SATURDAY,
+    lifting_days=frozenset(),
+)
+SEED_TODAY = day(2, 2)
+
+
+def _seed_plan() -> Plan:
+    """The shape of the e2e seed: a maintenance plan whose week 1 has a missed easy run, a missed
+    threshold run and a long run, week 2 empty, and weeks 3 and 4 with an easy run on Monday, a
+    threshold run on Wednesday and a long run on Saturday. Friday is a free run day."""
+    week = [(0, RunType.EASY, 5_000.0), (2, RunType.THRESHOLD, 8_000.0), (5, RunType.LONG, 16e3)]
+    sessions = tuple(
+        RunSession(day(w, d), t, m, ZONE_OF[t], "Hill reps" if t is RunType.THRESHOLD else "")
+        for w in (1, 3, 4)
+        for d, t, m in week
+    )
+    missed = SessionState.MISSED
+    sessions = (
+        replace(sessions[0], state=missed),
+        replace(sessions[1], state=missed),
+        *sessions[2:],
+    )
+    weeks = maintenance_weeks(STARTS_ON, range(1, 5), sessions, ())
+    return replace(active(Proposal(weeks, sessions)), kind=PlanKind.MAINTENANCE, event=None)
+
+
+def _seed_request(proposer: GeneratedProposer) -> tuple[Plan, Proposal, AdjustmentRequest]:
+    plan = _seed_plan()
+    trigger = Trigger(TriggerKind.MISSED, "missed:threshold", plan.sessions[1])
+    movable = movable_sessions(plan, SEED_TODAY, trigger)
+    request = AdjustmentRequest(plan, trigger, movable, SEED_TODAY, MILES, SEED_TEMPLATE)
+    return (
+        plan,
+        apply_moves(plan, movable, proposer.propose_adjustment(request), SEED_TODAY),
+        request,
+    )
+
+
+def test_the_fake_moves_an_easy_run_to_a_free_run_day_and_adds_no_failure() -> None:
+    plan, after, _ = _seed_request(GeneratedProposer())
+    seed = replace(maintenance_context(), template=SEED_TEMPLATE)
+
+    assert added_failures(_proposal(plan), after, seed) == ()
+    assert changed_sessions(plan, after) == (
+        AdjustedSession(plan.sessions[3], replace(plan.sessions[3], on=day(3, 4))),
+    )
+
+    week_1 = replace(context(), template=replace(TEMPLATE, run_days=TEMPLATE.run_days | {FRI}))
+    design = _plan()
+    trigger = Trigger(TriggerKind.PACE, "activity:9", design.sessions[1])
+    movable = movable_sessions(design, TODAY, trigger)
+    request = AdjustmentRequest(design, trigger, movable, TODAY, MILES, week_1.template)
+    moves = GeneratedProposer(retry=True).propose_adjustment(request)
+    moved = apply_moves(design, movable, moves, TODAY)
+
+    assert moves.reason == (
+        "Moved Thursday's easy run to Friday to keep the week balanced after the threshold run "
+        "off its pace."
+    )
+    assert added_failures(_proposal(design), moved, week_1) == ()
+
+
+def test_the_fake_retry_first_breaks_the_run_days_then_passes() -> None:
+    proposer = GeneratedProposer(retry=True)
+    plan, first, request = _seed_request(proposer)
+    seed = replace(maintenance_context(), template=SEED_TEMPLATE)
+
+    failures = added_failures(_proposal(plan), first, seed)
+    assert [f.guardrail for f in failures] == [Guardrail.RUN_DAYS]
+    assert first.sessions[3].on == day(3, 1)
+
+    answer = proposer.propose_adjustment(replace(request, failures=failures))
+    second = apply_moves(plan, request.movable, answer, SEED_TODAY)
+    assert added_failures(_proposal(plan), second, seed) == ()
+
+
+def test_the_fake_with_no_free_run_day_has_no_answer() -> None:
+    plan = _plan()
+    trigger = _pace(plan)
+    movable = movable_sessions(plan, TODAY, trigger)
+    request = AdjustmentRequest(plan, trigger, movable, TODAY, MILES, TEMPLATE)
+
+    with pytest.raises(InvalidProposalError, match="No easy run can move"):
+        GeneratedProposer().propose_adjustment(request)

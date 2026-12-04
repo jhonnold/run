@@ -1,4 +1,5 @@
-"""A proposer that builds a plan or rebuilds a lifting session in code and calls no one.
+"""A proposer that builds a plan, rebuilds a lifting session or moves an easy run in code and calls
+no one.
 
 Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fake-retry`), with
 a login probe that runs no CLI.
@@ -19,6 +20,8 @@ from run_app.guardrail_limits import (
 )
 from run_app.lifting import exercise
 from run_app.models import (
+    AdjustmentProposal,
+    AdjustmentRequest,
     ClaudeLogin,
     Event,
     Exercise,
@@ -33,7 +36,10 @@ from run_app.models import (
     ProposalRequest,
     RunSession,
     RunType,
+    SessionMove,
     SkeletonWeek,
+    Trigger,
+    TriggerKind,
     TuneUpRace,
     Weekday,
 )
@@ -138,6 +144,51 @@ class GeneratedProposer:
                 LiftExercise(pick.key, old.sets, TIMED_S if pick.timed else REPS, old.load_kg)
             )
         return replace(request.session, exercises=tuple(picked), profile=request.profile)
+
+    def propose_adjustment(self, request: AdjustmentRequest) -> AdjustmentProposal:
+        """Move the first movable easy run whose week has a free run day after today, a run day
+        of the template with no run, to the earliest such day. An easy run moved to a free run
+        day breaks no guardrail.
+
+        With `retry`, the first try moves it to the first day after today in its week that is
+        not a run day and has no run, which breaks only `run_days`. With no such day, the first
+        try is the valid one.
+        """
+        first = self._retry and request.previous is None and not request.failures
+        run_dates = {s.on for s in request.plan.sessions}
+        for number, session in enumerate(request.movable, start=1):
+            if not isinstance(session, RunSession) or session.run_type is not RunType.EASY:
+                continue
+            monday = session.on - timedelta(days=session.on.weekday())
+            later = [
+                (day, monday + timedelta(days=n))
+                for n, day in enumerate(Weekday)
+                if monday + timedelta(days=n) > request.today
+            ]
+            open_days = [(day, on) for day, on in later if on not in run_dates]
+            free = [day for day, _ in open_days if day in request.template.run_days]
+            if not free:
+                continue
+            off = [day for day, _ in open_days if day not in request.template.run_days]
+            day = off[0] if first and off else free[0]
+            reason = (
+                f"Moved {session.on:%A}'s easy run to {day.capitalize()} to keep the week "
+                f"balanced after the {_trigger_name(request.trigger)}."
+            )
+            return AdjustmentProposal((SessionMove(number, day),), reason)
+        msg = "No easy run can move inside its week."
+        raise InvalidProposalError(msg)
+
+
+def _trigger_name(trigger: Trigger) -> str:
+    run = f"{trigger.session.run_type} run"
+    names = {
+        TriggerKind.MISSED: f"missed {run}",
+        TriggerKind.PARTIAL: f"partial {run}",
+        TriggerKind.PACE: f"{run} off its pace",
+        TriggerKind.HEART_RATE: f"{run} with a high heart rate",
+    }
+    return names[trigger.kind]
 
 
 def _meters(
