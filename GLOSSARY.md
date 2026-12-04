@@ -44,7 +44,15 @@ The training focus of one skeleton week: base, build, peak or taper.
 
 ## Detail window
 
-The next 2 weeks of a plan. Only these weeks have full sessions.
+The weeks of a plan that have full sessions. In an event plan, they are the next 2 weeks. In a maintenance plan, they are all 4 weeks.
+
+## Weekly volume target
+
+The weekly volume that a maintenance plan holds. Each week aims at the target, or at 10% over the highest earlier week or aim when that is lower, so that a target far above the baseline ramps up over the 4 weeks. Each week is at least 90% of its aim and at most 110% of the target.
+
+## Light quality session
+
+The one hard session of each week of a maintenance plan: a threshold run of at most 20% of the week's volume. Strides, fartlek and tempo go in its description.
 
 ## Session
 

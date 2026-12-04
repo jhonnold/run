@@ -648,6 +648,7 @@ class Proposal:
 
 class PlanKind(StrEnum):
     EVENT = "event"
+    MAINTENANCE = "maintenance"
 
 
 class PlanState(StrEnum):
@@ -698,6 +699,8 @@ class Guardrail(StrEnum):
     DISRUPTIONS = "disruptions"
     EXERCISES = "exercises"
     LIFTING_LOAD = "lifting_load"
+    WEEKLY_TARGET = "weekly_target"
+    LIGHT_QUALITY = "light_quality"
     SKELETON_WEEKS = "skeleton_weeks"
     DETAIL_WINDOW = "detail_window"
     RUN_DAYS = "run_days"
@@ -705,6 +708,7 @@ class Guardrail(StrEnum):
     LONG_RUN_DAY = "long_run_day"
     SESSION_LENGTH = "session_length"
     VOLUME_MATCH = "volume_match"
+    LIFTING_SESSIONS = "lifting_sessions"
     PROPOSAL_SHAPE = "proposal_shape"
 
 
@@ -734,9 +738,13 @@ class Disruption:
 
 @dataclass(frozen=True)
 class GuardrailContext:
-    """What the guardrails check a plan against, besides the plan."""
+    """What the guardrails check a plan against, besides the plan.
 
-    event: Event
+    An event plan has an event. A maintenance plan has none, and has a weekly volume target in
+    meters.
+    """
+
+    event: Event | None
     starts_on: date
     template: WeeklyTemplate
     baseline_weekly_m: float
@@ -747,6 +755,10 @@ class GuardrailContext:
     gym_exercises: frozenset[ExerciseKey] = frozenset()
     """The exercises that the gym profile allows: full gear, less those that the runner turned
     down."""
+    weekly_target_m: float | None = None
+    first_week: int = 1
+    """The first week to check. A rebuild keeps the weeks before it, so their failures do not
+    count. Failures with no week always count."""
 
 
 @dataclass(frozen=True)

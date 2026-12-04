@@ -1,4 +1,5 @@
-"""The design plan: a half marathon in 16 weeks that passes every guardrail, and its context."""
+"""The design plan: a half marathon in 16 weeks that passes every guardrail, and its context.
+Also a maintenance plan of 4 weeks at 24 mi that passes, and its context."""
 
 from collections.abc import Sequence
 from dataclasses import replace
@@ -24,7 +25,7 @@ from run_app.models import (
     WeeklyTemplate,
 )
 from run_app.pace_zones import pace_zones
-from run_app.plan import ZONE_OF
+from run_app.plan import MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks
 
 MILE_M = 1609.344
 LB_KG = 0.45359237
@@ -173,3 +174,55 @@ def with_run(proposal: Proposal, on: date, run_type: RunType, miles: float) -> P
     """The proposal with the session on `on` replaced by a run."""
     sessions = tuple(run(on, run_type, miles) if s.on == on else s for s in proposal.sessions)
     return replace(proposal, sessions=sessions)
+
+
+MAINTENANCE_TEMPLATE = replace(
+    TEMPLATE, lifting_days=frozenset({Weekday.TUESDAY, Weekday.THURSDAY})
+)
+_MAINTENANCE_WEEK = [
+    (1, RunType.EASY, 5),
+    (2, RunType.THRESHOLD, 4.5),
+    (3, RunType.EASY, 4.5),
+    (5, RunType.EASY, 2.5),
+    (6, RunType.LONG, 7.5),
+]
+"""(day after Monday, run type, miles) of a 24 mi week, with a threshold run on Wednesday."""
+_MAINTENANCE_LIFTS = [(1, _LIFTS[1][1], _LIFTS[1][2]), (3, _LIFTS[0][1], _LIFTS[0][2])]
+"""Body weight legs on Tuesday, the day before the threshold run, and heavy legs on Thursday."""
+
+
+def maintenance(proposal: Proposal) -> Proposal:
+    """The proposal with its week rows derived again from its sessions, for weeks 1 to 4."""
+    weeks = maintenance_weeks(
+        STARTS_ON, range(1, MAINTENANCE_WEEKS + 1), proposal.sessions, proposal.lifts
+    )
+    return replace(proposal, weeks=weeks)
+
+
+def maintenance_plan(volumes_mi: Sequence[float] = (24, 24, 24, 24)) -> Proposal:
+    """4 full weeks: each run scaled to its week's volume, and lifts on Tuesday and Thursday."""
+    sessions = tuple(
+        run(day(w, d), t, mi * volume / 24)
+        for w, volume in enumerate(volumes_mi, start=1)
+        for d, t, mi in _MAINTENANCE_WEEK
+    )
+    lifts = tuple(
+        lift(day(w, d), text, exercises)
+        for w in range(1, MAINTENANCE_WEEKS + 1)
+        for d, text, exercises in _MAINTENANCE_LIFTS
+    )
+    return maintenance(Proposal((), sessions, lifts))
+
+
+def maintenance_context(target_mi: float = 24, baseline_mi: float = 24) -> GuardrailContext:
+    """No event, a weekly volume target, and lifting on Tuesday and Thursday."""
+    return GuardrailContext(
+        event=None,
+        starts_on=STARTS_ON,
+        template=MAINTENANCE_TEMPLATE,
+        baseline_weekly_m=baseline_mi * MILE_M,
+        zones=ZONES,
+        exercises=allowed(GEAR),
+        gym_exercises=allowed(FULL_GYM),
+        weekly_target_m=target_mi * MILE_M,
+    )
