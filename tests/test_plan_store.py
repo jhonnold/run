@@ -824,9 +824,10 @@ def test_an_adjustment_cannot_move_a_session_of_another_plan(migrated_engine: En
     assert adjustments.list()[0].status is AdjustmentStatus.RUNNING
 
 
+@pytest.mark.parametrize("rebuild", [True, False], ids=["rebuild", "removal"])
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_a_recovery_block_replaces_the_active_event_plan_and_keeps_its_result(
-    migrated_engine: Engine, *, sql: bool
+    migrated_engine: Engine, *, sql: bool, rebuild: bool
 ) -> None:
     fakes = FakePlanBuildStore()
     builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
@@ -836,6 +837,14 @@ def test_a_recovery_block_replaces_the_active_event_plan_and_keeps_its_result(
     starts_on = block_start(HALF.run_on)
     block = recovery_block(starts_on, 2, MAINTENANCE_TEMPLATE, ZONES, 64_000, today=starts_on)
     assert plans.event_result() is None
+    # A rebuild of the event plan, or a removal with no base plan, waits for approval.
+    build = (
+        builds.start(HALF, AT, base_plan_id=event_plan.id)
+        if rebuild
+        else builds.start_maintenance(BASELINE_M, None, AT)
+    )
+    waiting = plans.add_pending(build.id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    builds.finish(build.id, BuildState.READY, AT, plan_id=waiting.id)
 
     added = plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT)
 
@@ -847,6 +856,9 @@ def test_a_recovery_block_replaces_the_active_event_plan_and_keeps_its_result(
     )
     assert [replace(m, id=None) for m in added.mobility] == list(block.mobility)
     assert plans.get(event_plan.id) == replace(event_plan, state=PlanState.REPLACED)
+    # The rebuild is rejected, so it can never replace the block. The removal stays.
+    state = PlanState.REJECTED if rebuild else PlanState.PENDING
+    assert plans.get(waiting.id) == replace(waiting, state=state)
     # A second start finds the event plan replaced, and writes nothing.
     assert plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT) is None
     assert plans.active() == added

@@ -920,7 +920,8 @@ class SqlPlanStore:
         at: datetime,
     ) -> Plan | None:
         """Replace the active event plan with the recovery block of its goal event, active at
-        once, in one transaction. None, and nothing written, when that event plan is no longer
+        once, in one transaction. A pending rebuild of the event plan is rejected: approved later,
+        it would replace the block. None, and nothing written, when that event plan is no longer
         the active event plan."""
         try:
             with Session(self._engine) as session, session.begin():
@@ -936,6 +937,14 @@ class SqlPlanStore:
                 ):
                     return None
                 event_plan.state = PlanState.REPLACED.value
+                rebuilds = select(PlanBuildRow.plan_id).where(
+                    PlanBuildRow.base_plan_id == event_plan_id
+                )
+                session.execute(
+                    update(PlanRow)
+                    .where(PlanRow.state == PlanState.PENDING.value, PlanRow.id.in_(rebuilds))
+                    .values(state=PlanState.REJECTED.value)
+                )
                 row = PlanRow(
                     kind=PlanKind.RECOVERY.value,
                     state=PlanState.ACTIVE.value,

@@ -661,8 +661,8 @@ class FakePlanStore:
         baseline_weekly_m: float,
         at: datetime,
     ) -> Plan | None:
-        """Like the database: None unless the event plan is the active event plan. The sessions
-        get new ids."""
+        """Like the database: None unless the event plan is the active event plan. A pending
+        rebuild of it is rejected. The sessions get new ids."""
         event_plan = self.get(event_plan_id)
         if (
             event_plan is None
@@ -672,6 +672,10 @@ class FakePlanStore:
         ):
             return None
         self._set(event_plan_id, state=PlanState.REPLACED)
+        for p in self.plans:
+            build = self._builds.of_plan(p.id)
+            if p.state is PlanState.PENDING and build and build.base_plan_id == event_plan_id:
+                self._set(p.id, state=PlanState.REJECTED)
         old = [s.id or 0 for p in self.plans for s in (*p.sessions, *p.lifts, *p.mobility)]
         ids = count(max(old, default=0) + 1)
         plan = Plan(
