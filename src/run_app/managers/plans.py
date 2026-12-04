@@ -1,9 +1,10 @@
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from typing import Protocol
 
 from run_app.baseline import effective_values
-from run_app.errors import BuildInProgressError, InvalidEventError, MissingPlanInputError
+from run_app.errors import InvalidEventError, MissingPlanInputError
 from run_app.models import (
     Baseline,
     BuildState,
@@ -34,7 +35,9 @@ class Proposer(Protocol):
 
 
 class PlanBuildStore(Protocol):
-    def start(self, event: Event, at: datetime) -> PlanBuild: ...
+    def start(self, event: Event, at: datetime) -> PlanBuild:
+        """Store a running build. Raise `BuildInProgressError` when one is running."""
+        ...
 
     def add_try(self, build_id: int, failures: Sequence[GuardrailFailure]) -> None:
         """Count one more call to Claude, and keep the failures of its proposal."""
@@ -92,9 +95,7 @@ class PlanManager:
 
     def start(self, event: Event) -> PlanBuild:
         """Store the event and a running build."""
-        latest = self._builds.latest()
-        if latest is not None and latest.state is BuildState.RUNNING:
-            raise BuildInProgressError
+        event = replace(event, name=event.name.strip())
         self._request(event)
         return self._builds.start(event, self._now())
 

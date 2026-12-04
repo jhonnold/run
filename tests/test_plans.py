@@ -41,7 +41,7 @@ class Setup:
 
 def test_one_build_at_a_time_and_a_restart_ends_it() -> None:
     setup = Setup()
-    build = setup.manager.start(HALF)
+    build = setup.manager.start(replace(HALF, name=" Spring Half "))
     assert (build.event, build.state, build.started_at) == (HALF, BuildState.RUNNING, NOW)
     assert setup.manager.latest_build() == build
 

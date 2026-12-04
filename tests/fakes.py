@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
-from run_app.errors import GarminKeyRejectedError
+from run_app.errors import BuildInProgressError, GarminKeyRejectedError
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -284,6 +284,8 @@ class FakePlanBuildStore:
         self.calls: dict[int, int] = {}
 
     def start(self, event: Event, at: datetime) -> PlanBuild:
+        if any(build.state is BuildState.RUNNING for build in self.builds.values()):
+            raise BuildInProgressError
         build_id = len(self.builds) + 1
         build = PlanBuild(build_id, event, BuildState.RUNNING, (), None, None, at, None)
         self.builds[build_id] = build
