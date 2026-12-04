@@ -79,7 +79,8 @@ class HealthSignalsManager:
         if last_success is None:
             start = end - timedelta(days=FIRST_SYNC_DAYS - 1)
         else:
-            start = last_success.started_at.date() - timedelta(days=OVERLAP_DAYS)
+            # `today` is the host's local date, so take the local date of the last good read.
+            start = last_success.started_at.astimezone().date() - timedelta(days=OVERLAP_DAYS)
         error = None
         try:
             fetched = self._source.fetch(key.api_key, start, end)

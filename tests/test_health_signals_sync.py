@@ -1,3 +1,5 @@
+import time
+from collections.abc import Iterator
 from datetime import date
 
 import pytest
@@ -37,7 +39,7 @@ def manager_with(
         FakeGarminKeyStore(key),
         SqlHealthSignalStore(engine),
         log if log is not None else SqlSyncLog(engine),
-        today=lambda: clock.now().date(),
+        today=lambda: clock.now().astimezone().date(),
         now=clock.now,
     )
 
@@ -47,6 +49,17 @@ def responses(engine: Engine) -> int | None:
         return session.scalar(select(func.count()).select_from(GarminResponseRow))
 
 
+@pytest.fixture
+def auckland(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A host 13 hours ahead of UTC, where FakeClock.START is already the next day."""
+    monkeypatch.setenv("TZ", "Pacific/Auckland")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.usefixtures("auckland")
 def test_the_first_read_covers_a_year_and_later_ones_start_3_days_before_the_last(
     migrated_engine: Engine,
 ) -> None:
@@ -59,8 +72,8 @@ def test_the_first_read_covers_a_year_and_later_ones_start_3_days_before_the_las
     manager.sync()
 
     assert source.windows == [
-        (date(2025, 11, 30), date(2026, 11, 29)),
-        (date(2026, 11, 26), date(2026, 12, 2)),
+        (date(2025, 12, 1), date(2026, 11, 30)),
+        (date(2026, 11, 27), date(2026, 12, 3)),
     ]
 
 
