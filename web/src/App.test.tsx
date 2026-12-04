@@ -365,6 +365,7 @@ function run(
     paceZone,
     description,
     state: "planned",
+    activity: null,
   };
 }
 
@@ -398,6 +399,7 @@ const LIFTS: LiftingSession[] = [
       exercise("Reverse lunge", "legs", 2, 8),
       exercise("Side plank", "core", 2, 30, 0, true),
     ],
+    activity: null,
   },
   {
     id: 12,
@@ -415,6 +417,7 @@ const LIFTS: LiftingSession[] = [
       exercise("Romanian deadlift", "legs", 3, 8, 40),
       exercise("Push-up", "upper", 2, 12),
     ],
+    activity: null,
   },
 ];
 

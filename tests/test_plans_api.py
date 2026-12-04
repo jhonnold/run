@@ -73,7 +73,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
-from tests.fakes import a_run
+from tests.fakes import a_run, a_strength
 from tests.plans import (
     GEAR,
     HALF,
@@ -250,6 +250,7 @@ def test_the_tune_up_races_rebuild_the_active_event_plan(
             "pace_zone": "threshold",
             "description": "Winter Half",
             "state": "planned",
+            "activity": None,
         }
     ]
 
@@ -312,6 +313,7 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
         "profile": "home",
         "marked_at": None,
         "marked_min": None,
+        "activity": None,
     }
     assert isinstance(monday["id"], int)
     assert monday["exercises"][0] == {
@@ -567,6 +569,34 @@ def test_a_plan_from_before_lifting_sessions_has_none(
 
     assert pending["lifts"] == []
     assert {w["lift_sets"] for w in pending["weeks"]} == {0}
+
+
+def test_each_session_has_its_linked_activity(client: TestClient, migrated_engine: Engine) -> None:
+    run, strength = a_run(31, 8), a_strength(32, STARTS_ON, 40)
+    SqlActivityStore(migrated_engine).upsert([run, strength])
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    plans = SqlPlanStore(migrated_engine)
+    plan = plans.approve(plans.add_pending(build.id, design_plan(), STARTS_ON, 0, NOW).id, NOW)
+    session, lift = plan.sessions[0], plan.lifts[0]
+    plans.save_links(
+        plan.id,
+        [replace(session, activity=run, state=SessionState.PARTIAL)],
+        [replace(lift, activity=strength, state=SessionState.COMPLETED)],
+    )
+
+    active = client.get("/api/plans").json()["active"]
+
+    first_run, *runs = active["sessions"]
+    first_lift, *lifts = active["lifts"]
+    assert (first_run["state"], first_run["activity"]) == (
+        "partial",
+        {"garmin_id": 31, "name": "Easy run", "distance_m": 6470.0, "duration_s": 2227.0},
+    )
+    assert (first_lift["state"], first_lift["activity"]) == (
+        "completed",
+        {"garmin_id": 32, "name": "Strength", "distance_m": None, "duration_s": 2400.0},
+    )
+    assert {s["activity"] is None for s in (*runs, *lifts)} == {True}
 
 
 def test_the_app_links_at_startup_so_past_sessions_are_missed(
