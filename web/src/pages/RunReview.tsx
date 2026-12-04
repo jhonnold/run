@@ -246,11 +246,14 @@ function LinkedSession({
   );
 }
 
-/** "In zone", or how far off the zone a rep was in the runner's unit, such as "6 s slow". */
+/**
+ * "In zone", or how far off the zone a rep was in the runner's unit, such as "6 s slow". Under
+ * half a second off is "<1 s slow".
+ */
 function verdict(score: RepScore, unit: DistanceUnit): string {
   if (score.verdict === "in_zone") return "In zone";
   const seconds = Math.round((score.offSPerKm * metersPer(unit)) / 1000);
-  return `${String(seconds)} s ${score.verdict}`;
+  return `${seconds < 1 ? "<1" : String(seconds)} s ${score.verdict}`;
 }
 
 function Reps({

@@ -4840,7 +4840,10 @@ describe("Run review", () => {
     distanceM: 5 * METERS_PER_MILE,
     state: "completed",
   };
-  /** Three 1 km reps: in zone, 5 s/mi (3.1 s/km) fast and 6 s/mi (3.7 s/km) slow. */
+  /**
+   * Four 1 km reps: in zone, 5 s/mi (3.1 s/km) fast, 6 s/mi (3.7 s/km) slow and 0.3 s/mi
+   * (0.2 s/km) fast.
+   */
   const scored: RunReview = {
     ...intervals,
     laps: [
@@ -4857,6 +4860,10 @@ describe("Run review", () => {
       {
         ...lap("Rep 3", 1000, 283.7),
         score: { verdict: "slow", offSPerKm: 3.728 },
+      },
+      {
+        ...lap("Rep 4", 1000, 269.8),
+        score: { verdict: "fast", offSPerKm: 0.2 },
       },
     ],
     session: cruise,
@@ -4891,6 +4898,7 @@ describe("Run review", () => {
       "Rep 17:23In zone",
       "Rep 27:105 s fast",
       "Rep 37:376 s slow",
+      "Rep 47:14<1 s fast",
     ]);
     fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
     const table = within(screen.getByRole("table"));
@@ -4902,7 +4910,7 @@ describe("Run review", () => {
         .getAllByRole("row")
         .slice(1)
         .map((row) => row.lastChild?.textContent),
-    ).toEqual(["—", "In zone", "—", "5 s fast", "6 s slow"]);
+    ).toEqual(["—", "In zone", "—", "5 s fast", "6 s slow", "<1 s fast"]);
   });
 
   it("shows the seconds off the zone per kilometer when the runner picked them", async () => {
@@ -4918,6 +4926,7 @@ describe("Run review", () => {
       "Rep 14:35In zone",
       "Rep 24:273 s fast",
       "Rep 34:444 s slow",
+      "Rep 44:30<1 s fast",
     ]);
     expect(screen.getByText("Plan 8.0 km · did 6.95")).toBeInTheDocument();
   });
