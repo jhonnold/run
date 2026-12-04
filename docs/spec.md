@@ -124,6 +124,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions.
 - A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only.
+- An event plan that the runner adds during maintenance starts from current fitness: the weekly volume and longest run of the last 4 full weeks of runs, or the baseline with too little history. The maintenance plan stays active until the runner approves the event plan.
 - A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
 - A maintenance plan has no taper and no lifting load rule. It has three rules of its own:
   - weekly target: each week is near the weekly volume target, on a ramp from the baseline of at most 10% a week

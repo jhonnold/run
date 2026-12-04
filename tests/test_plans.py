@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import NOT_LOGGED_IN, RESTARTED, UNEXPECTED, PlanManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    Activity,
     BaselineCorrections,
     BaselineValues,
     BuildState,
@@ -57,6 +59,7 @@ from tests.fakes import (
     FakeProposer,
     FakeResultStore,
     FakeSettingsStore,
+    a_run,
 )
 from tests.plans import (
     GEAR,
@@ -98,7 +101,11 @@ class Setup:
     """A runner with a result, a baseline and a weekly template, and the given answers."""
 
     def __init__(
-        self, *answers: Proposal | Exception, result: bool = True, baseline: bool = True
+        self,
+        *answers: Proposal | Exception,
+        result: bool = True,
+        baseline: bool = True,
+        activities: Sequence[Activity] = (),
     ) -> None:
         self.proposer = FakeProposer(*answers)
         self.builds = FakePlanBuildStore()
@@ -117,7 +124,7 @@ class Setup:
             self.proposer,
             self.plans,
             self.builds,
-            baseline=BaselineManager(FakeActivityLookup(), settings, lambda: TODAY),
+            baseline=BaselineManager(FakeActivityLookup(*activities), settings, lambda: TODAY),
             zones=PaceZoneManager(
                 FakeResultStore(*results), FakeActivityLookup(), lambda: TODAY, lambda: NOW
             ),
@@ -371,6 +378,10 @@ def test_approval_checks_a_maintenance_plan_against_its_own_target_and_baseline(
     # A first plan keeps no week: week 1 counts though it has started.
     with pytest.raises(GuardrailsFailedError) as error:
         setup.manager.approve(store(None).id)
+    assert {(f.guardrail, f.week) for f in error.value.failures} == {(Guardrail.LIGHT_QUALITY, 1)}
+    # A base plan that is no longer active gives no weeks: week 1 counts.
+    with pytest.raises(GuardrailsFailedError) as error:
+        setup.manager.approve(store(2).id)
     assert {(f.guardrail, f.week) for f in error.value.failures} == {(Guardrail.LIGHT_QUALITY, 1)}
     # A rebuild on a base plan skips the weeks that have started.
     pending = store(1)
@@ -695,3 +706,73 @@ def test_approval_takes_the_weeks_that_have_started_from_the_active_plan() -> No
     assert by_week(active, before=True) == by_week(base, before=True)
     assert by_week(active, before=False) == by_week(pending, before=False)
     assert marked.mark in [lift.mark for lift in active.lifts]
+
+
+def _weeks_of_runs(easy_mi: float) -> tuple[Activity, ...]:
+    """The 4 full weeks before this week, from Monday, November 2: 4 easy runs and a 10 mi long
+    run each week."""
+    return tuple(
+        replace(a_run(10 * monday + d, monday + d), distance_m=(10 if d == 6 else easy_mi) * MILE_M)
+        for monday in (2, 9, 16, 23)
+        for d in (1, 2, 3, 4, 6)
+    )
+
+
+def _during_maintenance(easy_mi: float) -> tuple[Setup, Plan]:
+    """A 20 mi baseline, 4 full weeks of runs and an active maintenance plan."""
+    setup = Setup(design_plan(), design_plan(), design_plan(), activities=_weeks_of_runs(easy_mi))
+    setup.settings.baseline = BaselineCorrections(20 * MILE_M, 5, 8 * MILE_M, 372.8)
+    maintenance = _maintenance_plan(1)
+    setup.plans.plans = [maintenance]
+    return setup, maintenance
+
+
+def test_an_event_plan_added_during_maintenance_starts_from_current_fitness() -> None:
+    setup, maintenance = _during_maintenance(5)
+
+    setup.build()
+
+    # Week 1 of the design plan at 26 mi passes from 30 mi. From the 20 mi baseline, it would
+    # break the weekly increase.
+    [request] = setup.proposer.requests
+    assert request.baseline == BaselineValues(30 * MILE_M, 5, 10 * MILE_M, 372.8)
+    # The maintenance plan is active until approval, and the event plan waits.
+    pending = setup.manager.plans().pending
+    assert pending is not None
+    assert (pending.kind, pending.baseline_weekly_m) == (PlanKind.EVENT, 30 * MILE_M)
+    assert setup.manager.plans() == Plans(maintenance, pending)
+
+    active = setup.manager.approve(pending.id)
+
+    # After approval, only the event plan is active, with no week of the maintenance plan.
+    assert setup.manager.plans() == Plans(active, None)
+    assert (active.weeks, active.sessions, active.lifts) == (
+        design_plan().weeks,
+        design_plan().sessions,
+        design_plan().lifts,
+    )
+    assert setup.plans.plans[0] == replace(maintenance, state=PlanState.REPLACED)
+
+
+def test_an_event_plan_far_below_the_recent_weekly_miles_fails() -> None:
+    setup, maintenance = _during_maintenance(6.5)
+
+    build_id = setup.build()
+
+    # From 36 mi, week 1 at 26 mi is 72%.
+    assert setup.proposer.requests[0].baseline.weekly_distance_m == 36 * MILE_M
+    build = setup.builds.builds[build_id]
+    assert build.state is BuildState.FAILED
+    assert {(f.guardrail, f.week) for t in build.tries for f in t.failures} == {
+        (Guardrail.START_VOLUME, 1)
+    }
+    assert setup.manager.plans() == Plans(maintenance, None)
+
+
+def test_current_fitness_needs_pace_zones_and_a_baseline() -> None:
+    assert Setup(activities=_weeks_of_runs(5)).manager.current_fitness().weekly_distance_m == (
+        pytest.approx(30 * MILE_M)
+    )
+    for setup in (Setup(result=False), Setup(baseline=False)):
+        with pytest.raises(MissingPlanInputError):
+            setup.manager.current_fitness()
