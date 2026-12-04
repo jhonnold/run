@@ -189,6 +189,7 @@ export function Plan({
         <GuardrailCard client={plans} plan={shown} />
         {shown !== null && lift !== undefined && (
           <LiftingCard
+            key={lift.id ?? lift.on}
             lift={lift}
             plan={shown}
             unit={units.weight}

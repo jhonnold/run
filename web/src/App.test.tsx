@@ -1165,7 +1165,7 @@ describe("Plan", () => {
     expect(days[3]).toHaveTextContent(
       "Thu 12/3LIFTLift Alegs + upper · 20 min · heavy legs",
     );
-    const card = screen.getByRole("region", { name: "Lifting session" });
+    let card = screen.getByRole("region", { name: "Lifting session" });
     expect(card).toHaveTextContent("Tue 12/1 · LiftingLift B · legs + core");
     expect(
       within(card)
@@ -1177,6 +1177,7 @@ describe("Plan", () => {
     fireEvent.click(liftA);
 
     expect(liftA).toHaveAttribute("aria-pressed", "true");
+    card = screen.getByRole("region", { name: "Lifting session" });
     expect(card).toHaveTextContent(
       "Thu 12/3 · LiftingLift A · legs + upper · 20 min",
     );
@@ -1207,8 +1208,8 @@ describe("Plan", () => {
       });
     });
     renderAt("/plan", { plans: { ...plans, setProfile } });
-    const card = await screen.findByRole("region", { name: "Lifting session" });
-    const equipment = within(card).getByLabelText("Equipment");
+    let card = await screen.findByRole("region", { name: "Lifting session" });
+    let equipment = within(card).getByLabelText("Equipment");
 
     fireEvent.change(equipment, { target: { value: "gym" } });
 
@@ -1220,6 +1221,12 @@ describe("Plan", () => {
     expect(
       within(card).getByRole("button", { name: "Mark completed" }),
     ).toBeDisabled();
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: /Lift B/ }));
+    card = screen.getByRole("region", { name: "Lifting session" });
+    equipment = within(card).getByLabelText("Equipment");
     await act(() => {
       finish();
       return Promise.resolve();
@@ -1231,8 +1238,6 @@ describe("Plan", () => {
     ).toEqual(["Leg press2 × 890 lb"]);
     expect(equipment).toHaveValue("gym");
     expect(equipment).toBeEnabled();
-    expect(within(card).queryByRole("status")).toBeNull();
-    const detail = screen.getByRole("region", { name: "Detail window" });
     expect(
       within(detail).getByRole("button", { name: /Lift B/ }),
     ).toHaveTextContent("light · gym");

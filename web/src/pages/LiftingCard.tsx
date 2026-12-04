@@ -60,13 +60,6 @@ export function LiftingCard({
   const [busy, setBusy] = useState<"profile" | "unmark" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [marking, setMarking] = useState(false);
-  // A failure and the dialog belong to the lifting session on view.
-  const [shownOn, setShownOn] = useState(lift.on);
-  if (shownOn !== lift.on) {
-    setShownOn(lift.on);
-    setError(null);
-    setMarking(false);
-  }
   const liftId = lift.id;
   const planned = liftId !== null && lift.state === "planned";
   const canSwitch =
