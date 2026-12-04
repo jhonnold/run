@@ -42,6 +42,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SkeletonWeek,
+    TuneUpRace,
     Weekday,
     WeightUnit,
 )
@@ -544,6 +545,25 @@ Distances are in {"miles" if unit == DistanceUnit.MILES else "kilometers"}. Load
 {"pounds" if request.weight == WeightUnit.POUNDS else "kilograms"}."""
 
 
+def _tune_ups(request: ProposalRequest, event: Event) -> str:
+    """The tune-up races of the event, and the rules that go with them. None with no race."""
+    if not event.tune_ups:
+        return ""
+
+    def line(race: TuneUpRace) -> str:
+        week = week_of(request.starts_on, race.run_on)
+        return (
+            f"{race.name}, {_distance(race.distance_m, request.unit)} on "
+            f"{race.run_on.strftime('%A')} {race.run_on} (week {week})"
+        )
+
+    races = "; ".join(map(line, event.tune_ups))
+    return f"""
+Tune-up races, fixed sessions that code places: {races}. Give no session of your own on the day \
+of a tune-up race and no hard run in the {TUNE_UP_EASY_DAYS} day before it. Count its distance in \
+its week's volume. A week with a tune-up race may skip its long run."""
+
+
 def _event_prompt(request: ProposalRequest, event: Event) -> str:
     unit, baseline = request.unit, request.baseline.weekly_distance_m
     # Week 1 between the start volume and the weekly increase over the baseline, as the rules say.
@@ -558,7 +578,7 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
 {taper_weeks(event.distance_m)} weeks taper.
-{_runner(request)}{first}
+{_runner(request)}{first}{_tune_ups(request, event)}
 If the exercise list is empty or there are no lifting days, give no lifting sessions and \
 lift_sets 0.
 Give the skeleton for weeks 1 to {request.weeks} and sessions for weeks 1 to {DETAIL_WEEKS} only."""

@@ -32,7 +32,7 @@ from run_app.guardrail_limits import (
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
 )
-from run_app.guardrails import check
+from run_app.guardrails import HARD_RUNS, check
 from run_app.lifting import FULL_GYM, heavy_legs, suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -58,6 +58,7 @@ from run_app.models import (
     Result,
     RunType,
     SessionState,
+    TuneUpRace,
     Weekday,
     WeeklyTemplate,
     WeightUnit,
@@ -69,6 +70,7 @@ from run_app.plan import (
     MIN_TARGET_M,
     plan_start,
     week_of,
+    with_tune_ups,
 )
 from tests.fakes import a_run
 from tests.plans import (
@@ -549,16 +551,21 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
 
 
 @pytest.mark.parametrize(
-    ("distance_m", "weeks", "weekly_mi"),
+    "shape",
     [
-        (5000, 4, 24),
-        (HALF.distance_m, 16, 24),
-        (HALF.distance_m, 16, 18),
-        (42_195, 30, 24),
-        (42_195, 4, 24),
-        (HALF.distance_m, 4, 24),
+        (5000, 4, 24, None),
+        (HALF.distance_m, 16, 24, None),
+        (HALF.distance_m, 16, 18, None),
+        (42_195, 30, 24, None),
+        (42_195, 4, 24, None),
+        (HALF.distance_m, 4, 24, None),
         # The template caps week 1 at 40 mi: 89% of the baseline, above the start volume.
-        (5000, 16, 45),
+        (5000, 16, 45, None),
+        # A 10K in week 2 on Friday, the day after the threshold run and a lifting day; on
+        # Saturday; and on Sunday, the long run day.
+        (HALF.distance_m, 16, 24, Weekday.FRIDAY),
+        (HALF.distance_m, 16, 24, Weekday.SATURDAY),
+        (HALF.distance_m, 16, 24, Weekday.SUNDAY),
     ],
 )
 @pytest.mark.parametrize(
@@ -572,13 +579,18 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
     ],
 )
 def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_run(
-    distance_m: float,
-    weeks: int,
-    weekly_mi: float,
+    shape: tuple[float, int, float, Weekday | None],
     lifting_days: frozenset[Weekday],
     gear: frozenset[GearKey] | None,
 ) -> None:
-    event = Event("Race", distance_m, STARTS_ON + timedelta(weeks=weeks - 1, days=6), 3600 * 4)
+    """`shape` is the event distance, the weeks, the baseline in miles and the day of a 10K
+    tune-up race in week 2, if one."""
+    distance_m, weeks, weekly_mi, race_day = shape
+    on = STARTS_ON + timedelta(weeks=1, days=list(Weekday).index(race_day or Weekday.MONDAY))
+    races = () if race_day is None else (TuneUpRace("10K", 10_000, on),)
+    event = Event(
+        "Race", distance_m, STARTS_ON + timedelta(weeks=weeks - 1, days=6), 3600 * 4, races
+    )
     baseline = BaselineValues(weekly_mi * MILE_M, 5, 10 * MILE_M, 372.8)
     template = replace(TEMPLATE, lifting_days=lifting_days)
     exercises = () if gear is None else tuple(suggest(gear))
@@ -602,12 +614,16 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
         gym_exercises=frozenset(e.key for e in suggest(FULL_GYM)),
     )
 
-    proposal = GeneratedProposer().propose(request)
+    proposal = with_tune_ups(GeneratedProposer().propose(request), event, STARTS_ON, 1)
 
     assert check(proposal, context) == []
     assert len(proposal.weeks) == weeks
-    assert len(proposal.lifts) == len(lifting_days) * DETAIL_WEEKS * bool(exercises)
-    broken = GeneratedProposer(retry=True).propose(request)
+    # The race day has no lift, and the day before has no hard run.
+    race_lifts = int(race_day in lifting_days)
+    assert len(proposal.lifts) == (len(lifting_days) * DETAIL_WEEKS - race_lifts) * bool(exercises)
+    hard_days = {s.on for s in proposal.sessions if s.run_type in HARD_RUNS}
+    assert on - timedelta(days=1) not in hard_days
+    broken = with_tune_ups(GeneratedProposer(retry=True).propose(request), event, STARTS_ON, 1)
     assert [f.guardrail for f in check(broken, context)] == [Guardrail.LONG_RUN_SHARE]
     # Each lift switches to the gym and back home with other exercises, and still passes.
     allowed = {EquipmentProfile.HOME: exercises, EquipmentProfile.GYM: tuple(suggest(FULL_GYM))}

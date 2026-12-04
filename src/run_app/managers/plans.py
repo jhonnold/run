@@ -58,6 +58,7 @@ from run_app.plan import (
     plan_start,
     week_count,
     week_of,
+    with_tune_ups,
 )
 
 MAX_EVENT_NAME = 60
@@ -297,7 +298,11 @@ class PlanManager:
                 self._builds.finish(build_id, BuildState.FAILED, self._now(), error=message)
                 return
             else:
-                plan = _merged(request.kept, proposal)
+                # Code places the tune-up races. `previous` stays Claude's own proposal.
+                races = with_tune_ups(
+                    proposal, request.event, request.starts_on, request.first_week
+                )
+                plan = _merged(request.kept, races)
                 failures = tuple(check(plan, context))
                 if not failures:
                     self._store(build_id, request, plan)

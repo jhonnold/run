@@ -2,7 +2,9 @@ from datetime import date, timedelta
 
 import pytest
 
-from run_app.plan import plan_start, week_count, week_of
+from run_app.models import PaceZoneName, RunType
+from run_app.plan import plan_start, tune_up_sessions, week_count, week_of, with_tune_ups
+from tests.plans import RACE_B, STARTS_ON, design_plan, race, tune_up_context
 
 
 @pytest.mark.parametrize(
@@ -32,3 +34,16 @@ def test_the_event_week_is_the_last_week() -> None:
     assert week_count(starts_on, sunday - timedelta(days=6)) == 16
     assert week_of(starts_on, sunday) == 16
     assert week_of(starts_on, starts_on) == 1
+
+
+def test_the_tune_up_races_are_fixed_sessions_from_the_first_week() -> None:
+    event = tune_up_context().event
+    assert event is not None
+
+    sessions = with_tune_ups(design_plan(), event, STARTS_ON, 2).sessions
+
+    [race_b] = [s for s in sessions if s.run_type == RunType.RACE]
+    assert (race_b, race_b.pace_zone) == (race(RACE_B), PaceZoneName.THRESHOLD)
+    assert [s.on for s in sessions] == sorted(s.on for s in sessions)
+    assert len(tune_up_sessions(event, STARTS_ON, 1)) == 2
+    assert with_tune_ups(design_plan(), None, STARTS_ON, 1) == design_plan()
