@@ -45,7 +45,7 @@ restart forgets the count."""
 UPDATE_BUDGET = 15
 """Routine updates in BUDGET_WINDOW. Hevy allows 20."""
 BUDGET_WINDOW = timedelta(minutes=5)
-RATE_LIMITED = "Hevy's limit for routines was reached (429)."
+RATE_LIMITED = "Hevy's rate limit was reached (429)."
 _RUN_ERRORS = (
     HevyKeyRejectedError,
     HevyRateLimitedError,

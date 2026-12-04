@@ -386,7 +386,7 @@ def test_a_run_sends_no_more_than_the_budgets_and_a_later_run_sends_the_rest(
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
-        (HevyRateLimitedError(), "Hevy's limit for routines was reached (429)."),
+        (HevyRateLimitedError(), "Hevy's rate limit was reached (429)."),
         (HevyKeyRejectedError(401), "Hevy rejected the key (401). Replace it in Settings."),
     ],
 )
