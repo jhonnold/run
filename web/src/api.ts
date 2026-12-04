@@ -234,6 +234,8 @@ export interface ActivitySession {
   description: string;
   distanceM: number | null;
   state: SessionState;
+  /** The runner set the link by hand. */
+  manualLink: boolean;
 }
 
 /** An activity in the list, with its route thumbnail once its file has been read. */
@@ -325,7 +327,9 @@ export function parseActivitySession(
     "distance_m" in item &&
     isNumberOrNull(item.distance_m) &&
     "state" in item &&
-    isOneOf(SESSION_STATES, item.state)
+    isOneOf(SESSION_STATES, item.state) &&
+    "manual_link" in item &&
+    typeof item.manual_link === "boolean"
   ) {
     return {
       id: item.id,
@@ -335,6 +339,7 @@ export function parseActivitySession(
       description: item.description,
       distanceM: item.distance_m,
       state: item.state,
+      manualLink: item.manual_link,
     };
   }
   throw new Failure(INVALID);
@@ -455,6 +460,8 @@ export interface RunReview {
   unplanned: boolean;
   /** The pace zone that the reps are scored against. Null when no lap has a score. */
   repZone: PaceZone | null;
+  /** The activity is in a week of the active plan, so the runner may change its link. */
+  linkable: boolean;
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -658,7 +665,9 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     "session" in body &&
     "unplanned" in body &&
     typeof body.unplanned === "boolean" &&
-    "rep_zone" in body
+    "rep_zone" in body &&
+    "linkable" in body &&
+    typeof body.linkable === "boolean"
   ) {
     return {
       activity: parseActivity(body.activity),
@@ -676,10 +685,177 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
         body.rep_zone === null
           ? null
           : parsePaceZone(body.rep_zone, RunReviewError),
+      linkable: body.linkable,
     };
   }
   throw new RunReviewError(INVALID);
 }
+
+/** A session that the activity may link to, and the name of the activity it links to now. */
+export interface LinkChoice {
+  session: ActivitySession;
+  activityName: string | null;
+}
+
+/** The sessions of the activity's type in its plan week, by date. */
+export interface LinkChoices {
+  /** The ISO date (YYYY-MM-DD) of the Monday of the week. */
+  weekStartsOn: string;
+  currentSessionId: number | null;
+  sessions: LinkChoice[];
+}
+
+/** An activity whose session changes. No session: it becomes unplanned. */
+export interface ActivityMove {
+  garminId: number;
+  name: string;
+  session: ActivitySession | null;
+}
+
+/** A session whose link or state changes: its state before, and the session after. */
+export interface SessionChange {
+  before: SessionState;
+  session: ActivitySession;
+  /** The name of the activity that the session links to after the change. */
+  activityName: string | null;
+}
+
+/** What a change of link does to each activity and session. */
+export interface LinkPreview {
+  activities: ActivityMove[];
+  sessions: SessionChange[];
+}
+
+/** List, preview and save a manual link. A null session removes the link. */
+export interface LinkClient {
+  choices: (garminId: number) => Promise<LinkChoices>;
+  preview: (garminId: number, sessionId: number | null) => Promise<LinkPreview>;
+  save: (garminId: number, sessionId: number | null) => Promise<LinkPreview>;
+}
+
+export class LinkError extends Error {
+  override name = "LinkError";
+}
+
+function parseSession(item: unknown): ActivitySession {
+  const session = parseActivitySession(item, LinkError);
+  if (session === null) throw new LinkError(INVALID);
+  return session;
+}
+
+function parseLinkChoice(item: unknown): LinkChoice {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "session" in item &&
+    "activity_name" in item &&
+    isNullableString(item.activity_name)
+  ) {
+    return {
+      session: parseSession(item.session),
+      activityName: item.activity_name,
+    };
+  }
+  throw new LinkError(INVALID);
+}
+
+function parseLinkChoices(body: unknown): LinkChoices {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "week_starts_on" in body &&
+    typeof body.week_starts_on === "string" &&
+    "current_session_id" in body &&
+    isNumberOrNull(body.current_session_id) &&
+    "sessions" in body &&
+    Array.isArray(body.sessions)
+  ) {
+    return {
+      weekStartsOn: body.week_starts_on,
+      currentSessionId: body.current_session_id,
+      sessions: body.sessions.map(parseLinkChoice),
+    };
+  }
+  throw new LinkError(INVALID);
+}
+
+function parseActivityMove(item: unknown): ActivityMove {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "garmin_id" in item &&
+    typeof item.garmin_id === "number" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "session" in item
+  ) {
+    return {
+      garminId: item.garmin_id,
+      name: item.name,
+      session: parseActivitySession(item.session, LinkError),
+    };
+  }
+  throw new LinkError(INVALID);
+}
+
+function parseSessionChange(item: unknown): SessionChange {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "before" in item &&
+    isOneOf(SESSION_STATES, item.before) &&
+    "session" in item &&
+    "activity_name" in item &&
+    isNullableString(item.activity_name)
+  ) {
+    return {
+      before: item.before,
+      session: parseSession(item.session),
+      activityName: item.activity_name,
+    };
+  }
+  throw new LinkError(INVALID);
+}
+
+function parseLinkPreview(body: unknown): LinkPreview {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "activities" in body &&
+    Array.isArray(body.activities) &&
+    "sessions" in body &&
+    Array.isArray(body.sessions)
+  ) {
+    return {
+      activities: body.activities.map(parseActivityMove),
+      sessions: body.sessions.map(parseSessionChange),
+    };
+  }
+  throw new LinkError(INVALID);
+}
+
+function linkPath(garminId: number): string {
+  return `/api/activities/${String(garminId)}/link`;
+}
+
+export const linkClient: LinkClient = {
+  choices: async (garminId) =>
+    parseLinkChoices(await requestJson(linkPath(garminId), LinkError)),
+  preview: async (garminId, sessionId) => {
+    const query = sessionId === null ? "" : `?session_id=${String(sessionId)}`;
+    return parseLinkPreview(
+      await requestJson(`${linkPath(garminId)}/preview${query}`, LinkError),
+    );
+  },
+  save: async (garminId, sessionId) =>
+    parseLinkPreview(
+      await requestJson(
+        linkPath(garminId),
+        LinkError,
+        sendJson("PUT", { session_id: sessionId }),
+      ),
+    ),
+};
 
 export type DistanceUnit = "mi" | "km";
 export type WeightUnit = "lb" | "kg";
