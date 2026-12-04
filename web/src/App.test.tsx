@@ -3722,6 +3722,14 @@ describe("Adjustments", () => {
     expect(details).toHaveTextContent(
       "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
     );
+    // The phone card has the same details.
+    const card = screen.getByRole("article");
+    const phone = within(card).getByText("Details").closest("details");
+    if (phone === null) throw new Error("No details on the card.");
+    expect(phone).toHaveTextContent("3 calls to Claude.");
+    expect(phone).toHaveTextContent(
+      "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
+    );
   });
 
   it("shows a card for each adjustment on a phone", async () => {
