@@ -32,11 +32,14 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
+from run_app.adapters.hevy import HevyApi
+from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.api import (
     activities,
     claude,
     garmin,
     health,
+    hevy,
     lifts,
     links,
     pace_zones,
@@ -50,6 +53,7 @@ from run_app.managers.baseline import BaselineManager
 from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
+from run_app.managers.hevy import HevyManager
 from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -156,6 +160,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     )
     app.state.sync_manager = sync_manager
     app.state.review_manager = review_manager
+    app.state.hevy_manager = HevyManager(
+        HevyApi(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
+    )
     poller = asyncio.create_task(poll_garmin(sync_manager.poll)) if minutes > 0 else None
     # The first link runs before the app answers, so that downtime is caught up at once.
     linker = None
@@ -187,6 +194,7 @@ def build_app() -> FastAPI:
     app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
     app.include_router(links.router, prefix="/api")
+    app.include_router(hevy.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")

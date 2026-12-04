@@ -4,6 +4,14 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 from run_app.errors import BuildInProgressError, GarminKeyRejectedError, SessionNotFoundError
+from run_app.hevy import (
+    CustomTemplate,
+    HevyFolder,
+    HevyRoutine,
+    HevyTemplate,
+    HevyUser,
+    RoutineDraft,
+)
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -599,3 +607,64 @@ class StubLoginProbe:
         if isinstance(self._answer, Exception):
             raise self._answer
         return self._answer
+
+
+class FakeHevyClient:
+    """Hevy in memory, on one page each. It records each call as (method, args), raises the error
+    in `fail` by method name, and gives routine ids r1, r2, …"""
+
+    def __init__(self, user: HevyUser | None = None) -> None:
+        self.user_of = user or HevyUser("u1", is_pro=True)
+        self.known_templates: list[HevyTemplate] = []
+        self.known_folders: list[HevyFolder] = []
+        self.known_routines: list[HevyRoutine] = []
+        self.fail: dict[str, Exception] = {}
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+        self._ids = count(1)
+        self._routine_ids = count(1)
+
+    def _call(self, method: str, *args: object) -> None:
+        self.calls.append((method, args))
+        if method in self.fail:
+            raise self.fail[method]
+
+    def user(self, api_key: str) -> HevyUser:
+        self._call("user", api_key)
+        return self.user_of
+
+    def templates(self, api_key: str, page: int) -> tuple[list[HevyTemplate], int]:
+        self._call("templates", api_key, page)
+        return list(self.known_templates), 1
+
+    def create_template(self, api_key: str, template: CustomTemplate) -> str:
+        self._call("create_template", api_key, template)
+        created = HevyTemplate(f"t{next(self._ids)}", template.title, custom=True)
+        self.known_templates.append(created)
+        return created.id
+
+    def folders(self, api_key: str, page: int) -> tuple[list[HevyFolder], int]:
+        self._call("folders", api_key, page)
+        return list(self.known_folders), 1
+
+    def create_folder(self, api_key: str, title: str) -> int:
+        self._call("create_folder", api_key, title)
+        created = HevyFolder(next(self._ids), title)
+        self.known_folders.append(created)
+        return created.id
+
+    def routines(self, api_key: str, page: int) -> tuple[list[HevyRoutine], int]:
+        self._call("routines", api_key, page)
+        return list(self.known_routines), 1
+
+    def create_routine(self, api_key: str, draft: RoutineDraft) -> str:
+        self._call("create_routine", api_key, draft)
+        created = HevyRoutine(f"r{next(self._routine_ids)}", draft.title, draft.folder_id)
+        self.known_routines.append(created)
+        return created.id
+
+    def update_routine(self, api_key: str, routine_id: str, draft: RoutineDraft) -> None:
+        self._call("update_routine", api_key, routine_id, draft)
+        self.known_routines = [
+            HevyRoutine(r.id, draft.title, draft.folder_id) if r.id == routine_id else r
+            for r in self.known_routines
+        ]
