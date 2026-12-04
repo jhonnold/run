@@ -49,9 +49,16 @@ def test_every_signal_has_one_point_a_day_and_a_missing_day_is_null(
         never = client.get("/api/health-signals").json()
         store.record(HealthSyncAttempt(NOW, NOW))
         body = client.get("/api/health-signals").json()
+        store.record(HealthSyncAttempt(NOW, NOW + timedelta(hours=6), "Garmin is down."))
+        failed = client.get("/api/health-signals").json()
 
     assert never["sync"] == {"state": "never", "last_synced_at": None, "error": None}
     assert body["sync"] == {"state": "ok", "last_synced_at": "2026-12-04T18:00:00Z", "error": None}
+    assert failed["sync"] == {
+        "state": "failed",
+        "last_synced_at": "2026-12-04T18:00:00Z",
+        "error": "Garmin is down.",
+    }
     assert (body["today"], body["days"]) == ("2026-12-04", 90)
     assert [s["signal"] for s in body["signals"]] == [signal.value for signal in HealthSignal]
     assert all(len(s["points"]) == 90 for s in body["signals"])
