@@ -1,0 +1,177 @@
+"""Move the plans on after a goal event, with no action from the runner.
+
+`advance` runs again and again, every minute. Each step reads the stored state again, so a second
+call writes nothing, and a call after downtime catches up.
+"""
+
+import logging
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from datetime import date, datetime
+from typing import Protocol
+
+from run_app.guardrails import check
+from run_app.models import (
+    BuildState,
+    EventResult,
+    GuardrailContext,
+    GuardrailFailure,
+    LiftingSession,
+    MobilitySession,
+    PaceZones,
+    Plan,
+    PlanBuild,
+    Proposal,
+    RecoveryLength,
+    RunSession,
+    SessionState,
+    WeeklyTemplate,
+)
+from run_app.recovery import block_start, block_weeks, recovery_block
+
+logger = logging.getLogger(__name__)
+
+_OPEN = frozenset({SessionState.PLANNED, SessionState.MISSED})
+"""The states of a session that the runner did not do: a hand mark completes it."""
+
+
+class RecoveryStore(Protocol):
+    def active(self) -> Plan | None: ...
+
+    def save_links(
+        self,
+        plan_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        mobility: Sequence[MobilitySession] = (),
+    ) -> None:
+        """Store the state of each session, by its id. Only the active plan changes."""
+        ...
+
+    def add_recovery(
+        self,
+        event_plan_id: int,
+        proposal: Proposal,
+        starts_on: date,
+        baseline_weekly_m: float,
+        at: datetime,
+    ) -> Plan | None:
+        """Replace the active event plan with the recovery block in one transaction, and reject a
+        pending rebuild of it. None, and nothing written, when that plan is no longer the active
+        event plan."""
+        ...
+
+    def event_result(self) -> EventResult | None:
+        """The goal event of the recovery block approved last, active or replaced, and its run."""
+        ...
+
+
+class BuildLookup(Protocol):
+    def latest(self) -> PlanBuild | None: ...
+
+
+class ResultBook(Protocol):
+    def current(self) -> PaceZones | None: ...
+
+
+class RecoverySettings(Protocol):
+    def weekly_template(self) -> WeeklyTemplate: ...
+
+    def recovery_length(self) -> RecoveryLength: ...
+
+
+class RecoveryManager:
+    """Start the recovery block when the goal event has passed.
+
+    The block starts on the first call on a local date after the event day. Its weeks run from
+    the Monday after the event week, whenever the call comes, and a session of a day before the
+    call is skipped. `checker` checks the block with the guardrails before it is stored.
+    """
+
+    def __init__(  # noqa: PLR0913 - the steps read from each of them
+        self,
+        plans: RecoveryStore,
+        builds: BuildLookup,
+        *,
+        results: ResultBook,
+        settings: RecoverySettings,
+        today: Callable[[], date],
+        now: Callable[[], datetime],
+        checker: Callable[[Proposal, GuardrailContext], list[GuardrailFailure]] = check,
+    ) -> None:
+        self._plans = plans
+        self._builds = builds
+        self._results = results
+        self._settings = settings
+        self._today = today
+        self._now = now
+        self._checker = checker
+        self._lock = threading.Lock()
+        self._logged: set[int] = set()
+        """The event plans whose block could not start, each logged once."""
+
+    def advance(self) -> None:
+        """Start the block after the event day."""
+        with self._lock:
+            today = self._today()
+            self._start_block(today)
+
+    def event_result(self) -> EventResult | None:
+        return self._plans.event_result()
+
+    def _start_block(self, today: date) -> None:
+        """Replace the active event plan with its recovery block once the event day has ended.
+
+        It waits for a running build, which may be a rebuild of the event plan. The store rejects
+        a pending rebuild: it would bring back an event that has passed. Any other pending plan
+        stays for the runner. The sessions of the event plan after the event day that were not
+        done become skipped.
+        """
+        plan = self._plans.active()
+        # Only an event plan has an event: a maintenance plan or a block has none.
+        if plan is None or plan.event is None:
+            return
+        event = plan.event
+        if today <= event.run_on:
+            return
+        latest = self._builds.latest()
+        if latest is not None and latest.state is BuildState.RUNNING:
+            return
+        zones = self._results.current()
+        if zones is None:
+            self._log_once(plan.id, "No pace zones for the recovery block of plan %s")
+            return
+        template = self._settings.weekly_template()
+        weeks = block_weeks(self._settings.recovery_length(), event.distance_m)
+        starts_on = block_start(event.run_on)
+        peak_m = max((w.volume_m for w in plan.weeks), default=0) or plan.baseline_weekly_m
+        block = recovery_block(starts_on, weeks, template, zones, peak_m, today=today)
+        context = GuardrailContext(None, starts_on, template, peak_m, zones, recovery_weeks=weeks)
+        failures = self._checker(block, context)
+        if failures:
+            self._log_once(plan.id, "The recovery block of plan %s fails %s", failures)
+            return
+        self._skip_after(plan, event.run_on)
+        self._plans.add_recovery(plan.id, block, starts_on, peak_m, self._now())
+
+    def _skip_after(self, plan: Plan, run_on: date) -> None:
+        """Store each session and lift after the event day with no activity and no mark as
+        skipped. The weeks before stay as they are."""
+        runs = [
+            replace(s, state=SessionState.SKIPPED)
+            for s in plan.sessions
+            if s.on > run_on and s.activity is None and s.state in _OPEN
+        ]
+        lifts = [
+            replace(lift, state=SessionState.SKIPPED)
+            for lift in plan.lifts
+            if lift.on > run_on and lift.activity is None and lift.state in _OPEN
+        ]
+        if runs or lifts:
+            self._plans.save_links(plan.id, runs, lifts)
+
+    def _log_once(self, plan_id: int, message: str, *args: object) -> None:
+        if plan_id not in self._logged:
+            self._logged.add(plan_id)
+            logger.error(message, plan_id, *args)

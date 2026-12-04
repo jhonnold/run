@@ -1,19 +1,30 @@
+import logging
+from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
 from run_app.guardrails import check
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.recovery import RecoveryManager
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityType,
+    BuildState,
     EventResult,
+    Guardrail,
     GuardrailContext,
+    GuardrailFailure,
+    HandMark,
     PaceZoneName,
     Plan,
     PlanKind,
     PlanState,
+    Proposal,
     RecoveryLength,
+    Result,
     RunType,
     SessionState,
     Weekday,
@@ -30,7 +41,26 @@ from run_app.recovery import (
     optional_through,
     recovery_block,
 )
-from tests.plans import HALF, MAINTENANCE_TEMPLATE, STARTS_ON, TEMPLATE, ZONES, day
+from tests.fakes import (
+    FakeActivityLookup,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
+)
+from tests.plans import (
+    HALF,
+    MAINTENANCE_TEMPLATE,
+    MILE_M,
+    RACE_A,
+    STARTS_ON,
+    TEMPLATE,
+    ZONES,
+    day,
+    design_plan,
+    lift,
+    run,
+)
 
 W = Weekday
 DISTANCES = {5000: 30_000, 10_000: 40_000, 21_097.5: 55_000, 42_195: 90_000}
@@ -194,3 +224,273 @@ def test_an_event_result_is_met_at_the_goal_or_faster() -> None:
     assert EventResult(1, event, replace(_run(1, 21_300), duration_s=5940)).met is True
     assert EventResult(1, event, replace(_run(1, 21_300), duration_s=6000)).met is False
     assert EventResult(1, event, None).met is None
+
+
+AFTER = HALF.run_on + timedelta(days=1)
+"""The Monday after the Sunday event: the day after it, and the first day of the block."""
+AT = datetime(2027, 3, 29, 5, tzinfo=UTC)
+EVENT = replace(HALF, goal_s=5940)
+"""The board's goal, 1:39:00."""
+PEAK = max(w.volume_m for w in design_plan().weeks)
+
+
+def _event_plan() -> Plan:
+    proposal = design_plan()
+    return Plan(
+        1,
+        PlanKind.EVENT,
+        PlanState.ACTIVE,
+        EVENT,
+        STARTS_ON,
+        20 * MILE_M,
+        proposal.weeks,
+        proposal.sessions,
+        AT,
+        AT,
+        proposal.lifts,
+    )
+
+
+class Recovery:
+    """An active event plan, and the runner's result and weekly template."""
+
+    def __init__(
+        self,
+        *plans: Plan,
+        today: date = AFTER,
+        zones: bool = True,
+        checker: Callable[[Proposal, GuardrailContext], list[GuardrailFailure]] = check,
+    ) -> None:
+        self.builds = FakePlanBuildStore()
+        self.plans = FakePlanStore(self.builds, *(plans or (_event_plan(),)))
+        self.settings = FakeSettingsStore()
+        self.settings.template = TEMPLATE
+        self.results = FakeResultStore(
+            *([Result(21_097.5, 6300, date(2026, 11, 1), "Half")] * zones)
+        )
+        self.today = today
+        self.zones = PaceZoneManager(
+            self.results, FakeActivityLookup(), lambda: self.today, lambda: AT
+        )
+        self.manager = RecoveryManager(
+            self.plans,
+            self.builds,
+            results=self.zones,
+            settings=SettingsManager(self.settings),
+            today=lambda: self.today,
+            now=lambda: AT,
+            checker=checker,
+        )
+
+    def block(self) -> Plan:
+        block = self.plans.active()
+        assert block is not None
+        assert block.kind is PlanKind.RECOVERY
+        return block
+
+
+def _without_ids(plan: Plan) -> Proposal:
+    return Proposal(
+        plan.weeks,
+        tuple(replace(s, id=None) for s in plan.sessions),
+        mobility=tuple(replace(m, id=None) for m in plan.mobility),
+    )
+
+
+@pytest.mark.parametrize(
+    ("length", "weeks"), [(RecoveryLength.BY_DISTANCE, 2), (RecoveryLength.ONE_WEEK, 1)]
+)
+def test_the_day_after_the_goal_event_a_recovery_block_replaces_the_event_plan(
+    length: RecoveryLength, weeks: int
+) -> None:
+    setup = Recovery(today=HALF.run_on)
+    setup.settings.recovery_length = length
+    event_plan = setup.plans.plans[0]
+
+    setup.manager.advance()
+
+    assert setup.plans.plans == [event_plan]
+
+    setup.today = AFTER
+    setup.manager.advance()
+
+    block = setup.block()
+    assert (block.event, block.starts_on, block.baseline_weekly_m) == (None, AFTER, PEAK)
+    assert _without_ids(block) == recovery_block(AFTER, weeks, TEMPLATE, ZONES, PEAK, today=AFTER)
+    assert len(block.weeks) == weeks
+    assert setup.plans.plans[0] == replace(event_plan, state=PlanState.REPLACED)
+    assert setup.manager.event_result() == EventResult(block.id, EVENT, None)
+    plans = list(setup.plans.plans)
+
+    setup.manager.advance()
+
+    assert setup.plans.plans == plans
+
+
+def test_the_block_is_checked_from_the_peak_week_not_from_the_taper() -> None:
+    taper_m = design_plan().weeks[-1].volume_m
+    setup = Recovery(replace(_event_plan(), baseline_weekly_m=taper_m))
+
+    setup.manager.advance()
+
+    block = setup.block()
+    assert block.baseline_weekly_m == PEAK
+    # From the taper week, or from fitness as low as it, week 2 breaks the weekly increase.
+    low = GuardrailContext(None, AFTER, TEMPLATE, taper_m, ZONES, recovery_weeks=2)
+    assert [f.guardrail for f in check(_without_ids(block), low)] == [Guardrail.WEEKLY_INCREASE]
+
+
+def test_after_downtime_the_block_keeps_its_dates_and_skips_the_days_before_today() -> None:
+    today = AFTER + timedelta(days=9)
+    setup = Recovery(today=today)
+
+    setup.manager.advance()
+
+    block = setup.block()
+    assert block.starts_on == AFTER
+    assert _without_ids(block) == recovery_block(AFTER, 2, TEMPLATE, ZONES, PEAK, today=today)
+    states = {s.state for s in (*block.sessions, *block.mobility) if s.on < today}
+    assert states == {SessionState.SKIPPED}
+
+
+def _records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == "run_app.managers.recovery"]
+
+
+@pytest.mark.parametrize("wait", ["running build", "no pace zones"])
+def test_the_block_waits_for_a_running_build_and_for_pace_zones(
+    wait: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    setup = Recovery(zones=wait != "no pace zones")
+    running = setup.builds.start(EVENT, AT, base_plan_id=1) if wait == "running build" else None
+    plans = list(setup.plans.plans)
+
+    setup.manager.advance()
+    setup.manager.advance()
+
+    assert setup.plans.plans == plans
+    assert len(_records(caplog)) == (wait == "no pace zones")
+    if running is not None:
+        setup.builds.finish(running.id, BuildState.FAILED, AT)
+        setup.manager.advance()
+        setup.block()
+
+
+@pytest.mark.parametrize(
+    "plans", ["maintenance", "pending event plan", "event moved later", "tune-up race passed"]
+)
+def test_no_block_starts_for_another_plan_or_an_event_that_has_not_passed(plans: str) -> None:
+    today = AFTER
+    plan = _event_plan()
+    if plans == "maintenance":
+        plan = replace(plan, kind=PlanKind.MAINTENANCE, event=None)
+    elif plans == "pending event plan":
+        plan = replace(plan, state=PlanState.PENDING)
+    elif plans == "event moved later":
+        plan = replace(plan, event=replace(EVENT, run_on=date(2027, 4, 25)))
+    else:
+        plan = replace(plan, event=replace(EVENT, tune_ups=(RACE_A,)))
+        today = RACE_A.run_on + timedelta(days=1)
+    setup = Recovery(plan, today=today)
+
+    setup.manager.advance()
+
+    assert setup.plans.plans == [plan]
+    assert setup.manager.event_result() is None
+
+
+@pytest.mark.parametrize(
+    ("rebuild", "state"), [(True, PlanState.REJECTED), (False, PlanState.PENDING)]
+)
+def test_a_pending_rebuild_of_the_event_plan_is_rejected_and_another_plan_stays(
+    *, rebuild: bool, state: PlanState
+) -> None:
+    setup = Recovery()
+    build = (
+        setup.builds.start(EVENT, AT, base_plan_id=1)
+        if rebuild
+        else setup.builds.start_maintenance(24 * MILE_M, None, AT)
+    )
+    pending = setup.plans.add_pending(build.id, design_plan(), STARTS_ON, 0, AT)
+    setup.builds.finish(build.id, BuildState.READY, AT, plan_id=pending.id)
+
+    setup.manager.advance()
+
+    setup.block()
+    assert setup.plans.get(pending.id) == replace(pending, state=state)
+
+
+def test_the_sessions_of_the_event_plan_after_the_event_day_that_were_not_done_are_skipped() -> (
+    None
+):
+    saturday, sunday = HALF.run_on - timedelta(days=1), HALF.run_on
+    race = _race(3001, 21_300, on=saturday)
+    marked = HandMark(30, AT)
+    after = (
+        replace(run(sunday, RunType.EASY, 3), id=901),
+        replace(run(sunday, RunType.EASY, 3), id=902, state=SessionState.MISSED),
+        replace(run(sunday, RunType.EASY, 3), id=903, state=SessionState.COMPLETED, activity=race),
+    )
+    lifts = (
+        replace(lift(sunday, "Lift", ()), id=904),
+        replace(lift(sunday, "Lift", ()), id=905, state=SessionState.COMPLETED, mark=marked),
+    )
+    on_the_day = replace(run(saturday, RunType.EASY, 3), id=906, state=SessionState.MISSED)
+    plan = _event_plan()
+    plan = replace(
+        plan,
+        event=replace(EVENT, run_on=saturday),
+        sessions=(*plan.sessions, on_the_day, *after),
+        lifts=(*plan.lifts, *lifts),
+    )
+    setup = Recovery(plan)
+
+    setup.manager.advance()
+
+    setup.block()
+    replaced = setup.plans.get(plan.id)
+    assert replaced is not None
+    states = {s.id: s.state for s in (*replaced.sessions, *replaced.lifts) if s.id is not None}
+    assert states == {
+        901: SessionState.SKIPPED,
+        902: SessionState.SKIPPED,
+        903: SessionState.COMPLETED,
+        904: SessionState.SKIPPED,
+        905: SessionState.COMPLETED,
+        906: SessionState.MISSED,
+    }
+    assert replaced.sessions[:-4] == plan.sessions[:-4]
+
+
+def _failing(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    del proposal, context
+    return [GuardrailFailure(Guardrail.RECOVERY, "x")]
+
+
+def test_a_block_that_fails_its_check_is_not_stored_and_is_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    setup = Recovery(checker=_failing)
+    plans = list(setup.plans.plans)
+
+    setup.manager.advance()
+    setup.manager.advance()
+
+    assert setup.plans.plans == plans
+    assert [r.levelname for r in _records(caplog)] == ["ERROR"]
+
+
+def _race(
+    garmin_id: int, distance_m: float, duration_s: float = 5922, on: date = HALF.run_on
+) -> Activity:
+    start = datetime.combine(on, time(8))
+    return Activity(
+        garmin_id,
+        ActivityType.RUN,
+        "Spring Half",
+        start,
+        start.replace(tzinfo=UTC),
+        duration_s,
+        distance_m,
+        168,
+    )
