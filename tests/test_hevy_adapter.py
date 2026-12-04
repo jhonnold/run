@@ -46,6 +46,8 @@ class RouteTransport(BaseAdapter):
         response = requests.Response()
         response.status_code, body = reply
         response.raw = io.BytesIO(body.encode())
+        if 300 <= response.status_code < 400:
+            response.headers["location"] = "https://elsewhere.example/v1/user/info"
         response.url = str(request.url)
         response.request = request
         return response
@@ -97,6 +99,15 @@ def test_a_key_check_that_fails_raises_a_domain_error(
 
     assert KEY not in str(raised.value)
     assert KEY not in caplog.text
+
+
+def test_a_redirect_is_not_followed_so_the_key_stays_with_hevy() -> None:
+    transport = RouteTransport({("GET", "/v1/user/info"): (302, fixture("user_info"))})
+
+    with pytest.raises(HevyUnavailableError):
+        api_with(transport).user(KEY)
+
+    assert len(transport.requests) == 1
 
 
 def test_a_rejected_key_carries_its_status_and_logs_hevys_error(

@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.hevyapp.com"
 TIMEOUT_S = 30
+_REDIRECT = 300
+_BAD_REQUEST = 400
 _TOO_MANY = 429
 _NOT_FOUND = 404
 _FORBIDDEN = 403
@@ -56,8 +58,8 @@ def _domain_error(response: requests.Response) -> Exception:
     status = response.status_code
     if status == _TOO_MANY:
         return HevyRateLimitedError()
-    if status >= _SERVER_ERROR:
-        return HevyUnavailableError()
+    if not _BAD_REQUEST <= status < _SERVER_ERROR:
+        return HevyUnavailableError()  # a redirect or a server error
     error = _error_text(response)
     logger.warning("Hevy answered %s: %s", status, error)
     if status == _NOT_FOUND:
@@ -88,10 +90,11 @@ class HevyApi:
                 f"{BASE_URL}{path}",
                 headers={"api-key": api_key, "content-type": "application/json"},
                 timeout=TIMEOUT_S,
+                allow_redirects=False,
             )
         except requests.RequestException as error:
             raise HevyUnavailableError from error
-        if not response.ok:
+        if response.status_code >= _REDIRECT:
             raise _domain_error(response)
         return response
 
