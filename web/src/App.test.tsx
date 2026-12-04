@@ -38,6 +38,8 @@ import type {
   HomeGym,
   LiftExercise,
   LiftingSession,
+  LinkClient,
+  LinkPreview,
   ListedActivity,
   PaceZones,
   PaceZonesClient,
@@ -701,8 +703,27 @@ interface Clients {
   builds?: BuildsClient;
   predictions?: PredictionsClient;
   claude?: ClaudeClient;
+  links?: LinkClient;
   mapView?: MapViewComponent;
   now?: Date;
+}
+
+/** A link client whose calls answer from the given functions, and fail by default. */
+function linksWith(calls: Partial<LinkClient> = {}): LinkClient & {
+  saves: [number, number | null][];
+} {
+  const saves: [number, number | null][] = [];
+  const fail = () => Promise.reject(new Error("No link."));
+  const save = calls.save ?? fail;
+  return {
+    choices: calls.choices ?? fail,
+    preview: calls.preview ?? fail,
+    save: (garminId, sessionId) => {
+      saves.push([garminId, sessionId]);
+      return save(garminId, sessionId);
+    },
+    saves,
+  };
 }
 
 function renderAt(
@@ -718,6 +739,7 @@ function renderAt(
     builds = buildsWith([null]),
     predictions = predictionsWith(null),
     claude = claudeWith(LOGGED_IN),
+    links = linksWith(),
     mapView = FakeMapView,
     now = NOW,
   }: Clients = {},
@@ -735,6 +757,7 @@ function renderAt(
         builds={builds}
         predictions={predictions}
         claude={claude}
+        links={links}
         mapView={mapView}
         clock={() => now}
       />
@@ -4995,5 +5018,177 @@ describe("Run review", () => {
     expect(
       screen.queryByRole("region", { name: "Linked session" }),
     ).not.toBeInTheDocument();
+  });
+
+  const linked: RunReview = { ...intervals, session: cruise, linkable: true };
+  const removal: LinkPreview = {
+    activities: [{ garminId: run.garminId, name: run.name, session: null }],
+    sessions: [
+      {
+        before: "completed",
+        session: { ...cruise, state: "missed" },
+        activityName: null,
+      },
+    ],
+  };
+
+  function lines(dialog: HTMLElement): string[] {
+    return within(dialog)
+      .getAllByRole("listitem")
+      .map((line) => line.textContent);
+  }
+
+  async function openRemoval(clients: Clients): Promise<HTMLElement> {
+    renderAt("/activities/1", { review: reviewOf(linked), ...clients });
+    const card = within(
+      await screen.findByRole("region", { name: "Linked session" }),
+    );
+    fireEvent.click(card.getByRole("button", { name: "Remove link" }));
+    return screen.findByRole("dialog", { name: "Remove this link?" });
+  }
+
+  it("removes a link after it shows what the removal changes, then shows what was saved", async () => {
+    // Another run of that day took the freed session between the preview and the save.
+    const saved: LinkPreview = {
+      activities: [
+        ...removal.activities,
+        { garminId: 99, name: "Second run", session: cruise },
+      ],
+      sessions: [
+        { before: "completed", session: cruise, activityName: "Second run" },
+      ],
+    };
+    const links = linksWith({
+      preview: () => Promise.resolve(removal),
+      save: () => Promise.resolve(saved),
+    });
+    const dialog = await openRemoval({
+      review: vi
+        .fn<RunReviewClient>()
+        .mockResolvedValueOnce({
+          ...linked,
+          session: { ...cruise, manualLink: true },
+        })
+        .mockResolvedValue({ ...linked, session: null, unplanned: true }),
+      links,
+    });
+
+    expect(screen.getByText("Linked session · manual")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(lines(dialog)).toEqual([
+        "ActivityBecomes unplanned. It still counts toward your load.",
+        "SessionTue · Cruise intervals becomes missed.",
+      ]);
+    });
+    expect(links.saves).toEqual([]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove link" }),
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Link removed" }),
+    ).toBeInTheDocument();
+    expect(links.saves).toEqual([[run.garminId, null]]);
+    expect(lines(dialog)).toEqual([
+      "ActivityBecomes unplanned. It still counts toward your load.",
+      "ActivitySecond run links to Tue · Cruise intervals.",
+      "SessionTue · Cruise intervals stays completed.",
+    ]);
+    const card = within(screen.getByRole("region", { name: "Linked session" }));
+    expect(await card.findByText("Unplanned")).toBeInTheDocument();
+    expect(card.queryByRole("button")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each(["Cancel", "Close", "Escape"])(
+    "closes the removal with %s and saves nothing",
+    async (how) => {
+      const links = linksWith({ preview: () => Promise.resolve(removal) });
+      const dialog = await openRemoval({ links });
+
+      if (how === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+      else fireEvent.click(within(dialog).getByRole("button", { name: how }));
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(links.saves).toEqual([]);
+    },
+  );
+
+  it("shows a refusal in the dialog and lets the runner try again", async () => {
+    const links = linksWith({
+      preview: () => Promise.resolve(removal),
+      save: () =>
+        Promise.reject(new Error("The plan changed. Open the link again.")),
+    });
+    const dialog = await openRemoval({ links });
+    const remove = await within(dialog).findByRole("button", {
+      name: "Remove link",
+    });
+    await waitFor(() => {
+      expect(remove).toBeEnabled();
+    });
+
+    fireEvent.click(remove);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "The plan changed. Open the link again.",
+    );
+    expect(remove).toBeEnabled();
+    fireEvent.click(remove);
+    expect(links.saves).toHaveLength(2);
+  });
+
+  it("saves a removal once and ignores a close while it saves", async () => {
+    const links = linksWith({
+      preview: () => Promise.resolve(removal),
+      save: () => new Promise<LinkPreview>(() => undefined),
+    });
+    const dialog = await openRemoval({ links });
+    const remove = within(dialog).getByRole("button", { name: "Remove link" });
+    await waitFor(() => {
+      expect(remove).toBeEnabled();
+    });
+
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(remove).toBeDisabled();
+    expect(links.saves).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "an error when the preview does not load",
+      () => Promise.reject(new Error("The backend is not reachable.")),
+      "The backend is not reachable.",
+    ],
+    [
+      "that nothing changes",
+      () => Promise.resolve({ activities: [], sessions: [] }),
+      "Nothing changes.",
+    ],
+  ] as const)("shows %s", async (_name, preview, text) => {
+    const dialog = await openRemoval({ links: linksWith({ preview }) });
+
+    expect(await within(dialog).findByText(text)).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Remove link" }),
+    ).toHaveProperty("disabled", text !== "Nothing changes.");
+  });
+
+  it.each([
+    ["a run outside the active plan", { ...linked, linkable: false }],
+    ["an unplanned run", { ...intervals, unplanned: true, linkable: true }],
+  ])("offers no Remove link for %s", async (_name, review) => {
+    renderAt("/activities/1", { review: reviewOf(review) });
+
+    const card = within(
+      await screen.findByRole("region", { name: "Linked session" }),
+    );
+    expect(card.queryByRole("button")).not.toBeInTheDocument();
   });
 });

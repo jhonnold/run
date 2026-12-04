@@ -2557,3 +2557,43 @@ a.activity-name:hover {
 .rep__verdict--in_zone {
   color: var(--accent);
 }
+
+/* The dialog that changes or removes the link of an activity */
+.linked-session__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.button--danger:enabled {
+  border-color: var(--error);
+  background: var(--error);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.link-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  color: var(--text-2);
+  list-style: none;
+}
+
+.link-preview li {
+  display: flex;
+  gap: 10px;
+}
+
+.link-preview__label {
+  flex: none;
+  width: 90px;
+  color: var(--muted);
+}
+
+.link-dialog__confirm,
+.link-preview__state--missed {
+  color: var(--error);
+}

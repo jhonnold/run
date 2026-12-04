@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 
 import type {
   DistanceUnit,
+  LinkClient,
   PaceZone,
   RepScore,
   ReviewLap,
@@ -26,6 +27,7 @@ import { HrZones } from "../charts/HrZones";
 import { RunCharts } from "../charts/RunCharts";
 import type { MapViewComponent } from "../map/MapView";
 import { useSettings } from "../settings";
+import { ChangeLinkDialog } from "./ChangeLinkDialog";
 import { RUN_TYPES, inUnit } from "./DetailWindow";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { ReviewTabs } from "./ReviewTabs";
@@ -40,17 +42,22 @@ type ReviewState =
 
 interface RunReviewProps {
   getReview: RunReviewClient;
+  links: LinkClient;
   MapView: MapViewComponent;
 }
 
 export function RunReviewPage({
   getReview,
+  links,
   MapView,
 }: RunReviewProps): ReactElement {
   const { garminId: param } = useParams();
   const garminId = Number(param);
   const [state, setState] = useState<ReviewState>({ kind: "loading" });
   const { distance } = useSettings().units;
+  const [linkDialog, setLinkDialog] = useState(false);
+  // A saved link loads the review again. The old review shows until the new one comes.
+  const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -69,7 +76,7 @@ export function RunReviewPage({
     return () => {
       active = false;
     };
-  }, [getReview, garminId]);
+  }, [getReview, garminId, reloads]);
 
   if (state.kind !== "ready") {
     return (
@@ -107,7 +114,25 @@ export function RunReviewPage({
           </div>
         ))}
       </dl>
-      <LinkedSession review={state.review} unit={distance} />
+      <LinkedSession
+        review={state.review}
+        unit={distance}
+        onRemove={() => {
+          setLinkDialog(true);
+        }}
+      />
+      {linkDialog && (
+        <ChangeLinkDialog
+          activity={activity}
+          links={links}
+          onClose={() => {
+            setLinkDialog(false);
+          }}
+          onSaved={() => {
+            setReloads((count) => count + 1);
+          }}
+        />
+      )}
       {run && file === "none" && (
         <p className="muted">This activity has no lap data.</p>
       )}
@@ -203,14 +228,17 @@ function Charts({
 
 /**
  * The session the activity links to: "Plan 7.5 mi · did 7.42" for a run. An unplanned activity
- * says so. An activity from before the first plan has no card.
+ * says so. An activity from before the first plan has no card. In a week of the active plan, the
+ * runner may remove the link.
  */
 function LinkedSession({
-  review: { activity, session, unplanned },
+  review: { activity, session, unplanned, linkable },
   unit,
+  onRemove,
 }: {
   review: RunReview;
   unit: DistanceUnit;
+  onRemove: () => void;
 }): ReactElement | null {
   if (session === null && !unplanned) return null;
   let name = "Lifting";
@@ -228,7 +256,9 @@ function LinkedSession({
     <section aria-label="Linked session" className="card linked-session">
       <div className="section-head section-head--inset">
         <h2 className="label">
-          {session === null ? "Linked session" : "Linked session · auto"}
+          {session === null
+            ? "Linked session"
+            : `Linked session · ${session.manualLink ? "manual" : "auto"}`}
         </h2>
         <ActivityChip session={session} unplanned={unplanned} />
       </div>
@@ -241,6 +271,13 @@ function LinkedSession({
           </p>
           <p className="muted">{detail}</p>
         </>
+      )}
+      {linkable && session !== null && (
+        <div className="linked-session__actions">
+          <button type="button" className="button" onClick={onRemove}>
+            Remove link
+          </button>
+        </div>
       )}
     </section>
   );
