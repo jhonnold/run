@@ -2,8 +2,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
-from run_app.managers.splits import METERS_PER_MILE, interpolate
+from run_app.managers.splits import interpolate
 from run_app.models import LatLon, PaceBand, Route, RoutePoint, Sample
+from run_app.units import METERS_PER_MILE
 
 PACE_WINDOW_M = 100.0
 """Pace at a point is the time over this distance around it, so GPS noise does not show."""

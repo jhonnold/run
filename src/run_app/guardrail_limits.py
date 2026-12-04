@@ -21,6 +21,13 @@ TAPER_WEEK_MAX = 0.85
 REDUCED_RUN_MAX_MIN = 30
 """In a reduced disruption, each run is easy and lasts at most this many minutes."""
 
+VOLUME_MATCH = 0.10
+"""The sessions of a detail week add up to its skeleton volume, give or take this share."""
+
+LONG_RUN_MATCH = 0.05
+"""The long run session matches its skeleton long run, give or take this share. The long run of
+the event week matches the event distance."""
+
 
 def taper_weeks(distance_m: float) -> int:
     """The taper weeks for an event of `distance_m`, the event week included."""

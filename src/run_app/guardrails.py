@@ -7,10 +7,12 @@ from collections.abc import Callable
 from datetime import date, timedelta
 
 from run_app.guardrail_limits import (
+    LONG_RUN_MATCH,
     LONG_RUN_SHARE_MAX,
     MAX_HARD_DAYS_IN_A_ROW,
     REDUCED_RUN_MAX_MIN,
     TAPER_WEEK_MAX,
+    VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
     taper_weeks,
     within,
@@ -21,13 +23,16 @@ from run_app.models import (
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
+    PaceZoneName,
     PaceZones,
     Phase,
     Proposal,
     RunSession,
     RunType,
+    SkeletonWeek,
+    Weekday,
 )
-from run_app.plan import week_count, week_of
+from run_app.plan import DETAIL_WEEKS, week_count, week_of
 
 HARD_RUNS = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 """The run types of a hard session. A long run is not a hard session."""
@@ -39,12 +44,16 @@ def _percent(share: float) -> str:
     return f"{share * 100:.0f}%"
 
 
+def _minutes(distance_m: float, zone_name: PaceZoneName, zones: PaceZones) -> float | None:
+    for zone in zones.zones:
+        if zone.name == zone_name:
+            return distance_m / 1000 * zone.slow_s_per_km / 60
+    return None
+
+
 def session_minutes(session: RunSession, zones: PaceZones) -> float | None:
     """The minutes of a run session at the slow end of its pace zone. None with no such zone."""
-    for zone in zones.zones:
-        if zone.name == session.pace_zone:
-            return session.distance_m / 1000 * zone.slow_s_per_km / 60
-    return None
+    return _minutes(session.distance_m, session.pace_zone, zones)
 
 
 def _weekly_increase(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -183,6 +192,156 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
     return failures
 
 
+def _skeleton_weeks(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    count = week_count(context.starts_on, context.event.run_on)
+    numbers = sorted(week.number for week in proposal.weeks)
+    if numbers == list(range(1, count + 1)):
+        return []
+    return [
+        GuardrailFailure(
+            Guardrail.SKELETON_WEEKS,
+            f"The skeleton must have weeks 1 to {count}, one each; it has {len(numbers)} weeks.",
+        )
+    ]
+
+
+_WINDOW = range(1, DETAIL_WEEKS + 1)
+
+
+def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int, list[RunSession]]:
+    """The sessions of each week, with an empty list for each week of the detail window."""
+    weeks: dict[int, list[RunSession]] = {number: [] for number in _WINDOW}
+    for session in proposal.sessions:
+        weeks.setdefault(week_of(context.starts_on, session.on), []).append(session)
+    return weeks
+
+
+def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    return [
+        GuardrailFailure(
+            Guardrail.DETAIL_WINDOW,
+            f"Week {number} has no sessions."
+            if number in _WINDOW
+            else f"Week {number} has sessions: only weeks 1 to {DETAIL_WEEKS} have sessions.",
+            number,
+        )
+        for number, sessions in sorted(_sessions_by_week(proposal, context).items())
+        if (number in _WINDOW) != bool(sessions)
+    ]
+
+
+def _weekday(on: date) -> Weekday:
+    return list(Weekday)[on.weekday()]
+
+
+def _run_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    return [
+        GuardrailFailure(
+            Guardrail.RUN_DAYS,
+            f"A run on {session.on.strftime('%A')} {session.on}, which is not a run day.",
+            week_of(context.starts_on, session.on),
+        )
+        for session in proposal.sessions
+        if _weekday(session.on) not in context.template.run_days
+    ]
+
+
+def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    day = context.template.long_run_day
+    return [
+        GuardrailFailure(
+            Guardrail.LONG_RUN_DAY,
+            f"Week {number} must have one long run, on {day.capitalize()}.",
+            number,
+        )
+        for number, sessions in sorted(_sessions_by_week(proposal, context).items())
+        if number in _WINDOW
+        and [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG] != [day]
+    ]
+
+
+def _session_length(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    template = context.template
+    failures = [
+        GuardrailFailure(
+            Guardrail.SESSION_LENGTH,
+            f"The run on {session.on} takes {minutes:.0f} min at the slow end of its pace zone "
+            f"(max {limit} min).",
+            week_of(context.starts_on, session.on),
+        )
+        for session in proposal.sessions
+        if (minutes := session_minutes(session, context.zones)) is not None
+        and not within(
+            minutes,
+            limit := template.max_long_run_min
+            if session.run_type == RunType.LONG
+            else template.max_session_min,
+        )
+    ]
+    event_week = week_count(context.starts_on, context.event.run_on)
+    failures.extend(
+        GuardrailFailure(
+            Guardrail.SESSION_LENGTH,
+            f"The long run of week {week.number} takes {minutes:.0f} min at an easy pace "
+            f"(max {template.max_long_run_min} min).",
+            week.number,
+        )
+        for week in proposal.weeks
+        if week.number != event_week
+        and (minutes := _minutes(week.long_run_m, PaceZoneName.EASY, context.zones)) is not None
+        and not within(minutes, template.max_long_run_min)
+    )
+    return failures
+
+
+def _off_by(value: float, target: float, share: float) -> bool:
+    return not within(abs(value - target), target * share)
+
+
+def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    skeleton: dict[int, SkeletonWeek] = {week.number: week for week in proposal.weeks}
+    failures: list[GuardrailFailure] = []
+    for number, sessions in sorted(_sessions_by_week(proposal, context).items()):
+        week = skeleton.get(number)
+        if number not in _WINDOW or week is None or not sessions:
+            continue
+        if _off_by(sum(s.distance_m for s in sessions), week.volume_m, VOLUME_MATCH):
+            failures.append(
+                GuardrailFailure(
+                    Guardrail.VOLUME_MATCH,
+                    f"The sessions of week {number} must add up to its volume, "
+                    f"±{_percent(VOLUME_MATCH)}.",
+                    number,
+                )
+            )
+        if any(
+            _off_by(s.distance_m, week.long_run_m, LONG_RUN_MATCH)
+            for s in sessions
+            if s.run_type == RunType.LONG
+        ):
+            failures.append(
+                GuardrailFailure(
+                    Guardrail.VOLUME_MATCH,
+                    f"The long run of week {number} must match its skeleton long run, "
+                    f"±{_percent(LONG_RUN_MATCH)}.",
+                    number,
+                )
+            )
+    event_week = skeleton.get(week_count(context.starts_on, context.event.run_on))
+    if event_week is not None and _off_by(
+        event_week.long_run_m, context.event.distance_m, LONG_RUN_MATCH
+    ):
+        failures.append(
+            GuardrailFailure(
+                Guardrail.VOLUME_MATCH,
+                f"The long run of week {event_week.number} is the event: it must match its "
+                f"distance, ±{_percent(LONG_RUN_MATCH)}.",
+                event_week.number,
+            )
+        )
+    return failures
+
+
 GUARDRAILS: dict[Guardrail, Rule] = {
     Guardrail.WEEKLY_INCREASE: _weekly_increase,
     Guardrail.LONG_RUN_SHARE: _long_run_share,
@@ -193,7 +352,21 @@ GUARDRAILS: dict[Guardrail, Rule] = {
 }
 """The guardrails of the specification."""
 
+STRUCTURE_RULES: dict[Guardrail, Rule] = {
+    Guardrail.SKELETON_WEEKS: _skeleton_weeks,
+    Guardrail.DETAIL_WINDOW: _detail_window,
+    Guardrail.RUN_DAYS: _run_days,
+    Guardrail.LONG_RUN_DAY: _long_run_day,
+    Guardrail.SESSION_LENGTH: _session_length,
+    Guardrail.VOLUME_MATCH: _volume_match,
+}
+"""The rules on the shape of a plan: its weeks, its detail window and the weekly template.
+
+`proposal_shape` is not here: the plan build sets it when Claude's answer does not fit the schema.
+"""
+
 
 def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """The guardrails that the proposal breaks. An empty list means that it passes."""
-    return [failure for rule in GUARDRAILS.values() for failure in rule(proposal, context)]
+    rules = [*GUARDRAILS.values(), *STRUCTURE_RULES.values()]
+    return [failure for rule in rules for failure in rule(proposal, context)]
