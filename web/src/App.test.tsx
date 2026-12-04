@@ -2416,6 +2416,34 @@ describe("Maintenance plan", () => {
     },
   );
 
+  it("loads the plans again on Today when a build is ready, and points to the plan that waits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    const pending = { ...MAINTENANCE, id: 4, state: "pending" as const };
+    renderAt("/", {
+      plans: plansWith(NO_PLANS, {
+        get: () =>
+          Promise.resolve({
+            active: MAINTENANCE,
+            pending: reads++ ? pending : null,
+          }),
+      }),
+      builds: buildsWith([
+        maintenanceBuild(),
+        maintenanceBuild({ state: "ready", planId: 4 }),
+      ]),
+      now: new Date(2026, 11, 2, 7),
+    });
+    await screen.findByText(/Maintenance plan · week 1 of 4/);
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+
+    expect(
+      await screen.findByRole("link", { name: "Review the plan" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Add an event" })).toBeNull();
+  });
+
   it("follows a running maintenance build, then shows its 4 weeks to review", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let reads = 0;

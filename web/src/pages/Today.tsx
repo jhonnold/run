@@ -56,8 +56,6 @@ function headerLabel(plan: Plan, now: Date): string {
   return `${formatFullDay(today)} · ${maintenance ? "Maintenance plan" : "Event plan"}${where}`;
 }
 
-const NOTHING = (): void => undefined;
-
 /** Today in the active plan. With no active plan, it leads to the plan that waits or to an event. */
 export function Today({
   plans,
@@ -76,8 +74,13 @@ export function Today({
   const closeDialog = useCallback(() => {
     setAdding(false);
   }, []);
+  // The plans load again when a build is ready: its plan waits for approval.
+  const [loads, setLoads] = useState(0);
+  const reload = useCallback(() => {
+    setLoads((count) => count + 1);
+  }, []);
   // A maintenance plan offers an event only while no build runs.
-  const { build } = useBuild(builds, NOTHING);
+  const { build } = useBuild(builds, reload);
 
   useEffect(() => {
     let active = true;
@@ -96,7 +99,7 @@ export function Today({
     return () => {
       active = false;
     };
-  }, [plans]);
+  }, [plans, loads]);
 
   // The last 12 weeks, as the Activities page reads them, again after each sync.
   const since = isoDate(weekStart(now, RANGE_WEEKS - 1));
@@ -173,7 +176,6 @@ export function Today({
       )}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
       {state.kind === "ready" &&
-        plan === null &&
         (state.plans.pending !== null ? (
           <section className="card" aria-label="New plan">
             <span className="row__title">
@@ -182,21 +184,23 @@ export function Today({
             <Link to="/plan">Review the plan</Link>
           </section>
         ) : (
-          <section className="card" aria-label="No active plan">
-            <span className="row__title">No active plan</span>
-            <p className="muted">
-              Add a goal event, and Claude drafts a plan for it.
-            </p>
-            <button
-              type="button"
-              className="button button--primary plan-add"
-              onClick={() => {
-                setAdding(true);
-              }}
-            >
-              Add an event
-            </button>
-          </section>
+          plan === null && (
+            <section className="card" aria-label="No active plan">
+              <span className="row__title">No active plan</span>
+              <p className="muted">
+                Add a goal event, and Claude drafts a plan for it.
+              </p>
+              <button
+                type="button"
+                className="button button--primary plan-add"
+                onClick={() => {
+                  setAdding(true);
+                }}
+              >
+                Add an event
+              </button>
+            </section>
+          )
         ))}
       {adding && (
         <EventDialog
