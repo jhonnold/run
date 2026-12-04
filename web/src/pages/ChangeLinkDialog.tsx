@@ -7,15 +7,11 @@ import type {
   LinkClient,
   LinkPreview,
 } from "../api";
+import { formatDay } from "../format";
 import { Icon } from "../shell/Icon";
 import { RUN_TYPES } from "./DetailWindow";
 
 const NOTHING = (): void => undefined;
-
-const WEEKDAY = new Intl.DateTimeFormat("en-US", {
-  weekday: "short",
-  timeZone: "UTC",
-});
 
 function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : "Unknown error.";
@@ -29,8 +25,7 @@ export function sessionName(session: ActivitySession): string {
 
 /** "Thu · Cruise intervals". */
 function daySession(session: ActivitySession): string {
-  const day = WEEKDAY.format(new Date(`${session.on}T00:00:00Z`));
-  return `${day} · ${sessionName(session)}`;
+  return `${formatDay(session.on).slice(0, 3)} · ${sessionName(session)}`;
 }
 
 /** What a change of link does, line by line, as the server previewed or saved it. */
