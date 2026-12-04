@@ -4,7 +4,17 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import ColumnElement, Engine, create_engine, delete, func, make_url, select, text
+from sqlalchemy import (
+    ColumnElement,
+    Engine,
+    create_engine,
+    delete,
+    func,
+    make_url,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -758,19 +768,27 @@ class SqlPlanStore:
     ) -> None:
         """Store the linked activity and the state of each session, by its id, in one transaction.
 
-        Only the active plan changes: when an approve came first, nothing does. An unknown id is
-        skipped. A lift with a hand mark stays completed. Every link goes to NULL first, so that
-        an activity that moves from one session to another does not break the unique index.
+        Only the active plan changes: when an approve came first, nothing does. An unknown id, or
+        the id of a session of another plan, is skipped. A lift with a hand mark stays completed.
+        Every link goes to NULL first, so that an activity that moves from one session to another
+        does not break the unique index.
         """
         try:
             with Session(self._engine) as session, session.begin():
+                # A write first takes the write lock, so an approve cannot commit between the
+                # check of the state and the writes.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
                 plan = session.get(PlanRow, plan_id)
                 if plan is None or plan.state != PlanState.ACTIVE.value:
                     return
                 rows = [
                     (row, s)
                     for s in (*runs, *lifts)
-                    if s.id is not None and (row := session.get(PlanSessionRow, s.id)) is not None
+                    if s.id is not None
+                    and (row := session.get(PlanSessionRow, s.id)) is not None
+                    and row.plan_id == plan_id
                 ]
                 for row, _ in rows:
                     row.garmin_id = None

@@ -354,11 +354,14 @@ def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
         (SessionState.MISSED, None),
     ]
     assert moved.lifts[0] == marked
-    plans.approve(
+    new = plans.approve(
         plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id, AT
     )
     plans.save_links(plan.id, [replace(a, state=SessionState.MISSED)], [])
+    # A session of another plan is skipped, even with the id of the active plan.
+    plans.save_links(new.id, [replace(a, state=SessionState.MISSED)], [])
     assert plans.get(plan.id) == replace(moved, state=PlanState.REPLACED)
+    assert plans.get(new.id) == new
 
 
 def _active(plans: SqlPlanStore | FakePlanStore) -> Plan:
