@@ -33,9 +33,9 @@ test("a half marathon 16 weeks away: the build tries twice, and the approved pla
   await expect(build).toBeVisible();
   const steps = build.getByRole("listitem");
   const first = steps.filter({ hasText: "Try 1 failed" });
-  await expect(first).toContainText(
+  await expect(first.locator(".plan-error")).toHaveText([
     /The long run of week \d+ is \d+% of the week \(max 33%\)/,
-  );
+  ]);
   await expect(steps.filter({ hasText: "Try 2 failed" })).toHaveCount(0);
   await expect(
     steps.filter({ hasText: "Claude drafted a proposal" }),
