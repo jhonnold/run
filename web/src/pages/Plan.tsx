@@ -77,6 +77,10 @@ export function Plan({
   const closeTuneUp = useCallback(() => {
     setAddingTuneUp(false);
   }, []);
+  const [editing, setEditing] = useState(false);
+  const closeEdit = useCallback(() => {
+    setEditing(false);
+  }, []);
   const reload = useCallback(() => {
     plans.get().then(
       (loaded) => {
@@ -116,6 +120,9 @@ export function Plan({
     active?.kind === "event" && pending === null && !running
       ? (active.event?.tuneUps ?? null)
       : null;
+  // A change to the event or the goal rebuilds the active event plan too.
+  const canChange = active?.kind === "event" && pending === null && !running;
+  const editable = canChange ? active.event : null;
   // A failed build stays on view until it is closed, or a newer plan waits for approval.
   const visible =
     build !== null &&
@@ -150,6 +157,13 @@ export function Plan({
               ? undefined
               : () => {
                   setAddingTuneUp(true);
+                }
+          }
+          onEditEvent={
+            editable === null
+              ? undefined
+              : () => {
+                  setEditing(true);
                 }
           }
         />
@@ -237,6 +251,19 @@ export function Plan({
           onStarted={(next) => {
             started(next);
             setAddingTuneUp(false);
+            setOpen(true);
+          }}
+        />
+      )}
+      {editing && editable !== null && (
+        <EventDialog
+          builds={builds}
+          predictions={predictions}
+          editing={editable}
+          onClose={closeEdit}
+          onStarted={(next) => {
+            started(next);
+            setEditing(false);
             setOpen(true);
           }}
         />

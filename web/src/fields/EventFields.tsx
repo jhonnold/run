@@ -45,6 +45,19 @@ export function toGoalEvent(draft: EventDraft): GoalEvent | null {
   return goalS === null ? null : { name, distanceM, runOn: draft.runOn, goalS };
 }
 
+/** The draft of a goal event, to change it: its distance by name, and its goal as h:mm:ss. */
+export function toDraft(event: GoalEvent): EventDraft {
+  const named = EVENT_DISTANCES.find(
+    ([, meters]) => Math.abs(meters - event.distanceM) <= 1,
+  );
+  return {
+    name: event.name,
+    distance: named?.[0] ?? "",
+    runOn: event.runOn,
+    goal: formatDuration(event.goalS),
+  };
+}
+
 /** The tune-up race of a draft, which has no goal, or null while a field is empty. */
 export function toTuneUpRace(draft: EventDraft): TuneUpRace | null {
   const distanceM = distanceOf(draft);
