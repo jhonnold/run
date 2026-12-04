@@ -566,6 +566,12 @@ class FakePlanStore:
         kept = [p for p in self.plans if p.state in {PlanState.ACTIVE, PlanState.REPLACED}]
         return min((p.starts_on for p in kept), default=None)
 
+    def active_weeks(self) -> tuple[date, date] | None:
+        plan = self.active()
+        if plan is None or not plan.weeks:
+            return None
+        return plan.starts_on, max(w.starts_on for w in plan.weeks) + timedelta(weeks=1)
+
     def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
         self.rebuilds.append((session_id, tries, at))
 

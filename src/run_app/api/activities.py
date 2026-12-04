@@ -53,6 +53,8 @@ class ActivitySessionBody(BaseModel):
     description: str
     distance_m: float | None
     state: SessionState
+    manual_link: bool
+    """The runner set the link by hand."""
 
 
 class ListedActivityResponse(ActivityResponse):
@@ -132,6 +134,8 @@ class RunReviewResponse(BaseModel):
     """No session links to the activity, and it started on or after the first plan day."""
     rep_zone: PaceZoneBody | None
     """The pace zone that the reps are scored against. None when no lap has a score."""
+    linkable: bool
+    """The activity is in a week of the active plan, so the runner can change its link."""
 
 
 class SyncStatusResponse(BaseModel):
@@ -177,8 +181,10 @@ def _activity(activity: Activity) -> ActivityResponse:
 
 
 def _session_body(session: RunSession | LiftingSession | None) -> ActivitySessionBody | None:
-    if session is None:
-        return None
+    return None if session is None else session_body(session)
+
+
+def session_body(session: RunSession | LiftingSession) -> ActivitySessionBody:
     run = session if isinstance(session, RunSession) else None
     return ActivitySessionBody(
         id=session.id,
@@ -188,6 +194,7 @@ def _session_body(session: RunSession | LiftingSession | None) -> ActivitySessio
         description=session.description,
         distance_m=None if run is None else run.distance_m,
         state=session.state,
+        manual_link=session.manual_link,
     )
 
 
@@ -239,6 +246,7 @@ def _review(review: RunReview) -> RunReviewResponse:
         hr_zones=[_hr_zone(z) for z in review.hr_zones] if review.hr_zones is not None else None,
         session=_session_body(review.session),
         unplanned=review.unplanned,
+        linkable=review.linkable,
         rep_zone=PaceZoneBody(
             name=zone.name,
             slow_s_per_km=zone.slow_s_per_km,

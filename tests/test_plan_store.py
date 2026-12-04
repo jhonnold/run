@@ -399,7 +399,9 @@ def test_save_change_records_an_activity_unplanned_by_hand(
     run = _ran(1, day(1, 1), 8000)
     SqlActivityStore(migrated_engine).upsert([run])
     pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    assert plans.active_weeks() is None
     plan = plans.approve(pending.id, AT, design_plan())
+    assert plans.active_weeks() == (STARTS_ON, STARTS_ON + timedelta(weeks=16))
     a = plan.sessions[0]
     plans.save_links(plan.id, [replace(a, state=SessionState.COMPLETED, activity=run)], [])
 

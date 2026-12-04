@@ -62,6 +62,11 @@ class SessionLookup(Protocol):
         """The first day of any active or replaced plan. None before the first approve."""
         ...
 
+    def active_weeks(self) -> tuple[date, date] | None:
+        """The first day of the active plan, and the day after its last week. None with no
+        active plan."""
+        ...
+
 
 class ActivityList(Protocol):
     def list(self, since: date | None = None) -> list[Activity]: ...

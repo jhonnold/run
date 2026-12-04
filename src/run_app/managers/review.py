@@ -120,7 +120,11 @@ class ReviewManager:
             raise ActivityNotFoundError
         session = self._sessions.sessions_of([garmin_id]).get(garmin_id)
         unplanned = shows_unplanned(activity, session, self._sessions.first_plan_day())
-        summary = RunReview(activity, FileState.NONE, session=session, unplanned=unplanned)
+        weeks = self._sessions.active_weeks()
+        linkable = weeks is not None and weeks[0] <= activity.started_at_local.date() < weeks[1]
+        summary = RunReview(
+            activity, FileState.NONE, session=session, unplanned=unplanned, linkable=linkable
+        )
         if activity.type != ActivityType.RUN:
             return summary
         file = self.activity_file(garmin_id)

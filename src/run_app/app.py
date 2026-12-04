@@ -38,6 +38,7 @@ from run_app.api import (
     garmin,
     health,
     lifts,
+    links,
     pace_zones,
     plans,
     predictions,
@@ -185,6 +186,7 @@ def build_app() -> FastAPI:
     app.include_router(lifts.router, prefix="/api")
     app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
+    app.include_router(links.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
