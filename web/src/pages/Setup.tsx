@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import { useSearchParams } from "react-router";
 
-import type { Units } from "../api";
+import type { PlanKind, Units } from "../api";
 import { useGarmin } from "../garmin";
 import {
   useHomeGymDraft,
@@ -56,7 +56,9 @@ export function Setup({
     ReadonlyMap<string, boolean>
   >(new Map());
   const [baselineEdits, setBaselineEdits] = useState<BaselineEdits>({});
+  const [kind, setKind] = useState<PlanKind>("event");
   const [event, setEvent] = useState(EMPTY_EVENT);
+  const [target, setTarget] = useState<string | null>(null);
   const connected = state.kind === "ready" && state.connection.connected;
   const [params, setParams] = useSearchParams();
   const wanted = Number(params.get("step") ?? "1");
@@ -167,8 +169,12 @@ export function Setup({
           {step === 7 && (
             <EventStep
               clients={clients}
+              kind={kind}
+              onKind={setKind}
               draft={event}
               onChange={setEvent}
+              target={target}
+              onTarget={setTarget}
               back={() => {
                 go(6);
               }}

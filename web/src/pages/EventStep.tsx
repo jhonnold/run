@@ -6,6 +6,7 @@ import type {
   ActivitiesClient,
   BuildsClient,
   PaceZonesClient,
+  PlanKind,
   PlansClient,
   PredictionsClient,
 } from "../api";
@@ -16,7 +17,9 @@ import {
   toGoalEvent,
 } from "../fields/EventFields";
 import type { EventDraft } from "../fields/EventFields";
+import { TargetField, parseTarget, targetText } from "../fields/TargetField";
 import { usePrediction } from "../prediction";
+import { useBaselineDraft, useSettings } from "../settings";
 import { useBuild } from "./BuildStatus";
 import { LogResultDialog } from "./LogResultDialog";
 import { usePaceZones } from "./PaceZonesPanel";
@@ -31,26 +34,61 @@ export interface EventStepClients {
   predictions: PredictionsClient;
 }
 
+/** What the runner trains for: a goal event, or no event with a maintenance plan. */
+const PLAN_CHOICES: readonly [PlanKind, string, string][] = [
+  [
+    "event",
+    "A goal event",
+    "Pick a race, date and goal time. You get an event plan with a skeleton and a 2-week detail window.",
+  ],
+  [
+    "maintenance",
+    "Just keep training",
+    "A maintenance plan that rolls forward 4 weeks at a time. Add an event whenever you like.",
+  ],
+];
+
 interface EventStepProps {
   clients: EventStepClients;
+  kind: PlanKind;
+  onKind: (kind: PlanKind) => void;
   draft: EventDraft;
   onChange: (draft: EventDraft) => void;
+  /** The target that the runner typed, in their unit. Null: the baseline, rounded. */
+  target: string | null;
+  onTarget: (text: string) => void;
   back: () => void;
 }
 
 const NOTHING = (): void => undefined;
 
 /**
- * Step 7. Build my plan starts a plan build for the goal event and shows it in the build
- * dialog. A plan build needs pace zones, so with none the step offers to log a result.
+ * Step 7. Build my plan starts a plan build for the goal event, or a maintenance plan build for
+ * the weekly volume target, and shows it in the build dialog. A plan build needs pace zones, so
+ * with none the step offers to log a result.
  */
 export function EventStep({
   clients,
+  kind,
+  onKind,
   draft,
   onChange,
+  target,
+  onTarget,
   back,
 }: EventStepProps): ReactElement {
   const navigate = useNavigate();
+  const { units } = useSettings();
+  const [baseline] = useBaselineDraft();
+  const baselineM =
+    baseline.kind === "ready"
+      ? (baseline.value.corrections.weeklyDistanceM ??
+        baseline.value.proposed?.weeklyDistanceM ??
+        null)
+      : null;
+  const targetDraft =
+    target ?? (baselineM === null ? "" : targetText(baselineM, units.distance));
+  const targetM = parseTarget(targetDraft, units.distance);
   const [zones, setZones] = usePaceZones(clients.paceZones);
   const { build, started } = useBuild(clients.builds, NOTHING);
   const [logging, setLogging] = useState(false);
@@ -67,10 +105,18 @@ export function EventStep({
   );
 
   function start(): void {
-    if (event === null) return;
+    const request =
+      kind === "maintenance"
+        ? targetM === null
+          ? null
+          : clients.builds.startMaintenance(targetM)
+        : event === null
+          ? null
+          : clients.builds.start(event);
+    if (request === null) return;
     setStarting(true);
     setError(null);
-    clients.builds.start(event).then(
+    request.then(
       (next) => {
         setStarting(false);
         started(next);
@@ -85,17 +131,38 @@ export function EventStep({
 
   return (
     <>
-      <p className="intro">
-        Pick a race, date and goal time. You get an event plan with a skeleton
-        and a 2-week detail window.
-      </p>
-      <EventFields
-        value={draft}
-        onChange={onChange}
-        prediction={prediction}
-        onKeep={start}
-        busy={starting}
-      />
+      <div className="plan-choices">
+        {PLAN_CHOICES.map(([key, title, text]) => (
+          <button
+            key={key}
+            type="button"
+            className="plan-choice"
+            aria-pressed={kind === key}
+            onClick={() => {
+              onKind(key);
+            }}
+          >
+            <span className="plan-choice__title">{title}</span>
+            <span className="plan-choice__text">{text}</span>
+          </button>
+        ))}
+      </div>
+      {kind === "event" ? (
+        <EventFields
+          value={draft}
+          onChange={onChange}
+          prediction={prediction}
+          onKeep={start}
+          busy={starting}
+        />
+      ) : (
+        <TargetField
+          text={targetDraft}
+          onChange={onTarget}
+          unit={units.distance}
+          baselineM={baselineM}
+        />
+      )}
       {zones.kind === "ready" && zones.zones === null && (
         <section className="row row--warn" aria-label="Pace zones">
           <span className="row__text">
@@ -148,8 +215,8 @@ export function EventStep({
           onStarted={started}
           onClose={() => {
             setOpen(false);
-            // A build in the background goes on, and the Plan page follows it.
-            if (build.state === "running") void navigate("/plan");
+            // A build in the background goes on, and the Plan page follows it or shows the plan.
+            if (build.state !== "failed") void navigate("/plan");
           }}
           onRejected={() => {
             setOpen(false);
@@ -174,10 +241,11 @@ export function EventStep({
             type="button"
             className="button button--primary"
             disabled={
-              event === null ||
               !hasZones ||
               starting ||
-              goalTooFast(event, prediction)
+              (kind === "maintenance"
+                ? targetM === null
+                : event === null || goalTooFast(event, prediction))
             }
             onClick={start}
           >

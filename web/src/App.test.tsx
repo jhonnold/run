@@ -2571,6 +2571,18 @@ describe("Setup", () => {
       screen.getByRole("button", { name: "Build my plan" }),
     ).toBeDisabled();
     fireEvent.click(
+      screen.getByRole("button", { name: /^Just keep training/ }),
+    );
+    expect(
+      await screen.findByLabelText("Weekly volume target (mi)"),
+    ).toHaveValue(25);
+    expect(
+      screen.getByRole("region", { name: "Pace zones" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Build my plan" }),
+    ).toBeDisabled();
+    fireEvent.click(
       within(note).getByRole("button", { name: "Log a race or time trial" }),
     );
     const dialog = screen.getByRole("dialog", {
@@ -2627,6 +2639,88 @@ describe("Setup", () => {
       await screen.findByRole("dialog", { name: "Building your event plan" }),
     ).toBeInTheDocument();
     expect(started).toEqual([{ ...EVENT, goalS: 5520 }]);
+  });
+
+  it("builds a maintenance plan at step 7 from the target in miles, and Escape on the new plan opens the Plan page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const targets: number[] = [];
+    renderAt("/setup?step=7", {
+      paceZones: paceZonesWith(ZONES_10K),
+      builds: buildsWith(
+        [null, maintenanceBuild({ state: "ready", planId: 3 })],
+        [],
+        targets,
+      ),
+    });
+    const keepTraining = await screen.findByRole("button", {
+      name: /^Just keep training/,
+    });
+    expect(keepTraining).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(keepTraining);
+
+    expect(keepTraining).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByLabelText("Goal time")).toBeNull();
+    const field = screen.getByLabelText("Weekly volume target (mi)");
+    await waitFor(() => {
+      expect(field).toHaveValue(25);
+    });
+    expect(screen.getByText("Your baseline is 25 mi/week")).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Building your maintenance plan",
+      }),
+    ).toBeInTheDocument();
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).toBeCloseTo(32_186.88);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await screen.findByRole("dialog", { name: "New plan ready to review" });
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Plan" }),
+    ).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it("keeps Build off for a target out of its limits, shows why a build cannot start, and keeps the choice with Back", async () => {
+    const reason = "A plan build is already running.";
+    renderAt("/setup?step=7", {
+      paceZones: paceZonesWith(ZONES_10K),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+      builds: {
+        ...buildsWith([null]),
+        startMaintenance: () => Promise.reject(new PlansError(reason)),
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Just keep training/ }),
+    );
+    const field = await screen.findByLabelText("Weekly volume target (km)");
+    const build = screen.getByRole("button", { name: "Build my plan" });
+
+    for (const text of ["", "7", "161"]) {
+      fireEvent.change(field, { target: { value: text } });
+      expect(build).toBeDisabled();
+    }
+    expect(
+      screen.getByText("Enter a weekly volume target from 8 to 160 km."),
+    ).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "30" } });
+    fireEvent.click(build);
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Check your baseline",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByLabelText("Weekly volume target (km)"),
+    ).toHaveValue(30);
   });
 
   it("sends the runner to setup when no Garmin key is stored", async () => {
