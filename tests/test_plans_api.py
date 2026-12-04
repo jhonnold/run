@@ -289,18 +289,30 @@ def test_a_rebuild_is_stored_with_the_started_weeks_as_they_are(
     assert new is not None
     assert new.weekly_target_m == 20 * MILE_M
 
-    def started(plan: Plan) -> tuple[object, ...]:
-        """The weeks before week 3, their runs and lifts with their states, marks and profiles."""
+    def started(plan: Plan, weeks: int = 2) -> tuple[object, ...]:
+        """The first weeks, their runs and lifts with their states, marks and profiles."""
         return (
-            [(w.number, w.volume_m, w.long_run_m, w.lift_sets) for w in plan.weeks[:2]],
-            [replace(s, id=None) for s in plan.sessions if s.on < day(3, 0)],
-            [replace(lift, id=None) for lift in plan.lifts if lift.on < day(3, 0)],
+            [(w.number, w.volume_m, w.long_run_m, w.lift_sets) for w in plan.weeks[:weeks]],
+            [replace(s, id=None) for s in plan.sessions if s.on < day(weeks + 1, 0)],
+            [replace(lift, id=None) for lift in plan.lifts if lift.on < day(weeks + 1, 0)],
         )
 
     assert started(new) == started(old)
     assert new.lifts[0].mark == HandMark(40, NOW)
     assert all(w.volume_m < 21 * MILE_M for w in new.weeks[2:])
-    later.approve(new.id)
+    # The runner marks a lift of week 2 on the active plan, and approves on Wednesday of week 3.
+    lift = next(lift for lift in old.lifts if day(2, 0) <= lift.on < day(3, 0))
+    marked = store.save_lift(replace(lift, state=SessionState.COMPLETED, mark=HandMark(30, NOW)))
+    _manager(migrated_engine, GeneratedProposer(), date(2026, 12, 23)).approve(new.id)
+    active, old = store.active(), store.get(plan.id)
+    assert active is not None
+    assert old is not None
+    assert started(active, 3) == started(old, 3)
+    assert marked.mark in [lift.mark for lift in active.lifts]
+    assert replace(active.weeks[3], id=None) == replace(new.weeks[3], id=None)
+    assert [replace(s, id=None) for s in active.sessions if s.on >= day(4, 0)] == [
+        replace(s, id=None) for s in new.sessions if s.on >= day(4, 0)
+    ]
 
 
 def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:

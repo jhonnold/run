@@ -1,6 +1,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import count
 
 from run_app.errors import BuildInProgressError, GarminKeyRejectedError, SessionNotFoundError
 from run_app.models import (
@@ -423,7 +424,19 @@ class FakePlanStore:
     def pending(self) -> Plan | None:
         return next((p for p in self.plans if p.state is PlanState.PENDING), None)
 
-    def approve(self, plan_id: int, at: datetime) -> Plan:
+    def approve(self, plan_id: int, at: datetime, proposal: Proposal | None = None) -> Plan:
+        if proposal is not None:
+            # Like the database, the sessions and lifts of the proposal get new ids.
+            plan = self.get(plan_id)
+            assert plan is not None
+            old = [s.id or 0 for p in self.plans for s in (*p.sessions, *p.lifts)]
+            ids = count(max(old, default=0) + 1)
+            self.plans[self.plans.index(plan)] = replace(
+                plan,
+                weeks=proposal.weeks,
+                sessions=tuple(replace(s, id=next(ids)) for s in proposal.sessions),
+                lifts=tuple(replace(lift, id=next(ids)) for lift in proposal.lifts),
+            )
         self.plans = [
             replace(p, state=PlanState.REPLACED) if p.state is PlanState.ACTIVE else p
             for p in self.plans

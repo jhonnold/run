@@ -208,6 +208,15 @@ def test_a_maintenance_build_makes_a_maintenance_plan(migrated_engine: Engine) -
     rebuild = builds.start_maintenance(30 * MILE_M, plan.id, AT)
     assert builds.latest() == rebuild
     assert (rebuild.weekly_target_m, rebuild.base_plan_id) == (30 * MILE_M, plan.id)
+    # Approval with a proposal puts its weeks in place of the plan's, in the same transaction.
+    lower = maintenance_plan([20] * 4)
+    active = plans.approve(plan.id, AT, lower)
+    assert active == plans.active()
+    assert _without_ids(Proposal(active.weeks, active.sessions, active.lifts)) == lower
+    with Session(migrated_engine) as session:
+        assert len(session.scalars(select(PlanWeekRow)).all()) == len(lower.weeks)
+        exercises = session.scalars(select(PlanExerciseRow)).all()
+    assert len(exercises) == sum(len(lift.exercises) for lift in lower.lifts)
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

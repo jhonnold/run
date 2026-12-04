@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import ColumnElement, Engine, create_engine, func, make_url, select, text
+from sqlalchemy import ColumnElement, Engine, create_engine, delete, func, make_url, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -685,12 +685,21 @@ class SqlPlanStore:
     def pending(self) -> Plan | None:
         return self._in_state(PlanState.PENDING)
 
-    def approve(self, plan_id: int, at: datetime) -> Plan:
-        """Make the plan active. The active plan before it is replaced."""
+    def approve(self, plan_id: int, at: datetime, proposal: Proposal | None = None) -> Plan:
+        """Make the plan active. The active plan before it is replaced. With `proposal`, its
+        weeks, sessions and lifts take the place of the plan's, in the same transaction."""
         try:
             with Session(self._engine) as session, session.begin():
                 _set_state(session, PlanState.ACTIVE, PlanState.REPLACED)
                 row = session.get_one(PlanRow, plan_id)
+                if proposal is not None:
+                    sessions = select(PlanSessionRow.id).where(PlanSessionRow.plan_id == plan_id)
+                    session.execute(
+                        delete(PlanExerciseRow).where(PlanExerciseRow.session_id.in_(sessions))
+                    )
+                    session.execute(delete(PlanSessionRow).where(PlanSessionRow.plan_id == plan_id))
+                    session.execute(delete(PlanWeekRow).where(PlanWeekRow.plan_id == plan_id))
+                    _add_weeks(session, plan_id, row.starts_on, proposal)
                 row.state = PlanState.ACTIVE.value
                 row.approved_at = _to_db(at)
                 session.flush()

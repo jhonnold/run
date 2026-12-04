@@ -1,6 +1,6 @@
 import json
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -523,7 +523,8 @@ def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
     broken = maintenance(with_run(lower, day(4, 2), RunType.INTERVAL, 3))
     setup = Setup(_from(broken, first_week), _from(lower, first_week))
     setup.settings.template = MAINTENANCE_TEMPLATE
-    setup.settings.maintenance_target = TARGET_M
+    # A target change while another plan waited saved the new target. The plan is at 24 mi.
+    setup.settings.maintenance_target = 20 * MILE_M
     base = _maintenance_plan(1)
     setup.plans.plans = [base]
     setup.today = today
@@ -575,7 +576,11 @@ def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
 def test_with_all_4_weeks_started_a_new_target_builds_a_new_plan_from_next_monday(
     today: date,
 ) -> None:
-    setup = Setup(ClaudeUnavailableError("Claude is busy."))
+    later = maintenance_plan([20] * 4)
+    sessions = tuple(replace(s, on=s.on + timedelta(weeks=4)) for s in later.sessions)
+    lifts = tuple(replace(lift, on=lift.on + timedelta(weeks=4)) for lift in later.lifts)
+    weeks = maintenance_weeks(date(2027, 1, 4), range(1, 5), sessions, lifts)
+    setup = Setup(Proposal(weeks, sessions, lifts))
     setup.settings.template = MAINTENANCE_TEMPLATE
     setup.plans.plans = [_maintenance_plan(1)]
     setup.today = today
@@ -587,12 +592,28 @@ def test_with_all_4_weeks_started_a_new_target_builds_a_new_plan_from_next_monda
     [request] = setup.proposer.requests
     assert (request.starts_on, request.first_week, request.kept) == (date(2027, 1, 4), 1, None)
     assert request.baseline == BASELINE
+    # Approved once the new plan has started, it keeps no week of the old plan.
+    pending = setup.plans.pending()
+    assert pending is not None
+    setup.today = date(2027, 1, 6)
+    active = setup.manager.approve(pending.id)
+    assert (active.weeks, active.sessions, active.lifts) == (weeks, sessions, lifts)
 
 
 @pytest.mark.parametrize(
     ("target_m", "plans", "outcome"),
     [
         (TARGET_M, [_maintenance_plan(1)], RebuildOutcome.UNCHANGED),
+        (
+            20 * MILE_M,
+            [replace(_maintenance_plan(1), weekly_target_m=20 * MILE_M)],
+            RebuildOutcome.UNCHANGED,
+        ),
+        (
+            20 * MILE_M,
+            [replace(_maintenance_plan(1), state=PlanState.PENDING)],
+            RebuildOutcome.PLAN_PENDING,
+        ),
         (20 * MILE_M, [], RebuildOutcome.NO_MAINTENANCE_PLAN),
         (20 * MILE_M, [_plan(1, PlanState.ACTIVE)], RebuildOutcome.NO_MAINTENANCE_PLAN),
         (
@@ -623,3 +644,44 @@ def test_a_target_change_with_no_rebuild_saves_the_target(
     with pytest.raises(InvalidTargetError):
         setup.manager.change_target(7_999)
     assert setup.manager.maintenance_target() == target_m
+
+
+def test_approval_takes_the_weeks_that_have_started_from_the_active_plan() -> None:
+    """A rebuild on Sunday of week 2, approved on Wednesday of week 3 after a lift of week 2 was
+    marked: weeks 1 to 3 are those of the active plan at approval, and week 4 is rebuilt."""
+    lower = maintenance_plan([20] * 4)
+    setup = Setup(_from(lower, 3))
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.settings.maintenance_target = TARGET_M
+    setup.plans.plans = [_maintenance_plan(1)]
+    setup.today = date(2026, 12, 20)
+    change = setup.manager.change_target(20 * MILE_M)
+    assert change.build is not None
+    setup.manager.run(change.build.id)
+    pending = setup.plans.pending()
+    assert pending is not None
+    lift = next(lift for lift in setup.plans.plans[0].lifts if week_of(STARTS_ON, lift.on) == 2)
+    marked = setup.plans.save_lift(
+        replace(lift, state=SessionState.COMPLETED, mark=HandMark(30, NOW))
+    )
+    setup.today = date(2026, 12, 23)
+
+    active = setup.manager.approve(pending.id)
+
+    base = setup.plans.plans[0]
+
+    def by_week(plan: Plan, *, before: bool) -> tuple[object, ...]:
+        """The weeks before week 4 or from it. The sessions and lifts get new ids."""
+
+        def keep(on: date) -> bool:
+            return (week_of(STARTS_ON, on) < 4) == before
+
+        return (
+            tuple(w for w in plan.weeks if (w.number < 4) == before),
+            tuple(replace(s, id=None) for s in plan.sessions if keep(s.on)),
+            tuple(replace(lift, id=None) for lift in plan.lifts if keep(lift.on)),
+        )
+
+    assert by_week(active, before=True) == by_week(base, before=True)
+    assert by_week(active, before=False) == by_week(pending, before=False)
+    assert marked.mark in [lift.mark for lift in active.lifts]
