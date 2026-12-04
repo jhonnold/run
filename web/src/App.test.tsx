@@ -758,6 +758,68 @@ describe("Today", () => {
     ).toBeInTheDocument();
   });
 
+  /** Today's session on a local day of December 2026. */
+  async function sessionOn(date: number, clients: Clients = {}) {
+    renderAt("/", {
+      plans: plansWith(PLAN_PLANS),
+      now: new Date(2026, 11, date, 7),
+      ...clients,
+    });
+    return screen.findByRole("region", { name: "Today's session" });
+  }
+
+  it("shows today's run with the pace range of its zone now, as the Plan page shows it", async () => {
+    let card = await sessionOn(5, { paceZones: paceZonesWith(ZONES_10K) });
+
+    expect(await within(card).findByText("8:23–10:02 /mi")).toBeInTheDocument();
+    expect(card).toHaveTextContent("Today · Long run8.0 miPace zone · Easy");
+    fireEvent.click(within(nav("Main")).getByRole("link", { name: "Plan" }));
+    const week = await screen.findByRole("region", { name: "Week 1" });
+    expect(within(week).getAllByRole("listitem")[5]).toHaveTextContent(
+      "Sat 12/5LONGLong run8.0 mi · E 8:23–10:02 /mi",
+    );
+    cleanup();
+
+    card = await sessionOn(5, {
+      paceZones: paceZonesWith(ZONES_10K),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+    expect(await within(card).findByText("5:12–6:14 /km")).toBeInTheDocument();
+    expect(card).toHaveTextContent("12.9 km");
+  });
+
+  it("shows a run and a lifting session on one day, with the zone name alone before the pace zones", async () => {
+    const plans = plansWith(changeLift(PLAN_PLANS, 11, { state: "completed" }));
+    const card = await sessionOn(1, { plans });
+
+    expect(card).toHaveTextContent(
+      "Today · Easy run5.0 miPace zone · Easy" +
+        "Today · Lifting sessionLift Blegs + core · 10 min · light · home gymDone",
+    );
+  });
+
+  it("shows a rest day in the plan, and when the plan starts before its first week", async () => {
+    let card = await sessionOn(4);
+    expect(card).toHaveTextContent(/^TodayRest day$/);
+    cleanup();
+
+    renderAt("/", { plans: plansWith(PLAN_PLANS) });
+    card = await screen.findByRole("region", { name: "Today's session" });
+    expect(card).toHaveTextContent("TodayRest dayYour plan starts Mon, Nov 30");
+  });
+
+  it("shows today's run when the pace zones cannot load", async () => {
+    const get = () => Promise.reject(new PaceZonesError("No database."));
+    const card = await sessionOn(5, {
+      paceZones: { ...paceZonesWith(null), get },
+    });
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "The pace zones cannot load. No database.",
+    );
+    expect(card).toHaveTextContent("8.0 miPace zone · Easy");
+  });
+
   it("adds an event with no active plan, then shows the build on the Plan page", async () => {
     const started: GoalEvent[] = [];
     renderAt("/", { builds: buildsWith([buildOf(EVENT)], started) });

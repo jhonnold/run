@@ -1983,6 +1983,64 @@ a.activity-name:hover {
   gap: 12px;
 }
 
+/* Today's session: dark text on the accent color. */
+.today-session {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.today-session .label {
+  color: inherit;
+  font-weight: 700;
+}
+
+.today-session__item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.today-session__item + .today-session__item {
+  padding-top: 12px;
+  border-top: 1px solid rgb(11 13 16 / 25%);
+}
+
+.today-session__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.today-session__big {
+  font-family: var(--font-display);
+  font-size: 56px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  line-height: 0.9;
+  text-transform: uppercase;
+}
+
+.today-session__zone {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.today-session__range {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.today-session .chip {
+  align-self: flex-start;
+  background: var(--bg);
+}
+
 .plan-add {
   align-self: flex-start;
 }

@@ -1,0 +1,74 @@
+import type { ReactElement } from "react";
+
+import type { DistanceUnit, Plan } from "../api";
+import { formatDay } from "../format";
+import { useSync } from "../sync";
+import { isoDate } from "../weeks";
+import { RUN_TYPES, inUnit, liftDetail, paceRange } from "./DetailWindow";
+import { ZONE_LABELS } from "./PaceZone";
+import type { ZonesState } from "./PaceZonesPanel";
+
+interface TodaySessionProps {
+  plan: Plan;
+  zones: ZonesState;
+  unit: DistanceUnit;
+}
+
+/** The run and lifting sessions of today, with the pace range of each run's zone now. */
+export function TodaySession({
+  plan,
+  zones,
+  unit,
+}: TodaySessionProps): ReactElement {
+  const { now } = useSync();
+  const today = isoDate(now);
+  const runs = plan.sessions.filter((session) => session.on === today);
+  const lifts = plan.lifts.filter((lift) => lift.on === today);
+  const current = zones.kind === "ready" ? zones.zones : null;
+  return (
+    <section className="card today-session" aria-label="Today's session">
+      {runs.map((session, index) => {
+        const range = paceRange(session, current, unit);
+        return (
+          <div key={index} className="today-session__item">
+            <span className="label">
+              Today · {RUN_TYPES[session.runType][1]}
+            </span>
+            {session.description !== "" && <b>{session.description}</b>}
+            <div className="today-session__main">
+              <span className="today-session__big">
+                {inUnit(session.distanceM, unit)}
+              </span>
+              <span className="today-session__zone">
+                <span>Pace zone · {ZONE_LABELS[session.paceZone][1]}</span>
+                {range !== null && (
+                  <span className="today-session__range">{range}</span>
+                )}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+      {lifts.map((lift) => (
+        <div key={lift.on} className="today-session__item">
+          <span className="label">Today · Lifting session</span>
+          <b>{lift.description || "Lifting"}</b>
+          <span>{liftDetail(lift)}</span>
+          {lift.state === "completed" && <span className="chip">Done</span>}
+        </div>
+      ))}
+      {runs.length === 0 && lifts.length === 0 && (
+        <div className="today-session__item">
+          <span className="label">Today</span>
+          <span className="today-session__big">Rest day</span>
+          {today < plan.startsOn && (
+            <span>Your plan starts {formatDay(plan.startsOn)}</span>
+          )}
+        </div>
+      )}
+      {zones.kind === "error" && (
+        <p role="alert">The pace zones cannot load. {zones.message}</p>
+      )}
+    </section>
+  );
+}
