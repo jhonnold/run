@@ -190,7 +190,7 @@ export function PlanBuildDialog({
         <div>
           <p className="label">{text.kicker}</p>
           <h2 id={`${id}-title`} className="dialog__title">
-            {text.title}
+            {build.error ?? text.title}
           </h2>
         </div>
         <ol className="build-steps" aria-label="Build steps" aria-live="polite">
