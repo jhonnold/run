@@ -44,7 +44,7 @@ from run_app.models import (
     TuneUpRace,
     Weekday,
 )
-from run_app.plan import DETAIL_WEEKS, MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks, week_of
+from run_app.plan import MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks, week_of, window_end
 from run_app.units import KG_PER_LB
 
 WEEKLY_GROWTH = 1.08
@@ -88,6 +88,8 @@ class GeneratedProposer:
     With `retry`, a first try breaks only one guardrail, so a build takes 2 tries: for an event
     plan `long_run_share`, in one week past the detail window; for a maintenance plan
     `weekly_target`, in week 4.
+
+    The detail window runs to `request.detail_through` for a rebuild of a plan that stores one.
     """
 
     def __init__(self, *, retry: bool = False) -> None:
@@ -98,14 +100,15 @@ class GeneratedProposer:
         first = self._retry and request.previous is None and not request.failures
         if event is None:
             return _maintenance(request, broken=first)
-        broken = max(DETAIL_WEEKS, request.weeks // 2) + 1 if first else None
+        last = window_end(event, request.detail_through)
+        broken = max(last, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
         races = event.tune_ups
-        sessions = [s for week in weeks[:DETAIL_WEEKS] for s in _sessions(request, week, races)]
+        sessions = [s for week in weeks[:last] for s in _sessions(request, week, races)]
         hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}
         race_days = {race.run_on for race in races}
         lifts = [
-            _lifts(request, week, hard_or_long, race_days if week.number <= DETAIL_WEEKS else ())
+            _lifts(request, week, hard_or_long, race_days if week.number <= last else ())
             for week in weeks
         ]
         # The lifting load of each week is the sets of the lifts that it would hold.
@@ -113,7 +116,7 @@ class GeneratedProposer:
             replace(week, lift_sets=sum(e.sets for lift in week_lifts for e in lift.exercises))
             for week, week_lifts in zip(weeks, lifts, strict=True)
         ]
-        detail = [lift for week_lifts in lifts[:DETAIL_WEEKS] for lift in week_lifts]
+        detail = [lift for week_lifts in lifts[:last] for lift in week_lifts]
         # A rebuild gives the weeks from `first_week` only.
         first = request.first_week
 

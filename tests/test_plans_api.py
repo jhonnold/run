@@ -80,6 +80,7 @@ from run_app.plan import (
     MIN_TARGET_M,
     plan_start,
     week_of,
+    window_end,
     with_tune_ups,
 )
 from run_app.recovery import block_start, recovery_block
@@ -878,21 +879,23 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
 @pytest.mark.parametrize(
     "shape",
     [
-        (5000, 4, 24, None, 1),
-        (HALF.distance_m, 16, 24, None, 1),
-        (HALF.distance_m, 16, 18, None, 1),
-        (42_195, 30, 24, None, 1),
-        (42_195, 4, 24, None, 1),
-        (HALF.distance_m, 4, 24, None, 1),
+        (5000, 4, 24, None, 1, None),
+        (HALF.distance_m, 16, 24, None, 1, None),
+        (HALF.distance_m, 16, 18, None, 1, None),
+        (42_195, 30, 24, None, 1, None),
+        (42_195, 4, 24, None, 1, None),
+        (HALF.distance_m, 4, 24, None, 1, None),
         # The template caps week 1 at 40 mi: 89% of the baseline, above the start volume.
-        (5000, 16, 45, None, 1),
+        (5000, 16, 45, None, 1, None),
         # A 10K in week 2 on Friday, the day after the threshold run and a lifting day; on
         # Saturday; and on Sunday, the long run day.
-        (HALF.distance_m, 16, 24, Weekday.FRIDAY, 1),
-        (HALF.distance_m, 16, 24, Weekday.SATURDAY, 1),
-        (HALF.distance_m, 16, 24, Weekday.SUNDAY, 1),
+        (HALF.distance_m, 16, 24, Weekday.FRIDAY, 1, None),
+        (HALF.distance_m, 16, 24, Weekday.SATURDAY, 1, None),
+        (HALF.distance_m, 16, 24, Weekday.SUNDAY, 1, None),
         # A rebuild from week 3 keeps weeks 1 and 2, the race of week 2 included.
-        (HALF.distance_m, 16, 24, Weekday.SATURDAY, 3),
+        (HALF.distance_m, 16, 24, Weekday.SATURDAY, 3, None),
+        # The same rebuild of a plan whose detail window ends at week 4.
+        (HALF.distance_m, 16, 24, Weekday.SATURDAY, 3, 4),
     ],
 )
 @pytest.mark.parametrize(
@@ -906,13 +909,14 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
     ],
 )
 def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_run(
-    shape: tuple[float, int, float, Weekday | None, int],
+    shape: tuple[float, int, float, Weekday | None, int, int | None],
     lifting_days: frozenset[Weekday],
     gear: frozenset[GearKey] | None,
 ) -> None:
     """`shape` is the event distance, the weeks, the baseline in miles, the day of a 10K
-    tune-up race in week 2, if one, and the first week of a rebuild."""
-    distance_m, weeks, weekly_mi, race_day, first_week = shape
+    tune-up race in week 2, if one, the first week of a rebuild and the end of the detail window
+    that the plan stores, if one."""
+    distance_m, weeks, weekly_mi, race_day, first_week, detail_through = shape
     on = STARTS_ON + timedelta(weeks=1, days=list(Weekday).index(race_day or Weekday.MONDAY))
     races = () if race_day is None else (TuneUpRace("10K", 10_000, on),)
     event = Event(
@@ -930,6 +934,7 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
         ZONES,
         template,
         exercises=exercises,
+        detail_through=detail_through,
     )
     context = GuardrailContext(
         event,
@@ -940,6 +945,7 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
         frozenset(e.key for e in exercises),
         gym_exercises=frozenset(e.key for e in suggest(FULL_GYM)),
         first_week=first_week,
+        detail_through=detail_through,
     )
     whole = with_tune_ups(GeneratedProposer().propose(request), event, STARTS_ON, 1)
     kept = Proposal(
@@ -967,7 +973,8 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
     assert len(proposal.weeks) == weeks
     # The race day has no lift, and the day before has no hard run.
     race_lifts = int(race_day in lifting_days)
-    assert len(proposal.lifts) == (len(lifting_days) * DETAIL_WEEKS - race_lifts) * bool(exercises)
+    window = detail_through or DETAIL_WEEKS
+    assert len(proposal.lifts) == (len(lifting_days) * window - race_lifts) * bool(exercises)
     hard_days = {s.on for s in proposal.sessions if s.run_type in HARD_RUNS}
     assert on - timedelta(days=1) not in hard_days
     broken = proposed(GeneratedProposer(retry=True))
@@ -1027,7 +1034,8 @@ def _check_edited(request: ProposalRequest) -> None:
     proposal = proposed(GeneratedProposer())
     assert check(proposal, context) == []
     assert len(proposal.weeks) == request.weeks
-    assert max(DETAIL_WEEKS, request.weeks // 2) + 1 >= request.first_week
+    last = window_end(request.event, request.detail_through)
+    assert max(last, request.weeks // 2) + 1 >= request.first_week
     broken = proposed(GeneratedProposer(retry=True))
     assert [f.guardrail for f in check(broken, context)] == [Guardrail.LONG_RUN_SHARE]
 

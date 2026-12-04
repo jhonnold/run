@@ -743,7 +743,8 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     weeks 1 and 2 stay, and Claude proposes the skeleton from week 3."""
     setup = Setup(Proposal(design_plan().weeks[2:], (), ()))
     setup.manager.reject(2)
-    base = setup.plans.plans[0] = replace(setup.plans.plans[0], baseline_weekly_m=20 * MILE_M)
+    active = replace(setup.plans.plans[0], baseline_weekly_m=20 * MILE_M, detail_through=2)
+    base = setup.plans.plans[0] = active
     setup.today = day(2, 2)
     event = replace(HALF, tune_ups=(RACE_B,))
     gone = setup.builds.start(event, NOW, base_plan_id=99).id
@@ -760,11 +761,12 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     [request] = setup.proposer.requests
     assert (request.event, request.starts_on, request.weeks) == (event, STARTS_ON, 16)
     assert request.baseline == replace(BASELINE, weekly_distance_m=20 * MILE_M)
-    assert request.first_week == 3
+    assert (request.first_week, request.detail_through) == (3, 2)
     assert request.kept == Proposal(design_plan().weeks[:2], base.sessions, base.lifts)
     pending = setup.plans.pending()
     assert pending is not None
     assert (pending.starts_on, pending.baseline_weekly_m) == (STARTS_ON, 20 * MILE_M)
+    assert pending.detail_through == 2
     assert pending.weeks == design_plan().weeks
     assert pending.sessions == (*base.sessions, race(RACE_B))
     assert pending.lifts == base.lifts
@@ -778,6 +780,25 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     assert [replace(s, id=None) for s in active.sessions] == [*linked.sessions, race(RACE_B)]
     assert active.sessions[0].activity is not None
     assert active.sessions[0].manual_link
+
+
+def test_an_event_rebuild_asks_for_the_open_weeks_of_the_plan_s_detail_window() -> None:
+    """The window of the active plan ends at week 4. On Wednesday of week 2, a rebuild needs
+    sessions in weeks 3 and 4: a skeleton alone fails."""
+    skeleton = Proposal(design_plan().weeks[2:], (), ())
+    setup = Setup(skeleton, skeleton, skeleton)
+    setup.manager.reject(2)
+    base = setup.plans.plans[0] = replace(setup.plans.plans[0], detail_through=4)
+    setup.today = day(2, 2)
+
+    build_id = setup.builds.start(HALF, NOW, base_plan_id=base.id).id
+    setup.manager.run(build_id)
+
+    assert [r.detail_through for r in setup.proposer.requests] == [4, 4, 4]
+    build = setup.builds.builds[build_id]
+    assert build.state is BuildState.FAILED
+    windows = {f.week for f in build.tries[0].failures if f.guardrail is Guardrail.DETAIL_WINDOW}
+    assert windows == {3, 4}
 
 
 RACE_A2 = TuneUpRace("Spring 10K", 10_000, day(6, 5))

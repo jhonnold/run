@@ -241,6 +241,9 @@ def test_the_schema_allows_sessions_in_the_detail_window_only_and_no_race() -> N
     assert json.dumps(event_schema(2)).count('"week": {"enum": [2]}') == 2
     assert '"minimum": 3, "maximum": 30' in json.dumps(event_schema(3))
     assert json.dumps(event_schema(3)).count('{"type": "array", "maxItems": 0}') == 2
+    # A rebuild of a plan whose detail window ends at week 4.
+    assert json.dumps(event_schema(3, 4)).count('"week": {"enum": [3, 4]}') == 2
+    assert json.dumps(event_schema(5, 4)).count('{"type": "array", "maxItems": 0}') == 2
 
 
 def test_a_rebuild_answer_has_no_week_that_has_started() -> None:
@@ -248,6 +251,17 @@ def test_a_rebuild_answer_has_no_week_that_has_started() -> None:
     body = proposal_body(later, STARTS_ON, MILES, LB).model_dump()
 
     assert parse_proposal(body, STARTS_ON, MILES, LB, first_week=3) == later
+    # A detail window to week 4 takes sessions in week 4, and none in week 5.
+    week_4 = {**body, "sessions": [{**SESSION, "week": 4}], "lifts": [{**LIFT, "week": 4}]}
+    assert len(parse_proposal(week_4, STARTS_ON, MILES, LB, 3, last_week=4).sessions) == 1
+    with pytest.raises(InvalidProposalError, match="Only weeks to week 2"):
+        parse_proposal(week_4, STARTS_ON, MILES, LB, first_week=3)
+    for data in (
+        {**body, "sessions": [{**SESSION, "week": 5}]},
+        {**body, "lifts": [{**LIFT, "week": 5}]},
+    ):
+        with pytest.raises(InvalidProposalError, match="Only weeks to week 4"):
+            parse_proposal(data, STARTS_ON, MILES, LB, 3, last_week=4)
     for data in (
         {**body, "weeks": [{**WEEK, "week": 2}]},
         {**body, "sessions": [{**SESSION, "week": 2}]},
@@ -275,9 +289,10 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
     assert "6 or more sets of legs exercises under load" in prompt
     assert "2.5 min a set" in prompt
     assert "no hard run in the 1 day before" in prompt
-    # A rebuild asks for weeks from a later week, so the rules name no first week of sessions.
-    assert "Give run sessions only for the weeks asked for up to week 2," in prompt
+    # The detail window slides, so the rules name no week: the user prompt does.
+    assert "Give run sessions only for the weeks of the detail window that" in prompt
     assert "weeks 1 to" not in prompt
+    assert "week 2" not in prompt
     assert "Tune-up race" not in maintenance_system_prompt()
     assert "legs and core first, a small amount of upper body" in prompt
 
@@ -318,6 +333,9 @@ def test_a_rebuild_prompt_lists_the_weeks_that_have_started() -> None:
     ) in prompt
     assert "Week 1: from" not in prompt
     assert "Give the skeleton for weeks 3 to 16 and no sessions or lifting sessions." in prompt
+    # The detail window of the rebuilt plan ends at week 4.
+    window = user_prompt(replace(_request(), first_week=3, kept=kept, detail_through=4))
+    assert "Give the skeleton for weeks 3 to 16 and sessions for weeks 3 to 4 only." in window
 
 
 def test_with_no_exercises_the_user_prompt_asks_for_no_lifts() -> None:
