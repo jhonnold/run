@@ -12,6 +12,7 @@ from run_app.guardrail_limits import LONG_RUN_SHARE_MAX, TAPER_WEEK_MAX, taper_w
 from run_app.lifting import exercise
 from run_app.models import (
     ClaudeLogin,
+    Event,
     Exercise,
     ExerciseGroup,
     ExerciseKey,
@@ -60,8 +61,13 @@ class GeneratedProposer:
         self._retry = retry
 
     def propose(self, request: ProposalRequest) -> Proposal:
+        event = request.event
+        if event is None:  # The maintenance plan comes in a later change of #20.
+            msg = "The fake proposer builds event plans only."
+            raise InvalidProposalError(msg)
         first = self._retry and request.previous is None and not request.failures
-        weeks = _weeks(request, max(DETAIL_WEEKS, request.weeks // 2) + 1 if first else None)
+        broken = max(DETAIL_WEEKS, request.weeks // 2) + 1 if first else None
+        weeks = _weeks(request, event, broken)
         sessions = [s for week in weeks[:DETAIL_WEEKS] for s in _sessions(request, week)]
         hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}
         lifts = [_lifts(request, week, hard_or_long) for week in weeks]
@@ -106,7 +112,7 @@ def _other_days(request: ProposalRequest) -> list[Weekday]:
     return [d for d in Weekday if d in template.run_days and d != template.long_run_day]
 
 
-def _weeks(request: ProposalRequest, broken: int | None) -> list[SkeletonWeek]:
+def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[SkeletonWeek]:
     """The skeleton. The volume of week `broken` drops so that its long run is too long a share,
     and the weeks after it grow or taper from that volume, so that no other guardrail breaks.
     """
@@ -116,7 +122,7 @@ def _weeks(request: ProposalRequest, broken: int | None) -> list[SkeletonWeek]:
     # The other run days carry what the long run leaves: 2/3 of the week, or all above `longest`.
     others = len(_other_days(request)) * session
     most = min(others / (1 - LONG_RUN_SHARE_MAX), longest + others)
-    taper = taper_weeks(request.event.distance_m)
+    taper = taper_weeks(event.distance_m)
     weeks: list[SkeletonWeek] = []
     volume = request.baseline.weekly_distance_m
     for number in range(1, request.weeks + 1):
@@ -128,7 +134,7 @@ def _weeks(request: ProposalRequest, broken: int | None) -> list[SkeletonWeek]:
             phase = Phase.BASE if number <= (request.weeks - taper) // 2 else Phase.BUILD
         # The long run of the event week is the event.
         last = number == request.weeks
-        long_run = request.event.distance_m if last else min(volume / 3, longest)
+        long_run = event.distance_m if last else min(volume / 3, longest)
         if number == broken:
             volume = long_run / BROKEN_LONG_RUN_SHARE
         starts_on = request.starts_on + timedelta(weeks=number - 1)

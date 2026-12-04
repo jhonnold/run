@@ -18,6 +18,11 @@ from claude_agent_sdk import (
 
 from run_app.adapters.claude import ClaudeLoginProbe, ClaudeProposer
 from run_app.adapters.claude_lift_prompt import LIFT_SCHEMA, lift_system_prompt
+from run_app.adapters.claude_prompt import (
+    maintenance_body,
+    maintenance_schema,
+    maintenance_system_prompt,
+)
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.models import (
     BaselineValues,
@@ -30,7 +35,7 @@ from run_app.models import (
     ProposalRequest,
     WeightUnit,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
+from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan, maintenance_plan
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REQUEST = ProposalRequest(
@@ -98,6 +103,22 @@ def test_a_result_turns_into_a_proposal_and_the_call_reads_nothing_from_the_host
     assert (tmp_path / "claude").is_dir()
     assert options.output_format is not None
     assert options.output_format["type"] == "json_schema"
+
+
+def test_a_request_with_no_event_asks_for_a_maintenance_plan(tmp_path: Path) -> None:
+    request = replace(REQUEST, event=None, weeks=4, weekly_target_m=24 * MILE_M, first_week=2)
+    later = replace(maintenance_plan(), sessions=maintenance_plan().sessions[5:], lifts=())
+    answer = maintenance_body(later, request).model_dump()
+    query = FakeQuery(_result(output=answer))
+
+    proposal = _proposer(query, tmp_path).propose(request)
+
+    assert proposal.sessions == later.sessions
+    assert [w.number for w in proposal.weeks] == [2, 3, 4]
+    [(prompt, options)] = query.calls
+    assert "Weekly volume target: 24.0 mi per week." in prompt
+    assert options.system_prompt == maintenance_system_prompt()
+    assert options.output_format == {"type": "json_schema", "schema": maintenance_schema(2)}
 
 
 def test_a_lift_answer_turns_into_a_lifting_session(tmp_path: Path) -> None:

@@ -765,9 +765,14 @@ class GuardrailContext:
 
 @dataclass(frozen=True)
 class ProposalRequest:
-    """What Claude needs to propose a plan. A retry holds the previous proposal and its failures."""
+    """What Claude needs to propose a plan. A retry holds the previous proposal and its failures.
 
-    event: Event
+    An event plan has an event. A maintenance plan has none, and has a weekly volume target in
+    meters. A rebuild of a maintenance plan keeps the weeks before `first_week`: `kept` holds
+    them, and Claude proposes the weeks from `first_week`.
+    """
+
+    event: Event | None
     starts_on: date
     weeks: int
     unit: DistanceUnit
@@ -781,6 +786,9 @@ class ProposalRequest:
     """The approved exercises that the home gym gear allows, legs first."""
     gear: tuple[str, ...] = ()
     """The names of the home gym gear, added gear included."""
+    weekly_target_m: float | None = None
+    first_week: int = 1
+    kept: Proposal | None = None
 
 
 @dataclass(frozen=True)
