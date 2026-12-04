@@ -1429,6 +1429,22 @@ describe("Run review", () => {
     expect(zooms).toEqual(["in", "out"]);
   });
 
+  it("shows the pace legend in kilometers when the runner picked them", async () => {
+    renderAt("/activities/1", {
+      review: reviewOf({ ...intervals, route }),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    const legend = await screen.findByRole("list", { name: "Pace" });
+    await waitFor(() => {
+      expect(
+        within(legend)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(["> 5:36", "4:40–5:36", "< 4:40 /km"]);
+    });
+  });
+
   it("shows one pace range for a run at an even pace", async () => {
     renderAt("/activities/1", {
       review: reviewOf({ ...intervals, route: { ...route, paceBounds: null } }),
@@ -1582,6 +1598,34 @@ describe("Run review", () => {
       "Z4160–169 bpm4:5113%",
       "Z5170+ bpm0:000%",
     ]);
+  });
+
+  it("reads the charts in kilometers when the runner picked them", async () => {
+    renderAt("/activities/1?tab=charts", {
+      review: reviewOf({ ...intervals, chart, hrZones }),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    const charts = within(
+      await screen.findByRole("region", {
+        name: "Pace, heart rate and elevation",
+      }),
+    );
+    await waitFor(() => {
+      expect(charts.getByText("0 km")).toBeInTheDocument();
+    });
+    const cursor = charts.getByRole("slider", { name: "Cursor along the run" });
+    fireEvent.keyDown(cursor, { key: "ArrowRight" });
+    fireEvent.keyDown(cursor, { key: "ArrowRight" });
+    expect(
+      charts.getByText("Cursor · km 0.80 · 4:52 /km · 150 bpm · 201 m"),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(cursor, { key: "End" });
+    expect(cursor).toHaveAttribute(
+      "aria-valuetext",
+      "km 2.40, 4:40 /km, 170 bpm, 203 m",
+    );
+    expect(cursor).toHaveAttribute("aria-valuenow", "2.4");
   });
 
   it("shows pace and elevation for a run with no heart rate", async () => {

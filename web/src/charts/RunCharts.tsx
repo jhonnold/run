@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent, ReactElement } from "react";
 
-import type { ChartPoint } from "../api";
-import { METERS_PER_MILE, formatDuration, formatMiles } from "../format";
+import type { ChartPoint, DistanceUnit } from "../api";
+import {
+  elevationUnit,
+  formatDistance,
+  formatDuration,
+  metersPer,
+} from "../format";
 import {
   areaPath,
   chartLayout,
   distanceAt,
+  distanceTicks,
   linePath,
-  mileTicks,
   nearestIndex,
   valueOf,
   xOf,
@@ -28,27 +33,48 @@ function tickLabel(key: PanelKey, value: number): string {
   return key === "pace" ? formatDuration(value) : String(Math.round(value));
 }
 
-function readout(point: ChartPoint, keys: PanelKey[]): string[] {
-  const parts = [`mile ${formatMiles(point.distanceM)}`];
+function readout(
+  point: ChartPoint,
+  keys: PanelKey[],
+  unit: DistanceUnit,
+): string[] {
+  const name = unit === "mi" ? "mile" : "km";
+  const parts = [`${name} ${formatDistance(point.distanceM, unit)}`];
+  const height = elevationUnit(unit);
   for (const key of keys) {
-    const value = valueOf(point, key);
+    const value = valueOf(point, key, unit);
     if (key === "pace") {
-      parts.push(value === null ? "— /mi" : `${formatDuration(value)} /mi`);
+      parts.push(
+        value === null ? `— /${unit}` : `${formatDuration(value)} /${unit}`,
+      );
     } else if (key === "hr") {
       parts.push(value === null ? "— bpm" : `${String(value)} bpm`);
     } else {
-      parts.push(value === null ? "— ft" : `${String(Math.round(value))} ft`);
+      parts.push(
+        value === null
+          ? `— ${height}`
+          : `${String(Math.round(value))} ${height}`,
+      );
     }
   }
   return parts;
 }
 
 /** Pace, heart rate and elevation stacked on one distance axis, with one cursor. */
-export function RunCharts({ points }: { points: ChartPoint[] }): ReactElement {
+export function RunCharts({
+  points,
+  unit,
+}: {
+  points: ChartPoint[];
+  unit: DistanceUnit;
+}): ReactElement {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [cursor, setCursor] = useState<number | null>(null);
-  const layout = useMemo(() => chartLayout(points, width), [points, width]);
+  const layout = useMemo(
+    () => chartLayout(points, width, unit),
+    [points, width, unit],
+  );
 
   useEffect(() => {
     const element = box.current;
@@ -89,10 +115,9 @@ export function RunCharts({ points }: { points: ChartPoint[] }): ReactElement {
 
   const keys = layout.panels.map((panel) => panel.key);
   const point = cursor === null ? undefined : points[cursor];
-  const parts = point === undefined ? [] : readout(point, keys);
+  const parts = point === undefined ? [] : readout(point, keys, unit);
   const first = layout.panels[0];
   const lastPanel = layout.panels.at(-1);
-  const miles = (layout.totalM / METERS_PER_MILE).toFixed(2);
   return (
     <section
       aria-label="Pace, heart rate and elevation"
@@ -122,9 +147,11 @@ export function RunCharts({ points }: { points: ChartPoint[] }): ReactElement {
           tabIndex={0}
           aria-label="Cursor along the run"
           aria-valuemin={0}
-          aria-valuemax={Number(miles)}
+          aria-valuemax={Number(formatDistance(layout.totalM, unit))}
           aria-valuenow={
-            point === undefined ? 0 : Number(formatMiles(point.distanceM))
+            point === undefined
+              ? 0
+              : Number(formatDistance(point.distanceM, unit))
           }
           aria-valuetext={parts.join(", ")}
           width={width}
@@ -145,14 +172,14 @@ export function RunCharts({ points }: { points: ChartPoint[] }): ReactElement {
               panel={panel}
             />
           ))}
-          {mileTicks(layout.totalM).map((mile) => (
+          {distanceTicks(layout.totalM, unit).map((n) => (
             <text
-              key={mile}
-              x={xOf(layout, mile * METERS_PER_MILE)}
+              key={n}
+              x={xOf(layout, n * metersPer(unit))}
               y={layout.height - 4}
               className="run-charts__tick"
             >
-              {mile === 0 ? "0 mi" : String(mile)}
+              {n === 0 ? `0 ${unit}` : String(n)}
             </text>
           ))}
           {point !== undefined &&

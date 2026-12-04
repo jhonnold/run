@@ -7,8 +7,8 @@ import {
   areaPath,
   chartLayout,
   distanceAt,
+  distanceTicks,
   linePath,
-  mileTicks,
   nearestIndex,
   quantile,
   xOf,
@@ -35,7 +35,7 @@ const RUN: ChartPoint[] = [
 
 describe("chartLayout", () => {
   it("stacks pace, heart rate and elevation on one axis", () => {
-    const layout = chartLayout(RUN, 1000);
+    const layout = chartLayout(RUN, 1000, "mi");
 
     expect(layout.panels.map((panel) => panel.key)).toEqual([
       "pace",
@@ -49,22 +49,33 @@ describe("chartLayout", () => {
     expect((hr?.top ?? 0) > (pace?.top ?? 0) + (pace?.height ?? 0)).toBe(true);
     expect(xOf(layout, 0)).toBe(LEFT);
     expect(xOf(layout, 2000)).toBe(layout.right);
+    const [kmPace, , meters] = chartLayout(RUN, 1000, "km").panels;
+    expect(kmPace).toMatchObject({
+      min: 240,
+      max: 360,
+      ticks: [240, 300, 360],
+    });
+    expect(meters).toMatchObject({
+      min: 100,
+      max: 120,
+      ticks: [100, 110, 120],
+    });
   });
 
   it("leaves out a panel with no values", () => {
     const noHr = RUN.map((p) => ({ ...p, heartRate: null }));
 
-    const layout = chartLayout(noHr, 1000);
+    const layout = chartLayout(noHr, 1000, "mi");
 
     expect(layout.panels.map((panel) => panel.key)).toEqual([
       "pace",
       "elevation",
     ]);
-    expect(chartLayout([], 400).panels).toEqual([]);
+    expect(chartLayout([], 400, "mi").panels).toEqual([]);
   });
 
   it("draws faster paces higher and holds outliers to the edge", () => {
-    const [pace, hr] = chartLayout(RUN, 1000).panels;
+    const [pace, hr] = chartLayout(RUN, 1000, "mi").panels;
     if (pace === undefined || hr === undefined) throw new Error("No panels.");
 
     expect(yOf(pace, 480)).toBe(pace.top);
@@ -78,7 +89,7 @@ describe("chartLayout", () => {
       point(i * 10, (i === 0 ? 1200 : 500) / METERS_PER_MILE, null, null),
     );
 
-    expect(chartLayout(paces, 1000).panels[0]).toMatchObject({
+    expect(chartLayout(paces, 1000, "mi").panels[0]).toMatchObject({
       min: 480,
       max: 540,
     });
@@ -88,7 +99,7 @@ describe("chartLayout", () => {
 
 describe("paths", () => {
   it("breaks the line where a value is missing and closes the area", () => {
-    const layout = chartLayout(RUN, 1000);
+    const layout = chartLayout(RUN, 1000, "mi");
     const [pace, , elevation] = layout.panels;
     if (pace === undefined || elevation === undefined) {
       throw new Error("No panels.");
@@ -103,15 +114,19 @@ describe("paths", () => {
 });
 
 describe("the axis and the cursor", () => {
-  it("labels whole miles, fewer on a long run", () => {
-    expect(mileTicks(3.4 * METERS_PER_MILE)).toEqual([0, 1, 2, 3]);
-    expect(mileTicks(26.2 * METERS_PER_MILE)).toEqual([
+  it("labels whole miles or kilometers, fewer on a long run", () => {
+    expect(distanceTicks(3.4 * METERS_PER_MILE, "mi")).toEqual([0, 1, 2, 3]);
+    expect(distanceTicks(26.2 * METERS_PER_MILE, "mi")).toEqual([
       0, 3, 6, 9, 12, 15, 18, 21, 24,
+    ]);
+    expect(distanceTicks(3400, "km")).toEqual([0, 1, 2, 3]);
+    expect(distanceTicks(26.2 * METERS_PER_MILE, "km")).toEqual([
+      0, 5, 10, 15, 20, 25, 30, 35, 40,
     ]);
   });
 
   it("finds the point nearest the cursor", () => {
-    const layout = chartLayout(RUN, 1000);
+    const layout = chartLayout(RUN, 1000, "mi");
 
     expect(nearestIndex(RUN, distanceAt(layout, 0))).toBe(0);
     expect(nearestIndex(RUN, 1400)).toBe(1);
