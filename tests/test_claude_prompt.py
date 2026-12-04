@@ -145,6 +145,11 @@ def test_pounds_turn_into_kilograms_and_timed_reps_stay_seconds() -> None:
         {
             "weeks": [],
             "sessions": [],
+            "lifts": [{**LIFT, "exercises": [{**EXERCISE, "load": 1e308}]}],
+        },
+        {
+            "weeks": [],
+            "sessions": [],
             "lifts": [{**LIFT, "exercises": [{**EXERCISE, "exercise": "bench_squat"}]}],
         },
         {

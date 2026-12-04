@@ -45,6 +45,8 @@ DESCRIPTION_MAX = 60
 MAX_LIFT_SETS = 60
 MAX_SETS = 6
 MAX_REPS = 120
+MAX_LOAD = 500
+"""The most load per dumbbell, kettlebell or bar, in the runner's unit (kg or lb)."""
 MAX_EXERCISES = 8
 
 _POSITIVE: dict[str, JsonValue] = {"type": "number", "exclusiveMinimum": 0}
@@ -108,7 +110,7 @@ PROPOSAL_SCHEMA: dict[str, JsonValue] = {
                                 "exercise": {"enum": [key.value for key in ExerciseKey]},
                                 "sets": {"type": "integer", "minimum": 1, "maximum": MAX_SETS},
                                 "reps": {"type": "integer", "minimum": 1, "maximum": MAX_REPS},
-                                "load": {"type": "number", "minimum": 0},
+                                "load": {"type": "number", "minimum": 0, "maximum": MAX_LOAD},
                             },
                         },
                     },
@@ -149,7 +151,7 @@ class LiftExerciseBody(BaseModel):
     exercise: ExerciseKey
     sets: int = Field(ge=1, le=MAX_SETS)
     reps: int = Field(ge=1, le=MAX_REPS)
-    load: float = Field(ge=0)
+    load: float = Field(ge=0, le=MAX_LOAD, allow_inf_nan=False)
 
 
 class LiftBody(BaseModel):
@@ -304,7 +306,7 @@ hard sessions. A long run is not.
 - Heavy legs: no heavy legs lifting on the day before a hard session or a long run.
 - Exercises: lifting sessions use only exercises of the exercise list.
 - Lifting load: the lifting load of each peak and taper week is at most \
-{_percent(LIFTING_DROP_MAX)} of the lowest build week.
+{_percent(LIFTING_DROP_MAX)} of the lowest build week with lifting.
 - Taper: the last weeks, the event week included, have the phase taper ({tapers}). Each taper \
 week is at most {_percent(TAPER_WEEK_MAX)} of the week before.
 - Disruptions: no session in an off or sick disruption. In a reduced disruption, only easy runs \
