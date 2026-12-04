@@ -36,6 +36,11 @@ test("setup steps 2 to 7 save the values that Settings shows and edits", async (
   ).toBeVisible();
   await page.getByRole("button", { name: "Skip for now" }).click();
   await expect(page).toHaveURL("/");
+  // With no plan, Today leads to the event form.
+  const noPlan = page.getByRole("region", { name: "No active plan" });
+  await expect(
+    noPlan.getByRole("button", { name: "Add an event" }),
+  ).toBeVisible();
 
   await page.goto("/settings");
   await expect(page.getByLabel("Kilometers")).toBeChecked();
