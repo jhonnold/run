@@ -15,7 +15,7 @@ from run_app.models import (
     PlanState,
     Proposal,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, design_plan
+from tests.plans import HALF, MILE_M, STARTS_ON, design_plan, without_lifts
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
 BASELINE_M = 24 * MILE_M
@@ -44,7 +44,7 @@ def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
     assert (plan.kind, plan.state, plan.event) == (PlanKind.EVENT, PlanState.PENDING, HALF)
     assert (plan.starts_on, plan.baseline_weekly_m) == (STARTS_ON, BASELINE_M)
     assert (plan.created_at, plan.approved_at) == (AT, None)
-    assert _without_ids(Proposal(plan.weeks, plan.sessions)) == design_plan()
+    assert _without_ids(Proposal(plan.weeks, plan.sessions)) == without_lifts(design_plan())
     assert all(week.id is not None for week in plan.weeks)
     assert plans.active() is None
     assert plans.get(plan.id + 1) is None

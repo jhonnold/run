@@ -17,6 +17,7 @@ from run_app.guardrail_limits import (
     taper_weeks,
     within,
 )
+from run_app.lifting import heavy_legs
 from run_app.models import (
     Disruption,
     DisruptionMode,
@@ -117,8 +118,8 @@ def _heavy_legs(proposal: Proposal, context: GuardrailContext) -> list[Guardrail
             "session or a long run.",
             week_of(context.starts_on, lift.on),
         )
-        for lift in context.lifts
-        if lift.heavy_legs and lift.on + timedelta(days=1) in hard_or_long
+        for lift in proposal.lifts
+        if heavy_legs(lift) and lift.on + timedelta(days=1) in hard_or_long
     ]
 
 
@@ -166,7 +167,7 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
                 f"A lifting session on {lift.on} is in the {disruption.mode} disruption.",
                 week_of(context.starts_on, lift.on),
             )
-            for lift in context.lifts
+            for lift in proposal.lifts
             if _inside(disruption, lift.on)
         )
         for session in proposal.sessions:

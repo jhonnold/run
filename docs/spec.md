@@ -114,11 +114,13 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - a limit on the long run as a share of weekly volume
   - no hard run sessions on consecutive days
   - no heavy leg lifting on the day before a hard run session or a long run
+  - only approved exercises that the gear of the equipment profile allows
+  - lower lifting load in the peak and taper weeks than in the build weeks
   - a taper before the goal event
   - no session that breaks a disruption, a sick entry or a niggle entry
 - The guardrail values live in one module in code. The Plan page shows them.
 - Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.
-- Structure rules sit next to the guardrails: the sessions follow the weekly template, and only the detail window has sessions.
+- Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions.
 - A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only.
 - A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
@@ -155,6 +157,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - You enter the gear of the home gym profile once and can edit it. The gym profile needs no gear list.
 - Claude builds each lifting session from the exercise list and the active equipment profile.
 - Lifting load decreases in the peak and taper weeks of an event plan.
+- Code decides heavy legs and the length of a lifting session from its exercises.
 - In the first build, a Garmin strength activity or a manual mark completes a lifting session.
 - In version 1.1, the app sends each planned lifting session to Hevy as a routine and reads completed Hevy workouts by polling. This needs a Hevy Pro API key. Hevy webhooks need a public address, so the app does not use them.
 - When Garmin and Hevy both record the same lifting session, the app counts it one time.

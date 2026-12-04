@@ -1,6 +1,8 @@
-"""The catalog of gear and exercises, and the exercises that the home gym gear allows."""
+"""The catalog of gear and exercises, the exercises that the home gym gear allows, and what
+code decides about a lifting session from its exercises."""
 
-from run_app.models import Exercise, ExerciseGroup, ExerciseKey, GearKey
+from run_app.guardrail_limits import HEAVY_LEG_SETS, MINUTES_PER_SET
+from run_app.models import Exercise, ExerciseGroup, ExerciseKey, GearKey, LiftingSession
 
 GEAR_NAMES: dict[GearKey, str] = {
     GearKey.DUMBBELLS: "Dumbbells",
@@ -57,14 +59,17 @@ EXERCISES: tuple[Exercise, ...] = (
     Exercise(ExerciseKey.BACK_SQUAT, "Back squat", _LEGS, (_any(_G.BARBELL), _any(_G.SQUAT_RACK))),
     Exercise(ExerciseKey.LEG_PRESS, "Leg press", _LEGS, (_any(_G.LEG_PRESS),)),
     Exercise(ExerciseKey.DEAD_BUG, "Dead bug", _CORE),
-    Exercise(ExerciseKey.SIDE_PLANK, "Side plank", _CORE),
+    Exercise(ExerciseKey.SIDE_PLANK, "Side plank", _CORE, timed=True),
     Exercise(ExerciseKey.BIRD_DOG, "Bird dog", _CORE),
-    Exercise(ExerciseKey.COPENHAGEN_PLANK, "Copenhagen plank", _CORE, (_any(_G.BENCH),)),
+    Exercise(
+        ExerciseKey.COPENHAGEN_PLANK, "Copenhagen plank", _CORE, (_any(_G.BENCH),), timed=True
+    ),
     Exercise(
         ExerciseKey.SUITCASE_CARRY,
         "Suitcase carry",
         _CORE,
         (_any(_G.DUMBBELLS, _G.KETTLEBELL),),
+        timed=True,
     ),
     Exercise(
         ExerciseKey.HANGING_KNEE_RAISE,
@@ -103,6 +108,7 @@ EXERCISES: tuple[Exercise, ...] = (
 )
 
 _GROUP_ORDER = (ExerciseGroup.LEGS, ExerciseGroup.CORE, ExerciseGroup.UPPER)
+_BY_KEY: dict[ExerciseKey, Exercise] = {exercise.key: exercise for exercise in EXERCISES}
 
 
 def allows(gear: frozenset[GearKey], exercise: Exercise) -> bool:
@@ -118,3 +124,24 @@ def suggest(gear: frozenset[GearKey]) -> list[Exercise]:
         in_group = [exercise for exercise in allowed if exercise.group == group]
         suggested.extend(in_group[:MAX_UPPER] if group == ExerciseGroup.UPPER else in_group)
     return suggested
+
+
+def heavy_legs(session: LiftingSession) -> bool:
+    """Whether the session holds at least `HEAVY_LEG_SETS` sets of legs exercises under load."""
+    loaded = sum(
+        e.sets
+        for e in session.exercises
+        if e.load_kg > 0 and _BY_KEY[e.exercise].group == ExerciseGroup.LEGS
+    )
+    return loaded >= HEAVY_LEG_SETS
+
+
+def minutes(session: LiftingSession) -> float:
+    """The length of the session: `MINUTES_PER_SET` for each set."""
+    return sum(e.sets for e in session.exercises) * MINUTES_PER_SET
+
+
+def groups(session: LiftingSession) -> tuple[ExerciseGroup, ...]:
+    """The groups of the exercises of the session: legs, then core, then upper."""
+    present = {_BY_KEY[e.exercise].group for e in session.exercises}
+    return tuple(group for group in _GROUP_ORDER if group in present)

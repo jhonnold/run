@@ -36,7 +36,7 @@ A plan of 1 to 2 easy weeks that follows a goal event. The maintenance plan star
 
 ## Skeleton
 
-The week-level outline of an event plan. For each week it gives the phase, the weekly volume and the long run distance.
+The week-level outline of an event plan. For each week it gives the phase, the weekly volume, the long run distance and the lifting load.
 
 ## Phase
 
@@ -55,6 +55,14 @@ _Avoid:_ workout (Garmin and Hevy use that word for their own records).
 ## Hard session
 
 A threshold, interval or repetition run. A long run is not a hard session.
+
+## Heavy legs
+
+A lifting session with 6 or more sets of legs exercises under load. Code decides it from the exercises.
+
+## Lifting load
+
+The sets of the lifting sessions of one week. The skeleton gives it for every week.
 
 ## Session state
 

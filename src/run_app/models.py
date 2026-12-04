@@ -134,6 +134,8 @@ class Exercise:
     name: str
     group: ExerciseGroup
     needs: tuple[frozenset[GearKey], ...] = ()
+    timed: bool = False
+    """The repetitions of a timed exercise count seconds."""
 
 
 @dataclass(frozen=True)
@@ -567,6 +569,8 @@ class SkeletonWeek:
     volume_m: float
     long_run_m: float
     id: int | None = None
+    lift_sets: int = 0
+    """The lifting load: the working sets of the lifting sessions of the week."""
 
 
 @dataclass(frozen=True)
@@ -583,11 +587,39 @@ class RunSession:
 
 
 @dataclass(frozen=True)
+class LiftExercise:
+    """One exercise of a lifting session. The load in kilograms is per dumbbell, kettlebell or bar.
+
+    A load of 0 means body weight. The repetitions of a timed exercise count seconds.
+    """
+
+    exercise: ExerciseKey
+    sets: int
+    reps: int
+    load_kg: float
+
+
+@dataclass(frozen=True)
+class LiftingSession:
+    """A lifting session on one date, with its exercises in order."""
+
+    on: date
+    exercises: tuple[LiftExercise, ...]
+    description: str = ""
+    id: int | None = None
+    state: SessionState = SessionState.PLANNED
+
+
+@dataclass(frozen=True)
 class Proposal:
-    """A plan that Claude returns: the skeleton weeks and the sessions of the detail window."""
+    """A plan that Claude returns: the skeleton weeks and the sessions of the detail window.
+
+    The run sessions and the lifting sessions are two lists.
+    """
 
     weeks: tuple[SkeletonWeek, ...]
     sessions: tuple[RunSession, ...]
+    lifts: tuple[LiftingSession, ...] = ()
 
 
 class PlanKind(StrEnum):
@@ -620,6 +652,7 @@ class Plan:
     sessions: tuple[RunSession, ...]
     created_at: datetime
     approved_at: datetime | None = None
+    lifts: tuple[LiftingSession, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -657,14 +690,6 @@ class GuardrailFailure:
     week: int | None = None
 
 
-@dataclass(frozen=True)
-class LiftingSession:
-    """A lifting session on one date, and whether it is a heavy legs session."""
-
-    on: date
-    heavy_legs: bool
-
-
 class DisruptionMode(StrEnum):
     REDUCED = "reduced"
     OFF = "off"
@@ -689,7 +714,8 @@ class GuardrailContext:
     template: WeeklyTemplate
     baseline_weekly_m: float
     zones: PaceZones
-    lifts: tuple[LiftingSession, ...] = ()
+    exercises: frozenset[ExerciseKey] = frozenset()
+    """The approved exercises that the home gym gear allows."""
     disruptions: tuple[Disruption, ...] = ()
 
 

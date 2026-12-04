@@ -7,15 +7,27 @@ import pytest
 from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
+    ExerciseKey,
     Guardrail,
     GuardrailContext,
+    LiftExercise,
     LiftingSession,
     Phase,
     Proposal,
     RunType,
     Weekday,
 )
-from tests.plans import context, day, design_plan, run, with_run, with_week
+from run_app.plan import week_of
+from tests.plans import (
+    LB_KG,
+    STARTS_ON,
+    context,
+    day,
+    design_plan,
+    run,
+    with_run,
+    with_week,
+)
 
 Breaker = Callable[[Proposal, GuardrailContext], tuple[Proposal, GuardrailContext]]
 
@@ -24,12 +36,46 @@ def _plan(change: Callable[[Proposal], Proposal]) -> Breaker:
     return lambda proposal, context: (change(proposal), context)
 
 
-def _context(change: Callable[[GuardrailContext], GuardrailContext]) -> Breaker:
-    return lambda proposal, context: (proposal, change(context))
+def _with_lift(proposal: Proposal, lift: LiftingSession) -> Proposal:
+    """The proposal with one more lift, whose sets add to the lifting load of its week."""
+    number, sets = week_of(STARTS_ON, lift.on), sum(e.sets for e in lift.exercises)
+    weeks = tuple(
+        replace(w, lift_sets=w.lift_sets + sets) if w.number == number else w
+        for w in proposal.weeks
+    )
+    return replace(proposal, weeks=weeks, lifts=(*proposal.lifts, lift))
 
 
-def _lift(on: date, *, heavy_legs: bool) -> Breaker:
-    return _context(lambda c: replace(c, lifts=(*c.lifts, LiftingSession(on, heavy_legs))))
+def _lifts(
+    proposal: Proposal, day_of: date, **changes: date | tuple[LiftExercise, ...]
+) -> Proposal:
+    """The proposal with the lift on `day_of` changed."""
+    lifts = tuple(
+        replace(lift, **changes) if lift.on == day_of else lift for lift in proposal.lifts
+    )
+    return replace(proposal, lifts=lifts)
+
+
+def _heavy_friday(proposal: Proposal) -> Proposal:
+    """Friday's lift of week 1 with 25 lb on its 6 sets of legs, and a threshold run on Saturday."""
+    legs = {ExerciseKey.REVERSE_LUNGE, ExerciseKey.SINGLE_LEG_CALF_RAISE}
+    friday = next(lift for lift in proposal.lifts if lift.on == day(1, 4))
+    exercises = tuple(
+        replace(e, load_kg=25 * LB_KG) if e.exercise in legs else e for e in friday.exercises
+    )
+    proposal = _lifts(proposal, day(1, 4), exercises=exercises)
+    return with_run(proposal, day(1, 5), RunType.THRESHOLD, 4)
+
+
+def _heavy_saturday(
+    proposal: Proposal, context: GuardrailContext
+) -> tuple[Proposal, GuardrailContext]:
+    """Saturday is a lifting day, and Monday's heavy lift of week 1 moves to it."""
+    lifting_days = context.template.lifting_days | {Weekday.SATURDAY}
+    return (
+        _lifts(proposal, day(1, 0), on=day(1, 5)),
+        replace(context, template=replace(context.template, lifting_days=lifting_days)),
+    )
 
 
 def _off_day_run(
@@ -55,10 +101,10 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
     # Thursday of week 1 turns to threshold, the day after Wednesday's threshold run.
     Guardrail.HARD_DAYS: [_plan(lambda p: with_run(p, day(1, 3), RunType.THRESHOLD, 4))],
     Guardrail.HEAVY_LEGS: [
-        # Heavy legs on Tuesday of week 2, the day before the intervals.
-        _lift(day(2, 1), heavy_legs=True),
+        # Heavy legs on Friday of week 1, the day before a threshold run.
+        _plan(_heavy_friday),
         # Heavy legs on Saturday of week 1, the day before the long run.
-        _lift(day(1, 5), heavy_legs=True),
+        _heavy_saturday,
     ],
     Guardrail.TAPER: [
         # Week 15 at 30 mi is 94% of the 32 mi of week 14.
@@ -76,8 +122,8 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(
             lambda p: with_run(with_run(p, day(2, 5), RunType.EASY, 4), day(2, 3), RunType.EASY, 4)
         ),
-        # A lifting session on Friday of week 2, in the reduced weekend.
-        _lift(day(2, 4), heavy_legs=False),
+        # Friday's lift of week 1 comes again on Friday of week 2, in the reduced weekend.
+        _plan(lambda p: _with_lift(p, replace(p.lifts[1], on=day(2, 4)))),
         _off_day_run,
         # The Saturday run of the reduced weekend is a 2 mi threshold run.
         _plan(lambda p: with_run(p, day(2, 5), RunType.THRESHOLD, 2)),
