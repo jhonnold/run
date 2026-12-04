@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { Navigate, Outlet, Route, Routes } from "react-router";
 
 import {
+  buildsClient,
   claudeClient,
   fetchActivities,
   fetchHealth,
@@ -15,6 +16,7 @@ import {
 } from "./api";
 import type {
   ActivitiesClient,
+  BuildsClient,
   ClaudeClient,
   GarminClient,
   HealthClient,
@@ -52,6 +54,7 @@ interface AppProps {
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
   plans?: PlansClient;
+  builds?: BuildsClient;
   claude?: ClaudeClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
@@ -72,6 +75,7 @@ export function App({
   settings = settingsClient,
   paceZones = paceZonesClient,
   plans = plansClient,
+  builds = buildsClient,
   claude = claudeClient,
   mapView = MapView,
   clock = systemClock,
@@ -99,6 +103,7 @@ export function App({
                     paceZones={paceZones}
                     activities={activities}
                     plans={plans}
+                    builds={builds}
                   />
                 }
               />
