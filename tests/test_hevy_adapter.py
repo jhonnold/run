@@ -2,6 +2,7 @@ import io
 import json
 import logging
 import traceback
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -10,6 +11,7 @@ import requests
 from requests.adapters import BaseAdapter
 
 from run_app.adapters.hevy import HevyApi
+from run_app.adapters.hevy_fake import FakeHevyApi
 from run_app.errors import (
     HevyKeyRejectedError,
     HevyNotFoundError,
@@ -305,3 +307,23 @@ def test_a_template_page_of_another_shape_is_unavailable() -> None:
 
     with pytest.raises(HevyUnavailableError):
         api_with(transport).templates(KEY, 1)
+
+
+def test_the_fake_hevy_takes_only_e2e_keys_and_writes_its_routines(tmp_path: Path) -> None:
+    file = tmp_path / "hevy.json"
+    file.write_text("stale", encoding="utf-8")
+    fake = FakeHevyApi(file)
+    assert json.loads(file.read_text(encoding="utf-8")) == {"routines": []}
+
+    with pytest.raises(HevyKeyRejectedError):
+        fake.user("wrong-key")
+    assert fake.user("e2e-key").is_pro
+    folder = fake.create_folder("e2e-key", "RUN")
+    routine_id = fake.create_routine("e2e-key", replace(DRAFT, folder_id=folder))
+    fake.update_routine("e2e-key", routine_id, replace(DRAFT, title="RUN · new", folder_id=folder))
+
+    assert json.loads(file.read_text(encoding="utf-8")) == {
+        "routines": [{"id": routine_id, "title": "RUN · new", "folder": "RUN", "exercises": 2}]
+    }
+    with pytest.raises(HevyNotFoundError):
+        fake.update_routine("e2e-key", "gone", DRAFT)
