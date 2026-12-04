@@ -12,6 +12,7 @@ import {
   paceZonesClient,
   plansClient,
   predictionsClient,
+  RunReviewError,
   settingsClient,
   syncNow,
 } from "./api";
@@ -353,7 +354,9 @@ describe("fetchRunReview", () => {
     distance_m: 1609.34,
     timer_s: 560,
     average_hr: 136,
+    score: null,
   };
+  const unlinked = { session: null, unplanned: false, rep_zone: null };
   const totals = { max_hr: 173, ascent_m: 20, cadence_spm: 160 };
   const split = {
     distance_m: 1609.344,
@@ -392,6 +395,7 @@ describe("fetchRunReview", () => {
             [0, null, 130, 300.2],
             [10.5, 0.3446, null, null],
           ],
+          ...unlinked,
           hr_zones: [
             { zone: 1, floor_bpm: null, ceiling_bpm: 130, time_s: 600 },
             { zone: 5, floor_bpm: 170, ceiling_bpm: null, time_s: 1627 },
@@ -408,7 +412,18 @@ describe("fetchRunReview", () => {
     expect(review.activity.name).toBe("Easy run");
     expect(review.totals).toEqual({ maxHr: 173, ascentM: 20, cadenceSpm: 160 });
     expect(review.laps).toEqual([
-      { name: "Lap 1", distanceM: 1609.34, timerS: 560, averageHr: 136 },
+      {
+        name: "Lap 1",
+        distanceM: 1609.34,
+        timerS: 560,
+        averageHr: 136,
+        score: null,
+      },
+    ]);
+    expect([review.session, review.unplanned, review.repZone]).toEqual([
+      null,
+      false,
+      null,
     ]);
     expect(review.splits).toEqual([
       {
@@ -457,6 +472,7 @@ describe("fetchRunReview", () => {
           route: even,
           chart: [],
           hr_zones: null,
+          ...unlinked,
         }),
       ),
     );
@@ -474,6 +490,7 @@ describe("fetchRunReview", () => {
           route: null,
           chart: [],
           hr_zones: null,
+          ...unlinked,
         }),
       ),
     );
@@ -494,6 +511,7 @@ describe("fetchRunReview", () => {
           route: bad,
           chart: [],
           hr_zones: null,
+          ...unlinked,
         }),
       ),
     );
@@ -514,11 +532,69 @@ describe("fetchRunReview", () => {
           route: null,
           chart: [[0, null, 130]],
           hr_zones: null,
+          ...unlinked,
         }),
       ),
     );
 
     await expect(fetchRunReview(1)).rejects.toThrow("invalid response");
+  });
+
+  const scored = {
+    activity,
+    file: "read",
+    totals,
+    laps: [
+      { ...lap, name: "Rep 1", score: { verdict: "slow", off_s_per_km: 4 } },
+    ],
+    splits: [],
+    km_splits: [],
+    route: null,
+    chart: [],
+    hr_zones: null,
+    session: {
+      id: 7,
+      on: "2026-11-25",
+      kind: "run",
+      run_type: "threshold",
+      description: "Cruise intervals",
+      distance_m: 8000,
+      state: "completed",
+    },
+    unplanned: false,
+    rep_zone: { name: "threshold", slow_s_per_km: 280, fast_s_per_km: 270 },
+  };
+
+  it("reads the linked session, the zone and the score of each rep", async () => {
+    stubFetch(() => Promise.resolve(Response.json(scored)));
+
+    const review = await fetchRunReview(1);
+
+    expect(review.laps[0]?.score).toEqual({ verdict: "slow", offSPerKm: 4 });
+    expect(review.session).toEqual({
+      id: 7,
+      on: "2026-11-25",
+      kind: "run",
+      runType: "threshold",
+      description: "Cruise intervals",
+      distanceM: 8000,
+      state: "completed",
+    });
+    expect(review.repZone).toEqual({
+      name: "threshold",
+      slowSPerKm: 280,
+      fastSPerKm: 270,
+    });
+  });
+
+  it.each([
+    ["an unknown verdict", { laps: [{ ...lap, score: { verdict: "close" } }] }],
+    ["an unknown zone", { rep_zone: { name: "z2" } }],
+    ["no linked session key", { session: undefined }],
+  ])("fails on %s", async (_name, change) => {
+    stubFetch(() => Promise.resolve(Response.json({ ...scored, ...change })));
+
+    await expect(fetchRunReview(1)).rejects.toThrow(RunReviewError);
   });
 
   it("fails on a body that is not a review", async () => {
