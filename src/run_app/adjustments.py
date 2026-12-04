@@ -178,8 +178,9 @@ def apply_proposal(
     """The whole plan with the moves, then the edits, and the skeleton weeks that follow them.
 
     An edit may only make a run session after today shorter, at the one decimal of the runner's
-    unit, or make a hard session an easy run. A lift and the trigger's missed session may only
-    move. Raise `InvalidProposalError`, with a sentence for Claude, on any other edit."""
+    unit and to 1 unit at least, or make a hard session an easy run. A lift and the trigger's
+    missed session may only move. Raise `InvalidProposalError`, with a sentence for Claude, on
+    any other edit."""
     if not proposal.moves and not proposal.edits:
         msg = "Give at least one change."
         raise InvalidProposalError(msg)
@@ -225,6 +226,9 @@ def _edit(
     old, new = round(session.distance_m / per, 1), round(edit.distance_m / per, 1)
     if new > old:
         msg = f"Session {n} may only get shorter."
+        raise InvalidProposalError(msg)
+    if edit.distance_m < per:
+        msg = f"Session {n} may not get shorter than 1 {unit}."
         raise InvalidProposalError(msg)
     if edit.easy and session.run_type not in HARD_RUNS:
         msg = f"Session {n} is not a hard session: only a hard session can become easy."

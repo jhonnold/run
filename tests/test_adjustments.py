@@ -322,6 +322,7 @@ def test_an_edit_shortens_a_run_in_place_and_its_week_follows() -> None:
     assert classify(plan, after) is AdjustmentKind.MAJOR
     assert major_rules(plan, after) == {VOLUME}
     assert changed_sessions(plan, after) == (AdjustedSession(thursday, after.sessions[THU]),)
+    assert _edited(SessionEdit(2, MILE_M))[1].sessions[THU].distance_m == MILE_M
 
 
 def test_a_shorter_long_run_sets_the_long_run_of_its_week() -> None:
@@ -373,6 +374,11 @@ def test_the_week_keeps_its_volume_match_after_an_edit() -> None:
         pytest.param([SessionEdit(3, 1000)], "Session 3 is a lifting session: it may", id="lift"),
         pytest.param([SessionEdit(1, 1000)], "Session 1 is today: only a session", id="today"),
         pytest.param([SessionEdit(2, 4.1 * MILE_M)], "Session 2 may only get shorter", id="longer"),
+        pytest.param([SessionEdit(2, 0)], "Session 2 may not get shorter than 1 mi", id="zero"),
+        pytest.param(
+            [SessionEdit(2, -MILE_M)], "Session 2 may not get shorter than 1", id="below 0"
+        ),
+        pytest.param([SessionEdit(2, 0.999 * MILE_M)], "Session 2 may not get", id="under 1 mi"),
         pytest.param(
             [SessionEdit(5, 8 * MILE_M, easy=True)],
             "Session 5 is not a hard session: only a hard session can become easy",
