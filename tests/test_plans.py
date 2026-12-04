@@ -347,20 +347,29 @@ def test_no_plan_is_active_until_the_runner_approves_it() -> None:
     assert setup.manager.plans() == Plans(active, None)
 
 
-def test_approval_checks_a_maintenance_plan_against_its_own_target_from_the_open_weeks() -> None:
-    # Week 1 has an interval run, so the plan passes only once week 1 has started.
-    plan = maintenance(with_run(maintenance_plan(), day(1, 2), RunType.INTERVAL, 4.5))
+def test_approval_checks_a_maintenance_plan_against_its_own_target_and_baseline() -> None:
+    # Week 1 has an interval run, of 3.7 mi as its threshold run. The plan ramps from its own
+    # baseline of 18 mi to 24 mi.
+    volumes = [19.8, 21.8, 24, 24]
+    plan = maintenance(with_run(maintenance_plan(volumes), day(1, 2), RunType.INTERVAL, 3.7125))
     setup = Setup()
     setup.settings.template = MAINTENANCE_TEMPLATE
-    build = setup.manager.start_maintenance(TARGET_M)
-    # A build stores only a plan that passes, so store this one as if today had moved.
-    pending = setup.plans.add_pending(build.id, plan, STARTS_ON, TARGET_M, NOW)
     setup.settings.maintenance_target = 12 * MILE_M
-
-    with pytest.raises(GuardrailsFailedError) as error:
-        setup.manager.approve(pending.id)
-    assert {(f.guardrail, f.week) for f in error.value.failures} == {(Guardrail.LIGHT_QUALITY, 1)}
     setup.today = STARTS_ON
+
+    def store(base_plan_id: int | None) -> Plan:
+        """Store the plan as if today had moved: a build stores only a plan that passes."""
+        build = setup.builds.start_maintenance(TARGET_M, base_plan_id, NOW)
+        stored = setup.plans.add_pending(build.id, plan, STARTS_ON, 18 * MILE_M, NOW)
+        setup.builds.finish(build.id, BuildState.READY, NOW, plan_id=stored.id)
+        return stored
+
+    # A first plan keeps no week: week 1 counts though it has started.
+    with pytest.raises(GuardrailsFailedError) as error:
+        setup.manager.approve(store(None).id)
+    assert {(f.guardrail, f.week) for f in error.value.failures} == {(Guardrail.LIGHT_QUALITY, 1)}
+    # A rebuild on a base plan skips the weeks that have started.
+    pending = store(1)
 
     active = setup.manager.approve(pending.id)
 
@@ -395,6 +404,8 @@ def test_a_plan_that_fails_the_guardrails_now_is_never_active() -> None:
     setup.manager.start(HALF)
     # A build stores only a plan that passes, so store the failing one as if the limits changed.
     plan = setup.plans.add_pending(1, INVALID, STARTS_ON, BASELINE.weekly_distance_m, NOW)
+    # Week 7 fails, and an event plan counts it after it has started.
+    setup.today = date(2027, 1, 30)
 
     with pytest.raises(GuardrailsFailedError) as error:
         setup.manager.approve(plan.id)

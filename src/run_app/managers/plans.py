@@ -32,7 +32,6 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
-    PlanKind,
     Plans,
     PlanState,
     Proposal,
@@ -123,6 +122,10 @@ class PlanBuildStore(Protocol):
     ) -> None: ...
 
     def get(self, build_id: int) -> PlanBuild | None: ...
+
+    def of_plan(self, plan_id: int) -> PlanBuild | None:
+        """The build that stored the plan."""
+        ...
 
     def latest(self) -> PlanBuild | None: ...
 
@@ -269,16 +272,14 @@ class PlanManager:
         """Check the pending plan with the guardrails again, then make it the active plan.
 
         The baseline and the weekly volume target are those of the build: the baseline window
-        and the setting may have moved since. In a maintenance plan, failures in the weeks that
-        have started do not count. A plan that fails stays pending, and the active plan stays
-        active.
+        and the setting may have moved since. `_first_week_to_check` says which weeks count. A
+        plan that fails stays pending, and the active plan stays active.
         """
         plan = self._pending(plan_id)
         zones = self._zones.current()
         if zones is None:
             msg = "Log a race or time trial first. Your pace zones come from it."
             raise MissingPlanInputError(msg)
-        maintenance = plan.kind is PlanKind.MAINTENANCE
         context = guardrail_context(
             self._settings,
             plan.event,
@@ -286,12 +287,20 @@ class PlanManager:
             plan.baseline_weekly_m,
             zones,
             weekly_target_m=plan.weekly_target_m,
-            first_week=first_open_week(plan.starts_on, self._today()) if maintenance else 1,
+            first_week=self._first_week_to_check(plan),
         )
         failures = check(Proposal(plan.weeks, plan.sessions, plan.lifts), context)
         if failures:
             raise GuardrailsFailedError(failures)
         return self._plans.approve(plan_id, self._now())
+
+    def _first_week_to_check(self, plan: Plan) -> int:
+        """The first week that approval checks. A plan with no base plan keeps no week, so all
+        its weeks count. A rebuild on a base plan skips the weeks that have started."""
+        build = self._builds.of_plan(plan.id)
+        if build is None or build.base_plan_id is None:
+            return 1
+        return first_open_week(plan.starts_on, self._today())
 
     def reject(self, plan_id: int) -> None:
         self._pending(plan_id)

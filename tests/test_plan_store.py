@@ -203,6 +203,8 @@ def test_a_maintenance_build_makes_a_maintenance_plan(migrated_engine: Engine) -
     )
     assert _without_ids(Proposal(plan.weeks, plan.sessions, plan.lifts)) == proposal
     builds.finish(build.id, BuildState.READY, AT, plan_id=plan.id)
+    assert builds.of_plan(plan.id) == builds.get(build.id)
+    assert builds.of_plan(plan.id + 1) is None
     rebuild = builds.start_maintenance(30 * MILE_M, plan.id, AT)
     assert builds.latest() == rebuild
     assert (rebuild.weekly_target_m, rebuild.base_plan_id) == (30 * MILE_M, plan.id)
