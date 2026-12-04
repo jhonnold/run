@@ -5765,6 +5765,9 @@ describe("Run review", () => {
     ],
   };
 
+  const TRIGGER_LINE =
+    "TriggerA missed hard session or long run is a trigger. Claude may propose an adjustment.";
+
   function lines(dialog: HTMLElement): string[] {
     return within(dialog)
       .getAllByRole("listitem")
@@ -5811,6 +5814,7 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
+        TRIGGER_LINE,
       ]);
     });
     expect(links.saves).toEqual([]);
@@ -5832,6 +5836,28 @@ describe("Run review", () => {
     expect(card.getByRole("button")).toHaveTextContent("Link to a session");
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("names no trigger when the removal makes an easy run missed", async () => {
+    const easy = {
+      ...cruise,
+      runType: "easy" as const,
+      state: "missed" as const,
+    };
+    const preview: LinkPreview = {
+      ...removal,
+      sessions: [{ before: "completed", session: easy, activityName: null }],
+    };
+    const dialog = await openRemoval({
+      links: linksWith({ preview: () => Promise.resolve(preview) }),
+    });
+
+    await waitFor(() => {
+      expect(lines(dialog)).toEqual([
+        "ActivityBecomes unplanned. It still counts toward your load.",
+        "SessionTue · Cruise intervals becomes missed.",
+      ]);
+    });
   });
 
   it.each(["Cancel", "Close", "Escape"])(
@@ -6090,6 +6116,7 @@ describe("Run review", () => {
         "ActivitySeeded run becomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
         "SessionSat · Long run stays completed.",
+        TRIGGER_LINE,
       ]);
     });
     fireEvent.click(within(dialog).getByRole("radio", { name: /No session/ }));
@@ -6097,6 +6124,7 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
+        TRIGGER_LINE,
       ]);
     });
     fireEvent.click(

@@ -36,6 +36,9 @@ function daySession(session: ActivitySession): string {
   return `${formatDay(session.on).slice(0, 3)} · ${sessionName(session)}`;
 }
 
+/** The run types whose missed session is a trigger. */
+const TRIGGER_RUNS = new Set(["threshold", "interval", "repetition", "long"]);
+
 /** What a change of link does, line by line, as the server previewed or saved it. */
 function PreviewLines({
   preview,
@@ -73,6 +76,20 @@ function PreviewLines({
           </span>
         </li>
       ))}
+      {preview.sessions.some(
+        ({ before, session }) =>
+          before !== "missed" &&
+          session.state === "missed" &&
+          TRIGGER_RUNS.has(session.runType ?? ""),
+      ) && (
+        <li>
+          <span className="link-preview__label">Trigger</span>
+          <span>
+            A missed hard session or long run is a trigger. Claude may propose
+            an adjustment.
+          </span>
+        </li>
+      )}
     </ul>
   );
 }
