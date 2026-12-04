@@ -7314,4 +7314,184 @@ describe("a recovery block", () => {
     expect(within(block).getByText(text)).toBeVisible();
     expect(within(block).queryByText(/week \d of/)).toBeNull();
   });
+
+  it("shows what comes next: the maintenance plan from the Monday after the block", async () => {
+    renderBlock();
+
+    const next = await screen.findByRole("region", { name: "What comes next" });
+    expect(within(next).getByText("Next · from Mon, Dec 14")).toBeVisible();
+    expect(
+      await within(next).findByText("Maintenance plan · 25 mi/week"),
+    ).toBeVisible();
+    expect(
+      within(next).getByText(
+        "Starts on its own when the recovery block ends. Add an event now to build an event plan instead.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(next).getByRole("link", { name: "Change target" }),
+    ).toHaveAttribute("href", "/settings");
+
+    fireEvent.click(
+      within(next).getByRole("button", { name: "Add next event" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add an event" });
+    expect(
+      within(dialog).getByText(
+        "The event plan starts from your current fitness (25 mi/week, long run 9 mi). The recovery block stays active until you approve the new plan.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("shows the saved weekly volume target as the next plan's target", async () => {
+    renderAt("/plan", {
+      plans: plansWith(RECOVERY_PLANS, {
+        target: () => Promise.resolve(30 * METERS_PER_MILE),
+      }),
+      now: TUESDAY,
+    });
+
+    const next = await screen.findByRole("region", { name: "What comes next" });
+    expect(
+      await within(next).findByText("Maintenance plan · 30 mi/week"),
+    ).toBeVisible();
+  });
+
+  it("shows no next plan while a build runs", async () => {
+    renderAt("/plan", {
+      plans: plansWith(RECOVERY_PLANS),
+      builds: buildsWith([maintenanceBuild()]),
+      now: TUESDAY,
+    });
+
+    expect(
+      await screen.findByText("Building your plan · try 1 of 3"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("region", { name: "What comes next" }),
+    ).toBeNull();
+  });
+
+  it("shows no next plan while a new plan waits, and keeps the block active", async () => {
+    renderAt("/plan", {
+      plans: plansWith({ active: BLOCK, pending: PLAN }),
+      now: TUESDAY,
+    });
+
+    expect(
+      await screen.findByText(
+        "It passed the guardrails. Your recovery block stays active until you approve this one.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("region", { name: "What comes next" }),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["no build", null],
+    ["a failed event build", buildOf(EVENT, { state: "failed" })],
+    ["a rejected event plan", buildOf(EVENT, { state: "ready" })],
+  ])(
+    "after the block with %s, says code builds the maintenance plan",
+    async (_, latest) => {
+      renderAt("/plan", {
+        plans: plansWith(RECOVERY_PLANS, {
+          eventResult: () => Promise.resolve(RESULT),
+        }),
+        builds: buildsWith([latest]),
+        now: new Date(2026, 11, 14, 7),
+      });
+
+      const next = await screen.findByRole("region", {
+        name: "What comes next",
+      });
+      expect(within(next).getByText("Next · now")).toBeVisible();
+      expect(
+        await within(next).findByText("Maintenance plan · 25 mi/week"),
+      ).toBeVisible();
+      expect(
+        within(next).getByText(
+          "The recovery block has ended. Code builds your maintenance plan now.",
+        ),
+      ).toBeVisible();
+      expect(
+        within(next).queryByRole("button", { name: "Try again" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    [
+      "failed",
+      "The recovery block has ended, and your maintenance plan could not be built. Code tries again once a day, or you can try again now.",
+    ],
+    [
+      "ready",
+      "The recovery block has ended, and no maintenance plan waits for your approval. You can build one now.",
+    ],
+  ] as const)(
+    "after a %s maintenance build and no plan waiting, the runner tries again once",
+    async (state, text) => {
+      const targets: number[] = [];
+      let finish = (): void => undefined;
+      const builds = buildsWith(
+        [maintenanceBuild({ state, error: "Claude is down." })],
+        [],
+        targets,
+      );
+      renderAt("/plan", {
+        plans: plansWith(RECOVERY_PLANS),
+        builds: {
+          ...builds,
+          startMaintenance: (weeklyTargetM) =>
+            new Promise<PlanBuild>((resolve) => {
+              finish = () => {
+                resolve(builds.startMaintenance(weeklyTargetM));
+              };
+            }),
+        },
+        now: new Date(2026, 11, 14, 7),
+      });
+
+      const next = await screen.findByRole("region", {
+        name: "What comes next",
+      });
+      expect(await within(next).findByText(text)).toBeVisible();
+      expect(
+        screen.queryByRole("region", { name: "Plan build" }) !== null,
+      ).toBe(state === "failed");
+      const again = within(next).getByRole("button", { name: "Try again" });
+      fireEvent.click(again);
+      fireEvent.click(again);
+      expect(again).toBeDisabled();
+      finish();
+
+      expect(
+        await screen.findByRole("dialog", {
+          name: "Building your maintenance plan",
+        }),
+      ).toBeInTheDocument();
+      expect(targets).toEqual([20 * METERS_PER_MILE]);
+    },
+  );
+
+  it("shows why a new try cannot start", async () => {
+    renderAt("/plan", {
+      plans: plansWith(RECOVERY_PLANS),
+      builds: {
+        ...buildsWith([maintenanceBuild({ state: "failed" })]),
+        startMaintenance: () =>
+          Promise.reject(new PlansError("A plan build is running.")),
+      },
+      now: new Date(2026, 11, 14, 7),
+    });
+
+    const next = await screen.findByRole("region", { name: "What comes next" });
+    fireEvent.click(within(next).getByRole("button", { name: "Try again" }));
+
+    expect(await within(next).findByRole("alert")).toHaveTextContent(
+      "A plan build is running.",
+    );
+  });
 });

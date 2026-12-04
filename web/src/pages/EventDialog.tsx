@@ -28,6 +28,8 @@ interface EventDialogProps {
   predictions: PredictionsClient;
   /** Current fitness, when the event plan replaces a maintenance plan. */
   fitness?: CurrentFitness | null;
+  /** The name of the active plan that the event plan replaces. */
+  active?: string | undefined;
   /** The event of the active event plan, to change it and rebuild the plan. */
   editing?: GoalEvent | undefined;
   /** With an event to change, the plans offer the removal of the event. */
@@ -48,6 +50,7 @@ export function EventDialog({
   builds,
   predictions,
   fitness = null,
+  active = "maintenance plan",
   editing,
   plans,
   onClose,
@@ -152,7 +155,7 @@ export function EventDialog({
                 ? "Saving rebuilds the plan. Claude proposes a new skeleton and detail window, the guardrails check it, and you approve it. Your current plan stays active until then."
                 : fitness === null
                   ? "Claude drafts the plan from your baseline and pace zones, and the guardrails check it. The new plan waits for your approval."
-                  : `The event plan starts from your current fitness (${targetText(fitness.weeklyDistanceM, unit)} ${unit}/week, long run ${targetText(fitness.longestRunM, unit)} ${unit}). The maintenance plan stays active until you approve the new plan.`}
+                  : `The event plan starts from your current fitness (${targetText(fitness.weeklyDistanceM, unit)} ${unit}/week, long run ${targetText(fitness.longestRunM, unit)} ${unit}). The ${active} stays active until you approve the new plan.`}
             </p>
             {error !== null && (
               <p role="alert" className="form-error plan-error">
