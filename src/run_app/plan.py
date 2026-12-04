@@ -1,11 +1,23 @@
-"""The calendar of an event plan, and the pace zone of each run type."""
+"""The calendar of a plan, the week rows of a maintenance plan, and the pace zone of each run
+type."""
 
+from collections.abc import Iterable
 from datetime import date, timedelta
 
-from run_app.models import PaceZoneName, RunType
+from run_app.models import (
+    Event,
+    LiftingSession,
+    PaceZoneName,
+    Phase,
+    RunSession,
+    RunType,
+    SkeletonWeek,
+)
 
 DETAIL_WEEKS = 2
-"""The weeks of the detail window, from week 1."""
+"""The weeks of the detail window of an event plan, from week 1."""
+MAINTENANCE_WEEKS = 4
+"""The weeks of a maintenance plan. Each of them has full sessions."""
 MAX_TRIES = 3
 """The most proposals that one plan build asks Claude for."""
 MIN_PLAN_WEEKS = 4
@@ -39,3 +51,43 @@ def week_count(starts_on: date, event_on: date) -> int:
 def week_of(starts_on: date, on: date) -> int:
     """The number of the plan week that holds `on`. Week 1 starts on `starts_on`."""
     return (on - starts_on).days // 7 + 1
+
+
+def plan_weeks(starts_on: date, event: Event | None) -> int:
+    """The weeks of a plan: to the event week, or the weeks of a maintenance plan."""
+    return MAINTENANCE_WEEKS if event is None else week_count(starts_on, event.run_on)
+
+
+def detail_weeks(event: Event | None) -> int:
+    """The weeks of the detail window, from week 1. A maintenance plan has no skeleton."""
+    return MAINTENANCE_WEEKS if event is None else DETAIL_WEEKS
+
+
+def maintenance_weeks(
+    starts_on: date,
+    numbers: Iterable[int],
+    sessions: Iterable[RunSession],
+    lifts: Iterable[LiftingSession],
+) -> tuple[SkeletonWeek, ...]:
+    """The week rows of a maintenance plan, from its sessions: the run total, the long run and
+    the sets of the lifting sessions. Every week is a base week."""
+    runs = tuple(sessions)
+    lifts = tuple(lifts)
+
+    def week(number: int) -> SkeletonWeek:
+        own = [s for s in runs if week_of(starts_on, s.on) == number]
+        return SkeletonWeek(
+            number,
+            starts_on + timedelta(weeks=number - 1),
+            Phase.BASE,
+            sum(s.distance_m for s in own),
+            max((s.distance_m for s in own if s.run_type == RunType.LONG), default=0),
+            lift_sets=sum(
+                e.sets
+                for lift in lifts
+                if week_of(starts_on, lift.on) == number
+                for e in lift.exercises
+            ),
+        )
+
+    return tuple(week(number) for number in numbers)

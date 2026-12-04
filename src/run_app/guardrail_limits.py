@@ -38,6 +38,18 @@ LONG_RUN_MATCH = 0.05
 """The long run session matches its skeleton long run, give or take this share. The long run of
 the event week matches the event distance."""
 
+WEEKLY_TARGET_MATCH = 0.10
+"""Each week of a maintenance plan is at least its aim less this share, and at most the weekly
+volume target plus this share. The aim is the target, or `WEEKLY_INCREASE_MAX` over the highest
+earlier week or aim when that is lower. The baseline is week 0."""
+
+LIGHT_QUALITY_SHARE_MAX = 0.20
+"""The light quality session, one threshold run, is at most this share of its week's volume."""
+
+MAINTENANCE_LIFTS = 2
+"""The lifting sessions of each week of a maintenance plan, or fewer when the week has fewer
+lifting days outside a disruption. None with no approved exercises."""
+
 
 def taper_weeks(distance_m: float) -> int:
     """The taper weeks for an event of `distance_m`, the event week included."""

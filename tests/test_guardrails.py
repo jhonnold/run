@@ -7,6 +7,7 @@ import pytest
 from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
+    Disruption,
     EquipmentProfile,
     ExerciseKey,
     GearKey,
@@ -23,11 +24,15 @@ from run_app.plan import week_of
 from tests.plans import (
     GEAR,
     LB_KG,
+    MILE_M,
     STARTS_ON,
     allowed,
     context,
     day,
     design_plan,
+    maintenance,
+    maintenance_context,
+    maintenance_plan,
     run,
     with_run,
     with_week,
@@ -233,9 +238,126 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(lambda p: _lift_sets(p, 2, 4)),
     ],
 }
+
+
+def _maintenance(change: Callable[[Proposal], Proposal]) -> Breaker:
+    """A change to the sessions of a maintenance plan, with its week rows derived again."""
+    return _plan(lambda p: maintenance(change(p)))
+
+
+def _target(target_mi: float, baseline_mi: float, volumes_mi: list[float] | None = None) -> Breaker:
+    """A weekly volume target and a baseline, and the weekly volumes of the plan if given."""
+
+    def breaker(proposal: Proposal, context: GuardrailContext) -> tuple[Proposal, GuardrailContext]:
+        return (
+            proposal if volumes_mi is None else maintenance_plan(volumes_mi),
+            replace(
+                context, weekly_target_m=target_mi * MILE_M, baseline_weekly_m=baseline_mi * MILE_M
+            ),
+        )
+
+    return breaker
+
+
+def _no_lifts(proposal: Proposal, number: int, weekday: int | None = None) -> Proposal:
+    """The proposal without the lifts of week `number`, or only the one on `weekday`."""
+    lifts = tuple(
+        lift
+        for lift in proposal.lifts
+        if week_of(STARTS_ON, lift.on) != number or weekday not in {None, lift.on.weekday()}
+    )
+    return replace(proposal, lifts=lifts)
+
+
+def _reduced_tuesday(
+    proposal: Proposal, context: GuardrailContext
+) -> tuple[Proposal, GuardrailContext]:
+    """A reduced disruption on Tuesday of week 2. Its run is short, and Saturday's is longer."""
+    proposal = with_run(
+        with_run(proposal, day(2, 1), RunType.EASY, 2.5), day(2, 5), RunType.EASY, 5
+    )
+    return proposal, replace(context, disruptions=(Disruption(day(2, 1), day(2, 1)),))
+
+
+def _lifting_days(*days: Weekday) -> Callable[[GuardrailContext], GuardrailContext]:
+    return lambda c: replace(c, template=replace(c.template, lifting_days=frozenset(days)))
+
+
+MAINTENANCE_BREAKERS: dict[Guardrail, list[Breaker]] = {
+    Guardrail.WEEKLY_TARGET: [
+        # A 20 mi target: 24 mi is over 22 mi, the target + 10%.
+        _target(20, 24),
+        # A 30 mi target from a 24 mi baseline: week 2 aims at 29 mi and stays at 24.
+        _target(30, 24),
+        # A 30 mi target with no baseline: week 1 aims at 30 mi.
+        _target(30, 0),
+        # A 25 mi target from 18 mi: flat at 19.8 mi falls behind the ramp in week 3.
+        _target(25, 18, [19.8] * 4),
+    ],
+    Guardrail.LIGHT_QUALITY: [
+        # Wednesday of week 2 is an easy run: no hard session.
+        _maintenance(lambda p: with_run(p, day(2, 2), RunType.EASY, 4.5)),
+        # Saturday of week 2 is a threshold run too: 2 hard sessions.
+        _maintenance(lambda p: with_run(p, day(2, 5), RunType.THRESHOLD, 2.5)),
+        # Wednesday of week 2 is an interval run.
+        _maintenance(lambda p: with_run(p, day(2, 2), RunType.INTERVAL, 4.5)),
+        # The threshold run of week 2 is 6 of 24 mi, 25%. Thursday gives back 1.5 mi.
+        _maintenance(
+            lambda p: with_run(
+                with_run(p, day(2, 2), RunType.THRESHOLD, 6), day(2, 3), RunType.EASY, 3
+            )
+        ),
+    ],
+    Guardrail.LIFTING_SESSIONS: [
+        # Week 2 has 1 lift.
+        _maintenance(lambda p: _no_lifts(p, 2, weekday=3)),
+        # Monday is a lifting day, and week 2 has 3 lifts.
+        lambda p, c: (
+            maintenance(replace(p, lifts=(*p.lifts, replace(p.lifts[0], on=day(2, 0))))),
+            _lifting_days(Weekday.MONDAY, Weekday.TUESDAY, Weekday.THURSDAY)(c),
+        ),
+        # No exercise is approved, but the lifts go to the gym.
+        lambda p, c: (
+            replace(
+                p, lifts=tuple(replace(lift, profile=EquipmentProfile.GYM) for lift in p.lifts)
+            ),
+            replace(c, exercises=frozenset()),
+        ),
+        # Tuesday of week 2 is reduced, so its 1 lifting day is Thursday, and week 2 has no lift.
+        lambda p, c: _reduced_tuesday(maintenance(_no_lifts(p, 2)), c),
+    ],
+    # The long run of week 3 is on Saturday, and Sunday takes the easy run.
+    Guardrail.LONG_RUN_DAY: [
+        _maintenance(
+            lambda p: with_run(
+                with_run(p, day(3, 5), RunType.LONG, 7.5), day(3, 6), RunType.EASY, 2.5
+            )
+        )
+    ],
+    # An easy run in week 5, past the 4 weeks.
+    Guardrail.DETAIL_WINDOW: [
+        _plan(lambda p: replace(p, sessions=(*p.sessions, run(day(5, 1), RunType.EASY, 4))))
+    ],
+    # Week 4 has no week row.
+    Guardrail.SKELETON_WEEKS: [
+        _plan(lambda p: replace(p, weeks=tuple(w for w in p.weeks if w.number != 4)))
+    ],
+}
+"""Each changes one week of the maintenance plan, or its context."""
+
 CASES = [
-    pytest.param(guardrail, breaker, id=f"{guardrail}-{index}")
+    pytest.param(design_plan, context, guardrail, breaker, id=f"{guardrail}-{index}")
     for guardrail, breakers in BREAKERS.items()
+    for index, breaker in enumerate(breakers)
+] + [
+    pytest.param(
+        maintenance_plan,
+        maintenance_context,
+        guardrail,
+        breaker,
+        id=f"maintenance-{guardrail}-{index}",
+    )
+    for guardrail, breakers in MAINTENANCE_BREAKERS.items()
     for index, breaker in enumerate(breakers)
 ]
 
@@ -243,6 +365,76 @@ CASES = [
 def test_the_design_plan_passes() -> None:
     assert check(design_plan(), context()) == []
     assert check(without_lifts(design_plan()), context()) == []
+
+
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context"),
+    [
+        pytest.param(maintenance_plan(), maintenance_context(), id="24 mi"),
+        # 24 mi is within 10% of a 22 mi target, below the baseline.
+        pytest.param(maintenance_plan(), maintenance_context(22, 24), id="below the baseline"),
+        # Each week 10% over the one before, up to the target.
+        pytest.param(
+            maintenance_plan([19.8, 21.7, 23.8, 25]), maintenance_context(25, 18), id="ramp"
+        ),
+        pytest.param(maintenance_plan(), maintenance_context(24, 0), id="no baseline"),
+        pytest.param(
+            maintenance(Proposal((), maintenance_plan().sessions)),
+            replace(maintenance_context(), exercises=frozenset()),
+            id="no exercises, no lifts",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            _lifting_days(Weekday.MONDAY, Weekday.TUESDAY, Weekday.THURSDAY)(maintenance_context()),
+            id="3 lifting days",
+        ),
+        pytest.param(
+            maintenance(replace(maintenance_plan(), lifts=maintenance_plan().lifts[1::2])),
+            _lifting_days(Weekday.THURSDAY)(maintenance_context()),
+            id="1 lifting day",
+        ),
+        pytest.param(
+            *_reduced_tuesday(
+                maintenance(_no_lifts(maintenance_plan(), 2, 1)), maintenance_context()
+            ),
+            id="1 lifting day outside a disruption",
+        ),
+    ],
+)
+def test_a_maintenance_plan_passes(proposal: Proposal, guardrail_context: GuardrailContext) -> None:
+    assert check(proposal, guardrail_context) == []
+
+
+def test_a_maintenance_plan_has_sessions_in_all_4_weeks() -> None:
+    plan = maintenance_plan()
+    no_week_4 = replace(plan, sessions=tuple(s for s in plan.sessions if s.on < day(4, 0)))
+
+    failures = check(no_week_4, maintenance_context())
+
+    assert (Guardrail.DETAIL_WINDOW, 4) in [(f.guardrail, f.week) for f in failures]
+    assert Guardrail.TAPER not in {f.guardrail for f in failures}
+
+
+def test_failures_before_the_first_week_do_not_count() -> None:
+    # Week 1 has an interval run, and weeks 1 and 2 are kept at 16 mi, below the 24 mi baseline.
+    plan = maintenance_plan([16, 16, 26.4, 29])
+    broken = maintenance(with_run(plan, day(1, 2), RunType.INTERVAL, 3))
+    rebuild = replace(maintenance_context(30, 24), first_week=3)
+
+    assert {(f.guardrail, f.week) for f in check(broken, maintenance_context(30, 24))} == {
+        (Guardrail.LIGHT_QUALITY, 1),
+        (Guardrail.WEEKLY_TARGET, 1),
+        (Guardrail.WEEKLY_TARGET, 2),
+        (Guardrail.WEEKLY_TARGET, 3),
+    }
+    # From week 3, the aim ramps from the baseline: 26.4 mi, then 29 mi.
+    assert check(broken, rebuild) == []
+    failures = check(maintenance_plan([16, 16, 23, 26.4]), rebuild)
+    assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.WEEKLY_TARGET, 3)]
+    # Kept weeks above an 18 mi baseline raise the aim of week 3 to 23.9 mi.
+    rebuild = replace(maintenance_context(30, 18), first_week=3)
+    failures = check(maintenance_plan([19.8, 21.7, 20, 23.9]), rebuild)
+    assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.WEEKLY_TARGET, 3)]
 
 
 def test_each_lift_has_the_exercises_of_its_own_equipment_profile() -> None:
@@ -268,9 +460,14 @@ def test_build_weeks_without_lifting_do_not_set_the_lifting_load() -> None:
     assert check(_lift_sets(replace(design_plan(), weeks=weeks), 11, 20), context()) == []
 
 
-@pytest.mark.parametrize(("guardrail", "breaker"), CASES)
-def test_a_breaker_fails_only_its_guardrail(guardrail: Guardrail, breaker: Breaker) -> None:
-    proposal, broken_context = breaker(design_plan(), context())
+@pytest.mark.parametrize(("plan", "plan_context", "guardrail", "breaker"), CASES)
+def test_a_breaker_fails_only_its_guardrail(
+    plan: Callable[[], Proposal],
+    plan_context: Callable[[], GuardrailContext],
+    guardrail: Guardrail,
+    breaker: Breaker,
+) -> None:
+    proposal, broken_context = breaker(plan(), plan_context())
 
     failures = check(proposal, broken_context)
 

@@ -124,6 +124,10 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only.
 - A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
+- A maintenance plan has no taper and no lifting load rule. It has three rules of its own:
+  - weekly target: each week is near the weekly volume target, on a ramp from the baseline of at most 10% a week
+  - light quality: each week has one hard session, a threshold run of at most 20% of the week
+  - lifting sessions: each week has two lifting sessions, or one on each lifting day outside a disruption when it has fewer, and none with no approved exercises
 
 ### Links
 

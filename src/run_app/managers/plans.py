@@ -301,7 +301,7 @@ class PlanManager:
 
 def guardrail_context(
     settings: SettingsSource,
-    event: Event,
+    event: Event | None,
     starts_on: date,
     baseline_weekly_m: float,
     zones: PaceZones,
