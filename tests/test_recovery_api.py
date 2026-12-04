@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic as time_now
@@ -80,7 +82,8 @@ def test_with_the_job_on_the_app_starts_the_block_and_records_the_race_the_day_a
     migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch, sync_minutes: str
 ) -> None:
     """The real today: the event was yesterday. With the Garmin poll off the job runs at once,
-    else after the first poll, which calls no one here: no Garmin key is stored."""
+    with the race stored. Else the race comes only with the first poll, a fake that calls no
+    one, and the job waits for it: its next check is a minute later."""
     yesterday = datetime.now().astimezone().date() - timedelta(days=1)
     first = yesterday - timedelta(days=yesterday.weekday(), weeks=11)
     weeks = tuple(
@@ -96,7 +99,22 @@ def test_with_the_job_on_the_app_starts_the_block_and_records_the_race_the_day_a
     SqlSettingsStore(migrated_engine).save_weekly_template(TEMPLATE)
     start = datetime.combine(yesterday, time(8))
     race = replace(RACE, started_at_local=start, started_at_utc=start.replace(tzinfo=UTC))
-    SqlActivityStore(migrated_engine).upsert([race])
+    if sync_minutes == "0":
+        SqlActivityStore(migrated_engine).upsert([race])
+
+    async def first_poll(
+        poll: Callable[[], None],
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        polled: asyncio.Event | None = None,
+    ) -> None:
+        del poll
+        await sleep(0.3)
+        SqlActivityStore(migrated_engine).upsert([race])
+        if polled is not None:
+            polled.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("run_app.app.poll_garmin", first_poll)
     monkeypatch.setenv("RUN_RECOVERY_JOB", "1")
     monkeypatch.setenv("RUN_GARMIN_SYNC_MINUTES", sync_minutes)
 
