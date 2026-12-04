@@ -1554,6 +1554,314 @@ export const claudeClient: ClaudeClient = {
     parseClaudeStatus(await requestJson("/api/claude", ClaudeError)),
 };
 
+export const ADJUSTMENT_STATUSES = [
+  "running",
+  "applied",
+  "failed",
+  "skipped",
+  "waiting",
+  "approved",
+  "rejected",
+  "undone",
+] as const;
+export type AdjustmentStatus = (typeof ADJUSTMENT_STATUSES)[number];
+
+export const TRIGGER_KINDS = [
+  "missed",
+  "partial",
+  "pace",
+  "heart_rate",
+] as const;
+export type TriggerKind = (typeof TRIGGER_KINDS)[number];
+
+const ADJUSTMENT_KINDS = ["minor", "major"] as const;
+export type AdjustmentKind = (typeof ADJUSTMENT_KINDS)[number];
+
+/** A session before and after an adjustment; null stays free for an added or removed one. */
+export interface AdjustmentChange {
+  before: ActivitySession | null;
+  after: ActivitySession | null;
+}
+
+/** The pace of a run against its zone, in s/km: the "average", or the "reps" together. */
+export interface PaceFacts {
+  basis: "average" | "reps";
+  zone: PaceZoneName;
+  paceSPerKm: number;
+  offSPerKm: number;
+  direction: "in_zone" | "fast" | "slow";
+  limitSPerKm: number;
+  fired: boolean;
+}
+
+/** The average heart rate of a run against the top of heart rate zone 2. */
+export interface HeartRateFacts {
+  averageBpm: number;
+  ceilingBpm: number;
+  overBpm: number;
+  limitBpm: number;
+  fired: boolean;
+}
+
+/** What a trigger measured, in meters and s/km. */
+export interface TriggerFacts {
+  plannedM: number;
+  doneM: number | null;
+  pace: PaceFacts | null;
+  heartRate: HeartRateFacts | null;
+}
+
+/** One row of the adjustment log. `kind` is null with no result; `failures` lists failed tries. */
+export interface Adjustment {
+  id: number;
+  /** The UTC time, with an offset. */
+  at: string;
+  kind: AdjustmentKind | null;
+  trigger: TriggerKind;
+  /** The ISO date of the trigger's session, or null. */
+  triggerOn: string | null;
+  triggerRunType: RunType | null;
+  facts: TriggerFacts | null;
+  status: AdjustmentStatus;
+  reason: string;
+  /** The calls to Claude. */
+  tries: number;
+  sessionsChanged: number;
+  changes: AdjustmentChange[];
+  failures: BuildTry[];
+}
+
+/** The limits of the triggers. A pace limit is in s/km. */
+export interface TriggerLimits {
+  lateUploadHour: number;
+  lookbackDays: number;
+  partialShare: number;
+  easyFastLimitSPerKm: number;
+  repLimitSPerKm: number;
+  hrLimitBpm: number;
+}
+
+/** The last 100 adjustments, newest first, the calls to Claude in the last 7 days and the limits. */
+export interface AdjustmentLog {
+  adjustments: Adjustment[];
+  calls7Days: number;
+  limits: TriggerLimits;
+}
+
+export type AdjustmentsClient = () => Promise<AdjustmentLog>;
+
+export class AdjustmentsError extends Error {
+  override name = "AdjustmentsError";
+}
+
+function parsePaceFacts(item: unknown): PaceFacts | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "basis" in item &&
+    (item.basis === "average" || item.basis === "reps") &&
+    "zone" in item &&
+    isPaceZoneName(item.zone) &&
+    "pace_s_per_km" in item &&
+    typeof item.pace_s_per_km === "number" &&
+    "off_s_per_km" in item &&
+    typeof item.off_s_per_km === "number" &&
+    "direction" in item &&
+    isOneOf(["in_zone", "fast", "slow"] as const, item.direction) &&
+    "limit_s_per_km" in item &&
+    typeof item.limit_s_per_km === "number" &&
+    "fired" in item &&
+    typeof item.fired === "boolean"
+  ) {
+    return {
+      basis: item.basis,
+      zone: item.zone,
+      paceSPerKm: item.pace_s_per_km,
+      offSPerKm: item.off_s_per_km,
+      direction: item.direction,
+      limitSPerKm: item.limit_s_per_km,
+      fired: item.fired,
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function parseHeartRateFacts(item: unknown): HeartRateFacts | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "average_bpm" in item &&
+    typeof item.average_bpm === "number" &&
+    "ceiling_bpm" in item &&
+    typeof item.ceiling_bpm === "number" &&
+    "over_bpm" in item &&
+    typeof item.over_bpm === "number" &&
+    "limit_bpm" in item &&
+    typeof item.limit_bpm === "number" &&
+    "fired" in item &&
+    typeof item.fired === "boolean"
+  ) {
+    return {
+      averageBpm: item.average_bpm,
+      ceilingBpm: item.ceiling_bpm,
+      overBpm: item.over_bpm,
+      limitBpm: item.limit_bpm,
+      fired: item.fired,
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function parseTriggerFacts(item: unknown): TriggerFacts | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "planned_m" in item &&
+    typeof item.planned_m === "number" &&
+    "done_m" in item &&
+    isNumberOrNull(item.done_m) &&
+    "pace" in item &&
+    "heart_rate" in item
+  ) {
+    return {
+      plannedM: item.planned_m,
+      doneM: item.done_m,
+      pace: parsePaceFacts(item.pace),
+      heartRate: parseHeartRateFacts(item.heart_rate),
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function parseAdjustmentChange(item: unknown): AdjustmentChange {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "before" in item &&
+    "after" in item
+  ) {
+    return {
+      before: parseActivitySession(item.before, AdjustmentsError),
+      after: parseActivitySession(item.after, AdjustmentsError),
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+/** The failed tries, with a bad body as an `AdjustmentsError`. */
+function parseFailedTries(items: unknown[]): BuildTry[] {
+  try {
+    return items.map(parseBuildTry);
+  } catch {
+    throw new AdjustmentsError(INVALID);
+  }
+}
+
+function parseAdjustment(item: unknown): Adjustment {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    typeof item.id === "number" &&
+    "at" in item &&
+    typeof item.at === "string" &&
+    "kind" in item &&
+    (item.kind === null || isOneOf(ADJUSTMENT_KINDS, item.kind)) &&
+    "trigger" in item &&
+    isOneOf(TRIGGER_KINDS, item.trigger) &&
+    "trigger_on" in item &&
+    isNullableString(item.trigger_on) &&
+    "trigger_run_type" in item &&
+    (item.trigger_run_type === null ||
+      isOneOf(RUN_TYPES, item.trigger_run_type)) &&
+    "facts" in item &&
+    "status" in item &&
+    isOneOf(ADJUSTMENT_STATUSES, item.status) &&
+    "reason" in item &&
+    typeof item.reason === "string" &&
+    "tries" in item &&
+    typeof item.tries === "number" &&
+    "sessions_changed" in item &&
+    typeof item.sessions_changed === "number" &&
+    "changes" in item &&
+    Array.isArray(item.changes) &&
+    "failures" in item &&
+    Array.isArray(item.failures)
+  ) {
+    return {
+      id: item.id,
+      at: item.at,
+      kind: item.kind,
+      trigger: item.trigger,
+      triggerOn: item.trigger_on,
+      triggerRunType: item.trigger_run_type,
+      facts: parseTriggerFacts(item.facts),
+      status: item.status,
+      reason: item.reason,
+      tries: item.tries,
+      sessionsChanged: item.sessions_changed,
+      changes: item.changes.map(parseAdjustmentChange),
+      failures: parseFailedTries(item.failures),
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function parseTriggerLimits(item: unknown): TriggerLimits {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "late_upload_hour" in item &&
+    typeof item.late_upload_hour === "number" &&
+    "lookback_days" in item &&
+    typeof item.lookback_days === "number" &&
+    "partial_share" in item &&
+    typeof item.partial_share === "number" &&
+    "easy_fast_limit_s_per_km" in item &&
+    typeof item.easy_fast_limit_s_per_km === "number" &&
+    "rep_limit_s_per_km" in item &&
+    typeof item.rep_limit_s_per_km === "number" &&
+    "hr_limit_bpm" in item &&
+    typeof item.hr_limit_bpm === "number"
+  ) {
+    return {
+      lateUploadHour: item.late_upload_hour,
+      lookbackDays: item.lookback_days,
+      partialShare: item.partial_share,
+      easyFastLimitSPerKm: item.easy_fast_limit_s_per_km,
+      repLimitSPerKm: item.rep_limit_s_per_km,
+      hrLimitBpm: item.hr_limit_bpm,
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+/** The adjustment log. A bad body throws `AdjustmentsError`. */
+export function parseAdjustmentLog(body: unknown): AdjustmentLog {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "adjustments" in body &&
+    Array.isArray(body.adjustments) &&
+    "calls_7_days" in body &&
+    typeof body.calls_7_days === "number" &&
+    "limits" in body
+  ) {
+    return {
+      adjustments: body.adjustments.map(parseAdjustment),
+      calls7Days: body.calls_7_days,
+      limits: parseTriggerLimits(body.limits),
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+export async function fetchAdjustments(): Promise<AdjustmentLog> {
+  return parseAdjustmentLog(
+    await requestJson("/api/adjustments", AdjustmentsError),
+  );
+}
+
 /** A race with a distance, a date and a goal time. */
 export interface GoalEvent {
   name: string;
