@@ -13,6 +13,7 @@ from typing import Protocol
 
 from run_app.guardrails import check
 from run_app.models import (
+    Activity,
     BuildState,
     EventResult,
     GuardrailContext,
@@ -22,13 +23,15 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    PlanKind,
     Proposal,
     RecoveryLength,
+    Result,
     RunSession,
     SessionState,
     WeeklyTemplate,
 )
-from run_app.recovery import block_start, block_weeks, recovery_block
+from run_app.recovery import block_start, block_weeks, event_activity, recovery_block
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +65,8 @@ class RecoveryStore(Protocol):
         event plan."""
         ...
 
+    def save_event_activity(self, plan_id: int, garmin_id: int) -> None: ...
+
     def event_result(self) -> EventResult | None:
         """The goal event of the recovery block approved last, active or replaced, and its run."""
         ...
@@ -74,6 +79,8 @@ class BuildLookup(Protocol):
 class ResultBook(Protocol):
     def current(self) -> PaceZones | None: ...
 
+    def log(self, result: Result) -> PaceZones: ...
+
 
 class RecoverySettings(Protocol):
     def weekly_template(self) -> WeeklyTemplate: ...
@@ -81,8 +88,12 @@ class RecoverySettings(Protocol):
     def recovery_length(self) -> RecoveryLength: ...
 
 
+class ActivityList(Protocol):
+    def list(self, since: date | None = None) -> list[Activity]: ...
+
+
 class RecoveryManager:
-    """Start the recovery block when the goal event has passed.
+    """Start the recovery block when the goal event has passed, and record the event result.
 
     The block starts on the first call on a local date after the event day. Its weeks run from
     the Monday after the event week, whenever the call comes, and a session of a day before the
@@ -96,6 +107,7 @@ class RecoveryManager:
         *,
         results: ResultBook,
         settings: RecoverySettings,
+        activities: ActivityList,
         today: Callable[[], date],
         now: Callable[[], datetime],
         checker: Callable[[Proposal, GuardrailContext], list[GuardrailFailure]] = check,
@@ -104,6 +116,7 @@ class RecoveryManager:
         self._builds = builds
         self._results = results
         self._settings = settings
+        self._activities = activities
         self._today = today
         self._now = now
         self._checker = checker
@@ -112,10 +125,11 @@ class RecoveryManager:
         """The event plans whose block could not start, each logged once."""
 
     def advance(self) -> None:
-        """Start the block after the event day."""
+        """Start the block after the event day, then record the event result."""
         with self._lock:
             today = self._today()
             self._start_block(today)
+            self._record_result()
 
     def event_result(self) -> EventResult | None:
         return self._plans.event_result()
@@ -170,6 +184,27 @@ class RecoveryManager:
         ]
         if runs or lifts:
             self._plans.save_links(plan.id, runs, lifts)
+
+    def _record_result(self) -> None:
+        """Log the run that finished the goal event of the active block as a result at the event
+        distance, then store it on the block. A block that has its run logs nothing."""
+        plan = self._plans.active()
+        if plan is None or plan.kind is not PlanKind.RECOVERY:
+            return
+        found = self._plans.event_result()
+        if found is None or found.plan_id != plan.id or found.activity is not None:
+            return
+        event = found.event
+        activity = event_activity(self._activities.list(since=event.run_on), event)
+        if activity is None:
+            return
+        result = Result(
+            event.distance_m, activity.duration_s, event.run_on, event.name, activity.garmin_id
+        )
+        # The result first: the store updates the result of the same activity, so a stop between
+        # the two writes is safe.
+        self._results.log(result)
+        self._plans.save_event_activity(plan.id, activity.garmin_id)
 
     def _log_once(self, plan_id: int, message: str, *args: object) -> None:
         if plan_id not in self._logged:

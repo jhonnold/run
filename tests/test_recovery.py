@@ -30,6 +30,7 @@ from run_app.models import (
     Weekday,
     WeeklyTemplate,
 )
+from run_app.pace_zones import pace_zones
 from run_app.recovery import (
     MOBILITY_MIN,
     RESULT_SHARE,
@@ -45,8 +46,9 @@ from tests.fakes import (
     FakeActivityLookup,
     FakePlanBuildStore,
     FakePlanStore,
-    FakeResultStore,
+    FakeResultLog,
     FakeSettingsStore,
+    FakeStoredActivities,
 )
 from tests.plans import (
     HALF,
@@ -252,7 +254,7 @@ def _event_plan() -> Plan:
 
 
 class Recovery:
-    """An active event plan, and the runner's result and weekly template."""
+    """An active event plan, the runner's result and weekly template, and the race uploads."""
 
     def __init__(
         self,
@@ -265,9 +267,7 @@ class Recovery:
         self.plans = FakePlanStore(self.builds, *(plans or (_event_plan(),)))
         self.settings = FakeSettingsStore()
         self.settings.template = TEMPLATE
-        self.results = FakeResultStore(
-            *([Result(21_097.5, 6300, date(2026, 11, 1), "Half")] * zones)
-        )
+        self.results = FakeResultLog(*([Result(21_097.5, 6300, date(2026, 11, 1), "Half")] * zones))
         self.today = today
         self.zones = PaceZoneManager(
             self.results, FakeActivityLookup(), lambda: self.today, lambda: AT
@@ -277,10 +277,15 @@ class Recovery:
             self.builds,
             results=self.zones,
             settings=SettingsManager(self.settings),
+            activities=FakeStoredActivities(self.plans),
             today=lambda: self.today,
             now=lambda: AT,
             checker=checker,
         )
+
+    def upload(self, *activities: Activity) -> None:
+        for activity in activities:
+            self.plans.activities[activity.garmin_id] = activity
 
     def block(self) -> Plan:
         block = self.plans.active()
@@ -494,3 +499,44 @@ def _race(
         distance_m,
         168,
     )
+
+
+@pytest.mark.parametrize(("duration_s", "met"), [(5922, True), (6000, False)])
+def test_the_race_is_a_result_at_the_event_distance_and_sets_the_pace_zones(
+    duration_s: float, *, met: bool
+) -> None:
+    setup = Recovery()
+    race = _race(3001, 21_300, duration_s)
+    setup.upload(race, _race(3002, 15_000), _race(3003, 5000))
+
+    setup.manager.advance()
+
+    result = Result(21_097.5, duration_s, HALF.run_on, "Spring Half", 3001)
+    assert setup.results.saved == [result]
+    assert setup.zones.current() == pace_zones(result)
+    found = setup.manager.event_result()
+    assert found == EventResult(setup.block().id, EVENT, race)
+    assert found is not None
+    assert found.met is met
+
+    setup.manager.advance()
+
+    assert setup.results.saved == [result]
+
+
+def test_with_no_finish_the_block_starts_and_a_late_upload_becomes_the_result() -> None:
+    setup = Recovery()
+    setup.upload(_race(3002, 15_000))
+
+    setup.manager.advance()
+
+    block = setup.block()
+    assert setup.manager.event_result() == EventResult(block.id, EVENT, None)
+    assert (setup.results.saved, setup.zones.current()) == ([], ZONES)
+
+    setup.today = AFTER + timedelta(days=2)
+    setup.upload(_race(3001, 21_300, on=HALF.run_on))
+    setup.manager.advance()
+
+    assert setup.results.saved == [Result(21_097.5, 5922, HALF.run_on, "Spring Half", 3001)]
+    assert setup.block() == block
