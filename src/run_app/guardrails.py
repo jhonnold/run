@@ -327,6 +327,18 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
                     number,
                 )
             )
+    event_week = skeleton.get(week_count(context.starts_on, context.event.run_on))
+    if event_week is not None and _off_by(
+        event_week.long_run_m, context.event.distance_m, LONG_RUN_MATCH
+    ):
+        failures.append(
+            GuardrailFailure(
+                Guardrail.VOLUME_MATCH,
+                f"The long run of week {event_week.number} is the event: it must match its "
+                f"distance, ±{_percent(LONG_RUN_MATCH)}.",
+                event_week.number,
+            )
+        )
     return failures
 
 

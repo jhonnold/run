@@ -7,7 +7,7 @@ from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, Garmin
 from run_app.managers.charts import chart_points, time_in_hr_zones
 from run_app.managers.garmin import GarminKeyStore
 from run_app.managers.route import route, thumbnail
-from run_app.managers.splits import METERS_PER_KM, METERS_PER_MILE, distance_splits
+from run_app.managers.splits import distance_splits
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -23,6 +23,7 @@ from run_app.models import (
     RunReview,
     Sample,
 )
+from run_app.units import METERS_PER_KM, METERS_PER_MILE
 
 WORKOUT_LAP_NAMES = {
     LapIntensity.WARMUP: "Warm-up",

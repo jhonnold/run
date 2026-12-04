@@ -7,7 +7,7 @@ from run_app.errors import ActivityNotFoundError, GarminUnavailableError
 from run_app.managers.charts import STOPPED_S_PER_M, chart_points, time_in_hr_zones
 from run_app.managers.review import ReviewManager
 from run_app.managers.route import EVEN_PACE_S_PER_M, THUMBNAIL_POINTS, route, thumbnail
-from run_app.managers.splits import METERS_PER_KM, METERS_PER_MILE, distance_splits
+from run_app.managers.splits import distance_splits
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -27,6 +27,7 @@ from run_app.models import (
     SessionTotals,
     StoredGarminKey,
 )
+from run_app.units import METERS_PER_KM, METERS_PER_MILE
 from tests.fakes import (
     FakeActivityFileSource,
     FakeActivityFileStore,

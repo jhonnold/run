@@ -4,9 +4,6 @@ from itertools import pairwise
 
 from run_app.models import Sample, Split
 
-METERS_PER_MILE = 1609.344
-METERS_PER_KM = 1000.0
-
 
 def distance_splits(
     samples: Sequence[Sample], distance_m: float, duration_s: float, split_m: float

@@ -25,7 +25,8 @@ VOLUME_MATCH = 0.10
 """The sessions of a detail week add up to its skeleton volume, give or take this share."""
 
 LONG_RUN_MATCH = 0.05
-"""The long run session matches its skeleton long run, give or take this share."""
+"""The long run session matches its skeleton long run, give or take this share. The long run of
+the event week matches the event distance."""
 
 
 def taper_weeks(distance_m: float) -> int:

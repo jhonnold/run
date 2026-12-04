@@ -2,8 +2,8 @@ import math
 from collections.abc import Sequence
 
 from run_app.managers.route import pace_at
-from run_app.managers.splits import METERS_PER_MILE
 from run_app.models import ChartPoint, HrZoneTime, Sample
+from run_app.units import METERS_PER_MILE
 
 CHART_SPACING_M = 10.0
 MAX_CHART_POINTS = 1000
