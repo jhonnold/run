@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import requests
-from garmin_personal_api import GarminPersonalApiClient, GarminPersonalApiError
+from garmin_personal_api import GarminPersonalApiClient, GarminPersonalApiError, HttpError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from run_app.adapters.garmin import bearer_token, domain_error
@@ -253,7 +253,8 @@ class GarminHealthSignalSource:
         of every other health endpoint.
 
         Any failure of a modeled endpoint, including a body that the models cannot read, raises a
-        domain error. A failure of an endpoint that is kept raw only is logged and skipped.
+        domain error. An error answer from an endpoint that is kept raw only is logged and
+        skipped; no answer at all ends the raw reads.
         """
         try:
             token = bearer_token(api_key, self._token_cache_file, self._session)
@@ -278,9 +279,13 @@ class GarminHealthSignalSource:
         for call in _raw_calls(start, end):
             try:
                 body = client.get(call.path, params=call.params or None)
-            except (GarminPersonalApiError, requests.RequestException) as error:
+            except HttpError as error:
                 # Food logs, hydration, SpO2 and the menstrual cycle may not be open to the key.
                 _LOG.warning("Skipped the Garmin health endpoint %s: %s", call.endpoint, error)
                 continue
+            except (GarminPersonalApiError, requests.RequestException):
+                # No answer, maybe after a timeout: do not hold the poller for every other call.
+                _LOG.warning("Stopped the raw Garmin health reads at %s", call.endpoint)
+                break
             responses.append(GarminResponse(call.endpoint, self._now(), json.dumps(body)))
         return HealthFetch(responses=tuple(responses), values=tuple(values))

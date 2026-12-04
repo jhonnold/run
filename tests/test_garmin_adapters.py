@@ -745,8 +745,8 @@ def test_the_health_source_keeps_the_raw_response_of_every_other_endpoint(tmp_pa
 
 @pytest.mark.parametrize(
     "reply",
-    [(404, "Not found"), (401, "Unauthorized"), requests.ConnectionError("no route")],
-    ids=["not found", "rejected", "connection error"],
+    [(404, "Not found"), (401, "Unauthorized"), (503, "Unavailable")],
+    ids=["not found", "rejected", "unavailable"],
 )
 def test_a_failed_raw_only_endpoint_is_skipped(tmp_path: Path, reply: Reply) -> None:
     replies = recorded_health() | {"/periodichealth-service/": reply, "/nutrition-service/": reply}
@@ -759,3 +759,14 @@ def test_a_failed_raw_only_endpoint_is_skipped(tmp_path: Path, reply: Reply) -> 
     kept = [call for call in transport.calls() if not call.startswith(skipped)]
     assert [r.endpoint for r in fetched.responses] == kept
     assert len(kept) == 5 + len(RAW_ENDPOINTS) - 6
+
+
+def test_a_raw_only_endpoint_with_no_answer_stops_the_raw_reads(tmp_path: Path) -> None:
+    replies = recorded_health() | {"/usersummary-service/stats/steps/": requests.Timeout("slow")}
+    transport = PathTransport(replies)
+
+    fetched = health_with(transport, tmp_path).fetch("key", date(2026, 10, 5), date(2026, 12, 3))
+
+    assert len(fetched.values) == 3 * 16  # Each window answers with the same fixture.
+    assert transport.calls()[15:] == RAW_ENDPOINTS[:2]
+    assert [r.endpoint for r in fetched.responses[15:]] == RAW_ENDPOINTS[:1]
