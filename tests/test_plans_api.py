@@ -205,7 +205,9 @@ WINTER_HALF = {"name": "Winter Half", "distance_m": 21_097.5, "run_on": "2027-02
 """A tune-up race on Friday of week 12."""
 
 
-def test_the_tune_up_races_rebuild_the_active_event_plan(client: TestClient) -> None:
+def test_the_tune_up_races_rebuild_the_active_event_plan(
+    client: TestClient, migrated_engine: Engine
+) -> None:
     def save(*races: dict[str, str | float]) -> tuple[int, str]:
         response = client.post("/api/plan-builds/tune-ups", json={"tune_ups": list(races)})
         return response.status_code, response.json()["detail"]
@@ -221,6 +223,10 @@ def test_the_tune_up_races_rebuild_the_active_event_plan(client: TestClient) -> 
         "A new plan waits for your approval. Approve or reject it first.",
     )
     client.post(f"/api/plans/{second}/reject")
+    builds = SqlPlanBuildStore(migrated_engine)
+    builds.start(HALF, NOW)
+    assert save(WINTER_HALF) == (409, "A plan build is already running.")
+    builds.abandon_running(NOW, "Stopped.")
     assert save({**WINTER_HALF, "run_on": "2027-03-27"}) == (
         422,
         (
@@ -246,6 +252,21 @@ def test_the_tune_up_races_rebuild_the_active_event_plan(client: TestClient) -> 
             "state": "planned",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "races",
+    [
+        pytest.param([{**WINTER_HALF, "name": "x" * 61}], id="long name"),
+        pytest.param([WINTER_HALF] * 21, id="21 races"),
+    ],
+)
+def test_a_tune_up_request_out_of_bounds_is_rejected(
+    client: TestClient, races: list[dict[str, str | float]]
+) -> None:
+    response = client.post("/api/plan-builds/tune-ups", json={"tune_ups": races})
+
+    assert response.status_code == 422
 
 
 def test_a_database_that_cannot_be_read_is_unavailable(
