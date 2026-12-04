@@ -53,7 +53,7 @@ class ClaudeProposer:
     def propose(self, request: ProposalRequest) -> Proposal:
         self._cwd.mkdir(parents=True, exist_ok=True)
         answer = anyio.run(self._answer, user_prompt(request))
-        return parse_proposal(answer, request.starts_on, request.unit)
+        return parse_proposal(answer, request.starts_on, request.unit, request.weight)
 
     def _options(self) -> ClaudeAgentOptions:
         return ClaudeAgentOptions(

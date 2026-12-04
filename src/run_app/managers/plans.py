@@ -16,13 +16,18 @@ from run_app.errors import (
     PlanNotPendingError,
 )
 from run_app.guardrails import check
+from run_app.lifting import GEAR_NAMES
 from run_app.models import (
     Baseline,
     BuildState,
     Event,
+    Exercise,
+    ExerciseChoice,
+    GearKey,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
+    HomeGym,
     PaceZones,
     Plan,
     PlanBuild,
@@ -126,6 +131,12 @@ class SettingsSource(Protocol):
 
     def weekly_template(self) -> WeeklyTemplate: ...
 
+    def home_gym(self) -> HomeGym: ...
+
+    def exercise_list(self) -> list[ExerciseChoice]:
+        """The exercises that the home gym gear allows, each with whether it is approved."""
+        ...
+
 
 class PlanManager:
     """Build an event plan: Claude proposes, the guardrails check, 3 tries at most.
@@ -184,6 +195,7 @@ class PlanManager:
             request.template,
             request.baseline.weekly_distance_m,
             request.zones,
+            frozenset(e.key for e in request.exercises),
         )
         for _ in range(MAX_TRIES):
             try:
@@ -234,9 +246,14 @@ class PlanManager:
             raise PlanNotFoundError
         template = self._settings.weekly_template()
         context = GuardrailContext(
-            plan.event, plan.starts_on, template, plan.baseline_weekly_m, zones
+            plan.event,
+            plan.starts_on,
+            template,
+            plan.baseline_weekly_m,
+            zones,
+            frozenset(e.key for e in self._exercises()),
         )
-        failures = check(Proposal(plan.weeks, plan.sessions), context)
+        failures = check(Proposal(plan.weeks, plan.sessions, plan.lifts), context)
         if failures:
             raise GuardrailsFailedError(failures)
         return self._plans.approve(plan_id, self._now())
@@ -270,15 +287,27 @@ class PlanManager:
             msg = "Enter your baseline first."
             raise MissingPlanInputError(msg)
         settings = self._settings
+        units = settings.units()
+        home_gym = settings.home_gym()
         return ProposalRequest(
             event,
             starts_on,
             weeks,
-            settings.units().distance,
+            units.distance,
             baseline,
             zones,
             settings.weekly_template(),
+            weight=units.weight,
+            exercises=self._exercises(),
+            gear=(
+                *(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear),
+                *home_gym.custom_gear,
+            ),
         )
+
+    def _exercises(self) -> tuple[Exercise, ...]:
+        """The approved exercises that the home gym gear allows."""
+        return tuple(c.exercise for c in self._settings.exercise_list() if c.approved)
 
 
 def _check_event(event: Event, starts_on: date, weeks: int) -> None:

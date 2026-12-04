@@ -735,6 +735,11 @@ class ProposalRequest:
     template: WeeklyTemplate
     previous: Proposal | None = None
     failures: tuple[GuardrailFailure, ...] = ()
+    weight: WeightUnit = WeightUnit.POUNDS
+    exercises: tuple[Exercise, ...] = ()
+    """The approved exercises that the home gym gear allows, legs first."""
+    gear: tuple[str, ...] = ()
+    """The names of the home gym gear, added gear included."""
 
 
 class BuildState(StrEnum):
