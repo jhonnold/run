@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, create_engine, make_url, select, text
+from sqlalchemy import Engine, create_engine, func, make_url, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -14,12 +14,17 @@ from run_app.adapters.tables import (
     ActivityRow,
     Base,
     BaselineRow,
+    EventRow,
     ExerciseListRow,
     GarminConnectionRow,
     GarminResponseRow,
     GarminSyncRow,
     HeartRateZonesRow,
     HomeGymRow,
+    PlanBuildRow,
+    PlanRow,
+    PlanSessionRow,
+    PlanWeekRow,
     ResultRow,
     UnitsRow,
     WeeklyTemplateRow,
@@ -31,14 +36,30 @@ from run_app.models import (
     ActivityRoute,
     ActivityType,
     BaselineCorrections,
+    BuildState,
+    BuildTry,
     DistanceUnit,
+    Event,
     ExerciseKey,
     GarminResponse,
     GearKey,
+    Guardrail,
+    GuardrailFailure,
     HeartRateZones,
     HomeGym,
     LatLon,
+    PaceZoneName,
+    Phase,
+    Plan,
+    PlanBuild,
+    PlanKind,
+    PlanState,
+    Proposal,
     Result,
+    RunSession,
+    RunType,
+    SessionState,
+    SkeletonWeek,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
@@ -47,6 +68,7 @@ from run_app.models import (
     WeeklyTemplate,
     WeightUnit,
 )
+from run_app.plan import week_of
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
@@ -548,10 +570,11 @@ class SqlResultStore:
         self._engine = engine
 
     def list(self) -> list[Result]:
-        """Return the results in the order they were first logged."""
+        """Return the results in the order they were last logged. A re-logged result moves last."""
         try:
             with Session(self._engine) as session:
-                rows = session.scalars(select(ResultRow).order_by(ResultRow.id)).all()
+                query = select(ResultRow).order_by(ResultRow.logged_at, ResultRow.id)
+                rows = session.scalars(query).all()
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         return [
@@ -582,3 +605,290 @@ class SqlResultStore:
                 session.add(row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+
+class SqlPlanStore:
+    """Keep the plans with their skeleton weeks and sessions. One plan is active, one pending."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def add_pending(
+        self,
+        build_id: int,
+        proposal: Proposal,
+        starts_on: date,
+        baseline_weekly_m: float,
+        at: datetime,
+    ) -> Plan:
+        """Store the proposal as the build's pending plan. Reject an older pending plan."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                build = session.get_one(PlanBuildRow, build_id)
+                _set_state(session, PlanState.PENDING, PlanState.REJECTED)
+                row = PlanRow(
+                    kind=PlanKind.EVENT.value,
+                    state=PlanState.PENDING.value,
+                    event_id=build.event_id,
+                    starts_on=starts_on,
+                    baseline_weekly_m=baseline_weekly_m,
+                    created_at=_to_db(at),
+                )
+                session.add(row)
+                session.flush()
+                _add_weeks(session, row.id, starts_on, proposal)
+                session.flush()
+                plan = _plan(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return plan
+
+    def get(self, plan_id: int) -> Plan | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(PlanRow, plan_id)
+                return None if row is None else _plan(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def active(self) -> Plan | None:
+        return self._in_state(PlanState.ACTIVE)
+
+    def pending(self) -> Plan | None:
+        return self._in_state(PlanState.PENDING)
+
+    def approve(self, plan_id: int, at: datetime) -> Plan:
+        """Make the plan active. The active plan before it is replaced."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                _set_state(session, PlanState.ACTIVE, PlanState.REPLACED)
+                row = session.get_one(PlanRow, plan_id)
+                row.state = PlanState.ACTIVE.value
+                row.approved_at = _to_db(at)
+                session.flush()
+                plan = _plan(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return plan
+
+    def reject(self, plan_id: int) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.get_one(PlanRow, plan_id).state = PlanState.REJECTED.value
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def _in_state(self, state: PlanState) -> Plan | None:
+        try:
+            with Session(self._engine) as session:
+                query = select(PlanRow).where(PlanRow.state == state.value)
+                row = session.scalars(query.order_by(PlanRow.id.desc())).first()
+                return None if row is None else _plan(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _set_state(session: Session, old: PlanState, new: PlanState) -> None:
+    for row in session.scalars(select(PlanRow).where(PlanRow.state == old.value)):
+        row.state = new.value
+
+
+def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Proposal) -> None:
+    rows = {
+        week.number: PlanWeekRow(
+            plan_id=plan_id,
+            number=week.number,
+            starts_on=week.starts_on,
+            phase=week.phase.value,
+            volume_m=week.volume_m,
+            long_run_m=week.long_run_m,
+        )
+        for week in proposal.weeks
+    }
+    session.add_all(rows.values())
+    session.flush()
+    session.add_all(
+        PlanSessionRow(
+            plan_id=plan_id,
+            week_id=rows[week_of(starts_on, run.on)].id,
+            on_date=run.on,
+            kind="run",
+            run_type=run.run_type.value,
+            distance_m=run.distance_m,
+            pace_zone=run.pace_zone.value,
+            description=run.description,
+            state=run.state.value,
+        )
+        for run in proposal.sessions
+    )
+
+
+def _plan(session: Session, row: PlanRow) -> Plan:
+    weeks = session.scalars(
+        select(PlanWeekRow).where(PlanWeekRow.plan_id == row.id).order_by(PlanWeekRow.number)
+    )
+    sessions = session.scalars(
+        select(PlanSessionRow)
+        .where(PlanSessionRow.plan_id == row.id)
+        .order_by(PlanSessionRow.on_date, PlanSessionRow.id)
+    )
+    event = None if row.event_id is None else session.get_one(EventRow, row.event_id)
+    return Plan(
+        id=row.id,
+        kind=PlanKind(row.kind),
+        state=PlanState(row.state),
+        event=None if event is None else _event(event),
+        starts_on=row.starts_on,
+        baseline_weekly_m=row.baseline_weekly_m,
+        weeks=tuple(
+            SkeletonWeek(w.number, w.starts_on, Phase(w.phase), w.volume_m, w.long_run_m, w.id)
+            for w in weeks
+        ),
+        sessions=tuple(
+            RunSession(
+                on=s.on_date,
+                run_type=RunType(s.run_type),
+                distance_m=s.distance_m,
+                pace_zone=PaceZoneName(s.pace_zone),
+                description=s.description,
+                id=s.id,
+                state=SessionState(s.state),
+            )
+            for s in sessions
+        ),
+        created_at=_from_db(row.created_at),
+        approved_at=None if row.approved_at is None else _from_db(row.approved_at),
+    )
+
+
+def _event(row: EventRow) -> Event:
+    return Event(row.name, row.distance_m, row.run_on, row.goal_s)
+
+
+class SqlPlanBuildStore:
+    """Keep each plan build with its event and the failures of its tries.
+
+    `tries` counts the calls to Claude, the last one included, whatever its outcome.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def start(self, event: Event, at: datetime) -> PlanBuild:
+        """Store the event and a running build for it."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                event_row = EventRow(
+                    name=event.name,
+                    distance_m=event.distance_m,
+                    run_on=event.run_on,
+                    goal_s=event.goal_s,
+                    created_at=_to_db(at),
+                )
+                session.add(event_row)
+                session.flush()
+                row = PlanBuildRow(
+                    event_id=event_row.id,
+                    state=BuildState.RUNNING.value,
+                    tries=0,
+                    failures=[],
+                    started_at=_to_db(at),
+                )
+                session.add(row)
+                session.flush()
+                build = _build(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return build
+
+    def add_try(self, build_id: int, failures: Sequence[GuardrailFailure]) -> None:
+        """Count one more call to Claude, and keep the failures of its proposal."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get_one(PlanBuildRow, build_id)
+                row.tries += 1
+                row.failures = [
+                    *row.failures,
+                    *([row.tries, f.guardrail.value, f.week, f.detail] for f in failures),
+                ]
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def finish(
+        self,
+        build_id: int,
+        state: BuildState,
+        at: datetime,
+        plan_id: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get_one(PlanBuildRow, build_id)
+                row.state = state.value
+                row.finished_at = _to_db(at)
+                row.plan_id = plan_id
+                row.error = error
+        except SQLAlchemyError as error_:
+            raise DatabaseUnavailableError from error_
+
+    def get(self, build_id: int) -> PlanBuild | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(PlanBuildRow, build_id)
+                return None if row is None else _build(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def latest(self) -> PlanBuild | None:
+        try:
+            with Session(self._engine) as session:
+                query = select(PlanBuildRow).order_by(PlanBuildRow.id.desc())
+                row = session.scalars(query).first()
+                return None if row is None else _build(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def abandon_running(self, at: datetime, error: str) -> None:
+        """Fail each running build, with the error."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                query = select(PlanBuildRow).where(PlanBuildRow.state == BuildState.RUNNING.value)
+                for row in session.scalars(query):
+                    row.state = BuildState.FAILED.value
+                    row.finished_at = _to_db(at)
+                    row.error = error
+        except SQLAlchemyError as error_:
+            raise DatabaseUnavailableError from error_
+
+    def calls_since(self, at: datetime) -> int:
+        """The calls to Claude of the builds that started at or after `at`."""
+        try:
+            with Session(self._engine) as session:
+                query = select(func.sum(PlanBuildRow.tries)).where(
+                    PlanBuildRow.started_at >= _to_db(at)
+                )
+                return session.scalar(query) or 0
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _build(session: Session, row: PlanBuildRow) -> PlanBuild:
+    tries: dict[int, list[GuardrailFailure]] = {}
+    for number, guardrail, week, detail in row.failures:
+        failure = GuardrailFailure(Guardrail(guardrail), str(detail), _optional_int(week))
+        tries.setdefault(int(number or 0), []).append(failure)
+    return PlanBuild(
+        id=row.id,
+        event=_event(session.get_one(EventRow, row.event_id)),
+        state=BuildState(row.state),
+        tries=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
+        error=row.error,
+        plan_id=row.plan_id,
+        started_at=_from_db(row.started_at),
+        finished_at=None if row.finished_at is None else _from_db(row.finished_at),
+    )
+
+
+def _optional_int(value: int | str | None) -> int | None:
+    return None if value is None else int(value)
