@@ -302,4 +302,8 @@ test("removing the Fall 10K asks first, then a maintenance plan from current fit
   expect(approved.active?.kind).toBe("maintenance");
   expect(approved.active?.starts_on).toBe(nextMonday);
   expect(approved.pending).toBeNull();
+
+  await page.goto("/");
+  await expectNoEventParts(page);
+  await expect(page.getByText(/ · Maintenance plan · /)).toBeVisible();
 });
