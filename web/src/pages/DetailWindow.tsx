@@ -79,7 +79,11 @@ export function DetailWindow({
 
   return (
     <section className="card" aria-label="Detail window">
-      <span className="label">Detail window · full sessions</span>
+      <span className="label">
+        {plan.kind === "maintenance"
+          ? `${String(plan.weeks.length)} weeks · all full sessions`
+          : "Detail window · full sessions"}
+      </span>
       {weeks.map(({ week, days }) => {
         const sessions = plan.sessions.filter((s) => days.includes(s.on));
         const total = sessions.reduce((sum, s) => sum + s.distanceM, 0);

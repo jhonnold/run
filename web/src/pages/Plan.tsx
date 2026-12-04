@@ -5,6 +5,7 @@ import type {
   ActivitiesClient,
   BuildsClient,
   PaceZonesClient,
+  Plan as PlanModel,
   Plans,
   PlansClient,
   PredictionsClient,
@@ -38,7 +39,18 @@ interface PlanProps {
   predictions: PredictionsClient;
 }
 
-/** The event plan: the new plan that waits for approval, else the active plan. */
+/** The line above the plan's name: its kind, and whether it waits for approval. */
+function planLabel(plan: PlanModel): string {
+  const pending = plan.state === "pending";
+  if (plan.kind === "maintenance") {
+    return pending
+      ? "New maintenance plan · no event"
+      : "No event · rolls forward 4 weeks at a time";
+  }
+  return `${pending ? "New event plan" : "Event plan"} · ${String(plan.weeks.length)} weeks · starts ${formatDate(plan.startsOn)}`;
+}
+
+/** The plan: the new plan that waits for approval, else the active plan. */
 export function Plan({
   paceZones,
   activities,
@@ -77,6 +89,8 @@ export function Plan({
   const lift =
     shown?.lifts.find((item) => item.on === liftOn) ?? shown?.lifts[0];
   const pending = state.kind === "ready" ? state.plans.pending : null;
+  const running = build?.state === "running";
+  const maintenance = shown?.kind === "maintenance";
   // A failed build stays on view until it is closed, or a newer plan waits for approval.
   const visible =
     build !== null &&
@@ -97,7 +111,14 @@ export function Plan({
         <PlanHeader
           plan={shown}
           predictions={predictions}
-          label={`${shown.state === "pending" ? "New event plan" : "Event plan"} · ${String(shown.weeks.length)} weeks · starts ${formatDate(shown.startsOn)}`}
+          label={planLabel(shown)}
+          onAddEvent={
+            maintenance && pending === null && !running
+              ? () => {
+                  setAdding(true);
+                }
+              : undefined
+          }
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
@@ -105,7 +126,7 @@ export function Plan({
       {state.kind === "ready" && state.plans.pending !== null && (
         <PendingBanner
           client={plans}
-          planId={state.plans.pending.id}
+          plan={state.plans.pending}
           onDecided={(next) => {
             setState({ kind: "ready", plans: next });
           }}
@@ -117,19 +138,17 @@ export function Plan({
           guardrails check each one.
         </p>
       )}
-      {state.kind === "ready" &&
-        shown === null &&
-        build?.state !== "running" && (
-          <button
-            type="button"
-            className="button button--primary plan-add"
-            onClick={() => {
-              setAdding(true);
-            }}
-          >
-            Add an event
-          </button>
-        )}
+      {state.kind === "ready" && shown === null && !running && (
+        <button
+          type="button"
+          className="button button--primary plan-add"
+          onClick={() => {
+            setAdding(true);
+          }}
+        >
+          Add an event
+        </button>
+      )}
       {visible !== null && !open && (
         <BuildStatus
           build={visible}
@@ -166,7 +185,9 @@ export function Plan({
           }}
         />
       )}
-      {shown !== null && <Skeleton plan={shown} unit={units.distance} />}
+      {shown !== null && !maintenance && (
+        <Skeleton plan={shown} unit={units.distance} />
+      )}
       {shown !== null && (
         <DetailWindow
           plan={shown}
@@ -205,14 +226,14 @@ export function Plan({
 
 interface PendingBannerProps {
   client: PlansClient;
-  planId: number;
+  plan: PlanModel;
   onDecided: (plans: Plans) => void;
 }
 
 /** Approve or reject the new plan. A plan that breaks the guardrails now does not become active. */
 function PendingBanner({
   client,
-  planId,
+  plan,
   onDecided,
 }: PendingBannerProps): ReactElement {
   const [busy, setBusy] = useState(false);
@@ -221,7 +242,7 @@ function PendingBanner({
   function decide(decision: "approve" | "reject"): void {
     setBusy(true);
     setError(null);
-    client[decision](planId).then(
+    client[decision](plan.id).then(
       (next) => {
         setBusy(false);
         onDecided(next);
@@ -236,7 +257,9 @@ function PendingBanner({
   return (
     <section className="row row--warn" aria-label="New plan">
       <div className="row__text">
-        <span className="row__title">New plan waiting for your approval</span>
+        <span className="row__title">
+          {`New ${plan.kind === "maintenance" ? "maintenance plan" : "plan"} waiting for your approval`}
+        </span>
         <span className="muted">
           It passed the guardrails. Approve it to make it your active plan.
         </span>
