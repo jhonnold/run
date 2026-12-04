@@ -32,7 +32,16 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
-from run_app.api import activities, claude, garmin, health, pace_zones, plans, settings
+from run_app.api import (
+    activities,
+    claude,
+    garmin,
+    health,
+    pace_zones,
+    plans,
+    predictions,
+    settings,
+)
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.baseline import BaselineManager
@@ -42,6 +51,7 @@ from run_app.managers.health import HealthManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager, Proposer
 from run_app.managers.poller import poll_garmin
+from run_app.managers.predictions import PredictionManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sync import SyncManager
@@ -88,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.baseline_manager = baseline_manager
     pace_zone_manager = PaceZoneManager(SqlResultStore(engine), activities, date.today, now)
     app.state.pace_zone_manager = pace_zone_manager
+    app.state.prediction_manager = PredictionManager(pace_zone_manager, baseline_manager)
     builds = SqlPlanBuildStore(engine)
     app.state.claude_manager = ClaudeManager(_login_probe(), builds, now)
     plan_manager = PlanManager(
@@ -144,6 +155,7 @@ def build_app() -> FastAPI:
     app.include_router(settings.router, prefix="/api")
     app.include_router(pace_zones.router, prefix="/api")
     app.include_router(plans.router, prefix="/api")
+    app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
