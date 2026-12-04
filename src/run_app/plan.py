@@ -26,6 +26,9 @@ MIN_EVENT_M = 5000
 MAX_EVENT_M = 42_195
 EVENT_DISTANCE = "Enter a distance from 5K to the marathon."
 """The message for an event distance out of the limits."""
+MIN_TARGET_M = 8_000
+MAX_TARGET_M = 160_000
+"""The limits of the weekly volume target of a maintenance plan, in meters."""
 
 ZONE_OF: dict[RunType, PaceZoneName] = {
     RunType.EASY: PaceZoneName.EASY,

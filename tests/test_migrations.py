@@ -1,3 +1,4 @@
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from alembic import command
@@ -5,6 +6,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, inspect, text
 
 from run_app.adapters.db import (
+    SqlPlanBuildStore,
     SqlPlanStore,
     SqlSchemaProbe,
     create_db_engine,
@@ -12,12 +14,16 @@ from run_app.adapters.db import (
     upgrade_to_head,
 )
 from run_app.models import (
+    BuildState,
     EquipmentProfile,
+    Event,
     ExerciseKey,
+    HandMark,
     LiftExercise,
     LiftingSession,
     PaceZoneName,
     Phase,
+    PlanKind,
     RunSession,
     RunType,
     SkeletonWeek,
@@ -36,6 +42,33 @@ INSERT INTO plan_session (id, plan_id, week_id, on_date, kind, description, stat
 INSERT INTO plan_exercise (id, session_id, position, exercise, sets, reps, load_kg)
     VALUES (1, 2, 0, 'goblet_squat', 3, 8, 11.34);
 """
+_BUILD_0011 = """
+INSERT INTO plan_build VALUES
+    (1, 1, 'ready', 1, '[]', NULL, 1, '2026-12-04 18:00:00', '2026-12-04 18:01:00');
+"""
+_MARK_0013 = """
+UPDATE plan_session SET state = 'completed', marked_at = '2026-12-07 18:00:00', marked_min = 38
+    WHERE id = 2;
+"""
+_MAINTENANCE_0014 = """
+INSERT INTO maintenance_target VALUES (1, 38624);
+INSERT INTO plan VALUES
+    (2, 'maintenance', 'pending', NULL, '2026-12-07', 38624, '2026-12-04 18:00:00', NULL, 38624);
+INSERT INTO plan_week VALUES (2, 2, 1, '2026-12-07', 'base', 38624, 12875, 10);
+INSERT INTO plan_session VALUES
+    (3, 2, 2, '2026-12-07', 'lift', NULL, NULL, NULL, '', 'planned', 'home', NULL, NULL);
+INSERT INTO plan_exercise VALUES (2, 3, 0, 'dead_bug', 3, 10, 0);
+INSERT INTO lift_rebuild VALUES (1, 3, 1, '2026-12-04 18:00:00');
+INSERT INTO plan_build VALUES (2, NULL, 'ready', 1, '[]', NULL, 2, '2026-12-04 18:00:00',
+    '2026-12-04 18:01:00', 'maintenance', 38624, 1);
+"""
+
+
+def _foreign_keys(engine: Engine, table: str) -> set[tuple[str, str]]:
+    return {
+        (fk["constrained_columns"][0], fk["referred_table"])
+        for fk in inspect(engine).get_foreign_keys(table)
+    }
 
 
 def _upgrade(engine: Engine, revision: str, statements: str) -> None:
@@ -113,4 +146,76 @@ def test_a_downgrade_drops_the_profiles_and_plans_the_marked_lifts(database_path
     columns = {column["name"] for column in inspect(engine).get_columns("plan_session")}
     assert not columns & {"profile", "marked_at", "marked_min"}
     assert "lift_rebuild" not in inspect(engine).get_table_names()
+    tables = inspect(engine)
+    assert [i["name"] for i in tables.get_indexes("plan_session")] == [
+        "ix_plan_session_plan_id_on_date"
+    ]
+    assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
+    engine.dispose()
+
+
+def test_an_event_plan_and_build_stored_before_maintenance_plans_load(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011 + _BUILD_0011)
+    _upgrade(engine, "0012", _LIFT_0012)
+    _upgrade(engine, "0013", _MARK_0013)
+
+    upgrade_to_head(engine)
+
+    plan = SqlPlanStore(engine).get(1)
+    build = SqlPlanBuildStore(engine).get(1)
+    assert plan is not None
+    assert build is not None
+    half = Event("Spring Half", 21097.5, date(2027, 3, 28), 6300)
+    assert (plan.kind, plan.event, plan.weekly_target_m) == (PlanKind.EVENT, half, None)
+    assert plan.lifts[0].mark == HandMark(38, datetime(2026, 12, 7, 18, tzinfo=UTC))
+    assert (build.kind, build.event, build.state, build.plan_id) == (
+        PlanKind.EVENT,
+        half,
+        BuildState.READY,
+        1,
+    )
+    assert (build.weekly_target_m, build.base_plan_id) == (None, None)
+    assert _foreign_keys(engine, "plan_build") == {
+        ("event_id", "event"),
+        ("plan_id", "plan"),
+        ("base_plan_id", "plan"),
+    }
+    engine.dispose()
+
+
+def test_a_downgrade_deletes_the_maintenance_plans_and_keeps_the_event_plans(
+    database_path: Path,
+) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011 + _BUILD_0011)
+    _upgrade(engine, "0014", _MAINTENANCE_0014)
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0013")
+        plans = connection.execute(text("SELECT id, kind FROM plan")).all()
+        builds = connection.execute(text("SELECT id, event_id FROM plan_build")).all()
+        sessions = connection.execute(text("SELECT id FROM plan_session")).all()
+        exercises = connection.execute(text("SELECT id FROM plan_exercise")).all()
+
+    assert (plans, builds, sessions, exercises) == ([(1, "event")], [(1, 1)], [(1,)], [])
+    tables = inspect(engine)
+    assert "maintenance_target" not in tables.get_table_names()
+    assert "weekly_target_m" not in {c["name"] for c in tables.get_columns("plan")}
+    event_id = next(c for c in tables.get_columns("plan_build") if c["name"] == "event_id")
+    assert not event_id["nullable"]
+    assert {c["name"] for c in tables.get_columns("plan_build")} == {
+        "id",
+        "event_id",
+        "state",
+        "tries",
+        "failures",
+        "error",
+        "plan_id",
+        "started_at",
+        "finished_at",
+    }
+    assert _foreign_keys(engine, "plan_build") == {("event_id", "event"), ("plan_id", "plan")}
     engine.dispose()

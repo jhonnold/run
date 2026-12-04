@@ -664,7 +664,8 @@ class PlanState(StrEnum):
 class Plan:
     """A stored plan. `baseline_weekly_m` is the baseline weekly volume when the plan was built.
 
-    Times are UTC with no offset.
+    An event plan has an event. A maintenance plan has none, and keeps the weekly volume target of
+    its build. Times are UTC with no offset.
     """
 
     id: int
@@ -678,6 +679,7 @@ class Plan:
     created_at: datetime
     approved_at: datetime | None = None
     lifts: tuple[LiftingSession, ...] = ()
+    weekly_target_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -819,16 +821,23 @@ class BuildTry:
 
 @dataclass(frozen=True)
 class PlanBuild:
-    """One plan build. A ready build has a pending plan. Times are UTC with no offset."""
+    """One plan build. A ready build has a pending plan. Times are UTC with no offset.
+
+    An event build has an event. A maintenance build has a weekly volume target, and the
+    maintenance plan that it rebuilds, if one.
+    """
 
     id: int
-    event: Event
+    event: Event | None
     state: BuildState
     tries: tuple[BuildTry, ...]
     error: str | None
     plan_id: int | None
     started_at: datetime
     finished_at: datetime | None
+    kind: PlanKind = PlanKind.EVENT
+    weekly_target_m: float | None = None
+    base_plan_id: int | None = None
 
 
 @dataclass(frozen=True)

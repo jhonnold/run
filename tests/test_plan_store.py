@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import Engine, select
@@ -21,7 +22,11 @@ from run_app.models import (
     SessionState,
 )
 from run_app.plan import week_of
-from tests.plans import HALF, MILE_M, STARTS_ON, design_plan
+from tests.fakes import FakePlanBuildStore
+from tests.plans import HALF, MILE_M, STARTS_ON, design_plan, maintenance_plan
+
+if TYPE_CHECKING:
+    from run_app.managers.plans import PlanBuildStore
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
 BASELINE_M = 24 * MILE_M
@@ -171,4 +176,52 @@ def test_a_restart_fails_the_running_build(migrated_engine: Engine) -> None:
         state=BuildState.FAILED,
         error="The app restarted during the build.",
         finished_at=AT,
+    )
+
+
+def test_a_maintenance_build_makes_a_maintenance_plan(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start_maintenance(BASELINE_M, None, AT)
+    assert builds.get(build.id) == build
+    assert (build.kind, build.event, build.weekly_target_m, build.base_plan_id) == (
+        PlanKind.MAINTENANCE,
+        None,
+        BASELINE_M,
+        None,
+    )
+    # A kept lift of a rebuild keeps its state and its hand mark.
+    kept = replace(maintenance_plan().lifts[0], state=SessionState.COMPLETED, mark=HandMark(38, AT))
+    proposal = replace(maintenance_plan(), lifts=(kept, *maintenance_plan().lifts[1:]))
+
+    plan = plans.add_pending(build.id, proposal, STARTS_ON, BASELINE_M, AT)
+
+    assert plan == plans.get(plan.id) == plans.pending()
+    assert (plan.kind, plan.event, plan.weekly_target_m) == (
+        PlanKind.MAINTENANCE,
+        None,
+        BASELINE_M,
+    )
+    assert _without_ids(Proposal(plan.weeks, plan.sessions, plan.lifts)) == proposal
+    builds.finish(build.id, BuildState.READY, AT, plan_id=plan.id)
+    rebuild = builds.start_maintenance(30 * MILE_M, plan.id, AT)
+    assert builds.latest() == rebuild
+    assert (rebuild.weekly_target_m, rebuild.base_plan_id) == (30 * MILE_M, plan.id)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_one_build_of_any_kind_runs_at_a_time(migrated_engine: Engine, *, sql: bool) -> None:
+    builds: PlanBuildStore = SqlPlanBuildStore(migrated_engine) if sql else FakePlanBuildStore()
+    event = builds.start(HALF, AT)
+    with pytest.raises(BuildInProgressError):
+        builds.start_maintenance(BASELINE_M, None, AT)
+    builds.finish(event.id, BuildState.FAILED, AT)
+    maintenance = builds.start_maintenance(BASELINE_M, None, AT)
+
+    with pytest.raises(BuildInProgressError):
+        builds.start(HALF, AT)
+
+    assert builds.get(maintenance.id) == maintenance
+    assert maintenance.kind is PlanKind.MAINTENANCE
+    assert builds.get(event.id) == replace(
+        event, state=BuildState.FAILED, finished_at=AT, kind=PlanKind.EVENT
     )

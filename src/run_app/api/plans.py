@@ -66,7 +66,8 @@ class PlanBuildBody(BaseModel):
     """A plan build. `tries` lists the failed tries; a ready build has the pending plan's id."""
 
     id: int
-    event: EventBody
+    kind: PlanKind
+    event: EventBody | None
     state: BuildState
     tries: list[BuildTryBody]
     error: str | None
@@ -265,7 +266,8 @@ def plans_body(plans: Plans) -> PlansBody:
 def _build_body(build: PlanBuild) -> PlanBuildBody:
     return PlanBuildBody(
         id=build.id,
-        event=_event_body(build.event),
+        kind=build.kind,
+        event=None if build.event is None else _event_body(build.event),
         state=build.state,
         tries=[
             BuildTryBody(

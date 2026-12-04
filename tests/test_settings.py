@@ -8,7 +8,7 @@ from sqlalchemy import Engine
 from run_app.adapters.db import SqlSettingsStore
 from run_app.api.settings import settings_manager
 from run_app.app import build_app
-from run_app.errors import InvalidHomeGymError, InvalidWeeklyTemplateError
+from run_app.errors import InvalidHomeGymError, InvalidTargetError, InvalidWeeklyTemplateError
 from run_app.managers.settings import DEFAULT_WEEKLY_TEMPLATE, SettingsManager
 from run_app.models import (
     BaselineCorrections,
@@ -40,6 +40,7 @@ def test_the_store_has_no_settings_before_the_first_save(migrated_engine: Engine
     assert store.load_home_gym() is None
     assert store.load_approved_exercises() is None
     assert store.load_baseline() is None
+    assert store.load_maintenance_target() is None
 
 
 def test_the_store_keeps_the_last_units(migrated_engine: Engine) -> None:
@@ -96,6 +97,14 @@ def test_the_store_keeps_the_last_baseline_corrections(migrated_engine: Engine) 
     assert store.load_baseline() == corrections
 
 
+def test_the_store_keeps_the_last_maintenance_target(migrated_engine: Engine) -> None:
+    store = SqlSettingsStore(migrated_engine)
+    store.save_maintenance_target(32_000)
+    store.save_maintenance_target(40_233.6)
+
+    assert store.load_maintenance_target() == 40_233.6
+
+
 def test_the_defaults_apply_before_the_first_save() -> None:
     manager = SettingsManager(FakeSettingsStore())
 
@@ -106,6 +115,24 @@ def test_the_defaults_apply_before_the_first_save() -> None:
     assert choices
     assert all(choice.approved and choice.exercise.needs == () for choice in choices)
     assert ExerciseKey.BACK_SQUAT in {exercise.key for exercise in manager.gym_exercises()}
+
+
+def test_the_maintenance_target_is_saved_within_its_limits() -> None:
+    store = FakeSettingsStore()
+    manager = SettingsManager(store)
+    assert manager.maintenance_target() is None
+
+    for weekly_m in (8_000, 160_000):
+        assert manager.save_maintenance_target(weekly_m) == weekly_m
+        assert manager.maintenance_target() == weekly_m
+    for weekly_m, unit, reason in (
+        (7_999, DistanceUnit.MILES, "from 5 to 99 mi"),
+        (160_001, DistanceUnit.KILOMETERS, "from 8 to 160 km"),
+    ):
+        manager.save_units(Units(unit, WeightUnit.POUNDS))
+        with pytest.raises(InvalidTargetError, match=reason):
+            manager.save_maintenance_target(weekly_m)
+    assert store.maintenance_target == 160_000
 
 
 def test_added_gear_is_trimmed_and_kept_once() -> None:

@@ -47,6 +47,10 @@ class InvalidBaselineError(Exception):
     """The baseline breaks a rule. The message says which one, for the runner."""
 
 
+class InvalidTargetError(Exception):
+    """A weekly volume target is out of its limits. The message says which, for the runner."""
+
+
 class InvalidResultError(Exception):
     """A result breaks a rule. The message says which one, for the runner."""
 

@@ -98,6 +98,12 @@ class PlanBuildStore(Protocol):
         """Store a running build. Raise `BuildInProgressError` when one is running."""
         ...
 
+    def start_maintenance(
+        self, weekly_target_m: float, base_plan_id: int | None, at: datetime
+    ) -> PlanBuild:
+        """Store a running maintenance build. Raise `BuildInProgressError` when one is running."""
+        ...
+
     def add_try(self, build_id: int, failures: Sequence[GuardrailFailure]) -> None:
         """Count one more call to Claude, and keep the failures of its proposal."""
         ...
@@ -187,6 +193,9 @@ class PlanManager:
     def _run(self, build_id: int) -> None:
         build = self._builds.get(build_id)
         if build is None:
+            return
+        if build.event is None:  # The maintenance build comes in a later change of #20.
+            self._builds.finish(build_id, BuildState.FAILED, self._now(), error=UNEXPECTED)
             return
         try:
             request = self._request(build.event)
