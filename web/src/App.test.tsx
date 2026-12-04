@@ -1748,12 +1748,12 @@ describe("Settings", () => {
 const STEP_7 = "What are you training for?";
 
 describe("Setup", () => {
-  function enterEvent(): void {
+  function enterEvent(goal = "1:39:00"): void {
     const field = (label: string) => screen.getByLabelText(label);
     fireEvent.change(field("Name"), { target: { value: "Spring Half" } });
     fireEvent.change(field("Distance"), { target: { value: "Half marathon" } });
     fireEvent.change(field("Date"), { target: { value: "2027-03-20" } });
-    fireEvent.change(field("Goal time"), { target: { value: "1:39:00" } });
+    fireEvent.change(field("Goal time"), { target: { value: goal } });
   }
 
   it("builds a plan at step 7, and the Plan page follows it in the background", async () => {
@@ -1809,6 +1809,51 @@ describe("Setup", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Today" }),
     ).toBeInTheDocument();
+  });
+
+  it("warns at step 7 with the range from a result logged there, and keeps the goal", async () => {
+    const logged: ResultEntry[] = [];
+    const started: GoalEvent[] = [];
+    renderAt("/setup?step=7", {
+      paceZones: paceZonesWith(null, logged),
+      builds: buildsWith([null], started),
+      predictions: {
+        get: () => Promise.resolve(logged.length > 0 ? PREDICTION : null),
+      },
+    });
+    const note = await screen.findByRole("region", { name: "Pace zones" });
+    enterEvent("1:32:00");
+    const build = screen.getByRole("button", { name: "Build my plan" });
+    expect(build).toBeDisabled();
+
+    fireEvent.click(
+      within(note).getByRole("button", { name: "Log a race or time trial" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Log a race or time trial",
+    });
+    const field = (label: string) => within(dialog).getByLabelText(label);
+    fireEvent.change(field("Distance"), { target: { value: "5K" } });
+    fireEvent.change(field("Time"), { target: { value: "20:00" } });
+    fireEvent.change(field("Date"), { target: { value: "2026-11-20" } });
+    await within(dialog).findByRole("region", { name: "New pace zones" });
+    fireEvent.click(screen.getByRole("button", { name: "Update pace zones" }));
+
+    const warning = await screen.findByRole("alert");
+    expect(warning).toHaveTextContent("the predicted range is 1:38:44–1:42:46");
+    expect(build).toBeDisabled();
+    fireEvent.click(
+      within(warning).getByRole("button", { name: "Use 1:39:00" }),
+    );
+    expect(build).toBeEnabled();
+    enterEvent("1:32:00");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Keep 1:32:00 and continue" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(started).toEqual([{ ...EVENT, goalS: 5520 }]);
   });
 
   it("sends the runner to setup when no Garmin key is stored", async () => {

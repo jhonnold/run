@@ -10,7 +10,7 @@ function daysAhead(days: number): string {
 }
 
 // This server's proposer breaks the long run share on the first try of each build.
-test("a half marathon 16 weeks away: the build tries twice, and the approved plan shows", async ({
+test("a half marathon 16 weeks away with a goal that is much too fast: the runner keeps it, the build tries twice, and the approved plan shows", async ({
   page,
   request,
 }) => {
@@ -26,8 +26,21 @@ test("a half marathon 16 weeks away: the build tries twice, and the approved pla
   await form.getByLabel("Name").fill("Spring Half");
   await form.getByLabel("Distance").selectOption("Half marathon");
   await form.getByLabel("Date").fill(daysAhead(16 * 7));
-  await form.getByLabel("Goal time").fill("1:39:00");
-  await form.getByRole("button", { name: "Build my plan" }).click();
+  // A 5K in 20:00 and a longest run of 16 km predict a half marathon in 1:29:59–1:33:40.
+  const goal = form.getByLabel("Goal time");
+  await goal.fill("1:20:00");
+  const warning = form.getByRole("alert");
+  await expect(warning).toContainText("This goal looks unrealistic");
+  await expect(warning).toContainText("the predicted range is 1:29:59–1:33:40");
+  await expect(
+    form.getByRole("button", { name: "Build my plan" }),
+  ).toBeDisabled();
+  await goal.fill("1:39:00");
+  await expect(warning).toBeHidden();
+  await goal.fill("1:20:00");
+  await warning
+    .getByRole("button", { name: "Keep 1:20:00 and continue" })
+    .click();
 
   const build = page.getByRole("dialog", { name: "New plan ready to review" });
   await expect(build).toBeVisible();
@@ -55,6 +68,9 @@ test("a half marathon 16 weeks away: the build tries twice, and the approved pla
   await expect(
     page.getByRole("heading", { level: 1, name: "Spring Half" }),
   ).toBeVisible();
+  await expect(page.getByText("Predicted").locator("..")).toContainText(
+    "1:29:59–1:33:40",
+  );
 
   const skeleton = page.getByRole("region", { name: "Skeleton by week" });
   await expect(skeleton.getByRole("row")).toHaveCount(17);
