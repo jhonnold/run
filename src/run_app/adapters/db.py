@@ -22,6 +22,7 @@ from run_app.adapters.tables import (
     HeartRateZonesRow,
     HomeGymRow,
     PlanBuildRow,
+    PlanExerciseRow,
     PlanRow,
     PlanSessionRow,
     PlanWeekRow,
@@ -48,6 +49,8 @@ from run_app.models import (
     HeartRateZones,
     HomeGym,
     LatLon,
+    LiftExercise,
+    LiftingSession,
     PaceZoneName,
     Phase,
     Plan,
@@ -694,7 +697,7 @@ def _set_state(session: Session, old: PlanState, new: PlanState) -> None:
 
 
 def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Proposal) -> None:
-    rows = {
+    weeks = {
         week.number: PlanWeekRow(
             plan_id=plan_id,
             number=week.number,
@@ -702,24 +705,61 @@ def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Propos
             phase=week.phase.value,
             volume_m=week.volume_m,
             long_run_m=week.long_run_m,
+            lift_sets=week.lift_sets,
         )
         for week in proposal.weeks
     }
-    session.add_all(rows.values())
+    session.add_all(weeks.values())
+    session.flush()
+
+    def session_row(on: date, kind: str, description: str, state: SessionState) -> PlanSessionRow:
+        week = weeks[week_of(starts_on, on)]
+        return PlanSessionRow(
+            plan_id=week.plan_id,
+            week_id=week.id,
+            on_date=on,
+            kind=kind,
+            description=description,
+            state=state.value,
+        )
+
+    for run in proposal.sessions:
+        row = session_row(run.on, "run", run.description, run.state)
+        row.run_type = run.run_type.value
+        row.distance_m = run.distance_m
+        row.pace_zone = run.pace_zone.value
+        session.add(row)
+    lifts = [
+        (session_row(lift.on, "lift", lift.description, lift.state), lift)
+        for lift in proposal.lifts
+    ]
+    session.add_all(row for row, _ in lifts)
     session.flush()
     session.add_all(
-        PlanSessionRow(
-            plan_id=plan_id,
-            week_id=rows[week_of(starts_on, run.on)].id,
-            on_date=run.on,
-            kind="run",
-            run_type=run.run_type.value,
-            distance_m=run.distance_m,
-            pace_zone=run.pace_zone.value,
-            description=run.description,
-            state=run.state.value,
+        PlanExerciseRow(
+            session_id=row.id,
+            position=position,
+            exercise=exercise.exercise.value,
+            sets=exercise.sets,
+            reps=exercise.reps,
+            load_kg=exercise.load_kg,
         )
-        for run in proposal.sessions
+        for row, lift in lifts
+        for position, exercise in enumerate(lift.exercises)
+    )
+
+
+def _run(row: PlanSessionRow) -> RunSession:
+    if row.run_type is None or row.distance_m is None or row.pace_zone is None:
+        raise DatabaseUnavailableError
+    return RunSession(
+        on=row.on_date,
+        run_type=RunType(row.run_type),
+        distance_m=row.distance_m,
+        pace_zone=PaceZoneName(row.pace_zone),
+        description=row.description,
+        id=row.id,
+        state=SessionState(row.state),
     )
 
 
@@ -731,7 +771,17 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         select(PlanSessionRow)
         .where(PlanSessionRow.plan_id == row.id)
         .order_by(PlanSessionRow.on_date, PlanSessionRow.id)
-    )
+    ).all()
+    exercises: dict[int, list[LiftExercise]] = {}
+    for e in session.scalars(
+        select(PlanExerciseRow)
+        .join(PlanSessionRow, PlanExerciseRow.session_id == PlanSessionRow.id)
+        .where(PlanSessionRow.plan_id == row.id)
+        .order_by(PlanExerciseRow.session_id, PlanExerciseRow.position)
+    ):
+        exercises.setdefault(e.session_id, []).append(
+            LiftExercise(ExerciseKey(e.exercise), e.sets, e.reps, e.load_kg)
+        )
     event = None if row.event_id is None else session.get_one(EventRow, row.event_id)
     return Plan(
         id=row.id,
@@ -741,23 +791,25 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         starts_on=row.starts_on,
         baseline_weekly_m=row.baseline_weekly_m,
         weeks=tuple(
-            SkeletonWeek(w.number, w.starts_on, Phase(w.phase), w.volume_m, w.long_run_m, w.id)
+            SkeletonWeek(
+                w.number, w.starts_on, Phase(w.phase), w.volume_m, w.long_run_m, w.id, w.lift_sets
+            )
             for w in weeks
         ),
-        sessions=tuple(
-            RunSession(
-                on=s.on_date,
-                run_type=RunType(s.run_type),
-                distance_m=s.distance_m,
-                pace_zone=PaceZoneName(s.pace_zone),
-                description=s.description,
-                id=s.id,
-                state=SessionState(s.state),
-            )
-            for s in sessions
-        ),
+        sessions=tuple(_run(s) for s in sessions if s.kind == "run"),
         created_at=_from_db(row.created_at),
         approved_at=None if row.approved_at is None else _from_db(row.approved_at),
+        lifts=tuple(
+            LiftingSession(
+                s.on_date,
+                tuple(exercises.get(s.id, ())),
+                s.description,
+                s.id,
+                SessionState(s.state),
+            )
+            for s in sessions
+            if s.kind == "lift"
+        ),
     )
 
 

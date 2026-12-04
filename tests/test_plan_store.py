@@ -2,9 +2,11 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
+from run_app.adapters.tables import PlanSessionRow, PlanWeekRow
 from run_app.errors import BuildInProgressError
 from run_app.models import (
     BuildState,
@@ -15,7 +17,7 @@ from run_app.models import (
     PlanState,
     Proposal,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, design_plan, without_lifts
+from tests.plans import HALF, MILE_M, STARTS_ON, design_plan
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
 BASELINE_M = 24 * MILE_M
@@ -25,7 +27,12 @@ def _without_ids(proposal: Proposal) -> Proposal:
     return Proposal(
         tuple(replace(week, id=None) for week in proposal.weeks),
         tuple(replace(run, id=None) for run in proposal.sessions),
+        tuple(replace(lift, id=None) for lift in proposal.lifts),
     )
+
+
+def _shuffled(proposal: Proposal) -> Proposal:
+    return Proposal(proposal.weeks[::-1], proposal.sessions[::-1], proposal.lifts[::-1])
 
 
 def _built(builds: SqlPlanBuildStore) -> int:
@@ -38,14 +45,19 @@ def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     build = builds.start(HALF, AT)
 
-    plan = plans.add_pending(build.id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.add_pending(build.id, _shuffled(design_plan()), STARTS_ON, BASELINE_M, AT)
 
     assert plan == plans.get(plan.id) == plans.pending()
     assert (plan.kind, plan.state, plan.event) == (PlanKind.EVENT, PlanState.PENDING, HALF)
     assert (plan.starts_on, plan.baseline_weekly_m) == (STARTS_ON, BASELINE_M)
     assert (plan.created_at, plan.approved_at) == (AT, None)
-    assert _without_ids(Proposal(plan.weeks, plan.sessions)) == without_lifts(design_plan())
-    assert all(week.id is not None for week in plan.weeks)
+    assert _without_ids(Proposal(plan.weeks, plan.sessions, plan.lifts)) == design_plan()
+    assert all(item.id is not None for item in (*plan.weeks, *plan.sessions, *plan.lifts))
+    with Session(migrated_engine) as session:
+        query = select(PlanSessionRow.plan_id, PlanWeekRow.plan_id).join(
+            PlanWeekRow, PlanSessionRow.week_id == PlanWeekRow.id
+        )
+        assert set(session.execute(query).all()) == {(plan.id, plan.id)}
     assert plans.active() is None
     assert plans.get(plan.id + 1) is None
 

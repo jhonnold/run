@@ -228,10 +228,14 @@ class PlanWeekRow(Base):
     phase: Mapped[str] = mapped_column(Text)
     volume_m: Mapped[float]
     long_run_m: Mapped[float]
+    lift_sets: Mapped[int] = mapped_column(server_default="0")
 
 
 class PlanSessionRow(Base):
-    """One session of a plan, in a skeleton week. The pace zone is a zone name."""
+    """One session of a plan, in a skeleton week: a run or a lift, by `kind`.
+
+    A lift has no run type, distance or pace zone. The pace zone is a zone name.
+    """
 
     __tablename__ = "plan_session"
     __table_args__ = (Index("ix_plan_session_plan_id_on_date", "plan_id", "on_date"),)
@@ -241,11 +245,28 @@ class PlanSessionRow(Base):
     week_id: Mapped[int] = mapped_column(ForeignKey("plan_week.id"))
     on_date: Mapped[date]
     kind: Mapped[str] = mapped_column(Text)
-    run_type: Mapped[str] = mapped_column(Text)
-    distance_m: Mapped[float]
-    pace_zone: Mapped[str] = mapped_column(Text)
+    run_type: Mapped[str | None] = mapped_column(Text)
+    distance_m: Mapped[float | None]
+    pace_zone: Mapped[str | None] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     state: Mapped[str] = mapped_column(Text)
+
+
+class PlanExerciseRow(Base):
+    """One exercise of a lifting session, at its position. The load is in kilograms."""
+
+    __tablename__ = "plan_exercise"
+    __table_args__ = (
+        UniqueConstraint("session_id", "position", name="uq_plan_exercise_session_id_position"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("plan_session.id"))
+    position: Mapped[int]
+    exercise: Mapped[str] = mapped_column(Text)
+    sets: Mapped[int]
+    reps: Mapped[int]
+    load_kg: Mapped[float]
 
 
 class PlanBuildRow(Base):
