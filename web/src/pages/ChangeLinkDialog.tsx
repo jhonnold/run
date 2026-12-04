@@ -36,7 +36,7 @@ function daySession(session: ActivitySession): string {
   return `${formatDay(session.on).slice(0, 3)} · ${sessionName(session)}`;
 }
 
-/** The run types whose missed session is a trigger. */
+/** The run types whose missed session is a trigger: `MISSED_RUNS` on the server. */
 const TRIGGER_RUNS = new Set(["threshold", "interval", "repetition", "long"]);
 
 /** What a change of link does, line by line, as the server previewed or saved it. */

@@ -5858,7 +5858,7 @@ describe("Run review", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("names no trigger when the removal makes an easy run missed", async () => {
+  it("names no trigger when an easy run becomes missed or a hard session stays missed", async () => {
     const easy = {
       ...cruise,
       runType: "easy" as const,
@@ -5866,7 +5866,14 @@ describe("Run review", () => {
     };
     const preview: LinkPreview = {
       ...removal,
-      sessions: [{ before: "completed", session: easy, activityName: null }],
+      sessions: [
+        { before: "completed", session: easy, activityName: null },
+        {
+          before: "missed",
+          session: { ...cruise, state: "missed" },
+          activityName: null,
+        },
+      ],
     };
     const dialog = await openRemoval({
       links: linksWith({ preview: () => Promise.resolve(preview) }),
@@ -5876,6 +5883,7 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
+        "SessionTue · Cruise intervals stays missed.",
       ]);
     });
   });
