@@ -42,6 +42,7 @@ from run_app.models import (
     ProposalRequest,
     RebuildOutcome,
     TargetChange,
+    TuneUpRace,
     Units,
     WeeklyTemplate,
 )
@@ -333,7 +334,8 @@ class PlanManager:
         and the setting may have moved since. `_first_week_to_check` says which weeks count. A
         rebuild takes the weeks before it from the active plan as it is now, so that marks,
         profiles and weeks that started since the build stay. A plan that fails stays pending, and
-        the active plan stays active.
+        the active plan stays active. So does a rebuild whose tune-up races differ from the active
+        plan's in those weeks: their race sessions would be missing or left over.
         """
         plan = self._pending(plan_id)
         active = self._plans.active()
@@ -357,6 +359,13 @@ class PlanManager:
             if first_week == 1 or active is None
             else _merged(_split(active, first_week)[0], _split(plan, first_week)[1])
         )
+        if (
+            active is not None
+            and merged is not None
+            and _kept_races(plan, first_week) != _kept_races(active, first_week)
+        ):
+            msg = "This plan is out of date. Build it again."
+            raise MissingPlanInputError(msg)
         failures = check(whole if merged is None else merged, context)
         if failures:
             raise GuardrailsFailedError(failures)
@@ -392,7 +401,14 @@ class PlanManager:
         self._builds.abandon_running(self._now(), RESTARTED)
 
     def _build_request(self, build: PlanBuild) -> ProposalRequest:
-        """The request for the build's kind: an event plan, or a maintenance plan."""
+        """The request for the build's kind: an event plan, or a maintenance plan. An event
+        build on a base plan rebuilds it."""
+        if build.event is not None and build.base_plan_id is not None:
+            base = self._plans.get(build.base_plan_id)
+            if base is None:
+                msg = "The event plan to rebuild is gone."
+                raise MissingPlanInputError(msg)
+            return self._event_rebuild_request(build.event, base)
         if build.event is not None:
             return self._request(build.event)
         if build.weekly_target_m is None:
@@ -417,6 +433,17 @@ class PlanManager:
                 longest_run_m=fitness.longest_run_m,
             )
         return self._runner_request(event, starts_on, weeks, zones, values)
+
+    def _event_rebuild_request(self, event: Event, base: Plan) -> ProposalRequest:
+        """A rebuild of the `base` event plan's weeks that have not started, with its start and
+        its baseline weekly volume. The event and the plan length are those of the base plan."""
+        zones, values, _ = self._inputs()
+        first = first_open_week(base.starts_on, self._today())
+        values = replace(values, weekly_distance_m=base.baseline_weekly_m)
+        weeks = week_count(base.starts_on, event.run_on)
+        request = self._runner_request(event, base.starts_on, weeks, zones, values)
+        kept = _split(base, first)[0] if first > 1 else None
+        return replace(request, first_week=first, kept=kept)
 
     def _maintenance_request(self, weekly_target_m: float, base: Plan | None) -> ProposalRequest:
         """A new plan from next Monday, or a rebuild of the `base` plan's weeks that have not
@@ -525,6 +552,12 @@ def _split(plan: Plan, first_week: int) -> tuple[Proposal, Proposal]:
         )
 
     return part(before=True), part(before=False)
+
+
+def _kept_races(plan: Plan, first_week: int) -> frozenset[TuneUpRace]:
+    """The tune-up races of the plan's event in the weeks before `first_week`."""
+    races = () if plan.event is None else plan.event.tune_ups
+    return frozenset(race for race in races if week_of(plan.starts_on, race.run_on) < first_week)
 
 
 def _merged(kept: Proposal | None, proposal: Proposal) -> Proposal:
