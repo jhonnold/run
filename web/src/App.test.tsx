@@ -983,6 +983,7 @@ describe("Plan", () => {
     expect(screen.getByText("To go").parentElement).toHaveTextContent(
       "To go16 weeks",
     );
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
     const rows = within(
       screen.getByRole("region", { name: "Skeleton by week" }),
     ).getAllByRole("row");
@@ -1120,6 +1121,15 @@ describe("Plan build", () => {
     vi.useRealTimers();
   });
 
+  function enterEvent(goal: string): void {
+    const dialog = screen.getByRole("dialog", { name: "Add an event" });
+    const field = (label: string) => within(dialog).getByLabelText(label);
+    fireEvent.change(field("Name"), { target: { value: " Spring Half " } });
+    fireEvent.change(field("Distance"), { target: { value: "Half marathon" } });
+    fireEvent.change(field("Date"), { target: { value: "2027-03-20" } });
+    fireEvent.change(field("Goal time"), { target: { value: goal } });
+  }
+
   async function tick(): Promise<void> {
     await act(() => vi.advanceTimersByTimeAsync(2000));
   }
@@ -1152,6 +1162,44 @@ describe("Plan build", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("adds an event and starts a build of its plan", async () => {
+    const started: GoalEvent[] = [];
+    renderAt("/plan", { builds: buildsWith([null], started) });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add an event" }),
+    );
+    enterEvent("1:39:00");
+    expect(screen.getByText("Goal pace 7:33 /mi")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Building your plan · try 1 of 3",
+    );
+    expect(started).toEqual([EVENT]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
+  });
+
+  it("keeps the form open with the reason when a build cannot start", async () => {
+    const reason = "Log a race or time trial before you build a plan.";
+    renderAt("/plan", {
+      builds: {
+        ...buildsWith([null]),
+        start: () => Promise.reject(new PlansError(reason)),
+      },
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add an event" }),
+    );
+    enterEvent("1:39:00");
+    fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Add an event" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(reason);
+  });
+
   it("shows each failure of the last try, on as many lines as it has", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const detail = "weeks.3.volume\n  Input should be greater than 0";
@@ -1170,6 +1218,7 @@ describe("Plan build", () => {
     expect(within(status).getByText(/weeks\.3\.volume/).textContent).toBe(
       detail,
     );
+    expect(screen.getByRole("button", { name: "Add an event" })).toBeEnabled();
   });
 });
 

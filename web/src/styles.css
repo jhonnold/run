@@ -1884,3 +1884,16 @@ a.activity-name:hover {
     display: none;
   }
 }
+
+.plan-add {
+  align-self: flex-start;
+}
+
+.dialog__note {
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+}

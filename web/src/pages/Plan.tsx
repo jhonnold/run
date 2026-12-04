@@ -15,6 +15,7 @@ import { useSync } from "../sync";
 import { fromIsoDate, weekStart } from "../weeks";
 import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
+import { EventDialog } from "./EventDialog";
 import { GuardrailCard } from "./GuardrailCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { Skeleton } from "./Skeleton";
@@ -47,6 +48,10 @@ export function Plan({
   const { units } = useSettings();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
   const [zones, setZones] = usePaceZones(paceZones);
+  const [adding, setAdding] = useState(false);
+  const closeDialog = useCallback(() => {
+    setAdding(false);
+  }, []);
   const reload = useCallback(() => {
     plans.get().then(
       (loaded) => {
@@ -57,7 +62,7 @@ export function Plan({
       },
     );
   }, [plans]);
-  const { build } = useBuild(builds, reload);
+  const { build, started } = useBuild(builds, reload);
 
   useEffect(reload, [reload]);
 
@@ -88,7 +93,30 @@ export function Plan({
           guardrails check each one.
         </p>
       )}
+      {state.kind === "ready" &&
+        shown === null &&
+        build?.state !== "running" && (
+          <button
+            type="button"
+            className="button button--primary plan-add"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            Add an event
+          </button>
+        )}
       {build !== null && <BuildStatus build={build} />}
+      {adding && (
+        <EventDialog
+          builds={builds}
+          onClose={closeDialog}
+          onStarted={(next) => {
+            started(next);
+            setAdding(false);
+          }}
+        />
+      )}
       {shown !== null && <Skeleton plan={shown} unit={units.distance} />}
       {shown !== null && (
         <DetailWindow
