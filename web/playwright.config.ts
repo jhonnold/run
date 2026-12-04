@@ -69,6 +69,10 @@ function hevyServer() {
   };
 }
 
+// The adjust spec has its own server and database, with the adjustment job on: a missed
+// threshold run in its plan fires a trigger at startup.
+const ADJUST_PORT = 8128;
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -81,6 +85,7 @@ export default defineConfig({
         "maintenance.spec.ts",
         "links.spec.ts",
         "hevy.spec.ts",
+        "adjust.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -104,6 +109,11 @@ export default defineConfig({
       testMatch: "hevy.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(HEVY_PORT)}` },
     },
+    {
+      name: "adjust",
+      testMatch: "adjust.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(ADJUST_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -113,5 +123,6 @@ export default defineConfig({
     server(MAINTENANCE_PORT, "fake-retry", undefined, NO_ADJUST),
     server(LINKS_PORT, "fake", "seed_links.py", NO_ADJUST),
     hevyServer(),
+    server(ADJUST_PORT, "fake", "seed_adjust.py"),
   ],
 });
