@@ -25,6 +25,8 @@ from run_app.models import (
     AdjustedSession,
     Adjustment,
     AdjustmentKind,
+    AdjustmentProposal,
+    AdjustmentRequest,
     AdjustmentStatus,
     BaselineCorrections,
     BuildState,
@@ -349,6 +351,21 @@ class FakeLiftProposer:
         self.requests.append(request)
         if self.while_answering is not None:
             self.while_answering()
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class FakeAdjustmentProposer:
+    """Give the answers in order: moves, or an error to raise. Record each request."""
+
+    def __init__(self, *answers: AdjustmentProposal | Exception) -> None:
+        self._answers = list(answers)
+        self.requests: list[AdjustmentRequest] = []
+
+    def propose_adjustment(self, request: AdjustmentRequest) -> AdjustmentProposal:
+        self.requests.append(request)
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
