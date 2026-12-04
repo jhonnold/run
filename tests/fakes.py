@@ -15,6 +15,7 @@ from run_app.models import (
     HeartRateZones,
     HomeGym,
     Recording,
+    Result,
     StoredGarminKey,
     Units,
     WeeklyTemplate,
@@ -147,6 +148,18 @@ class FakeActivityLookup:
             for activity in self._activities.values()
             if since is None or activity.started_at_local.date() >= since
         ]
+
+
+class FakeResultStore:
+    def __init__(self, *results: Result) -> None:
+        self.results = list(results)
+
+    def list(self) -> list[Result]:
+        return list(self.results)
+
+    def save(self, result: Result, logged_at: datetime) -> None:
+        del logged_at
+        self.results.append(result)
 
 
 class FakeActivityFileStore:

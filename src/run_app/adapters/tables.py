@@ -159,3 +159,20 @@ class HeartRateZonesRow(Base):
     zone4_floor_bpm: Mapped[int]
     zone5_floor_bpm: Mapped[int]
     max_hr: Mapped[int | None]
+
+
+class ResultRow(Base):
+    """The result of a race or time trial. A result entered by hand has no Garmin id.
+
+    `logged_at` is UTC with no offset.
+    """
+
+    __tablename__ = "result"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    distance_m: Mapped[float]
+    duration_s: Mapped[float]
+    run_on: Mapped[date]
+    logged_at: Mapped[datetime]

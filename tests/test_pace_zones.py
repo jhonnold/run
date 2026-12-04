@@ -1,12 +1,20 @@
-from datetime import date
+from dataclasses import replace
+from datetime import UTC, date, datetime
 
 import pytest
+from sqlalchemy import Engine
 
-from run_app.models import PaceZoneName, Result
+from run_app.adapters.db import SqlResultStore
+from run_app.errors import ActivityNotFoundError, InvalidResultError
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.models import Activity, ActivityType, PaceZoneName, Result
 from run_app.pace_zones import latest, pace_zones, vdot
+from tests.fakes import FakeActivityLookup, FakeResultStore, a_run
 
 TEN_K = Result(distance_m=10_000, duration_s=2650, run_on=date(2026, 11, 22), name="10K")
 FIVE_K = Result(distance_m=5000, duration_s=1200, run_on=date(2026, 11, 29), name="Park 5K")
+TODAY = date(2026, 12, 2)
+NOW = datetime(2026, 12, 2, 18, tzinfo=UTC)
 
 
 def test_the_vdot_matches_the_daniels_tables() -> None:
@@ -61,3 +69,83 @@ def test_latest_picks_the_latest_date_and_a_tie_goes_to_the_last_logged() -> Non
     assert latest([]) is None
     assert latest([FIVE_K, TEN_K]) == FIVE_K
     assert latest([FIVE_K, same_day, TEN_K]) == same_day
+
+
+def test_the_store_keeps_results_and_one_row_per_garmin_activity(migrated_engine: Engine) -> None:
+    store = SqlResultStore(migrated_engine)
+    from_garmin = replace(FIVE_K, garmin_id=1000)
+
+    store.save(TEN_K, NOW)
+    store.save(from_garmin, NOW)
+    store.save(TEN_K, NOW)
+    store.save(replace(from_garmin, name="Parkrun"), NOW)
+
+    assert store.list() == [TEN_K, replace(from_garmin, name="Parkrun"), TEN_K]
+
+
+def _manager(store: FakeResultStore, *activities: Activity) -> PaceZoneManager:
+    return PaceZoneManager(store, FakeActivityLookup(*activities), lambda: TODAY, lambda: NOW)
+
+
+def test_an_older_result_does_not_change_the_zones() -> None:
+    store = FakeResultStore()
+    manager = _manager(store)
+    assert manager.current() is None
+
+    assert manager.log(FIVE_K) == pace_zones(FIVE_K)
+    assert manager.preview(TEN_K) == pace_zones(FIVE_K)
+    assert manager.log(TEN_K) == pace_zones(FIVE_K)
+    assert store.results == [FIVE_K, TEN_K]
+
+
+def test_the_preview_equals_the_zones_after_the_log() -> None:
+    store = FakeResultStore(TEN_K)
+    manager = _manager(store)
+
+    preview = manager.preview(FIVE_K)
+    assert store.results == [TEN_K]
+    assert manager.log(FIVE_K) == preview
+    assert manager.current() == preview
+
+
+def test_a_result_from_a_garmin_run() -> None:
+    manager = _manager(FakeResultStore(), a_run(7, 28, name="Turkey Trot"))
+
+    assert manager.from_activity(7) == Result(6470.0, 2227.0, date(2026, 11, 28), "Turkey Trot", 7)
+    with pytest.raises(ActivityNotFoundError):
+        manager.from_activity(8)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        replace(TEN_K, duration_s=0),
+        replace(TEN_K, distance_m=1400),
+        replace(TEN_K, distance_m=50_000),
+        replace(TEN_K, run_on=date(2026, 12, 3)),
+    ],
+)
+def test_an_invalid_result_does_not_save(result: Result) -> None:
+    store = FakeResultStore()
+    manager = _manager(store)
+
+    with pytest.raises(InvalidResultError):
+        manager.preview(result)
+    with pytest.raises(InvalidResultError):
+        manager.log(result)
+    assert store.results == []
+
+
+@pytest.mark.parametrize(
+    "activity",
+    [
+        replace(a_run(7, 28), distance_m=None),
+        replace(a_run(7, 28), type=ActivityType.STRENGTH),
+    ],
+)
+def test_an_activity_with_no_distance_or_not_a_run_is_not_a_result(activity: Activity) -> None:
+    store = FakeResultStore()
+
+    with pytest.raises(InvalidResultError):
+        _manager(store, activity).from_activity(7)
+    assert store.results == []
