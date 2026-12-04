@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { WeightUnit } from "./api";
 import { KG_PER_LB } from "./format";
 import type {
+  HealthSeries,
   HealthSignal,
   HealthSignals,
   HealthSignalsClient,
@@ -139,4 +140,18 @@ export function useHealthSignals(
   }, [client, days]);
 
   return state;
+}
+
+/** The series of one signal. */
+export function seriesOf(
+  signals: HealthSignals,
+  signal: HealthSignal,
+): HealthSeries | undefined {
+  return signals.signals.find((series) => series.signal === signal);
+}
+
+/** The BMI that Garmin returned with the weight of a day, or null. */
+export function bmiOn(signals: HealthSignals, day: string): number | null {
+  const point = seriesOf(signals, "bmi")?.points.find((p) => p.day === day);
+  return point?.value ?? null;
 }
