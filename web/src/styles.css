@@ -2728,3 +2728,17 @@ a.activity-name:hover {
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
+
+.recovery__week {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session--mobility .session__tag {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--border);
+  color: var(--text-2);
+}

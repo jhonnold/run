@@ -131,7 +131,8 @@ interface DetailWindowProps {
 
 /**
  * The weeks with full sessions. Each session's paces come from the pace zones now. A tune-up race
- * alone, in a skeleton week, does not make a week of the detail window.
+ * alone, in a skeleton week, does not make a week of the detail window. Week 1 of a recovery block
+ * is optional, and its mobility sessions have a duration and no distance.
  */
 export function DetailWindow({
   plan,
@@ -146,6 +147,7 @@ export function DetailWindow({
       [
         ...plan.sessions.filter((s) => s.runType !== "race"),
         ...plan.lifts,
+        ...plan.mobility,
       ].some((s) => days.includes(s.on)),
     );
 
@@ -154,7 +156,9 @@ export function DetailWindow({
       <span className="label">
         {plan.kind === "maintenance"
           ? `${String(plan.weeks.length)} weeks · all full sessions`
-          : "Detail window · full sessions"}
+          : plan.kind === "recovery"
+            ? "Recovery block · easy weeks"
+            : "Detail window · full sessions"}
       </span>
       {weeks.map(({ week, days }) => {
         const sessions = plan.sessions.filter((s) => days.includes(s.on));
@@ -167,14 +171,18 @@ export function DetailWindow({
           >
             <div className="zones__head">
               <b>Week {week.number}</b>
-              <span className="muted">{inUnit(total, unit)}</span>
+              <span className="muted">
+                {inUnit(total, unit)}
+                {plan.kind === "recovery" && week.number === 1 && " · optional"}
+              </span>
             </div>
             <ol className="detail-week__days">
               {days.map((day) => (
                 <li key={day} className="detail-day">
                   <span className="label">{formatShortDate(day)}</span>
                   {!plan.sessions.some((s) => s.on === day) &&
-                    !plan.lifts.some((l) => l.on === day) && (
+                    !plan.lifts.some((l) => l.on === day) &&
+                    !plan.mobility.some((m) => m.on === day) && (
                       <span className="muted">Rest</span>
                     )}
                   {sessions
@@ -213,6 +221,19 @@ export function DetailWindow({
                         <span className="muted">{liftDetail(lift)}</span>
                         <SessionChip state={lift.state} labels="plan" />
                       </button>
+                    ))}
+                  {plan.mobility
+                    .filter((mobility) => mobility.on === day)
+                    .map((mobility) => (
+                      <div
+                        key={mobility.on}
+                        className="session session--mobility"
+                      >
+                        <span className="session__tag">MOB</span>
+                        <b>Mobility · {mobility.minutes} min</b>
+                        <span className="muted">{mobility.description}</span>
+                        <SessionChip state={mobility.state} labels="plan" />
+                      </div>
                     ))}
                 </li>
               ))}
