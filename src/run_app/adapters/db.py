@@ -1698,6 +1698,57 @@ class SqlAdjustmentStore:
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
+    def end_waiting(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
+        """End a waiting adjustment with the status and reason. False, and nothing written, when
+        it does not wait any more, so that two ends of one adjustment end it once."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                _lock(session, adjustment_id)
+                row = session.get(AdjustmentRow, adjustment_id)
+                if row is None or row.status != AdjustmentStatus.WAITING.value:
+                    return False
+                row.status = status.value
+                row.reason = reason
+                return True
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
+        """Log a waiting adjustment as rejected, with the runner's note, in one transaction. With
+        a note, also start the one adjustment that answers it: running, with the trigger of the
+        rejected one, no key, the note and `follows_id`. Give its id, or None with no note.
+
+        Raise `AdjustmentNotFoundError` or `AdjustmentNotWaitingError`. The plan never changes.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = _waiting_row(session, adjustment_id)
+                row.status = AdjustmentStatus.REJECTED.value
+                row.note = note
+                if note is None:
+                    return None
+                follow_up = AdjustmentRow(
+                    at=_to_db(at),
+                    plan_id=row.plan_id,
+                    trigger=row.trigger,
+                    trigger_key=None,
+                    trigger_on=row.trigger_on,
+                    trigger_run_type=row.trigger_run_type,
+                    status=AdjustmentStatus.RUNNING.value,
+                    reason="",
+                    tries=0,
+                    failures=[],
+                    changes=[],
+                    trigger_facts=row.trigger_facts,
+                    note=note,
+                    follows_id=row.id,
+                )
+                session.add(follow_up)
+                session.flush()
+                return follow_up.id
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def abandon_running(self, error: str) -> None:
         """Fail each running adjustment, with the error as its reason."""
         query = select(AdjustmentRow).where(AdjustmentRow.status == AdjustmentStatus.RUNNING.value)

@@ -896,6 +896,39 @@ class FakeAdjustmentStore:
         )
         self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.APPROVED)
 
+    def end_waiting(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
+        row = self.rows.get(adjustment_id)
+        if row is None or row.status is not AdjustmentStatus.WAITING:
+            return False
+        self.rows[adjustment_id] = replace(row, status=status, reason=reason)
+        return True
+
+    def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
+        row = self._waiting(adjustment_id)
+        self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.REJECTED, note=note)
+        if note is None:
+            return None
+        follow_up = len(self.rows) + 1
+        self.rows[follow_up] = Adjustment(
+            follow_up,
+            at,
+            row.plan_id,
+            row.trigger,
+            row.trigger_on,
+            row.trigger_run_type,
+            None,
+            AdjustmentStatus.RUNNING,
+            "",
+            0,
+            (),
+            (),
+            row.facts,
+            note=note,
+            follows_id=adjustment_id,
+        )
+        self._keys[follow_up] = None
+        return follow_up
+
     def _waiting(self, adjustment_id: int) -> Adjustment:
         row = self.rows.get(adjustment_id)
         if row is None:

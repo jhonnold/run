@@ -386,7 +386,7 @@ class AdjustmentRow(Base):
     rules: Mapped[list[str] | None] = mapped_column(JSON)
     """The rules that make the adjustment major."""
     note: Mapped[str | None] = mapped_column(Text)
-    """The runner's note on a rejected proposal, which this adjustment answers."""
+    """The runner's note of a reject, on the rejected adjustment and on the one that answers it."""
     follows_id: Mapped[int | None]
     """The rejected adjustment that this one answers. Not a foreign key, as in the migration."""
     reject_note: Mapped[str | None] = mapped_column(Text)

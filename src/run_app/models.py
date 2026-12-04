@@ -1233,7 +1233,8 @@ class Adjustment:
     rules: frozenset[MajorRule] = frozenset()
     """The rules that make the adjustment major."""
     note: str | None = None
-    """The runner's note on the rejected proposal that this adjustment answers."""
+    """The runner's note: on a rejected adjustment, the note of the reject; on the adjustment
+    that answers it, the same note."""
     follows_id: int | None = None
     """The rejected adjustment that this one answers."""
     reject_note: str | None = None
