@@ -5,15 +5,24 @@ from itertools import permutations
 
 import pytest
 
-from run_app.links import link_sessions, rep_score, unplanned
+from run_app.links import (
+    choose_link,
+    link_preview,
+    link_sessions,
+    plan_week,
+    rep_score,
+    unplanned,
+)
 from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
+    ActivityMove,
     ExerciseKey,
     HandMark,
     Lap,
     LiftExercise,
     LiftingSession,
+    LinkPreview,
     PaceZone,
     PaceZoneName,
     Plan,
@@ -23,6 +32,7 @@ from run_app.models import (
     RepVerdict,
     RunSession,
     RunType,
+    SessionChange,
     SessionState,
 )
 from run_app.plan import ZONE_OF
@@ -231,11 +241,161 @@ def test_a_run_on_a_day_with_no_session_is_unplanned() -> None:
 
 
 def test_linking_its_own_output_again_changes_nothing() -> None:
-    runs = [session(MON, 8000), session(TUE, 8000), session(TODAY, 5000)]
+    manual = replace(session(WED, 9000), activity=ran(4, WED, 3000), manual_link=True)
+    runs = [session(MON, 8000), session(TUE, 8000), session(TODAY, 5000), manual]
     lifts = [replace(lifting(MON, 10), mark=MARK), lifting(TUE, 10)]
-    activities = [ran(1, MON, 6000), a_strength(2, MON, 25), ran(3, WED, 4000)]
-    once = link_sessions(runs, lifts, activities, TODAY)
-    assert link_sessions(*once, activities, TODAY) == once
+    activities = [ran(1, MON, 6000), a_strength(2, MON, 25), ran(3, WED, 4000), ran(4, WED, 3000)]
+    activities.append(ran(5, TUE, 8000))
+    once = link_sessions(runs, lifts, activities, TODAY, {5})
+    assert link_sessions(*once, activities, TODAY, {5}) == once
+    assert [(s.manual_link, s.state) for s in once[0][1:]] == [
+        (False, SessionState.MISSED),
+        (False, SessionState.PLANNED),
+        (True, SessionState.PARTIAL),
+    ]
+
+
+def manual(s: RunSession, activity: Activity) -> RunSession:
+    return replace(s, activity=activity, manual_link=True)
+
+
+def test_a_manual_link_keeps_a_farther_run_and_the_nearer_one_links_elsewhere_or_not() -> None:
+    far, near = ran(1, MON, 5000), ran(2, MON, 8000)
+    runs = [manual(session(MON, 8000), far), session(MON, 5000)]
+    assert links(runs, [far, near]) == {(1, MON, 8000, ""), (2, MON, 5000, "")}
+    alone, _ = link_sessions(runs[:1], [], [far, near], TODAY)
+    assert (alone[0].activity, alone[0].manual_link) == (far, True)
+    assert unplanned([far, near], alone, []) == (near,)
+
+
+def test_a_manual_link_takes_its_activity_again_from_the_synced_activities() -> None:
+    runs = [manual(session(MON, 10_000), ran(1, MON, 7000))]
+    linked, _ = link_sessions(runs, [], [ran(1, MON, 9000)], TODAY)
+    assert linked[0].activity == ran(1, MON, 9000)
+    assert linked[0].state is SessionState.COMPLETED
+    kept, _ = link_sessions(runs, [], [], TODAY)
+    assert (kept[0].activity, kept[0].state) == (ran(1, MON, 7000), SessionState.PARTIAL)
+
+
+def test_a_manual_session_whose_activity_is_gone_links_automatically() -> None:
+    runs = [replace(session(MON, 8000), manual_link=True)]
+    linked, _ = link_sessions(runs, [], [ran(1, MON, 8000)], TODAY)
+    assert (linked[0].activity, linked[0].manual_link) == (ran(1, MON, 8000), False)
+    alone, _ = link_sessions(runs, [], [], TODAY)
+    assert (alone[0].activity, alone[0].manual_link) == (None, False)
+
+
+def test_a_removed_run_stays_unplanned_and_its_session_takes_another_run_of_its_day() -> None:
+    runs = [session(MON, 8000)]
+    alone, _ = link_sessions(runs, [], [ran(1, MON, 8000)], TODAY, {1})
+    assert (alone[0].activity, alone[0].state) == (None, SessionState.MISSED)
+    other, _ = link_sessions(runs, [], [ran(1, MON, 8000), ran(2, MON, 3000)], TODAY, {1})
+    assert other[0].activity == ran(2, MON, 3000)
+    kept, _ = link_sessions(
+        [manual(runs[0], ran(1, MON, 8000))], [], [ran(1, MON, 8000)], TODAY, {1}
+    )
+    assert kept[0].activity == ran(1, MON, 8000)
+
+
+def test_a_manual_link_fixes_the_greedy_pairing_of_two_runs_on_one_day() -> None:
+    short, long = replace(session(MON, 5 * MILE_M), id=1), replace(session(MON, 10 * MILE_M), id=2)
+    activities = [ran(1, MON, 7.6 * MILE_M), ran(2, MON, 12.6 * MILE_M)]
+    greedy, _ = link_sessions([short, long], [], activities, TODAY)
+    assert [(s.activity, s.state) for s in greedy] == [
+        (activities[1], SessionState.COMPLETED),
+        (activities[0], SessionState.PARTIAL),
+    ]
+    runs, lifts, removed = choose_link(greedy, [], activities[0], 1, frozenset())
+    fixed, _ = link_sessions(runs, lifts, activities, TODAY, removed)
+    assert [(s.activity, s.state, s.manual_link) for s in fixed] == [
+        (activities[0], SessionState.COMPLETED, True),
+        (activities[1], SessionState.COMPLETED, False),
+    ]
+
+
+def relink(
+    runs: Sequence[RunSession],
+    lifts: Sequence[LiftingSession],
+    activities: Sequence[Activity],
+    choice: tuple[int, int | None],
+    removed: frozenset[int] = frozenset(),
+) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...], frozenset[int]]:
+    """Link the sessions, apply the runner's choice (Garmin id, session id or None), and link
+    them again."""
+    garmin_id, session_id = choice
+    activity = next(a for a in activities if a.garmin_id == garmin_id)
+    linked = link_sessions(runs, lifts, activities, TODAY, removed)
+    chosen_runs, chosen_lifts, chosen = choose_link(*linked, activity, session_id, removed)
+    return (*link_sessions(chosen_runs, chosen_lifts, activities, TODAY, chosen), chosen)
+
+
+def test_a_removed_link_makes_the_session_missed_after_its_day_and_planned_until_then() -> None:
+    runs = [replace(session(WED, 8000), id=1), replace(session(TODAY, 8000), id=2)]
+    activities = [ran(1, WED, 8000), ran(2, TODAY, 8000)]
+    linked, _, removed = relink(runs, [], activities, (1, None))
+    assert [(s.activity, s.state) for s in linked] == [
+        (None, SessionState.MISSED),
+        (activities[1], SessionState.COMPLETED),
+    ]
+    assert removed == {1}
+    linked, _, removed = relink(runs, [], activities, (2, None), removed)
+    assert [s.state for s in linked] == [SessionState.MISSED, SessionState.PLANNED]
+    assert removed == {1, 2}
+    linked, _, removed = relink(runs, [], activities, (1, 1), removed)
+    assert (linked[0].activity, linked[0].manual_link, removed) == (activities[0], True, {2})
+
+
+def test_a_removed_link_on_a_marked_lift_keeps_it_completed() -> None:
+    lifts = [replace(lifting(MON, 10), id=1, mark=MARK)]
+    strength = a_strength(1, MON, 25)
+    _, linked, _ = relink([], lifts, [strength], (1, None))
+    assert (linked[0].activity, linked[0].state) == (None, SessionState.COMPLETED)
+
+
+def test_the_preview_of_a_removal_lists_the_unplanned_activity_and_the_missed_session() -> None:
+    runs = [replace(session(WED, 8000), id=1)]
+    activity = ran(1, WED, 8000)
+    before, _ = link_sessions(runs, [], [activity], TODAY)
+    after, _, _ = relink(runs, [], [activity], (1, None))
+    assert link_preview(before, [], after, [], activity) == LinkPreview(
+        (ActivityMove(activity, None),), (SessionChange(before[0], after[0]),)
+    )
+    assert after[0].state is SessionState.MISSED
+
+
+def test_the_preview_of_a_move_to_a_held_session_lists_the_displaced_activity() -> None:
+    runs = [replace(session(MON, 5000), id=1), replace(session(MON, 8000), id=2)]
+    five, eight, other = ran(5, MON, 5000), ran(8, MON, 8000), ran(9, MON, 4000)
+    before, _ = link_sessions(runs, [], [five, eight], TODAY)
+    after, _, _ = relink(runs, [], [five, eight], (5, 2))
+    back, _, _ = relink(after, [], [five, eight], (5, 1))
+    assert [(s.activity, s.manual_link) for s in back] == [(five, True), (eight, False)]
+    assert link_preview(before, [], after, [], five) == LinkPreview(
+        (ActivityMove(five, after[1]), ActivityMove(eight, after[0])),
+        (SessionChange(before[0], after[0]), SessionChange(before[1], after[1])),
+    )
+    alone = [runs[1]]
+    before, _ = link_sessions(alone, [], [eight, other], TODAY)
+    after, _, _ = relink(alone, [], [eight, other], (9, 2))
+    preview = link_preview(before, [], after, [], other)
+    assert preview.activities == (ActivityMove(other, after[0]), ActivityMove(eight, None))
+
+
+def test_an_unchanged_choice_gives_an_empty_preview() -> None:
+    runs = [replace(session(MON, 8000), id=1)]
+    activities = [ran(1, MON, 8000), ran(2, TUE, 8000)]
+    once, _, removed = relink(runs, [], activities, (1, 1))
+    again, _, _ = relink(once, [], activities, (1, 1), removed)
+    assert link_preview(once, [], again, [], activities[0]) == LinkPreview((), ())
+    unplanned_once, _, removed = relink(runs, [], activities, (2, None))
+    unplanned_again, _, _ = relink(unplanned_once, [], activities, (2, None), removed)
+    assert link_preview(unplanned_once, [], unplanned_again, [], activities[1]) == LinkPreview(
+        (), ()
+    )
+
+
+def test_the_plan_week_of_an_activity_is_by_its_local_date() -> None:
+    assert plan_week(STARTS_ON, ran(1, day(2, 6), 8000, hour=22)) == 2
 
 
 def _store(state: PlanState = PlanState.ACTIVE) -> FakePlanStore:
