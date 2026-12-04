@@ -2282,6 +2282,28 @@ a.activity-name:hover {
   gap: 10px;
 }
 
+/* Current fitness in the offer of an event: volume, long run and threshold pace. */
+.fitness {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.fitness__item {
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.fitness__item dd {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .goal-warning {
   display: flex;
   flex-direction: column;

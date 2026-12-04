@@ -1,9 +1,20 @@
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { Plan, PredictionsClient } from "../api";
+import type {
+  CurrentFitness,
+  DistanceUnit,
+  Plan,
+  PredictionsClient,
+} from "../api";
 import { targetText } from "../fields/TargetField";
-import { formatDate, formatDuration, formatPace } from "../format";
+import type { FitnessState } from "../fitness";
+import {
+  formatDate,
+  formatDuration,
+  formatPace,
+  formatPacePerKm,
+} from "../format";
 import { usePrediction } from "../prediction";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
@@ -16,6 +27,47 @@ interface PlanHeaderProps {
   label: string;
   /** Opens the event dialog; with none, a maintenance plan offers no event. */
   onAddEvent?: (() => void) | undefined;
+  /** Current fitness, which the offer of an event shows. */
+  fitness?: FitnessState | undefined;
+}
+
+/** The weekly volume, long run and threshold pace that an event plan starts from. */
+function FitnessFigures({
+  fitness,
+  unit,
+}: {
+  fitness: CurrentFitness;
+  unit: DistanceUnit;
+}): ReactElement {
+  return (
+    <>
+      <dl className="fitness">
+        <div className="fitness__item">
+          <dt className="label">Volume</dt>
+          <dd>
+            {targetText(fitness.weeklyDistanceM, unit)} {unit}/wk
+          </dd>
+        </div>
+        <div className="fitness__item">
+          <dt className="label">Long run</dt>
+          <dd>
+            {targetText(fitness.longestRunM, unit)} {unit}
+          </dd>
+        </div>
+        <div className="fitness__item">
+          <dt className="label">T pace</dt>
+          <dd>
+            {formatPacePerKm(fitness.thresholdSPerKm, unit)} /{unit}
+          </dd>
+        </div>
+      </dl>
+      <p className="muted">
+        {fitness.source === "runs"
+          ? "From your last 4 full weeks of runs."
+          : "From your baseline, as there are too few recent runs."}
+      </p>
+    </>
+  );
 }
 
 /**
@@ -27,6 +79,7 @@ export function PlanHeader({
   predictions,
   label,
   onAddEvent,
+  fitness,
 }: PlanHeaderProps): ReactElement {
   const { units } = useSettings();
   const { now } = useSync();
@@ -70,6 +123,12 @@ export function PlanHeader({
               Add an event, and Claude drafts an event plan from your current
               fitness. This plan stays active until you approve the new one.
             </p>
+            {fitness?.kind === "ready" && (
+              <FitnessFigures fitness={fitness.fitness} unit={unit} />
+            )}
+            {fitness?.kind === "error" && (
+              <p className="muted">{fitness.message}</p>
+            )}
             <button
               type="button"
               className="button button--primary plan-add"

@@ -56,6 +56,14 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       "Weekly increase limit",
       `max +${percent(limits.weeklyIncreaseMax)} over the highest earlier week`,
     ],
+    ...(maintenance
+      ? []
+      : [
+          [
+            "Start volume",
+            `week 1 ≥ ${percent(limits.startVolumeMin)} of the baseline, or of current fitness for a plan added during maintenance`,
+          ] as [string, string],
+        ]),
     [
       "Long run share of week",
       `max ${percent(limits.longRunShareMax)}${maintenance ? "" : " · event week exempt"}`,

@@ -11,6 +11,7 @@ import type {
   PlansClient,
   PredictionsClient,
 } from "../api";
+import { useFitness } from "../fitness";
 import { formatDay, formatFullDay } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
@@ -130,6 +131,7 @@ export function Today({
     state.kind === "ready" &&
     state.plans.pending === null &&
     build?.state !== "running";
+  const fitness = useFitness(plans, canAdd);
   return (
     <div className="today">
       {plan === null ? (
@@ -146,6 +148,7 @@ export function Today({
                 }
               : undefined
           }
+          fitness={fitness}
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
@@ -206,6 +209,9 @@ export function Today({
         <EventDialog
           builds={builds}
           predictions={predictions}
+          fitness={
+            maintenance && fitness.kind === "ready" ? fitness.fitness : null
+          }
           onClose={closeDialog}
           onStarted={() => {
             // The Plan page follows the build.

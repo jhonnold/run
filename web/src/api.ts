@@ -1388,6 +1388,21 @@ export interface GuardrailLimits {
   lightQualityShareMax: number;
   /** The lifting sessions of each maintenance week. */
   maintenanceLifts: number;
+  /** The least volume of week 1 of an event plan, as a share of the baseline weekly volume. */
+  startVolumeMin: number;
+}
+
+const FITNESS_SOURCES = ["runs", "baseline"] as const;
+
+/** Where current fitness comes from: the last 4 full weeks of runs, or the baseline. */
+export type FitnessSource = (typeof FITNESS_SOURCES)[number];
+
+/** The weekly volume and longest run in meters, and the threshold pace in seconds per km. */
+export interface CurrentFitness {
+  weeklyDistanceM: number;
+  longestRunM: number;
+  thresholdSPerKm: number;
+  source: FitnessSource;
 }
 
 const REBUILD_OUTCOMES = [
@@ -1427,6 +1442,8 @@ export interface PlansClient {
    * rebuilt. Rejects with the reason when the target is out of its limits.
    */
   changeTarget: (weeklyTargetM: number) => Promise<TargetChange>;
+  /** Rejects with the reason when there are no pace zones or no baseline. */
+  fitness: () => Promise<CurrentFitness>;
 }
 
 export class PlansError extends Error {
@@ -1700,7 +1717,9 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     "light_quality_share_max" in body &&
     typeof body.light_quality_share_max === "number" &&
     "maintenance_lifts" in body &&
-    typeof body.maintenance_lifts === "number"
+    typeof body.maintenance_lifts === "number" &&
+    "start_volume_min" in body &&
+    typeof body.start_volume_min === "number"
   ) {
     return {
       weeklyIncreaseMax: body.weekly_increase_max,
@@ -1715,6 +1734,7 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
       weeklyTargetMatch: body.weekly_target_match,
       lightQualityShareMax: body.light_quality_share_max,
       maintenanceLifts: body.maintenance_lifts,
+      startVolumeMin: body.start_volume_min,
     };
   }
   throw new PlansError(INVALID);
@@ -1774,7 +1794,32 @@ export const plansClient: PlansClient = {
         sendJson("PUT", { weekly_target_m: weeklyTargetM }),
       ),
     ),
+  fitness: async () =>
+    parseFitness(await requestJson("/api/fitness", PlansError)),
 };
+
+function parseFitness(body: unknown): CurrentFitness {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "weekly_distance_m" in body &&
+    typeof body.weekly_distance_m === "number" &&
+    "longest_run_m" in body &&
+    typeof body.longest_run_m === "number" &&
+    "threshold_s_per_km" in body &&
+    typeof body.threshold_s_per_km === "number" &&
+    "source" in body &&
+    isOneOf(FITNESS_SOURCES, body.source)
+  ) {
+    return {
+      weeklyDistanceM: body.weekly_distance_m,
+      longestRunM: body.longest_run_m,
+      thresholdSPerKm: body.threshold_s_per_km,
+      source: body.source,
+    };
+  }
+  throw new PlansError(INVALID);
+}
 
 function parseTarget(body: unknown): number | null {
   if (
