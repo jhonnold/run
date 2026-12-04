@@ -19,11 +19,13 @@ from run_app.models import (
     Proposal,
     RunSession,
     RunType,
+    TuneUpRace,
     Weekday,
 )
 from run_app.plan import week_of
 from tests.plans import (
     GEAR,
+    HALF,
     LB_KG,
     MILE_M,
     RACE_A,
@@ -527,6 +529,15 @@ def test_failures_before_the_first_week_do_not_count() -> None:
     )
     failures = check(maintenance(seam), replace(maintenance_context(), first_week=3))
     assert (Guardrail.HEAVY_LEGS, 3) in {(f.guardrail, f.week) for f in failures}
+    # A kept threshold run on Sunday of week 2 fails in week 2 with a tune-up race on Monday of
+    # week 3, so it does not count from week 3.
+    monday = TuneUpRace("Monday 5K", 5000, day(3, 0))
+    seam = _with(with_run(design_plan(), day(2, 6), RunType.THRESHOLD, 4), race(monday))
+    races = replace(context(), event=replace(HALF, tune_ups=(monday,)))
+    tune_up = {f.week for f in check(seam, races) if f.guardrail == Guardrail.TUNE_UP}
+    assert tune_up == {2}
+    rebuild = check(seam, replace(races, first_week=3))
+    assert Guardrail.TUNE_UP not in {f.guardrail for f in rebuild}
 
 
 def test_each_lift_has_the_exercises_of_its_own_equipment_profile() -> None:
