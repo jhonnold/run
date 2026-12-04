@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, create_engine, func, make_url, select, text
+from sqlalchemy import ColumnElement, Engine, create_engine, func, make_url, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from run_app.adapters.tables import (
     GarminSyncRow,
     HeartRateZonesRow,
     HomeGymRow,
+    LiftRebuildRow,
     PlanBuildRow,
     PlanExerciseRow,
     PlanRow,
@@ -30,7 +31,11 @@ from run_app.adapters.tables import (
     UnitsRow,
     WeeklyTemplateRow,
 )
-from run_app.errors import BuildInProgressError, DatabaseUnavailableError
+from run_app.errors import (
+    BuildInProgressError,
+    DatabaseUnavailableError,
+    SessionNotFoundError,
+)
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -40,12 +45,14 @@ from run_app.models import (
     BuildState,
     BuildTry,
     DistanceUnit,
+    EquipmentProfile,
     Event,
     ExerciseKey,
     GarminResponse,
     GearKey,
     Guardrail,
     GuardrailFailure,
+    HandMark,
     HeartRateZones,
     HomeGym,
     LatLon,
@@ -681,6 +688,50 @@ class SqlPlanStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def plan_of_session(self, session_id: int) -> Plan | None:
+        """The plan that holds the session, or None when no session has the id."""
+        try:
+            with Session(self._engine) as session:
+                row = session.get(PlanSessionRow, session_id)
+                return (
+                    None if row is None else _plan(session, session.get_one(PlanRow, row.plan_id))
+                )
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save_lift(self, lift: LiftingSession) -> LiftingSession:
+        """Store the lifting session in place of the one with its id. The date stays.
+
+        Raise `SessionNotFoundError` when no lifting session has the id.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = None if lift.id is None else session.get(PlanSessionRow, lift.id)
+                if row is None or row.kind != "lift":
+                    raise SessionNotFoundError
+                _fill_lift_row(row, lift)
+                for old in session.scalars(
+                    select(PlanExerciseRow).where(PlanExerciseRow.session_id == row.id)
+                ):
+                    session.delete(old)
+                # The new rows take the positions of the old ones, so the old ones go first.
+                session.flush()
+                session.add_all(_exercise_rows(row.id, lift))
+                session.flush()
+                exercises = _exercises(session, PlanExerciseRow.session_id == row.id)
+                saved = _lift(row, exercises.get(row.id, ()))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return saved
+
+    def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
+        """Count the calls to Claude of one rebuild of the lifting session."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.add(LiftRebuildRow(session_id=session_id, tries=tries, at=_to_db(at)))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def _in_state(self, state: PlanState) -> Plan | None:
         try:
             with Session(self._engine) as session:
@@ -733,19 +784,66 @@ def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Propos
         (session_row(lift.on, "lift", lift.description, lift.state), lift)
         for lift in proposal.lifts
     ]
+    for row, lift in lifts:
+        _fill_lift_row(row, lift)
     session.add_all(row for row, _ in lifts)
     session.flush()
-    session.add_all(
+    session.add_all(e for row, lift in lifts for e in _exercise_rows(row.id, lift))
+
+
+def _fill_lift_row(row: PlanSessionRow, lift: LiftingSession) -> None:
+    row.description = lift.description
+    row.state = lift.state.value
+    row.profile = lift.profile.value
+    row.marked_at = None if lift.mark is None else _to_db(lift.mark.at)
+    row.marked_min = None if lift.mark is None else lift.mark.minutes
+
+
+def _exercise_rows(session_id: int, lift: LiftingSession) -> list[PlanExerciseRow]:
+    return [
         PlanExerciseRow(
-            session_id=row.id,
+            session_id=session_id,
             position=position,
             exercise=exercise.exercise.value,
             sets=exercise.sets,
             reps=exercise.reps,
             load_kg=exercise.load_kg,
         )
-        for row, lift in lifts
         for position, exercise in enumerate(lift.exercises)
+    ]
+
+
+def _exercises(session: Session, where: ColumnElement[bool]) -> dict[int, list[LiftExercise]]:
+    """The exercises of the lifting sessions that match `where`, in order, by session id."""
+    exercises: dict[int, list[LiftExercise]] = {}
+    query = select(PlanExerciseRow).join(
+        PlanSessionRow, PlanExerciseRow.session_id == PlanSessionRow.id
+    )
+    for e in session.scalars(
+        query.where(where).order_by(PlanExerciseRow.session_id, PlanExerciseRow.position)
+    ):
+        exercises.setdefault(e.session_id, []).append(
+            LiftExercise(ExerciseKey(e.exercise), e.sets, e.reps, e.load_kg)
+        )
+    return exercises
+
+
+def _lift(row: PlanSessionRow, exercises: Sequence[LiftExercise]) -> LiftingSession:
+    if row.profile is None:
+        raise DatabaseUnavailableError
+    mark = (
+        None
+        if row.marked_at is None or row.marked_min is None
+        else HandMark(row.marked_min, _from_db(row.marked_at))
+    )
+    return LiftingSession(
+        row.on_date,
+        tuple(exercises),
+        row.description,
+        row.id,
+        SessionState(row.state),
+        EquipmentProfile(row.profile),
+        mark,
     )
 
 
@@ -772,16 +870,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         .where(PlanSessionRow.plan_id == row.id)
         .order_by(PlanSessionRow.on_date, PlanSessionRow.id)
     ).all()
-    exercises: dict[int, list[LiftExercise]] = {}
-    for e in session.scalars(
-        select(PlanExerciseRow)
-        .join(PlanSessionRow, PlanExerciseRow.session_id == PlanSessionRow.id)
-        .where(PlanSessionRow.plan_id == row.id)
-        .order_by(PlanExerciseRow.session_id, PlanExerciseRow.position)
-    ):
-        exercises.setdefault(e.session_id, []).append(
-            LiftExercise(ExerciseKey(e.exercise), e.sets, e.reps, e.load_kg)
-        )
+    exercises = _exercises(session, PlanSessionRow.plan_id == row.id)
     event = None if row.event_id is None else session.get_one(EventRow, row.event_id)
     return Plan(
         id=row.id,
@@ -799,17 +888,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         sessions=tuple(_run(s) for s in sessions if s.kind == "run"),
         created_at=_from_db(row.created_at),
         approved_at=None if row.approved_at is None else _from_db(row.approved_at),
-        lifts=tuple(
-            LiftingSession(
-                s.on_date,
-                tuple(exercises.get(s.id, ())),
-                s.description,
-                s.id,
-                SessionState(s.state),
-            )
-            for s in sessions
-            if s.kind == "lift"
-        ),
+        lifts=tuple(_lift(s, exercises.get(s.id, ())) for s in sessions if s.kind == "lift"),
     )
 
 
@@ -923,13 +1002,16 @@ class SqlPlanBuildStore:
             raise DatabaseUnavailableError from error_
 
     def calls_since(self, at: datetime) -> int:
-        """The calls to Claude of the builds that started at or after `at`."""
+        """The calls to Claude of the builds and the lift rebuilds at or after `at`."""
         try:
             with Session(self._engine) as session:
-                query = select(func.sum(PlanBuildRow.tries)).where(
+                builds = select(func.sum(PlanBuildRow.tries)).where(
                     PlanBuildRow.started_at >= _to_db(at)
                 )
-                return session.scalar(query) or 0
+                rebuilds = select(func.sum(LiftRebuildRow.tries)).where(
+                    LiftRebuildRow.at >= _to_db(at)
+                )
+                return (session.scalar(builds) or 0) + (session.scalar(rebuilds) or 0)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
