@@ -19,6 +19,11 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
     data: { garmin_id: 1000 },
   });
   expect(logged.status()).toBe(201);
+  // With this gear, the fake proposer loads the goblet squat and the Romanian deadlift.
+  const gym = await request.put("/api/settings/home-gym", {
+    data: { gear: ["dumbbells", "kettlebell", "bench"], custom_gear: [] },
+  });
+  expect(gym.status()).toBe(200);
 
   await page.goto("/plan");
   await page.getByRole("button", { name: "Add an event" }).click();
@@ -37,6 +42,9 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
   ).toBeDisabled();
   await goal.fill("1:39:00");
   await expect(warning).toBeHidden();
+  await expect(
+    form.getByRole("button", { name: "Build my plan" }),
+  ).toBeEnabled();
   await goal.fill("1:20:00");
   await warning
     .getByRole("button", { name: "Keep 1:20:00 and continue" })
@@ -84,6 +92,28 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
     const monday = week.getByRole("listitem").first();
     await expect(monday).toContainText("Mon");
     await expect(monday.locator(".session")).toHaveCount(0);
+    // The default weekly template lifts on Tuesday and Thursday.
+    const lifts = week.getByRole("button", { name: /^LIFT/ });
+    await expect(lifts).toHaveCount(2);
+    for (const [index, day] of [
+      [1, "Tue"],
+      [3, "Thu"],
+    ] as const) {
+      const item = week.getByRole("listitem").nth(index);
+      await expect(item).toContainText(day);
+      const date = await item.locator(".label").first().textContent();
+      await item.getByRole("button", { name: /^LIFT/ }).click();
+      const card = page.getByRole("region", { name: "Lifting session" });
+      await expect(card.getByText(/ · Lifting$/)).toHaveText(
+        `${date ?? ""} · Lifting`,
+      );
+      const exercises = card.getByRole("listitem");
+      await expect(exercises).toHaveCount(4);
+      for (const row of await exercises.all()) {
+        await expect(row).toContainText(/\d+ × \d+/);
+      }
+      await expect(exercises.filter({ hasText: /\d+ lb$/ })).toHaveCount(2);
+    }
   }
 
   const guardrails = page.getByRole("region", { name: "Guardrails" });
@@ -91,5 +121,11 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
   await expect(guardrails).toContainText("Long run share of weekmax 33%");
   await expect(guardrails).toContainText(
     "Taper before the eventwk 14–16 · each ≤ 85%",
+  );
+  await expect(guardrails).toContainText(
+    "Lifting exercisesapproved, and the home gym gear allows them",
+  );
+  await expect(guardrails).toContainText(
+    "Lifting sessions on lifting daysat most 1 a day",
   );
 });
