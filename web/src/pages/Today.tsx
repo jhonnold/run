@@ -4,17 +4,21 @@ import { Link, useNavigate } from "react-router";
 
 import type {
   BuildsClient,
+  PaceZonesClient,
   Plan,
   Plans,
   PlansClient,
   PredictionsClient,
 } from "../api";
 import { formatDay, formatFullDay } from "../format";
+import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { isoDate, planWeek } from "../weeks";
 import { EventDialog } from "./EventDialog";
+import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
 import { PHASES } from "./Skeleton";
+import { TodaySession } from "./TodaySession";
 
 type PlansState =
   | { kind: "loading" }
@@ -25,6 +29,7 @@ interface TodayProps {
   plans: PlansClient;
   builds: BuildsClient;
   predictions: PredictionsClient;
+  paceZones: PaceZonesClient;
 }
 
 /** The line above the event: today, then the phase and week of the plan, or when it starts. */
@@ -45,8 +50,11 @@ export function Today({
   plans,
   builds,
   predictions,
+  paceZones,
 }: TodayProps): ReactElement {
   const { now } = useSync();
+  const { units } = useSettings();
+  const [zones] = usePaceZones(paceZones);
   const navigate = useNavigate();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
   const [adding, setAdding] = useState(false);
@@ -86,6 +94,10 @@ export function Today({
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {plan !== null && (
+        <TodaySession plan={plan} zones={zones} unit={units.distance} />
+      )}
+      {/* The adjustment that waits for approval (#26) and the sick state (#32) go here. */}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
       {state.kind === "ready" &&
         plan === null &&
