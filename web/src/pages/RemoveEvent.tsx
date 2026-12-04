@@ -30,9 +30,14 @@ export function RemoveEvent({
   onRemove,
 }: RemoveEventProps): ReactElement {
   const unit = useSettings().units.distance;
-  const [text, setText] = useState("");
+  // What the runner typed; null shows the target that the field starts with, which is sent as
+  // it is.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [startM, setStartM] = useState<number | null>(null);
   const [fitnessM, setFitnessM] = useState<number | null>(null);
-  const targetM = parseTarget(text, unit);
+  const text = draft ?? (startM === null ? "" : targetText(startM, unit));
+  const parsed = parseTarget(text, unit);
+  const targetM = draft === null && parsed !== null ? startM : parsed;
 
   useEffect(() => {
     let live = true;
@@ -48,14 +53,12 @@ export function RemoveEvent({
       .catch(() => null)
       .then((saved) => saved ?? fitness)
       .then((meters) => {
-        if (live && meters !== null) {
-          setText((typed) => (typed === "" ? targetText(meters, unit) : typed));
-        }
+        if (live) setStartM(meters);
       });
     return () => {
       live = false;
     };
-  }, [plans, unit]);
+  }, [plans]);
 
   return (
     <>
@@ -64,7 +67,7 @@ export function RemoveEvent({
       </p>
       <TargetField
         text={text}
-        onChange={setText}
+        onChange={setDraft}
         unit={unit}
         baselineM={fitnessM}
       />

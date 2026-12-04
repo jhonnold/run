@@ -6241,7 +6241,7 @@ describe("Edit the event", () => {
 
   it("asks before it removes the event, with the saved target, keeps it with Keep, then builds a maintenance plan", async () => {
     const removed: number[] = [];
-    const target = () => Promise.resolve(22 * METERS_PER_MILE);
+    const target = () => Promise.resolve(22.4 * METERS_PER_MILE);
     const dialog = await openEdit({
       plans: plansWith(RACE_PLANS, { target }),
       builds: buildsWith([null], [], [], [], [], removed),
@@ -6274,7 +6274,8 @@ describe("Edit the event", () => {
         name: "Building your maintenance plan",
       }),
     ).toBeInTheDocument();
-    expect(removed).toEqual([22 * METERS_PER_MILE]);
+    // The field shows whole miles, and an untouched target is sent as it was saved.
+    expect(removed).toEqual([22.4 * METERS_PER_MILE]);
   });
 
   it("starts the target from current fitness with none saved, ignores a close while it removes, and shows a refusal", async () => {
