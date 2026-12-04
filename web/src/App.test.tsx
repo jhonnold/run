@@ -2124,6 +2124,16 @@ describe("Plan", () => {
     const later = within(week2).getAllByRole("listitem");
     expect(later[2]).toHaveTextContent("I6 x 800 m6.0 mi · IDone");
     expect(later[5]).toHaveTextContent("LONGLong run7.1 of 9.0 miPartial");
+    cleanup();
+
+    renderAt("/plan", {
+      plans: plansWith(plans),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+    const inKm = await screen.findByRole("region", { name: "Week 2" });
+    expect(within(inKm).getAllByRole("listitem")[5]).toHaveTextContent(
+      "LONGLong run11.4 of 14.5 kmPartial",
+    );
   });
 
   it.each([
