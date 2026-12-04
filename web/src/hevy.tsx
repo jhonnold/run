@@ -1,0 +1,116 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import type { ReactElement, ReactNode } from "react";
+
+import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
+
+/** How often the routines are read again: the backend sends about once a minute. */
+export const ROUTINE_POLL_MS = 60_000;
+
+export type HevyState =
+  | { kind: "loading" }
+  | { kind: "ready"; connection: HevyConnection }
+  | { kind: "error"; message: string };
+
+interface HevyContextValue {
+  state: HevyState;
+  /** The routine of each lifting session, by session id. Empty with no key. */
+  routines: ReadonlyMap<number, RoutineStatus>;
+  /** Check a key with Hevy and store it. On success every page sees the new connection. */
+  connect: (apiKey: string) => Promise<HevyConnection>;
+}
+
+const HevyContext = createContext<HevyContextValue | null>(null);
+
+interface HevyProviderProps {
+  client: HevyClient;
+  children: ReactNode;
+}
+
+/**
+ * Load the Hevy connection once and, only with a key, the routines every minute. With no key
+ * it makes one request and shows nothing new.
+ */
+export function HevyProvider({
+  client,
+  children,
+}: HevyProviderProps): ReactElement {
+  const [state, setState] = useState<HevyState>({ kind: "loading" });
+  const [routines, setRoutines] = useState<ReadonlyMap<number, RoutineStatus>>(
+    new Map(),
+  );
+  const connected = state.kind === "ready" && state.connection.connected;
+
+  useEffect(() => {
+    let active = true;
+    client.get().then(
+      (connection) => {
+        if (active) setState({ kind: "ready", connection });
+      },
+      (error: unknown) => {
+        if (active) {
+          const message =
+            error instanceof Error ? error.message : "Unknown error.";
+          setState({ kind: "error", message });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  useEffect(() => {
+    if (!connected) return;
+    let active = true;
+    function load(): void {
+      client.routines().then(
+        (body) => {
+          if (active) {
+            setRoutines(
+              new Map(body.routines.map((item) => [item.sessionId, item])),
+            );
+          }
+        },
+        () => {
+          // Keep the last routines; the next read tries again.
+        },
+      );
+    }
+    load();
+    const timer = setInterval(load, ROUTINE_POLL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [client, connected]);
+
+  const connect = useCallback(
+    async (apiKey: string) => {
+      const connection = await client.connect(apiKey);
+      setState({ kind: "ready", connection });
+      return connection;
+    },
+    [client],
+  );
+  const value = useMemo(
+    () => ({ state, routines, connect }),
+    [state, routines, connect],
+  );
+
+  return <HevyContext value={value}>{children}</HevyContext>;
+}
+
+export function useHevy(): HevyContextValue {
+  const value = useContext(HevyContext);
+  if (value === null) {
+    throw new Error("useHevy needs a HevyProvider.");
+  }
+  return value;
+}
