@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 
 import type { Units } from "../api";
 import { useGarmin } from "../garmin";
@@ -10,6 +10,7 @@ import {
   useWeeklyTemplateDraft,
 } from "../settings";
 import type { BaselineEdits } from "../fields/BaselineFields";
+import { EMPTY_EVENT } from "../fields/EventFields";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
 import {
   BaselineStep,
@@ -18,6 +19,8 @@ import {
   TemplateStep,
   UnitsStep,
 } from "./SetupSteps";
+import { EventStep } from "./EventStep";
+import type { EventStepClients } from "./EventStep";
 import { StepActions } from "./StepActions";
 import type { StepMoves } from "./StepActions";
 
@@ -32,14 +35,18 @@ const STEPS = [
   ["Event or maintenance", "What are you training for?"],
 ] as const;
 
-/** The steps that are built. The later ones come with their tickets. */
-const BUILT_STEPS = 6;
+/** The steps that are built. */
+const BUILT_STEPS = 7;
 
 /**
  * The setup wizard. The step is kept in `?step=`, and every step after 1 needs Garmin.
  * The wizard keeps the values of each step, so that Back and Continue do not lose them.
  */
-export function Setup(): ReactElement {
+export function Setup({
+  clients,
+}: {
+  clients: EventStepClients;
+}): ReactElement {
   const { state } = useGarmin();
   const settings = useSettings();
   const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
@@ -49,9 +56,9 @@ export function Setup(): ReactElement {
     ReadonlyMap<string, boolean>
   >(new Map());
   const [baselineEdits, setBaselineEdits] = useState<BaselineEdits>({});
+  const [event, setEvent] = useState(EMPTY_EVENT);
   const connected = state.kind === "ready" && state.connection.connected;
   const [params, setParams] = useSearchParams();
-  const navigate = useNavigate();
   const wanted = Number(params.get("step") ?? "1");
   const open = (step: number): boolean =>
     step === 1 || (connected && step <= BUILT_STEPS);
@@ -67,8 +74,7 @@ export function Setup(): ReactElement {
           }
         : undefined,
     next: () => {
-      if (step < BUILT_STEPS) go(step + 1);
-      else void navigate("/");
+      go(step + 1);
     },
   };
 
@@ -156,6 +162,16 @@ export function Setup(): ReactElement {
                 setBaselineEdits((edits) => ({ ...edits, [key]: text }));
               }}
               moves={moves}
+            />
+          )}
+          {step === 7 && (
+            <EventStep
+              clients={clients}
+              draft={event}
+              onChange={setEvent}
+              back={() => {
+                go(6);
+              }}
             />
           )}
         </main>

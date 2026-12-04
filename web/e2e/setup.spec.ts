@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("setup steps 2 to 6 save the values that Settings shows and edits", async ({
+test("setup steps 2 to 7 save the values that Settings shows and edits", async ({
   page,
 }) => {
   await page.goto("/setup?step=2");
@@ -31,6 +31,10 @@ test("setup steps 2 to 6 save the values that Settings shows and edits", async (
   await expect(page.getByLabel("Weekly volume (km)")).toHaveValue("29.0");
   await expect(page.getByLabel("Easy pace (/km)")).toHaveValue("5:30");
   await page.getByRole("button", { name: "Continue" }).click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "What are you training for?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await expect(page).toHaveURL("/");
 
   await page.goto("/settings");
@@ -119,7 +123,7 @@ test("the baseline chart agrees with the Activities page, and a correction stays
   await expect(page.getByText("6-week average")).toHaveCount(2);
   await runs.fill("4");
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/setup?step=7");
 
   await page.goto("/setup?step=6");
   await expect(runs).toHaveValue("4.0");
@@ -128,5 +132,5 @@ test("the baseline chart agrees with the Activities page, and a correction stays
   // Both specs share one database, so put the proposal back.
   await runs.fill("3.0");
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/setup?step=7");
 });
