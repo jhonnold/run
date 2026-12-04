@@ -3572,6 +3572,10 @@ describe("Settings", () => {
 });
 
 describe("Adjustments", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const easy: ActivitySession = {
     id: null,
     on: "2026-12-03",
@@ -3861,6 +3865,24 @@ describe("Adjustments", () => {
     expect(
       screen.queryByText("This page comes in a later ticket."),
     ).not.toBeInTheDocument();
+  });
+
+  it("reads the log again after a sync, which checks the triggers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const read = vi.fn(logWith());
+    let status = NEVER_SYNCED;
+    renderAt("/adjustments", {
+      adjustments: read,
+      sync: { ...syncWith(NEVER_SYNCED), get: () => Promise.resolve(status) },
+    });
+    await screen.findByText(/No adjustments yet/);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // The status refreshes each minute.
+    status = { ...NEVER_SYNCED, lastSyncedAt: "2026-12-04T07:00:00Z" };
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("says when the trigger checks are off", async () => {
