@@ -47,14 +47,17 @@ from run_app.models import (
     GearKey,
     Guardrail,
     GuardrailContext,
+    HandMark,
     HomeGym,
     LiftRequest,
     PaceZoneName,
+    Plan,
     PlanKind,
     PlanState,
     ProposalRequest,
     Result,
     RunType,
+    SessionState,
     Weekday,
     WeeklyTemplate,
     WeightUnit,
@@ -75,6 +78,7 @@ from tests.plans import (
     STARTS_ON,
     TEMPLATE,
     ZONES,
+    day,
     design_plan,
     without_lifts,
 )
@@ -94,7 +98,9 @@ async def _claude(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[
     yield ResultMessage("success", 2600, 2400, False, 2, "session", structured_output=answer)  # noqa: FBT003
 
 
-def _manager(engine: Engine, proposer: ClaudeProposer | GeneratedProposer) -> PlanManager:
+def _manager(
+    engine: Engine, proposer: ClaudeProposer | GeneratedProposer, today: date = TODAY
+) -> PlanManager:
     settings = SqlSettingsStore(engine)
     activities = SqlActivityStore(engine)
     return PlanManager(
@@ -104,7 +110,7 @@ def _manager(engine: Engine, proposer: ClaudeProposer | GeneratedProposer) -> Pl
         baseline=BaselineManager(activities, settings, lambda: TODAY),
         zones=PaceZoneManager(SqlResultStore(engine), activities, lambda: TODAY, lambda: NOW),
         settings=SettingsManager(settings),
-        today=lambda: TODAY,
+        today=lambda: today,
         now=lambda: NOW,
     )
 
@@ -258,6 +264,43 @@ def test_a_maintenance_plan_is_stored_with_4_full_weeks_and_replaces_the_event_p
     replaced = SqlPlanStore(migrated_engine).get(event_plan)
     assert replaced is not None
     assert replaced.state is PlanState.REPLACED
+
+
+def test_a_rebuild_is_stored_with_the_started_weeks_as_they_are(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    del client
+    manager = _manager(migrated_engine, GeneratedProposer())
+    manager.run(manager.start_maintenance(24 * MILE_M).id)
+    plan = manager.plans().pending
+    assert plan is not None
+    manager.approve(plan.id)
+    store = SqlPlanStore(migrated_engine)
+    store.save_lift(replace(plan.lifts[0], state=SessionState.COMPLETED, mark=HandMark(40, NOW)))
+    # On Wednesday of week 2, the runner lowers the target.
+    later = _manager(migrated_engine, GeneratedProposer(), date(2026, 12, 16))
+
+    change = later.change_target(20 * MILE_M)
+
+    assert change.build is not None
+    later.run(change.build.id)
+    old, new = store.get(plan.id), later.plans().pending
+    assert old is not None
+    assert new is not None
+    assert new.weekly_target_m == 20 * MILE_M
+
+    def started(plan: Plan) -> tuple[object, ...]:
+        """The weeks before week 3, their runs and lifts with their states, marks and profiles."""
+        return (
+            [(w.number, w.volume_m, w.long_run_m, w.lift_sets) for w in plan.weeks[:2]],
+            [replace(s, id=None) for s in plan.sessions if s.on < day(3, 0)],
+            [replace(lift, id=None) for lift in plan.lifts if lift.on < day(3, 0)],
+        )
+
+    assert started(new) == started(old)
+    assert new.lifts[0].mark == HandMark(40, NOW)
+    assert all(w.volume_m < 21 * MILE_M for w in new.weeks[2:])
+    later.approve(new.id)
 
 
 def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:

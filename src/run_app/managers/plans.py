@@ -6,6 +6,7 @@ from typing import Protocol
 
 from run_app.baseline import effective_values
 from run_app.errors import (
+    BuildInProgressError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
     GuardrailsFailedError,
@@ -36,6 +37,8 @@ from run_app.models import (
     PlanState,
     Proposal,
     ProposalRequest,
+    RebuildOutcome,
+    TargetChange,
     Units,
     WeeklyTemplate,
 )
@@ -51,6 +54,7 @@ from run_app.plan import (
     first_open_week,
     plan_start,
     week_count,
+    week_of,
 )
 
 MAX_EVENT_NAME = 60
@@ -201,12 +205,47 @@ class PlanManager:
 
     def start_maintenance(self, weekly_target_m: float) -> PlanBuild:
         """Store a running maintenance build, then save the weekly volume target. `run` does the
-        build. A build that cannot start changes nothing."""
+        build. A build that cannot start changes nothing.
+
+        With an active maintenance plan, the build keeps its weeks that have started.
+        """
         self._settings.check_maintenance_target(weekly_target_m)
-        self._maintenance_request(weekly_target_m)
-        build = self._builds.start_maintenance(weekly_target_m, None, self._now())
+        active = self._plans.active()
+        base = active if active is not None and active.kind is PlanKind.MAINTENANCE else None
+        self._maintenance_request(weekly_target_m, base)
+        base_id = None if base is None else base.id
+        build = self._builds.start_maintenance(weekly_target_m, base_id, self._now())
         self._settings.save_maintenance_target(weekly_target_m)
         return build
+
+    def maintenance_target(self) -> float | None:
+        return self._settings.maintenance_target()
+
+    def change_target(self, weekly_target_m: float) -> TargetChange:
+        """Save a new weekly volume target, and rebuild the weeks of the active maintenance plan
+        that have not started. The new plan waits for approval like any new plan.
+
+        No rebuild starts for the same target, with no active maintenance plan, with a pending
+        plan or with a running build. The outcome says which.
+        """
+        if weekly_target_m == self._settings.maintenance_target():
+            return TargetChange(weekly_target_m, RebuildOutcome.UNCHANGED)
+        active, latest = self._plans.active(), self._builds.latest()
+        if active is None or active.kind is not PlanKind.MAINTENANCE:
+            outcome = RebuildOutcome.NO_MAINTENANCE_PLAN
+        elif self._plans.pending() is not None:
+            outcome = RebuildOutcome.PLAN_PENDING
+        elif latest is not None and latest.state is BuildState.RUNNING:
+            outcome = RebuildOutcome.BUILD_RUNNING
+        else:
+            try:
+                build = self.start_maintenance(weekly_target_m)
+            except BuildInProgressError:
+                outcome = RebuildOutcome.BUILD_RUNNING
+            else:
+                return TargetChange(weekly_target_m, RebuildOutcome.STARTED, build)
+        self._settings.save_maintenance_target(weekly_target_m)
+        return TargetChange(weekly_target_m, outcome)
 
     def run(self, build_id: int) -> None:
         """Do the build. An unexpected error fails it, so that a new build can start."""
@@ -245,9 +284,10 @@ class PlanManager:
                 self._builds.finish(build_id, BuildState.FAILED, self._now(), error=message)
                 return
             else:
-                failures = tuple(check(proposal, context))
+                plan = _merged(request.kept, proposal)
+                failures = tuple(check(plan, context))
                 if not failures:
-                    self._store(build_id, request, proposal)
+                    self._store(build_id, request, plan)
                     return
                 request = replace(request, previous=proposal)
             self._builds.add_try(build_id, failures)
@@ -325,7 +365,8 @@ class PlanManager:
         if build.weekly_target_m is None:
             msg = "Enter a weekly volume target first."
             raise MissingPlanInputError(msg)
-        return self._maintenance_request(build.weekly_target_m)
+        base = None if build.base_plan_id is None else self._plans.get(build.base_plan_id)
+        return self._maintenance_request(build.weekly_target_m, base)
 
     def _request(self, event: Event) -> ProposalRequest:
         starts_on = plan_start(self._today())
@@ -333,15 +374,24 @@ class PlanManager:
         _check_event(event, starts_on, weeks)
         return self._runner_request(event, starts_on, weeks, *self._inputs())
 
-    def _maintenance_request(self, weekly_target_m: float) -> ProposalRequest:
+    def _maintenance_request(self, weekly_target_m: float, base: Plan | None) -> ProposalRequest:
+        """A new plan from next Monday, or a rebuild of the `base` plan's weeks that have not
+        started, with its start and its baseline. With all 4 started, a new plan."""
         zones, baseline = self._inputs()
         if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
             msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
             raise MissingPlanInputError(msg)
-        request = self._runner_request(
-            None, plan_start(self._today()), MAINTENANCE_WEEKS, zones, baseline
-        )
-        return replace(request, weekly_target_m=weekly_target_m)
+        today = self._today()
+        first = 1 if base is None else first_open_week(base.starts_on, today)
+        if base is None or first > MAINTENANCE_WEEKS:
+            request = self._runner_request(
+                None, plan_start(today), MAINTENANCE_WEEKS, zones, baseline
+            )
+            return replace(request, weekly_target_m=weekly_target_m)
+        baseline = replace(baseline, weekly_distance_m=base.baseline_weekly_m)
+        request = self._runner_request(None, base.starts_on, MAINTENANCE_WEEKS, zones, baseline)
+        kept = _kept(base, first) if first > 1 else None
+        return replace(request, weekly_target_m=weekly_target_m, first_week=first, kept=kept)
 
     def _inputs(self) -> tuple[PaceZones, BaselineValues]:
         zones = self._zones.current()
@@ -412,6 +462,30 @@ def home_exercises(settings: SettingsSource) -> tuple[Exercise, ...]:
 def gear_names(home_gym: HomeGym) -> tuple[str, ...]:
     """The names of the home gym gear, added gear included."""
     return (*(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear), *home_gym.custom_gear)
+
+
+def _kept(plan: Plan, first_week: int) -> Proposal:
+    """The weeks of the plan before `first_week`, with their sessions and lifts as they are."""
+
+    def kept(on: date) -> bool:
+        return week_of(plan.starts_on, on) < first_week
+
+    return Proposal(
+        tuple(week for week in plan.weeks if week.number < first_week),
+        tuple(s for s in plan.sessions if kept(s.on)),
+        tuple(lift for lift in plan.lifts if kept(lift.on)),
+    )
+
+
+def _merged(kept: Proposal | None, proposal: Proposal) -> Proposal:
+    """The kept weeks of a rebuild, then the weeks that Claude proposed."""
+    if kept is None:
+        return proposal
+    return Proposal(
+        (*kept.weeks, *proposal.weeks),
+        (*kept.sessions, *proposal.sessions),
+        (*kept.lifts, *proposal.lifts),
+    )
 
 
 def _check_event(event: Event, starts_on: date, weeks: int) -> None:

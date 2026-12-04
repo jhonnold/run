@@ -34,6 +34,7 @@ from run_app.models import (
     GearKey,
     Guardrail,
     GuardrailFailure,
+    HandMark,
     HomeGym,
     LiftExercise,
     Plan,
@@ -41,11 +42,14 @@ from run_app.models import (
     Plans,
     PlanState,
     Proposal,
+    RebuildOutcome,
     Result,
     RunType,
+    SessionState,
     Weekday,
     WeightUnit,
 )
+from run_app.plan import maintenance_weeks, week_of
 from tests.fakes import (
     FakeActivityLookup,
     FakePlanBuildStore,
@@ -464,3 +468,158 @@ def test_only_a_pending_plan_can_be_approved_or_rejected(
     with pytest.raises(error):
         setup.manager.reject(plan_id)
     assert setup.plans.plans == old
+
+
+def _maintenance_plan(plan_id: int) -> Plan:
+    """The active maintenance plan at 24 mi from Monday 2026-12-07, on a 20 mi baseline. Its first
+    lift is marked by hand, and its second goes to the gym."""
+    proposal = maintenance_plan()
+    runs = tuple(replace(s, id=100 + i) for i, s in enumerate(proposal.sessions))
+    first, second, *others = (replace(s, id=200 + i) for i, s in enumerate(proposal.lifts))
+    lifts = (
+        replace(first, state=SessionState.COMPLETED, mark=HandMark(40, NOW)),
+        replace(second, profile=EquipmentProfile.GYM),
+        *others,
+    )
+    return Plan(
+        plan_id,
+        PlanKind.MAINTENANCE,
+        PlanState.ACTIVE,
+        None,
+        STARTS_ON,
+        20 * MILE_M,
+        proposal.weeks,
+        runs,
+        NOW,
+        NOW,
+        lifts,
+        TARGET_M,
+    )
+
+
+def _from(proposal: Proposal, first_week: int) -> Proposal:
+    """The weeks of the proposal from `first_week`, as Claude proposes them in a rebuild."""
+    sessions = tuple(s for s in proposal.sessions if week_of(STARTS_ON, s.on) >= first_week)
+    lifts = tuple(lift for lift in proposal.lifts if week_of(STARTS_ON, lift.on) >= first_week)
+    weeks = maintenance_weeks(STARTS_ON, range(first_week, 5), sessions, lifts)
+    return Proposal(weeks, sessions, lifts)
+
+
+@pytest.mark.parametrize(
+    ("today", "first_week"),
+    [
+        pytest.param(TODAY, 1, id="before week 1"),
+        pytest.param(date(2026, 12, 14), 3, id="Monday of week 2"),
+        pytest.param(date(2026, 12, 16), 3, id="Wednesday of week 2"),
+        pytest.param(date(2026, 12, 20), 3, id="Sunday of week 2"),
+        pytest.param(date(2026, 12, 21), 4, id="Monday of week 3"),
+    ],
+)
+def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
+    today: date, first_week: int
+) -> None:
+    lower = maintenance_plan([20] * 4)
+    # The first try has an interval run in week 4.
+    broken = maintenance(with_run(lower, day(4, 2), RunType.INTERVAL, 3))
+    setup = Setup(_from(broken, first_week), _from(lower, first_week))
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.settings.maintenance_target = TARGET_M
+    base = _maintenance_plan(1)
+    setup.plans.plans = [base]
+    setup.today = today
+
+    change = setup.manager.change_target(20 * MILE_M)
+
+    assert (change.weekly_target_m, change.outcome) == (20 * MILE_M, RebuildOutcome.STARTED)
+    assert change.build is not None
+    assert (change.build.base_plan_id, change.build.weekly_target_m) == (1, 20 * MILE_M)
+    assert setup.settings.maintenance_target == 20 * MILE_M
+    setup.manager.run(change.build.id)
+    first, second = setup.proposer.requests
+    assert (first.starts_on, first.first_week) == (STARTS_ON, first_week)
+    assert first.baseline == replace(BASELINE, weekly_distance_m=20 * MILE_M)
+    kept = (
+        None
+        if first_week == 1
+        else Proposal(
+            base.weeks[: first_week - 1],
+            tuple(s for s in base.sessions if week_of(STARTS_ON, s.on) < first_week),
+            tuple(lift for lift in base.lifts if week_of(STARTS_ON, lift.on) < first_week),
+        )
+    )
+    assert first.kept == kept
+    # The retry shows Claude its own weeks, not the kept ones.
+    assert second.previous == _from(broken, first_week)
+    assert {(f.guardrail, f.week) for f in second.failures} == {(Guardrail.LIGHT_QUALITY, 4)}
+    active, pending = setup.plans.plans
+    assert active == base
+    assert (pending.state, pending.starts_on, pending.baseline_weekly_m) == (
+        PlanState.PENDING,
+        STARTS_ON,
+        20 * MILE_M,
+    )
+    # The manager passes the weeks that have started on as they are, marks and profiles too. The
+    # store adds them as new rows. The kept weeks are over the new target, and their failures do
+    # not count.
+    assert pending.weeks == (*base.weeks[: first_week - 1], *_from(lower, first_week).weeks)
+    assert pending.sessions == (
+        *(kept.sessions if kept else ()),
+        *_from(lower, first_week).sessions,
+    )
+    assert pending.lifts == (*(kept.lifts if kept else ()), *_from(lower, first_week).lifts)
+    setup.manager.approve(pending.id)
+    assert [p.state for p in setup.plans.plans] == [PlanState.REPLACED, PlanState.ACTIVE]
+
+
+@pytest.mark.parametrize("today", [date(2026, 12, 28), date(2027, 1, 3)])
+def test_with_all_4_weeks_started_a_new_target_builds_a_new_plan_from_next_monday(
+    today: date,
+) -> None:
+    setup = Setup(ClaudeUnavailableError("Claude is busy."))
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.plans.plans = [_maintenance_plan(1)]
+    setup.today = today
+
+    change = setup.manager.change_target(20 * MILE_M)
+
+    assert change.build is not None
+    setup.manager.run(change.build.id)
+    [request] = setup.proposer.requests
+    assert (request.starts_on, request.first_week, request.kept) == (date(2027, 1, 4), 1, None)
+    assert request.baseline == BASELINE
+
+
+@pytest.mark.parametrize(
+    ("target_m", "plans", "outcome"),
+    [
+        (TARGET_M, [_maintenance_plan(1)], RebuildOutcome.UNCHANGED),
+        (20 * MILE_M, [], RebuildOutcome.NO_MAINTENANCE_PLAN),
+        (20 * MILE_M, [_plan(1, PlanState.ACTIVE)], RebuildOutcome.NO_MAINTENANCE_PLAN),
+        (
+            20 * MILE_M,
+            [_maintenance_plan(1), _plan(2, PlanState.PENDING)],
+            RebuildOutcome.PLAN_PENDING,
+        ),
+        (20 * MILE_M, [_maintenance_plan(1)], RebuildOutcome.BUILD_RUNNING),
+    ],
+)
+def test_a_target_change_with_no_rebuild_saves_the_target(
+    target_m: float, plans: list[Plan], outcome: RebuildOutcome
+) -> None:
+    setup = Setup()
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.settings.maintenance_target = TARGET_M
+    setup.plans.plans = list(plans)
+    if outcome is RebuildOutcome.BUILD_RUNNING:
+        setup.manager.start(HALF)
+    builds = dict(setup.builds.builds)
+
+    change = setup.manager.change_target(target_m)
+
+    assert (change.weekly_target_m, change.outcome, change.build) == (target_m, outcome, None)
+    assert setup.settings.maintenance_target == target_m
+    assert (setup.builds.builds, setup.plans.plans) == (builds, plans)
+    assert setup.proposer.requests == []
+    with pytest.raises(InvalidTargetError):
+        setup.manager.change_target(7_999)
+    assert setup.manager.maintenance_target() == target_m
