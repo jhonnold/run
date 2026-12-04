@@ -1,12 +1,14 @@
 """A proposer that builds a plan from the request in code and calls no one.
 
-Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fake-retry`).
+Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fake-retry`), with
+a login probe that runs no CLI.
 """
 
 from datetime import timedelta
 
 from run_app.guardrail_limits import LONG_RUN_SHARE_MAX, TAPER_WEEK_MAX, taper_weeks
 from run_app.models import (
+    ClaudeLogin,
     PaceZoneName,
     Phase,
     Proposal,
@@ -97,3 +99,10 @@ def _sessions(request: ProposalRequest, week: SkeletonWeek) -> list[RunSession]:
     long_day = week.starts_on + timedelta(days=list(Weekday).index(request.template.long_run_day))
     long_run = RunSession(long_day, RunType.LONG, week.long_run_m, ZONE_OF[RunType.LONG])
     return sorted([*map(on, days), long_run], key=lambda s: s.on)
+
+
+class FakeLoginProbe:
+    """Report a login without running the Claude CLI. It goes with the fake proposers."""
+
+    def status(self) -> ClaudeLogin:
+        return ClaudeLogin(logged_in=True, method="fake")

@@ -726,3 +726,11 @@ class ClaudeLogin:
     logged_in: bool
     method: str | None = None
     expires_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ClaudeStatus:
+    """The login of the Claude CLI, and the calls to Claude in the last 7 days."""
+
+    login: ClaudeLogin
+    calls_7_days: int

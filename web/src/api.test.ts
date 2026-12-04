@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  claudeClient,
   connectGarmin,
   fetchGarminConnection,
   fetchHealth,
@@ -775,5 +776,37 @@ describe("the pace zones client", () => {
     await expect(paceZonesClient.log({ garminId: 1 })).rejects.toThrow(
       /^Pick a run\.$/,
     );
+  });
+});
+
+describe("the Claude client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the login and the calls of the last 7 days", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          logged_in: true,
+          method: "claude.ai",
+          expires_at: "2026-12-18T09:00:00Z",
+          calls_7_days: 3,
+        }),
+      ),
+    );
+
+    await expect(claudeClient.get()).resolves.toEqual({
+      loggedIn: true,
+      method: "claude.ai",
+      expiresAt: "2026-12-18T09:00:00Z",
+      calls7Days: 3,
+    });
+  });
+
+  it("fails on a body that is not a login state", async () => {
+    stubFetch(() => Promise.resolve(Response.json({ logged_in: true })));
+
+    await expect(claudeClient.get()).rejects.toThrow("invalid response");
   });
 });

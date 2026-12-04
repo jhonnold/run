@@ -1129,3 +1129,49 @@ export const paceZonesClient: PaceZonesClient = {
       await requestJson("/api/results", PaceZonesError, postResult(entry)),
     ),
 };
+
+/** The login of the Claude CLI on the host, and the calls to Claude in the last 7 days. */
+export interface ClaudeStatus {
+  loggedIn: boolean;
+  /** How the CLI logged in, e.g. "claude.ai", or null. */
+  method: string | null;
+  /** The ISO time at which the login expires, or null. */
+  expiresAt: string | null;
+  calls7Days: number;
+}
+
+export interface ClaudeClient {
+  get: () => Promise<ClaudeStatus>;
+}
+
+export class ClaudeError extends Error {
+  override name = "ClaudeError";
+}
+
+function parseClaudeStatus(body: unknown): ClaudeStatus {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "logged_in" in body &&
+    typeof body.logged_in === "boolean" &&
+    "method" in body &&
+    isNullableString(body.method) &&
+    "expires_at" in body &&
+    isNullableString(body.expires_at) &&
+    "calls_7_days" in body &&
+    typeof body.calls_7_days === "number"
+  ) {
+    return {
+      loggedIn: body.logged_in,
+      method: body.method,
+      expiresAt: body.expires_at,
+      calls7Days: body.calls_7_days,
+    };
+  }
+  throw new ClaudeError(INVALID);
+}
+
+export const claudeClient: ClaudeClient = {
+  get: async () =>
+    parseClaudeStatus(await requestJson("/api/claude", ClaudeError)),
+};

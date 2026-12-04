@@ -22,7 +22,7 @@ def no_garmin_poller(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_claude(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Build plans with the fake proposer, so that no test calls Claude."""
+    """Build plans with the fake proposer and read a fake login, so that no test runs Claude."""
     monkeypatch.setenv("RUN_PROPOSER", "fake")
 
 

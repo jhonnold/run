@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { Units } from "../api";
+import type { ClaudeClient, ClaudeStatus, Units } from "../api";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
 import { formatDate } from "../format";
@@ -17,7 +17,11 @@ import {
 import { GarminKeyForm } from "../shell/GarminKeyForm";
 import { ExerciseListSection, HomeGymSection } from "./LiftingSettings";
 
-export function Settings(): ReactElement {
+interface SettingsProps {
+  claude: ClaudeClient;
+}
+
+export function Settings({ claude }: SettingsProps): ReactElement {
   const { state } = useGarmin();
   const settings = useSettings();
   const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
@@ -83,6 +87,7 @@ export function Settings(): ReactElement {
           Connections
         </h2>
         <GarminRow state={state} />
+        <ClaudeRow client={claude} />
       </section>
       <section className="card" aria-labelledby="units">
         <h2 id="units" className="label">
@@ -187,6 +192,81 @@ function GarminSummary({ state }: { state: GarminState }): ReactElement {
       return (
         <span className="muted">
           Connected · key expires {formatDate(expiresOn)}
+        </span>
+      );
+    }
+  }
+}
+
+type ClaudeState =
+  | { kind: "loading" }
+  | { kind: "ready"; status: ClaudeStatus }
+  | { kind: "error"; message: string };
+
+function ClaudeRow({ client }: { client: ClaudeClient }): ReactElement {
+  const [state, setState] = useState<ClaudeState>({ kind: "loading" });
+
+  useEffect(() => {
+    let active = true;
+    client.get().then(
+      (status) => {
+        if (active) setState({ kind: "ready", status });
+      },
+      (error: unknown) => {
+        if (active) {
+          const message =
+            error instanceof Error ? error.message : "Unknown error.";
+          setState({ kind: "error", message });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  const loggedIn = state.kind === "ready" && state.status.loggedIn;
+  const warn = state.kind !== "loading" && !loggedIn;
+  return (
+    <div className={warn ? "row row--warn" : "row"}>
+      <div className="row__text">
+        <span className="row__title">Claude · Agent SDK</span>
+        <ClaudeSummary state={state} />
+      </div>
+      {state.kind === "ready" && (
+        <div className="row__actions">
+          <span className={loggedIn ? "chip" : "chip chip--warn"}>
+            {loggedIn ? "Logged in" : "Not logged in"}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ClaudeSummary({ state }: { state: ClaudeState }): ReactElement {
+  switch (state.kind) {
+    case "loading":
+      return <span className="muted">Checking the login…</span>;
+    case "error":
+      return <span role="alert">{state.message}</span>;
+    case "ready": {
+      const { loggedIn, expiresAt, calls7Days } = state.status;
+      if (!loggedIn) {
+        return (
+          <span className="muted">
+            Run <code>claude auth login</code> on the host.
+          </span>
+        );
+      }
+      const calls = `${String(calls7Days)} ${calls7Days === 1 ? "call" : "calls"} this week`;
+      const expires =
+        expiresAt === null
+          ? ""
+          : ` · expires ${formatDate(expiresAt.slice(0, 10))}`;
+      return (
+        <span className="muted">
+          CLI login{expires} · {calls} · uses your subscription limits
         </span>
       );
     }

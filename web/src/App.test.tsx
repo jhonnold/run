@@ -19,6 +19,8 @@ import type {
   Activity,
   Baseline,
   BaselineCorrections,
+  ClaudeClient,
+  ClaudeStatus,
   ExerciseChoice,
   GarminClient,
   GarminConnection,
@@ -312,6 +314,17 @@ function paceZonesWith(
   };
 }
 
+const LOGGED_IN: ClaudeStatus = {
+  loggedIn: true,
+  method: "claude.ai",
+  expiresAt: "2026-12-18T09:00:00Z",
+  calls7Days: 3,
+};
+
+function claudeWith(status: ClaudeStatus): ClaudeClient {
+  return { get: () => Promise.resolve(status) };
+}
+
 interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
@@ -320,6 +333,7 @@ interface Clients {
   review?: RunReviewClient;
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
+  claude?: ClaudeClient;
   mapView?: MapViewComponent;
 }
 
@@ -333,6 +347,7 @@ function renderAt(
     review = () => Promise.reject(new Error("No such activity.")),
     settings = settingsWith(),
     paceZones = paceZonesWith(null),
+    claude = claudeWith(LOGGED_IN),
     mapView = FakeMapView,
   }: Clients = {},
 ): void {
@@ -346,6 +361,7 @@ function renderAt(
         review={review}
         settings={settings}
         paceZones={paceZones}
+        claude={claude}
         mapView={mapView}
         clock={() => NOW}
       />
@@ -750,6 +766,12 @@ describe("Settings", () => {
     return row;
   }
 
+  function claudeRow(): HTMLElement {
+    const row = screen.getByText("Claude · Agent SDK").closest(".row");
+    if (!(row instanceof HTMLElement)) throw new Error("No Claude row.");
+    return row;
+  }
+
   it("shows the connected state and the expiry date", async () => {
     renderAt("/settings", { garmin: garminWith(connectedFor(309)) });
 
@@ -758,6 +780,27 @@ describe("Settings", () => {
     ).toBeInTheDocument();
     expect(within(garminRow()).getByText("Connected")).toBeInTheDocument();
     expect(garminRow()).not.toHaveClass("row--warn");
+    expect(
+      await screen.findByText(
+        "CLI login · expires Dec 18, 2026 · 3 calls this week · uses your subscription limits",
+      ),
+    ).toBeInTheDocument();
+    expect(within(claudeRow()).getByText("Logged in")).toBeInTheDocument();
+  });
+
+  it("marks the Claude row when the CLI is not logged in", async () => {
+    renderAt("/settings", {
+      claude: claudeWith({
+        loggedIn: false,
+        method: null,
+        expiresAt: null,
+        calls7Days: 0,
+      }),
+    });
+
+    expect(await screen.findByText("claude auth login")).toBeInTheDocument();
+    expect(within(claudeRow()).getByText("Not logged in")).toBeInTheDocument();
+    expect(claudeRow()).toHaveClass("row--warn");
   });
 
   it("marks the Garmin row when the key expires soon", async () => {
