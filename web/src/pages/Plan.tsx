@@ -10,6 +10,7 @@ import type {
   PlansClient,
   PredictionsClient,
 } from "../api";
+import { useFitness } from "../fitness";
 import { formatDate } from "../format";
 import { useSettings } from "../settings";
 import { BuildStatus, useBuild } from "./BuildStatus";
@@ -91,6 +92,8 @@ export function Plan({
   const pending = state.kind === "ready" ? state.plans.pending : null;
   const running = build?.state === "running";
   const maintenance = shown?.kind === "maintenance";
+  const canAdd = maintenance && pending === null && !running;
+  const fitness = useFitness(plans, canAdd);
   // A failed build stays on view until it is closed, or a newer plan waits for approval.
   const visible =
     build !== null &&
@@ -113,12 +116,13 @@ export function Plan({
           predictions={predictions}
           label={planLabel(shown)}
           onAddEvent={
-            maintenance && pending === null && !running
+            canAdd
               ? () => {
                   setAdding(true);
                 }
               : undefined
           }
+          fitness={fitness}
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
@@ -177,6 +181,9 @@ export function Plan({
         <EventDialog
           builds={builds}
           predictions={predictions}
+          fitness={
+            maintenance && fitness.kind === "ready" ? fitness.fitness : null
+          }
           onClose={closeDialog}
           onStarted={(next) => {
             started(next);

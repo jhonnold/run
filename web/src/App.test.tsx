@@ -28,6 +28,7 @@ import type {
   BaselineCorrections,
   ClaudeClient,
   ClaudeStatus,
+  CurrentFitness,
   ExerciseChoice,
   GarminClient,
   GarminConnection,
@@ -477,6 +478,15 @@ const LIMITS: GuardrailLimits = {
   weeklyTargetMatch: 0.1,
   lightQualityShareMax: 0.2,
   maintenanceLifts: 2,
+  startVolumeMin: 0.75,
+};
+
+/** 25 miles a week with a long run of 9 miles, and a threshold pace of 7:08 a mile. */
+const FITNESS: CurrentFitness = {
+  weeklyDistanceM: 25 * METERS_PER_MILE,
+  longestRunM: 9 * METERS_PER_MILE,
+  thresholdSPerKm: 266,
+  source: "runs",
 };
 
 /** The predicted range of a half marathon from a 10K in 44:10 and a longest run of 10 km. */
@@ -559,6 +569,7 @@ function plansWith(
     target: () => Promise.resolve(null),
     changeTarget: (weeklyTargetM) =>
       Promise.resolve({ weeklyTargetM, rebuild: "unchanged", build: null }),
+    fitness: () => Promise.resolve(FITNESS),
     ...overrides,
   };
 }
@@ -1674,9 +1685,12 @@ describe("Plan", () => {
     renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
     const card = screen.getByRole("region", { name: "Guardrails" });
 
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(9);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(10);
     expect(card).toHaveTextContent(
       "Weekly increase limitmax +10% over the highest earlier week",
+    );
+    expect(card).toHaveTextContent(
+      "Start volumeweek 1 ≥ 75% of the baseline, or of current fitness for a plan added during maintenance",
     );
     expect(card).toHaveTextContent(
       "Long run share of weekmax 33% · event week exempt",
@@ -2291,11 +2305,48 @@ describe("Maintenance plan", () => {
         screen.queryByRole("region", { name: "Skeleton by week" }),
       ).toBeNull();
       expect(screen.queryByRole("img", { name: /^Weekly miles/ })).toBeNull();
-      expect(
-        screen.getByRole("region", { name: "Add an event" }),
-      ).toHaveTextContent("Training for something?");
+      const offer = screen.getByRole("region", { name: "Add an event" });
+      expect(offer).toHaveTextContent("Training for something?");
+      expect(await within(offer).findByText("25 mi/wk")).toBeInTheDocument();
+      expect(offer).toHaveTextContent(
+        "Volume25 mi/wkLong run9 miT pace7:08 /miFrom your last 4 full weeks of runs.",
+      );
     },
   );
+
+  it("shows current fitness in kilometers from the baseline, and the reason when it cannot load", async () => {
+    const fitness = () =>
+      Promise.resolve({ ...FITNESS, source: "baseline" as const });
+    renderAt("/plan", {
+      plans: plansWith({ active: MAINTENANCE, pending: null }, { fitness }),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+    const offer = await screen.findByRole("region", { name: "Add an event" });
+    expect(await within(offer).findByText("40 km/wk")).toBeInTheDocument();
+    expect(offer).toHaveTextContent(
+      "Volume40 km/wkLong run14 kmT pace4:26 /kmFrom your baseline, as there are too few recent runs.",
+    );
+    cleanup();
+
+    const reason = "Log a race or time trial first: there are no pace zones.";
+    renderAt("/", {
+      plans: plansWith(
+        { active: MAINTENANCE, pending: null },
+        { fitness: () => Promise.reject(new PlansError(reason)) },
+      ),
+    });
+    const failed = await screen.findByRole("region", { name: "Add an event" });
+    expect(await within(failed).findByText(reason)).toBeInTheDocument();
+    expect(failed).not.toHaveTextContent("Volume");
+    fireEvent.click(
+      within(failed).getByRole("button", { name: "Add an event" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Add an event" }),
+    ).toHaveTextContent(
+      "Claude drafts the plan from your baseline and pace zones",
+    );
+  });
 
   it("shows all 4 weeks with full sessions, and the guardrails of a maintenance plan", async () => {
     renderAt("/plan", {
@@ -2347,6 +2398,7 @@ describe("Maintenance plan", () => {
     expect(card).not.toHaveTextContent("Taper");
     expect(card).not.toHaveTextContent("Lifting load");
     expect(card).not.toHaveTextContent("event week");
+    expect(card).not.toHaveTextContent("Start volume");
   });
 
   it("shows today's session, the week and its total on Today, with no phase", async () => {
@@ -2379,13 +2431,16 @@ describe("Maintenance plan", () => {
       });
       const card = await screen.findByRole("region", { name: "Add an event" });
 
+      await within(card).findByText("25 mi/wk");
       fireEvent.click(
         within(card).getByRole("button", { name: "Add an event" }),
       );
 
       expect(
         screen.getByRole("dialog", { name: "Add an event" }),
-      ).toBeInTheDocument();
+      ).toHaveTextContent(
+        "The event plan starts from your current fitness (25 mi/week, long run 9 mi). The maintenance plan stays active until you approve the new plan.",
+      );
     },
   );
 

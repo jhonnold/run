@@ -1198,6 +1198,7 @@ describe("the plans client", () => {
           weekly_target_match: 0.1,
           light_quality_share_max: 0.2,
           maintenance_lifts: 2,
+          start_volume_min: 0.75,
         }),
       ),
     );
@@ -1215,7 +1216,44 @@ describe("the plans client", () => {
       weeklyTargetMatch: 0.1,
       lightQualityShareMax: 0.2,
       maintenanceLifts: 2,
+      startVolumeMin: 0.75,
     });
+  });
+
+  it("reads current fitness, and gives the reason when it cannot", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          weekly_distance_m: 40_234,
+          longest_run_m: 14_484,
+          threshold_s_per_km: 266,
+          source: "runs",
+        }),
+      ),
+    );
+    await expect(plansClient.fitness()).resolves.toEqual({
+      weeklyDistanceM: 40_234,
+      longestRunM: 14_484,
+      thresholdSPerKm: 266,
+      source: "runs",
+    });
+
+    const detail = "There are no pace zones.";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 409 })),
+    );
+    await expect(plansClient.fitness()).rejects.toThrow(detail);
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          weekly_distance_m: 40_234,
+          longest_run_m: 14_484,
+          threshold_s_per_km: 266,
+          source: "target",
+        }),
+      ),
+    );
+    await expect(plansClient.fitness()).rejects.toThrow("invalid response");
   });
 
   it("reads a maintenance plan, with no event and a weekly volume target", async () => {

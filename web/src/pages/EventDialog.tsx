@@ -1,7 +1,12 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { BuildsClient, PlanBuild, PredictionsClient } from "../api";
+import type {
+  BuildsClient,
+  CurrentFitness,
+  PlanBuild,
+  PredictionsClient,
+} from "../api";
 import {
   EMPTY_EVENT,
   EventFields,
@@ -9,12 +14,16 @@ import {
   goalTooFast,
   toGoalEvent,
 } from "../fields/EventFields";
+import { targetText } from "../fields/TargetField";
 import { usePrediction } from "../prediction";
+import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 
 interface EventDialogProps {
   builds: BuildsClient;
   predictions: PredictionsClient;
+  /** Current fitness, when the event plan replaces a maintenance plan. */
+  fitness?: CurrentFitness | null;
   onClose: () => void;
   onStarted: (build: PlanBuild) => void;
 }
@@ -25,10 +34,12 @@ const NOTHING = (): void => undefined;
 export function EventDialog({
   builds,
   predictions,
+  fitness = null,
   onClose,
   onStarted,
 }: EventDialogProps): ReactElement {
   const id = useId();
+  const unit = useSettings().units.distance;
   const [draft, setDraft] = useState(EMPTY_EVENT);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -89,8 +100,9 @@ export function EventDialog({
           busy={starting}
         />
         <p className="dialog__note">
-          Claude drafts the plan from your baseline and pace zones, and the
-          guardrails check it. The new plan waits for your approval.
+          {fitness === null
+            ? "Claude drafts the plan from your baseline and pace zones, and the guardrails check it. The new plan waits for your approval."
+            : `The event plan starts from your current fitness (${targetText(fitness.weeklyDistanceM, unit)} ${unit}/week, long run ${targetText(fitness.longestRunM, unit)} ${unit}). The maintenance plan stays active until you approve the new plan.`}
         </p>
         {error !== null && (
           <p role="alert" className="form-error plan-error">
