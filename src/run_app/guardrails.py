@@ -21,6 +21,7 @@ from run_app.guardrail_limits import (
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
     taper_weeks,
+    weekly_aims,
     within,
 )
 from run_app.lifting import exercise_name, heavy_legs
@@ -473,18 +474,16 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
 
 
 def _weekly_target(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """Each week from `first_week` against its aim, which ramps toward the target from the
-    highest earlier week or aim. A kept week before `first_week` counts with its volume only."""
+    """Each week from `first_week` against its aim from `weekly_aims`."""
     target = context.weekly_target_m
     if target is None:
         return [GuardrailFailure(Guardrail.WEEKLY_TARGET, "The plan has no weekly volume target.")]
     failures: list[GuardrailFailure] = []
-    level = context.baseline_weekly_m
+    volumes = [(week.number, week.volume_m) for week in proposal.weeks]
+    aims = weekly_aims(context.baseline_weekly_m, target, volumes, context.first_week)
     for week in sorted(proposal.weeks, key=lambda w: w.number):
-        if week.number < context.first_week:
-            level = max(level, week.volume_m)
+        if (aim := aims.get(week.number)) is None:
             continue
-        aim = target if level <= 0 else min(target, level * (1 + WEEKLY_INCREASE_MAX))
         if not within(aim * (1 - WEEKLY_TARGET_MATCH), week.volume_m) or not within(
             week.volume_m, target * (1 + WEEKLY_TARGET_MATCH)
         ):
@@ -497,7 +496,6 @@ def _weekly_target(proposal: Proposal, context: GuardrailContext) -> list[Guardr
                     week.number,
                 )
             )
-        level = max(level, week.volume_m, aim)
     return failures
 
 

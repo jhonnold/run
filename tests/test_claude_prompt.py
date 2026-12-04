@@ -79,9 +79,11 @@ def _request() -> ProposalRequest:
     )
 
 
-def _maintenance_request(first_week: int = 1) -> ProposalRequest:
-    """A maintenance plan at 24 mi a week. A rebuild from `first_week` keeps the weeks before."""
-    plan = maintenance_plan()
+def _maintenance_request(
+    first_week: int = 1, target_mi: float = 24, baseline_mi: float = 24
+) -> ProposalRequest:
+    """A maintenance plan. A rebuild from `first_week` keeps the weeks before, at the baseline."""
+    plan = maintenance_plan([baseline_mi] * 4)
     kept = Proposal(
         tuple(w for w in plan.weeks if w.number < first_week),
         tuple(s for s in plan.sessions if week_of(STARTS_ON, s.on) < first_week),
@@ -90,8 +92,9 @@ def _maintenance_request(first_week: int = 1) -> ProposalRequest:
         _request(),
         event=None,
         weeks=4,
+        baseline=replace(_request().baseline, weekly_distance_m=baseline_mi * MILE_M),
         template=MAINTENANCE_TEMPLATE,
-        weekly_target_m=24 * MILE_M,
+        weekly_target_m=target_mi * MILE_M,
         first_week=first_week,
         kept=kept if first_week > 1 else None,
     )
@@ -408,15 +411,19 @@ def test_the_maintenance_prompts_quote_the_target_and_the_rules() -> None:
     assert "lift_sets" not in system
     assert "Weekly volume target: 24.0 mi per week." in prompt
     assert "lifting days Tuesday, Thursday" in prompt
+    assert "Week 1: aim 24.0 mi, from 21.6 mi to 26.4 mi." in prompt
     assert "Give sessions for weeks 1 to 4 only." in prompt
     assert "Goal event" not in prompt
 
 
 def test_a_maintenance_rebuild_asks_for_the_weeks_that_have_not_started() -> None:
-    prompt = user_prompt(_maintenance_request(first_week=3))
+    prompt = user_prompt(_maintenance_request(first_week=3, target_mi=25, baseline_mi=18))
 
-    assert "Week 1 has started and stays as it is: 24.0 mi." in prompt
-    assert "Week 2 has started and stays as it is: 24.0 mi." in prompt
+    assert "Week 1 has started and stays as it is: 18.0 mi." in prompt
+    assert "Week 2 has started and stays as it is: 18.0 mi." in prompt
+    assert "Started weeks count by their actual volume." in prompt
+    assert "Week 3: aim 19.8 mi, from 17.8 mi to 27.5 mi." in prompt
+    assert "Week 4: aim 21.8 mi" in prompt
     assert "Give sessions for weeks 3 to 4 only." in prompt
 
 

@@ -26,6 +26,7 @@ from run_app.guardrail_limits import (
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
     taper_weeks,
+    weekly_aims,
 )
 from run_app.models import (
     DistanceUnit,
@@ -465,11 +466,10 @@ run; strides, fartlek or tempo go in its description. Distances are in the runne
 Give {MAINTENANCE_LIFTS} lifting sessions in each week on its lifting days, {_EXERCISE_LIST}
 
 The plan must pass every one of these rules:
-- Weekly target: each week aims at the weekly volume target, or at \
-+{_percent(WEEKLY_INCREASE_MAX)} over the highest earlier week or aim when that is lower. The \
-baseline weekly volume counts as week 0. Each week is at least \
+- Weekly target: the user prompt gives the aim of each week. Each week is at least \
 {_percent(1 - WEEKLY_TARGET_MATCH)} of its aim and at most {_percent(1 + WEEKLY_TARGET_MATCH)} \
-of the target.
+of the target. A week above its aim raises the aims after it, by at most \
++{_percent(WEEKLY_INCREASE_MAX)} of that week, up to the target.
 {_WEEKLY_INCREASE}
 - Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume.
 - Light quality: each week has exactly one hard session, a threshold run of at most \
@@ -542,6 +542,24 @@ lift_sets 0.
 Give the skeleton for weeks 1 to {request.weeks} and sessions for weeks 1 to {DETAIL_WEEKS} only."""
 
 
+def _aims(request: ProposalRequest) -> str:
+    """The aim of each week to plan and its range, from the validator's `weekly_aims`."""
+    target, unit, first = request.weekly_target_m, request.unit, request.first_week
+    if target is None:
+        return ""
+    kept = () if request.kept is None else request.kept.weeks
+    volumes = [(w.number, w.volume_m) for w in kept]
+    volumes += [(n, 0.0) for n in range(first, MAINTENANCE_WEEKS + 1)]
+    aims = weekly_aims(request.baseline.weekly_distance_m, target, volumes, first)
+    most = _distance(target * (1 + WEEKLY_TARGET_MATCH), unit)
+    started = "\nStarted weeks count by their actual volume." if first > 1 else ""
+    return started + "".join(
+        f"\nWeek {n}: aim {_distance(aim, unit)}, from "
+        f"{_distance(aim * (1 - WEEKLY_TARGET_MATCH), unit)} to {most}."
+        for n, aim in sorted(aims.items())
+    )
+
+
 def _maintenance_prompt(request: ProposalRequest) -> str:
     unit, first, last = request.unit, request.first_week, MAINTENANCE_WEEKS
     target = "none" if request.weekly_target_m is None else _distance(request.weekly_target_m, unit)
@@ -557,7 +575,8 @@ def _maintenance_prompt(request: ProposalRequest) -> str:
 {request.starts_on}.
 Weekly volume target: {target} per week.
 {_runner(request)}
-If the exercise list is empty or there are no lifting days, give no lifting sessions.{kept}
+If the exercise list is empty or there are no lifting days, give no lifting sessions.{kept}\
+{_aims(request)}
 Give sessions for weeks {first} to {last} only."""
 
 

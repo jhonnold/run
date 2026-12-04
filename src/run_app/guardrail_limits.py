@@ -41,7 +41,7 @@ the event week matches the event distance."""
 WEEKLY_TARGET_MATCH = 0.10
 """Each week of a maintenance plan is at least its aim less this share, and at most the weekly
 volume target plus this share. The aim is the target, or `WEEKLY_INCREASE_MAX` over the highest
-earlier week or aim when that is lower. The baseline is week 0."""
+earlier week when that is lower: see `weekly_aims`."""
 
 LIGHT_QUALITY_SHARE_MAX = 0.20
 """The light quality session, one threshold run, is at most this share of its week's volume."""
@@ -62,3 +62,19 @@ def taper_weeks(distance_m: float) -> int:
 def within(value: float, limit: float) -> bool:
     """Whether `value` is at most `limit`, with the tolerance."""
     return value <= limit * (1 + TOLERANCE)
+
+
+def weekly_aims(
+    baseline_m: float, target_m: float, volumes: list[tuple[int, float]], first_week: int
+) -> dict[int, float]:
+    """The aim of each week from `first_week`, from (number, volume) pairs. A week before
+    `first_week` has started and counts by its volume only; a later week by its volume or aim."""
+    aims: dict[int, float] = {}
+    level = baseline_m
+    for number, volume in sorted(volumes):
+        if number >= first_week:
+            aims[number] = (
+                target_m if level <= 0 else min(target_m, level * (1 + WEEKLY_INCREASE_MAX))
+            )
+        level = max(level, volume, aims.get(number, 0.0))
+    return aims
