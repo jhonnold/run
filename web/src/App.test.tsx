@@ -385,7 +385,7 @@ function exercise(
 /** A light lift on the Tuesday before a threshold run, and heavy legs on Thursday. */
 const LIFTS: LiftingSession[] = [
   {
-    id: null,
+    id: 11,
     on: "2026-12-01",
     description: "Lift B",
     minutes: 10,
@@ -401,7 +401,7 @@ const LIFTS: LiftingSession[] = [
     ],
   },
   {
-    id: null,
+    id: 12,
     on: "2026-12-03",
     description: "Lift A",
     minutes: 20,
@@ -457,6 +457,11 @@ const PLAN: Plan = {
 
 const NO_PLANS: Plans = { active: null, pending: null };
 
+const PLAN_PLANS: Plans = {
+  active: { ...PLAN, state: "active", approvedAt: "2026-11-29T17:00:00" },
+  pending: null,
+};
+
 const LIMITS: GuardrailLimits = {
   weeklyIncreaseMax: 0.1,
   longRunShareMax: 1 / 3,
@@ -489,7 +494,26 @@ function predictionsWith(prediction: Prediction | null): PredictionsClient {
   return { get: () => Promise.resolve(prediction) };
 }
 
-/** Plans kept in memory: approve makes the pending plan active, reject drops it. */
+/** The plans with the changes on the lifting session of the id. */
+function changeLift(
+  plans: Plans,
+  liftId: number,
+  changes: Partial<LiftingSession>,
+): Plans {
+  const change = (plan: Plan | null): Plan | null =>
+    plan && {
+      ...plan,
+      lifts: plan.lifts.map((lift) =>
+        lift.id === liftId ? { ...lift, ...changes } : lift,
+      ),
+    };
+  return { active: change(plans.active), pending: change(plans.pending) };
+}
+
+/**
+ * Plans kept in memory: approve makes the pending plan active, reject drops it. A switch of the
+ * profile keeps the exercises; a hand mark completes the lifting session and undo plans it again.
+ */
 function plansWith(
   plans: Plans,
   overrides: Partial<PlansClient> = {},
@@ -510,9 +534,27 @@ function plansWith(
       return Promise.resolve(current);
     },
     guardrails: () => Promise.resolve(LIMITS),
-    setProfile: () => Promise.reject(new PlansError("Not in this test.")),
-    mark: () => Promise.reject(new PlansError("Not in this test.")),
-    unmark: () => Promise.reject(new PlansError("Not in this test.")),
+    setProfile: (liftId, profile) => {
+      current = changeLift(current, liftId, { profile });
+      return Promise.resolve(current);
+    },
+    mark: (liftId, minutes) => {
+      current = changeLift(current, liftId, {
+        state: "completed",
+        markedAt: "2026-11-29T16:30:00Z",
+        markedMin: minutes,
+      });
+      return Promise.resolve(current);
+    },
+    unmark: (liftId) => {
+      const changes = {
+        state: "planned" as const,
+        markedAt: null,
+        markedMin: null,
+      };
+      current = changeLift(current, liftId, changes);
+      return Promise.resolve(current);
+    },
     ...overrides,
   };
 }
@@ -1123,7 +1165,7 @@ describe("Plan", () => {
     expect(days[3]).toHaveTextContent(
       "Thu 12/3LIFTLift Alegs + upper · 20 min · heavy legs",
     );
-    const card = screen.getByRole("region", { name: "Lifting session" });
+    let card = screen.getByRole("region", { name: "Lifting session" });
     expect(card).toHaveTextContent("Tue 12/1 · LiftingLift B · legs + core");
     expect(
       within(card)
@@ -1135,6 +1177,7 @@ describe("Plan", () => {
     fireEvent.click(liftA);
 
     expect(liftA).toHaveAttribute("aria-pressed", "true");
+    card = screen.getByRole("region", { name: "Lifting session" });
     expect(card).toHaveTextContent(
       "Thu 12/3 · LiftingLift A · legs + upper · 20 min",
     );
@@ -1147,6 +1190,138 @@ describe("Plan", () => {
       "Romanian deadlift3 × 840 lb",
       "Push-up2 × 12body",
     ]);
+  });
+
+  it("switches one lifting session to the gym and shows its new exercises", async () => {
+    let finish = (): void => undefined;
+    const plans = plansWith(PLAN_PLANS);
+    const setProfile = vi.fn((liftId: number) => {
+      const gym = [exercise("Leg press", "legs", 2, 8, 90)];
+      const changed = changeLift(PLAN_PLANS, liftId, {
+        profile: "gym",
+        exercises: gym,
+      });
+      return new Promise<Plans>((resolve) => {
+        finish = () => {
+          resolve(changed);
+        };
+      });
+    });
+    renderAt("/plan", { plans: { ...plans, setProfile } });
+    let card = await screen.findByRole("region", { name: "Lifting session" });
+    let equipment = within(card).getByLabelText("Equipment");
+
+    fireEvent.change(equipment, { target: { value: "gym" } });
+
+    expect(setProfile).toHaveBeenCalledWith(11, "gym");
+    expect(within(card).getByRole("status")).toHaveTextContent(
+      "Rebuilding the exercises…",
+    );
+    expect(equipment).toBeDisabled();
+    expect(
+      within(card).getByRole("button", { name: "Mark completed" }),
+    ).toBeDisabled();
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: /Lift B/ }));
+    card = screen.getByRole("region", { name: "Lifting session" });
+    equipment = within(card).getByLabelText("Equipment");
+    await act(() => {
+      finish();
+      return Promise.resolve();
+    });
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["Leg press2 × 890 lb"]);
+    expect(equipment).toHaveValue("gym");
+    expect(equipment).toBeEnabled();
+    expect(
+      within(detail).getByRole("button", { name: /Lift B/ }),
+    ).toHaveTextContent("light · gym");
+    expect(
+      within(detail).getByRole("button", { name: /Lift A/ }),
+    ).toHaveTextContent("heavy legs · home gym");
+  });
+
+  it("keeps the exercises and shows why when the switch fails", async () => {
+    const reason =
+      "No valid lifting session after 2 tries. The exercises stay as they were.";
+    const setProfile = () => Promise.reject(new PlansError(reason));
+    renderAt("/plan", {
+      plans: plansWith({ active: null, pending: PLAN }, { setProfile }),
+    });
+    const card = await screen.findByRole("region", { name: "Lifting session" });
+    const equipment = within(card).getByLabelText("Equipment");
+
+    fireEvent.change(equipment, { target: { value: "gym" } });
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(reason);
+    expect(equipment).toHaveValue("home");
+    expect(equipment).toBeEnabled();
+    expect(within(card).getAllByRole("listitem")).toHaveLength(2);
+    // A new plan takes no hand mark.
+    expect(
+      within(card).queryByRole("button", { name: "Mark completed" }),
+    ).toBeNull();
+  });
+
+  it("marks a lifting session completed with its duration, and undoes the mark", async () => {
+    const plans = plansWith(PLAN_PLANS);
+    const mark = vi.fn(plans.mark);
+    renderAt("/plan", { plans: { ...plans, mark } });
+    const card = await screen.findByRole("region", { name: "Lifting session" });
+
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Mark completed" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Mark Lift B completed",
+    });
+    const duration = within(dialog).getByLabelText("Duration (min)");
+    expect(duration).toHaveValue(10);
+    const save = within(dialog).getByRole("button", { name: "Mark completed" });
+    fireEvent.change(duration, { target: { value: "301" } });
+    expect(save).toBeDisabled();
+    fireEvent.change(duration, { target: { value: "38" } });
+    fireEvent.click(save);
+
+    expect(
+      await within(card).findByText("Completed · marked by you · 38 min"),
+    ).toBeInTheDocument();
+    expect(mark).toHaveBeenCalledWith(11, 38);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(card).getByLabelText("Equipment")).toBeDisabled();
+    expect(
+      within(card).queryByRole("button", { name: "Mark completed" }),
+    ).toBeNull();
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    const liftB = within(detail).getByRole("button", { name: /Lift B/ });
+    expect(liftB).toHaveTextContent("home gymDone");
+
+    fireEvent.click(within(card).getByRole("button", { name: "Undo" }));
+
+    expect(
+      await within(card).findByRole("button", { name: "Mark completed" }),
+    ).toBeEnabled();
+    expect(within(card).queryByText(/marked by you/)).toBeNull();
+    expect(within(card).getByLabelText("Equipment")).toBeEnabled();
+    expect(liftB).not.toHaveTextContent("Done");
+  });
+
+  it("switches no lifting session before today", async () => {
+    renderAt("/plan", {
+      plans: plansWith(PLAN_PLANS),
+      now: new Date("2026-12-02T16:00:00Z"),
+    });
+    const card = await screen.findByRole("region", { name: "Lifting session" });
+
+    expect(within(card).getByLabelText("Equipment")).toBeDisabled();
+    expect(
+      within(card).getByRole("button", { name: "Mark completed" }),
+    ).toBeEnabled();
   });
 
   it("shows the guardrail values, with the taper weeks of the event", async () => {
