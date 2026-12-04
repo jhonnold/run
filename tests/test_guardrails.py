@@ -6,7 +6,7 @@ import pytest
 from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import Guardrail, GuardrailContext, LiftingSession, Proposal, RunType
-from tests.plans import context, day, design_plan, with_run, with_week
+from tests.plans import context, day, design_plan, run, with_run, with_week
 
 Breaker = Callable[[Proposal, GuardrailContext], tuple[Proposal, GuardrailContext]]
 
@@ -36,6 +36,33 @@ BREAKERS: dict[Guardrail, Breaker] = {
     Guardrail.DISRUPTIONS: _plan(
         lambda p: with_run(with_run(p, day(2, 5), RunType.EASY, 4), day(2, 3), RunType.EASY, 4)
     ),
+    # Week 8 is missing.
+    Guardrail.SKELETON_WEEKS: _plan(
+        lambda p: replace(p, weeks=tuple(w for w in p.weeks if w.number != 8))
+    ),
+    # An easy run on Tuesday of week 3, past the detail window.
+    Guardrail.DETAIL_WINDOW: _plan(
+        lambda p: replace(p, sessions=(*p.sessions, run(day(3, 1), RunType.EASY, 4)))
+    ),
+    # Thursday's run of week 1 moves to Friday, which is not a run day.
+    Guardrail.RUN_DAYS: _plan(
+        lambda p: replace(
+            p,
+            sessions=tuple(
+                replace(s, on=day(1, 4)) if s.on == day(1, 3) else s for s in p.sessions
+            ),
+        )
+    ),
+    # The long run of week 1 moves to Saturday, and Sunday takes the easy run.
+    Guardrail.LONG_RUN_DAY: _plan(
+        lambda p: with_run(with_run(p, day(1, 5), RunType.LONG, 8), day(1, 6), RunType.EASY, 4)
+    ),
+    # An 8 mi easy run takes 86 min at 10:42 per mile (max 75). Thursday gives back 3 mi.
+    Guardrail.SESSION_LENGTH: _plan(
+        lambda p: with_run(with_run(p, day(1, 1), RunType.EASY, 8), day(1, 3), RunType.EASY, 1)
+    ),
+    # Saturday of week 1 drops to 1 mi: the week adds up to 23 of 26 mi, 12% short.
+    Guardrail.VOLUME_MATCH: _plan(lambda p: with_run(p, day(1, 5), RunType.EASY, 1)),
 }
 
 
@@ -53,9 +80,24 @@ def test_a_breaker_fails_only_its_guardrail(guardrail: Guardrail) -> None:
     assert all(failure.detail for failure in failures)
 
 
+def test_a_skeleton_long_run_past_the_longest_session_fails() -> None:
+    template = replace(context().template, max_long_run_min=140)
+
+    failures = check(design_plan(), replace(context(), template=template))
+
+    # 14 mi at 10:42 per mile takes 150 min. The event week's 13.1 mi is the race itself.
+    assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.SESSION_LENGTH, 12)]
+
+
 def test_the_taper_weeks_grow_with_the_distance() -> None:
     assert [taper_weeks(m) for m in (5000, 10_000, 21_097.5, 42_195)] == [2, 2, 3, 4]
 
 
-def test_a_malformed_proposal_does_not_raise() -> None:
-    assert check(Proposal(weeks=(), sessions=()), context()) == []
+def test_an_empty_proposal_fails_the_structure_rules() -> None:
+    failures = check(Proposal(weeks=(), sessions=()), context())
+
+    assert {failure.guardrail for failure in failures} == {
+        Guardrail.SKELETON_WEEKS,
+        Guardrail.DETAIL_WINDOW,
+        Guardrail.LONG_RUN_DAY,
+    }
