@@ -1307,6 +1307,11 @@ export interface LiftExercise {
   loadKg: number;
 }
 
+const EQUIPMENT_PROFILES = ["home", "gym"] as const;
+
+/** Home gym: the gear of the home gym. Gym: every gear in the catalog. */
+export type EquipmentProfile = (typeof EQUIPMENT_PROFILES)[number];
+
 /** A lifting session of the detail window, with its exercises in order. */
 export interface LiftingSession {
   id: number | null;
@@ -1316,7 +1321,12 @@ export interface LiftingSession {
   minutes: number;
   groups: ExerciseGroup[];
   heavyLegs: boolean;
-  state: "planned";
+  state: "planned" | "completed";
+  profile: EquipmentProfile;
+  /** The UTC time of the hand mark, with an offset; null with no hand mark. */
+  markedAt: string | null;
+  /** The minutes of the hand mark; null with no hand mark. */
+  markedMin: number | null;
   exercises: LiftExercise[];
 }
 
@@ -1372,6 +1382,12 @@ export interface PlansClient {
   approve: (planId: number) => Promise<Plans>;
   reject: (planId: number) => Promise<Plans>;
   guardrails: () => Promise<GuardrailLimits>;
+  /** Claude rebuilds the exercises of the lifting session for the profile; this takes seconds. */
+  setProfile: (liftId: number, profile: EquipmentProfile) => Promise<Plans>;
+  /** Mark the lifting session completed by hand, with its duration in minutes. */
+  mark: (liftId: number, minutes: number) => Promise<Plans>;
+  /** Undo the hand mark: the lifting session is planned again. */
+  unmark: (liftId: number) => Promise<Plans>;
 }
 
 export class PlansError extends Error {
@@ -1519,7 +1535,13 @@ function parseLiftingSession(item: unknown): LiftingSession {
     "heavy_legs" in item &&
     typeof item.heavy_legs === "boolean" &&
     "state" in item &&
-    item.state === "planned" &&
+    (item.state === "planned" || item.state === "completed") &&
+    "profile" in item &&
+    isOneOf(EQUIPMENT_PROFILES, item.profile) &&
+    "marked_at" in item &&
+    isNullableString(item.marked_at) &&
+    "marked_min" in item &&
+    isNumberOrNull(item.marked_min) &&
     "exercises" in item &&
     Array.isArray(item.exercises)
   ) {
@@ -1531,6 +1553,9 @@ function parseLiftingSession(item: unknown): LiftingSession {
       groups: item.groups,
       heavyLegs: item.heavy_legs,
       state: item.state,
+      profile: item.profile,
+      markedAt: item.marked_at,
+      markedMin: item.marked_min,
       exercises: item.exercises.map(parseLiftExercise),
     };
   }
@@ -1655,12 +1680,39 @@ async function decidePlan(
   );
 }
 
+async function changeLift(
+  liftId: number,
+  path: "profile" | "mark",
+  init: RequestInit,
+): Promise<Plans> {
+  return parsePlans(
+    await requestJson(
+      `/api/lifting-sessions/${String(liftId)}/${path}`,
+      PlansError,
+      init,
+    ),
+  );
+}
+
+function sendJson(method: "PUT" | "POST", body: object): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
 export const plansClient: PlansClient = {
   get: async () => parsePlans(await requestJson("/api/plans", PlansError)),
   approve: (planId) => decidePlan(planId, "approve"),
   reject: (planId) => decidePlan(planId, "reject"),
   guardrails: async () =>
     parseGuardrailLimits(await requestJson("/api/guardrails", PlansError)),
+  setProfile: (liftId, profile) =>
+    changeLift(liftId, "profile", sendJson("PUT", { profile })),
+  mark: (liftId, minutes) =>
+    changeLift(liftId, "mark", sendJson("POST", { minutes })),
+  unmark: (liftId) => changeLift(liftId, "mark", { method: "DELETE" }),
 };
 
 const BUILD_STATES = ["running", "ready", "failed"] as const;
