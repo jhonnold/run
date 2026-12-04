@@ -22,8 +22,10 @@ from run_app.errors import (
     SyncInProgressError,
 )
 from run_app.managers.poller import (
+    ADJUST_SECONDS,
     CHECK_SECONDS,
     LINK_SECONDS,
+    adjust_plan,
     link_sessions,
     poll_garmin,
     poll_hevy,
@@ -368,3 +370,22 @@ def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFi
     assert calls == ["send", "send"]
     assert waits == [5, 5]
     assert "The Hevy send failed" in caplog.text
+
+
+def test_the_adjustment_job_checks_first_and_keeps_checking_after_any_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    checker = FakeLinker(RuntimeError("a bug"))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(adjust_plan(checker.link, sleep))
+
+    assert checker.calls == 2
+    assert waits == [ADJUST_SECONDS] * 2
+    assert caplog.messages == ["Checking the triggers failed"] * 2

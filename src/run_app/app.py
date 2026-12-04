@@ -6,6 +6,7 @@ from functools import partial
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy import Engine
 
 from run_app import config
 from run_app.adapters.claude import ClaudeLoginProbe, ClaudeProposer
@@ -14,6 +15,7 @@ from run_app.adapters.db import (
     SqlActivityFileStore,
     SqlActivityRouteStore,
     SqlActivityStore,
+    SqlAdjustmentStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
     SqlPlanBuildStore,
@@ -50,6 +52,7 @@ from run_app.api import (
 )
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
+from run_app.managers.adjustments import AdjustmentManager
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.garmin import GarminConnectionManager
@@ -59,7 +62,7 @@ from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
-from run_app.managers.poller import link_once, link_sessions, poll_garmin, poll_hevy
+from run_app.managers.poller import adjust_plan, link_once, link_sessions, poll_garmin, poll_hevy
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
@@ -97,8 +100,43 @@ def _hevy_api() -> HevyApi | FakeHevyApi:
             raise ValueError(msg)
 
 
+def _adjustment_manager(
+    engine: Engine,
+    proposer: ClaudeProposer | GeneratedProposer,
+    reviews: ReviewManager,
+    zones: PaceZoneManager,
+    settings: SettingsManager,
+) -> AdjustmentManager:
+    """The adjustment manager, with any adjustment that a restart stopped failed."""
+    builds = SqlPlanBuildStore(engine)
+    manager = AdjustmentManager(
+        proposer,
+        SqlAdjustmentStore(engine),
+        SqlPlanStore(engine),
+        builds=builds,
+        syncs=SqlSyncLog(engine),
+        reps=reviews,
+        hr_zones=SqlHeartRateZoneStore(engine),
+        zones=zones,
+        settings=settings,
+        calls=builds,
+        local_now=datetime.now,
+        now=partial(datetime.now, UTC),
+    )
+    manager.abandon_running()
+    return manager
+
+
+async def _cancel(task: "asyncio.Task[None] | None") -> None:
+    """Stop the job's task. A call that runs in a worker thread finishes on its own."""
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it wires every job
     engine = create_db_engine(config.database_url())
     upgrade_to_head(engine)
     app.state.health_manager = HealthManager(SqlSchemaProbe(engine))
@@ -171,6 +209,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         sessions=SqlPlanStore(engine),
     )
     app.state.sync_manager = sync_manager
+    app.state.adjustment_manager = adjustment_manager = _adjustment_manager(
+        engine, proposer, review_manager, pace_zone_manager, settings_manager
+    )
     app.state.review_manager = review_manager
     app.state.hevy_manager = hevy_manager = HevyManager(
         _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
@@ -186,7 +227,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         if config.hevy_send()
         else None
     )
+    # After the first link, so that the states are fresh. The first check runs in the background.
+    check = adjustment_manager.check_if_due
+    adjuster = asyncio.create_task(adjust_plan(check)) if config.adjust_job() else None
     yield
+    await _cancel(adjuster)
     if linker is not None:
         linker.cancel()
         with suppress(asyncio.CancelledError):

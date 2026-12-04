@@ -64,3 +64,29 @@ async def poll_hevy(
         except Exception:
             logger.exception("The Hevy send failed")
         await sleep(seconds)
+
+
+ADJUST_SECONDS = 60
+"""How often the adjustment job asks whether a trigger check is due."""
+
+
+async def adjust_plan(
+    check: Callable[[], None],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """Call `check` in a worker thread every minute until the task is cancelled.
+
+    It checks first, so that downtime is caught up. It runs apart from the sync and the link
+    job, because Claude can take minutes.
+    """
+    while True:
+        await asyncio.to_thread(adjust_once, check)
+        await sleep(ADJUST_SECONDS)
+
+
+def adjust_once(check: Callable[[], None]) -> None:
+    """Call `check` and log any error, so that a bug never ends the job or the app."""
+    try:
+        check()
+    except Exception:  # Every error is logged, and the next run tries again.
+        logger.exception("Checking the triggers failed")

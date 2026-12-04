@@ -54,6 +54,8 @@ from run_app.models import (
     RunSession,
     SessionState,
     StoredGarminKey,
+    SyncAttempt,
+    SyncHistory,
     Trigger,
     Units,
     WeeklyTemplate,
@@ -260,6 +262,16 @@ class FakeLinker:
         self.calls += 1
         if self.error is not None:
             raise self.error
+
+
+class FakeSyncHistory:
+    """The last successful sync, which a test sets."""
+
+    def __init__(self) -> None:
+        self.last_success: SyncAttempt | None = None
+
+    def history(self) -> SyncHistory:
+        return SyncHistory(self.last_success, self.last_success)
 
 
 class FakeRepSource:
