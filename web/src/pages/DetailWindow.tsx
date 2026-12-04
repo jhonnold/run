@@ -20,6 +20,7 @@ export const RUN_TYPES: Record<RunType, [string, string]> = {
   threshold: ["T", "Threshold run"],
   interval: ["I", "Intervals"],
   repetition: ["R", "Repetitions"],
+  race: ["RACE", "Tune-up race"],
 };
 
 /** A distance with 1 decimal and the unit, for example "8.0 mi". */

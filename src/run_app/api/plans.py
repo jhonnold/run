@@ -179,6 +179,8 @@ class GuardrailLimitsBody(BaseModel):
     """Week 1 of an event plan is at least this share of the baseline weekly volume."""
     long_run_share_max: float
     max_hard_days_in_a_row: int
+    tune_up_easy_days: int
+    """No hard session falls on this many days before a tune-up race."""
     taper_weeks: list[TaperWeeksBody]
     taper_week_max: float
     reduced_run_max_min: int
@@ -464,6 +466,7 @@ def get_guardrails() -> GuardrailLimitsBody:
         start_volume_min=guardrail_limits.START_VOLUME_MIN,
         long_run_share_max=guardrail_limits.LONG_RUN_SHARE_MAX,
         max_hard_days_in_a_row=guardrail_limits.MAX_HARD_DAYS_IN_A_ROW,
+        tune_up_easy_days=guardrail_limits.TUNE_UP_EASY_DAYS,
         taper_weeks=[
             TaperWeeksBody(max_distance_m=most_m, weeks=weeks)
             for most_m, weeks in guardrail_limits.TAPER_WEEKS

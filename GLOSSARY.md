@@ -60,6 +60,10 @@ One planned unit of training on one date. A session is a run session or a liftin
 
 _Avoid:_ workout (Garmin and Hevy use that word for their own records).
 
+## Fixed session
+
+A session that code places on its date. No plan change that Claude proposes moves or removes it. A tune-up race is a fixed session.
+
 ## Rest day
 
 A day of a plan with no session.

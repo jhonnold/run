@@ -465,6 +465,7 @@ const LIMITS: GuardrailLimits = {
   weeklyIncreaseMax: 0.1,
   longRunShareMax: 1 / 3,
   maxHardDaysInARow: 1,
+  tuneUpEasyDays: 1,
   taperWeeks: [
     { maxDistanceM: 10_000, weeks: 2 },
     { maxDistanceM: 21_100, weeks: 3 },
@@ -1685,7 +1686,7 @@ describe("Plan", () => {
     renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
     const card = screen.getByRole("region", { name: "Guardrails" });
 
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(10);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(12);
     expect(card).toHaveTextContent(
       "Weekly increase limitmax +10% over the highest earlier week",
     );
@@ -1706,6 +1707,12 @@ describe("Plan", () => {
     );
     expect(card).toHaveTextContent(
       "Lifting sessions on lifting daysat most 1 a day",
+    );
+    expect(card).toHaveTextContent(
+      "Tune-up raceno hard run on the day before, no other session that day",
+    );
+    expect(card).toHaveTextContent(
+      "Lifting session length2.5 min a set, within the maximum session length",
     );
     expect(card).toHaveTextContent(
       "Lifting load in peak and taper≤ 75% of the sets of the lowest build week with lifting",
@@ -2381,7 +2388,7 @@ describe("Maintenance plan", () => {
     }
 
     const card = screen.getByRole("region", { name: "Guardrails" });
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(11);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(12);
     expect(card).toHaveTextContent(
       "Weekly volume target90% of each week's aim to 110% of the target",
     );
@@ -2399,6 +2406,8 @@ describe("Maintenance plan", () => {
     expect(card).not.toHaveTextContent("Lifting load");
     expect(card).not.toHaveTextContent("event week");
     expect(card).not.toHaveTextContent("Start volume");
+    expect(card).not.toHaveTextContent("Tune-up race");
+    expect(card).toHaveTextContent("Lifting session length");
   });
 
   it("shows today's session, the week and its total on Today, with no phase", async () => {

@@ -8,7 +8,7 @@ from its exercises (ADR 3).
 from collections.abc import Sequence
 from datetime import date, timedelta
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 from run_app.errors import InvalidProposalError
 from run_app.guardrail_limits import (
@@ -23,6 +23,7 @@ from run_app.guardrail_limits import (
     START_VOLUME_MIN,
     TAPER_WEEK_MAX,
     TAPER_WEEKS,
+    TUNE_UP_EASY_DAYS,
     VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
@@ -45,6 +46,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import (
+    CLAUDE_RUN_TYPES,
     DETAIL_WEEKS,
     MAINTENANCE_WEEKS,
     MAX_PLAN_WEEKS,
@@ -97,7 +99,7 @@ def _sessions_schema(weeks: list[JsonValue]) -> dict[str, JsonValue]:
             "properties": {
                 "week": {"enum": weeks},
                 "weekday": _WEEKDAY,
-                "run_type": {"enum": [run_type.value for run_type in RunType]},
+                "run_type": {"enum": [run_type.value for run_type in CLAUDE_RUN_TYPES]},
                 "distance": _POSITIVE,
                 "description": _DESCRIPTION,
             },
@@ -183,6 +185,15 @@ class SessionBody(BaseModel):
     run_type: RunType
     distance: float = Field(gt=0)
     description: str = Field(max_length=DESCRIPTION_MAX)
+
+    @field_validator("run_type")
+    @classmethod
+    def _not_a_race(cls, run_type: RunType) -> RunType:
+        """Code places each tune-up race. Claude proposes none."""
+        if run_type not in CLAUDE_RUN_TYPES:
+            msg = "Code places each tune-up race: propose no race session."
+            raise ValueError(msg)
+        return run_type
 
 
 class LiftExerciseBody(BaseModel):
@@ -435,6 +446,8 @@ The plan must pass every one of these rules:
 - Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume. \
 The event week is exempt.
 {_HARD_DAYS}
+- Tune-up race: code places each one as a fixed session; give no session of your own on its day \
+and no hard run in the {TUNE_UP_EASY_DAYS} day before; count its distance in the week's volume.
 - Lifting load: the lifting load of each peak and taper week is at most \
 {_percent(LIFTING_DROP_MAX)} of the lowest build week with lifting.
 - Taper: the last weeks, the event week included, have the phase taper ({tapers}). Each taper \

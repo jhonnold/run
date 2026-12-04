@@ -21,6 +21,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SkeletonWeek,
+    TuneUpRace,
     Weekday,
     WeeklyTemplate,
 )
@@ -147,6 +148,29 @@ def context() -> GuardrailContext:
         ),
         gym_exercises=allowed(FULL_GYM),
     )
+
+
+RACE_A = TuneUpRace("City 10K", 10_000, day(1, 6))
+"""A 10K on Sunday of week 1, the long run day."""
+RACE_B = TuneUpRace("Winter Half", 21_097.5, day(12, 4))
+"""A half marathon on Friday of week 12: a skeleton week, a day with no run, and longer than the
+maximum session length."""
+
+
+def race(tune_up: TuneUpRace) -> RunSession:
+    return RunSession(tune_up.run_on, RunType.RACE, tune_up.distance_m, ZONE_OF[RunType.RACE])
+
+
+def tune_up_plan() -> Proposal:
+    """The design plan with race A in place of the 8 mi long run of week 1, which falls to 24.2 mi
+    and has no long run, and race B in week 12."""
+    plan = design_plan()
+    sessions = tuple(s for s in plan.sessions if s.on != RACE_A.run_on)
+    return replace(plan, sessions=(*sessions, race(RACE_A), race(RACE_B)))
+
+
+def tune_up_context() -> GuardrailContext:
+    return replace(context(), event=replace(HALF, tune_ups=(RACE_A, RACE_B)))
 
 
 def with_week(

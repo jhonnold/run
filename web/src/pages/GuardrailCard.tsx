@@ -49,6 +49,11 @@ function maintenanceRows(limits: GuardrailLimits): [string, string][] {
   ];
 }
 
+/** The days before a tune-up race, for example "the day before" or "the 2 days before". */
+function daysBefore(days: number): string {
+  return days === 1 ? "the day before" : `the ${String(days)} days before`;
+}
+
 function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
   const maintenance = plan?.kind === "maintenance";
   return [
@@ -69,6 +74,14 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       `max ${percent(limits.longRunShareMax)}${maintenance ? "" : " · event week exempt"}`,
     ],
     ["Hard days in a row", `max ${String(limits.maxHardDaysInARow)}`],
+    ...(maintenance
+      ? []
+      : [
+          [
+            "Tune-up race",
+            `no hard run on ${daysBefore(limits.tuneUpEasyDays)}, no other session that day`,
+          ] as [string, string],
+        ]),
     [
       "No heavy legs the day before a hard session or long run",
       `heavy = ≥ ${String(limits.heavyLegSets)} loaded legs sets`,
@@ -82,6 +95,10 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
     ],
     ["Lifting exercises", "the session's equipment profile allows them"],
     ["Lifting sessions on lifting days", "at most 1 a day"],
+    [
+      "Lifting session length",
+      `${String(limits.minutesPerSet)} min a set, within the maximum session length`,
+    ],
     ...(maintenance
       ? []
       : [

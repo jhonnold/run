@@ -17,14 +17,19 @@ from run_app.models import (
     LiftingSession,
     Phase,
     Proposal,
+    RunSession,
     RunType,
+    TuneUpRace,
     Weekday,
 )
 from run_app.plan import week_of
 from tests.plans import (
     GEAR,
+    HALF,
     LB_KG,
     MILE_M,
+    RACE_A,
+    RACE_B,
     STARTS_ON,
     allowed,
     context,
@@ -33,7 +38,10 @@ from tests.plans import (
     maintenance,
     maintenance_context,
     maintenance_plan,
+    race,
     run,
+    tune_up_context,
+    tune_up_plan,
     with_run,
     with_week,
     without_lifts,
@@ -128,8 +136,11 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(lambda p: with_week(p, 1, volume_mi=27)),
     ],
     # The first week of the event plan is near the recent weekly miles, not near zero: from a 36 mi
-    # baseline, week 1 at 26 mi is 72% (min 75%).
-    Guardrail.START_VOLUME: [_context(lambda c: replace(c, baseline_weekly_m=36 * MILE_M))],
+    # baseline, week 1 at 26 mi is 72% (min 75%), and 74% just fails.
+    Guardrail.START_VOLUME: [
+        _context(lambda c: replace(c, baseline_weekly_m=36 * MILE_M)),
+        _context(lambda c: replace(c, baseline_weekly_m=26 / 0.74 * MILE_M)),
+    ],
     # A 13 mi long run is 36% of the 36 mi of week 7.
     Guardrail.LONG_RUN_SHARE: [_plan(lambda p: with_week(p, 7, long_run_mi=13))],
     # Thursday of week 1 turns to threshold, the day after Wednesday's threshold run.
@@ -369,26 +380,75 @@ MAINTENANCE_BREAKERS: dict[Guardrail, list[Breaker]] = {
 }
 """Each changes one week of the maintenance plan, or its context."""
 
-CASES = [
-    pytest.param(design_plan, context, guardrail, breaker, id=f"{guardrail}-{index}")
-    for guardrail, breakers in BREAKERS.items()
-    for index, breaker in enumerate(breakers)
-] + [
-    pytest.param(
-        maintenance_plan,
-        maintenance_context,
-        guardrail,
-        breaker,
-        id=f"maintenance-{guardrail}-{index}",
-    )
-    for guardrail, breakers in MAINTENANCE_BREAKERS.items()
-    for index, breaker in enumerate(breakers)
-]
+
+def _without(proposal: Proposal, on: date) -> Proposal:
+    return replace(proposal, sessions=tuple(s for s in proposal.sessions if s.on != on))
+
+
+def _with(proposal: Proposal, session: RunSession) -> Proposal:
+    return replace(proposal, sessions=(*proposal.sessions, session))
+
+
+TUNE_UP_BREAKERS: dict[Guardrail, list[Breaker]] = {
+    Guardrail.TUNE_UP: [
+        # Race B moves to Saturday.
+        _plan(
+            lambda p: _with(_without(p, RACE_B.run_on), race(replace(RACE_B, run_on=day(12, 5))))
+        ),
+        # Race B's session is a 10K on its date.
+        _plan(
+            lambda p: _with(_without(p, RACE_B.run_on), race(replace(RACE_B, distance_m=10_000)))
+        ),
+        # Race B has no session.
+        _plan(lambda p: _without(p, RACE_B.run_on)),
+        # Saturday of week 1, the day before race A, is a threshold run.
+        _plan(lambda p: with_run(p, day(1, 5), RunType.THRESHOLD, 4)),
+        # An easy mile on Sunday of week 1, the day of race A.
+        _plan(lambda p: _with(p, run(RACE_A.run_on, RunType.EASY, 1))),
+        # Sunday is a lifting day, and Friday's lift of week 1 comes again on it, the day of race A.
+        lambda p, c: (
+            _with_lift(p, replace(p.lifts[1], on=RACE_A.run_on)),
+            _lifting_days(Weekday.MONDAY, Weekday.FRIDAY, Weekday.SUNDAY)(c),
+        ),
+        # A 5K race session on Tuesday of week 3, which is no tune-up race.
+        _plan(lambda p: _with(p, race(replace(RACE_A, distance_m=5000, run_on=day(3, 1))))),
+    ],
+}
+"""Each changes one tune-up race of the design plan with races A and B."""
+
+CASES = (
+    [
+        pytest.param(design_plan, context, guardrail, breaker, id=f"{guardrail}-{index}")
+        for guardrail, breakers in BREAKERS.items()
+        for index, breaker in enumerate(breakers)
+    ]
+    + [
+        pytest.param(
+            maintenance_plan,
+            maintenance_context,
+            guardrail,
+            breaker,
+            id=f"maintenance-{guardrail}-{index}",
+        )
+        for guardrail, breakers in MAINTENANCE_BREAKERS.items()
+        for index, breaker in enumerate(breakers)
+    ]
+    + [
+        pytest.param(tune_up_plan, tune_up_context, guardrail, breaker, id=f"{guardrail}-{index}")
+        for guardrail, breakers in TUNE_UP_BREAKERS.items()
+        for index, breaker in enumerate(breakers)
+    ]
+)
 
 
 def test_the_design_plan_passes() -> None:
     assert check(design_plan(), context()) == []
     assert check(without_lifts(design_plan()), context()) == []
+    # Week 1 at 26 mi is 75% of the baseline.
+    assert check(design_plan(), replace(context(), baseline_weekly_m=26 / 0.75 * MILE_M)) == []
+    # Race A takes the place of the long run, and race B is on a skeleton week's Friday with no
+    # run, longer than the maximum session length.
+    assert check(tune_up_plan(), tune_up_context()) == []
 
 
 @pytest.mark.parametrize(
@@ -469,6 +529,15 @@ def test_failures_before_the_first_week_do_not_count() -> None:
     )
     failures = check(maintenance(seam), replace(maintenance_context(), first_week=3))
     assert (Guardrail.HEAVY_LEGS, 3) in {(f.guardrail, f.week) for f in failures}
+    # A kept threshold run on Sunday of week 2 fails in week 2 with a tune-up race on Monday of
+    # week 3, so it does not count from week 3.
+    monday = TuneUpRace("Monday 5K", 5000, day(3, 0))
+    seam = _with(with_run(design_plan(), day(2, 6), RunType.THRESHOLD, 4), race(monday))
+    races = replace(context(), event=replace(HALF, tune_ups=(monday,)))
+    tune_up = {f.week for f in check(seam, races) if f.guardrail == Guardrail.TUNE_UP}
+    assert tune_up == {2}
+    rebuild = check(seam, replace(races, first_week=3))
+    assert Guardrail.TUNE_UP not in {f.guardrail for f in rebuild}
 
 
 def test_each_lift_has_the_exercises_of_its_own_equipment_profile() -> None:

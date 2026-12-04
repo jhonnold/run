@@ -549,13 +549,26 @@ class RunReview:
 
 
 @dataclass(frozen=True)
+class TuneUpRace:
+    """An extra event that the plan holds as a fixed session on its date."""
+
+    name: str
+    distance_m: float
+    run_on: date
+
+
+@dataclass(frozen=True)
 class Event:
-    """A race with a distance and a date, and the goal time in seconds."""
+    """A race with a distance and a date, and the goal time in seconds.
+
+    A goal event carries its tune-up races, in date order.
+    """
 
     name: str
     distance_m: float
     run_on: date
     goal_s: float
+    tune_ups: tuple[TuneUpRace, ...] = ()
 
 
 class Phase(StrEnum):
@@ -566,13 +579,17 @@ class Phase(StrEnum):
 
 
 class RunType(StrEnum):
-    """The type of a run session. Threshold, interval and repetition runs are hard sessions."""
+    """The type of a run session. Threshold, interval and repetition runs are hard sessions.
+
+    A race is a tune-up race: a fixed session that code places, not a hard session.
+    """
 
     EASY = "easy"
     LONG = "long"
     THRESHOLD = "threshold"
     INTERVAL = "interval"
     REPETITION = "repetition"
+    RACE = "race"
 
 
 class SessionState(StrEnum):
@@ -717,6 +734,7 @@ class Guardrail(StrEnum):
     START_VOLUME = "start_volume"
     LONG_RUN_SHARE = "long_run_share"
     HARD_DAYS = "hard_days"
+    TUNE_UP = "tune_up"
     HEAVY_LEGS = "heavy_legs"
     TAPER = "taper"
     DISRUPTIONS = "disruptions"

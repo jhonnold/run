@@ -39,8 +39,12 @@ ZONE_OF: dict[RunType, PaceZoneName] = {
     RunType.THRESHOLD: PaceZoneName.THRESHOLD,
     RunType.INTERVAL: PaceZoneName.INTERVAL,
     RunType.REPETITION: PaceZoneName.REPETITION,
+    RunType.RACE: PaceZoneName.THRESHOLD,
 }
-"""The pace zone of each run type. Code sets it, Claude does not."""
+"""The pace zone of each run type. Code sets it, Claude does not. A tune-up race of 10K to the
+half marathon runs near threshold."""
+CLAUDE_RUN_TYPES = tuple(run_type for run_type in RunType if run_type != RunType.RACE)
+"""The run types that Claude may propose. Code places each tune-up race."""
 
 
 def plan_start(today: date) -> date:
