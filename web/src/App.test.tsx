@@ -26,6 +26,8 @@ import type {
   HealthClient,
   HomeGym,
   ListedActivity,
+  PaceZones,
+  PaceZonesClient,
   RunReview,
   Route,
   RunReviewClient,
@@ -257,6 +259,31 @@ function FakeMapView({ route, onReady }: MapViewProps): ReactElement {
   return <div>Map of {route.points.length} points</div>;
 }
 
+/** The pace zones from a 10K in 44:10, from the backend's known pairs. */
+const ZONES_10K: PaceZones = {
+  result: {
+    name: "10K",
+    distanceM: 10_000,
+    durationS: 2650,
+    runOn: "2026-10-31",
+    garminId: null,
+  },
+  zones: [
+    { name: "easy", slowSPerKm: 374.22, fastSPerKm: 312.45 },
+    { name: "threshold", slowSPerKm: 284.89, fastSPerKm: 271.75 },
+    { name: "interval", slowSPerKm: 255.43, fastSPerKm: 245.04 },
+    { name: "repetition", slowSPerKm: 235.54, fastSPerKm: 226.82 },
+  ],
+};
+
+function paceZonesWith(zones: PaceZones | null): PaceZonesClient {
+  return {
+    get: () => Promise.resolve(zones),
+    preview: () => Promise.reject(new Error("No preview.")),
+    log: () => Promise.reject(new Error("No log.")),
+  };
+}
+
 interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
@@ -264,6 +291,7 @@ interface Clients {
   activities?: ActivitiesClient;
   review?: RunReviewClient;
   settings?: SettingsClient;
+  paceZones?: PaceZonesClient;
   mapView?: MapViewComponent;
 }
 
@@ -276,6 +304,7 @@ function renderAt(
     activities = () => Promise.resolve([]),
     review = () => Promise.reject(new Error("No such activity.")),
     settings = settingsWith(),
+    paceZones = paceZonesWith(null),
     mapView = FakeMapView,
   }: Clients = {},
 ): void {
@@ -288,6 +317,7 @@ function renderAt(
         activities={activities}
         review={review}
         settings={settings}
+        paceZones={paceZones}
         mapView={mapView}
         clock={() => NOW}
       />
@@ -496,6 +526,47 @@ describe("Garmin key expiry", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       `${text} · Replace key`,
     );
+  });
+});
+
+describe("Pace zones", () => {
+  function zoneRows(): string[] {
+    return within(screen.getByRole("region", { name: "Pace zones" }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+  }
+
+  it("shows each zone in miles and the result it came from", async () => {
+    renderAt("/plan", { paceZones: paceZonesWith(ZONES_10K) });
+
+    expect(
+      await screen.findByText("Calculated from 10K · Oct 31, 2026 · 44:10"),
+    ).toBeInTheDocument();
+    expect(zoneRows()).toEqual([
+      "EEasy8:23–10:02 /mi",
+      "TThreshold7:17–7:38 /mi",
+      "IInterval6:34–6:51 /mi",
+      "RRepetition6:05–6:19 /mi",
+    ]);
+  });
+
+  it("shows the zones in kilometers", async () => {
+    renderAt("/plan", {
+      paceZones: paceZonesWith(ZONES_10K),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    expect(await screen.findByText("4:32–4:45 /km")).toBeInTheDocument();
+  });
+
+  it("asks for a result before the first one", async () => {
+    renderAt("/plan");
+
+    expect(
+      await screen.findByText(
+        "Log a race or time trial to calculate your pace zones.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 

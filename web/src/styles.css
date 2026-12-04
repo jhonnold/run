@@ -1536,3 +1536,43 @@ a.activity-name:hover {
 .card .exercise {
   background: var(--surface-2);
 }
+
+/* Pace zones */
+
+.zones {
+  gap: 6px;
+  padding: 16px;
+}
+
+.zones__source {
+  margin: 0;
+  font-size: 12px;
+}
+
+.zones__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.zone {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.zone__code,
+.zone__range {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.zone__name {
+  color: var(--text-2);
+  font-size: 13px;
+}

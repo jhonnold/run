@@ -7,6 +7,7 @@ import {
   fetchActivities,
   fetchRunReview,
   fetchSyncStatus,
+  paceZonesClient,
   settingsClient,
   syncNow,
 } from "./api";
@@ -681,5 +682,98 @@ describe("the settings client", () => {
     await expect(
       settingsClient.saveWeeklyTemplate({ ...template, runDays: [] }),
     ).rejects.toThrow("Pick at least one run day.");
+  });
+});
+
+describe("the pace zones client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const body = {
+    method: "Daniels VDOT",
+    vdot: 46.263,
+    result: {
+      name: "10K",
+      distance_m: 10000,
+      duration_s: 2650,
+      run_on: "2026-10-31",
+      garmin_id: null,
+    },
+    zones: [
+      { name: "threshold", slow_s_per_km: 284.89, fast_s_per_km: 271.75 },
+    ],
+  };
+
+  it("reads the zones, or none before the first result", async () => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+    await expect(paceZonesClient.get()).resolves.toEqual({
+      result: {
+        name: "10K",
+        distanceM: 10000,
+        durationS: 2650,
+        runOn: "2026-10-31",
+        garminId: null,
+      },
+      zones: [{ name: "threshold", slowSPerKm: 284.89, fastSPerKm: 271.75 }],
+    });
+
+    stubFetch(() => Promise.resolve(Response.json(null)));
+    await expect(paceZonesClient.get()).resolves.toBeNull();
+  });
+
+  it("fails on a zone it does not know", async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ ...body, zones: [{ ...body.zones[0], name: "M" }] }),
+      ),
+    );
+
+    await expect(paceZonesClient.get()).rejects.toThrow("invalid response");
+  });
+
+  it("posts a hand entry in snake case and a Garmin run by its id", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json(body, { status: 201 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await paceZonesClient.log({
+      distanceM: 10000,
+      durationS: 2650,
+      runOn: "2026-10-31",
+      name: "10K",
+    });
+    await paceZonesClient.preview({ garminId: 1000 });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/results",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          distance_m: 10000,
+          duration_s: 2650,
+          run_on: "2026-10-31",
+          name: "10K",
+        }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/pace-zones/preview",
+      expect.objectContaining({ body: JSON.stringify({ garmin_id: 1000 }) }),
+    );
+  });
+
+  it("gives the reason of a failed field validation", async () => {
+    const detail = [
+      { loc: ["body"], msg: "Value error, Pick a run.", type: "value_error" },
+    ];
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 422 })),
+    );
+
+    await expect(paceZonesClient.log({ garminId: 1 })).rejects.toThrow(
+      /^Pick a run\.$/,
+    );
   });
 });

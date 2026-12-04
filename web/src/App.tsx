@@ -7,6 +7,7 @@ import {
   fetchHealth,
   fetchRunReview,
   garminClient,
+  paceZonesClient,
   settingsClient,
   syncClient,
 } from "./api";
@@ -14,6 +15,7 @@ import type {
   ActivitiesClient,
   GarminClient,
   HealthClient,
+  PaceZonesClient,
   RunReviewClient,
   SettingsClient,
   SyncClient,
@@ -25,6 +27,7 @@ import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
+import { Plan } from "./pages/Plan";
 import { RunReviewPage } from "./pages/RunReview";
 import { Settings } from "./pages/Settings";
 import { Setup } from "./pages/Setup";
@@ -43,6 +46,7 @@ interface AppProps {
   activities?: ActivitiesClient;
   review?: RunReviewClient;
   settings?: SettingsClient;
+  paceZones?: PaceZonesClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
   clock?: () => Date;
@@ -51,7 +55,7 @@ interface AppProps {
 const systemClock = (): Date => new Date();
 
 /** Pages that are built. Every other navigation entry shows a placeholder. */
-const BUILT = new Set(["/", "/activities", "/settings"]);
+const BUILT = new Set(["/", "/activities", "/plan", "/settings"]);
 
 export function App({
   getHealth = fetchHealth,
@@ -60,6 +64,7 @@ export function App({
   activities = fetchActivities,
   review = fetchRunReview,
   settings = settingsClient,
+  paceZones = paceZonesClient,
   mapView = MapView,
   clock = systemClock,
 }: AppProps): ReactElement {
@@ -79,6 +84,7 @@ export function App({
                 path="/activities/:garminId"
                 element={<RunReviewPage getReview={review} MapView={mapView} />}
               />
+              <Route path="/plan" element={<Plan paceZones={paceZones} />} />
               <Route path="/settings" element={<Settings />} />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
