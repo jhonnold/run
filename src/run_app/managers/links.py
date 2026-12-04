@@ -1,16 +1,25 @@
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from typing import Protocol
 
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
-from run_app.links import choose_link, link_key, link_preview, link_sessions, plan_week
+from run_app.links import (
+    choose_link,
+    link_key,
+    link_preview,
+    link_sessions,
+    mobility_state,
+    plan_week,
+)
 from run_app.models import (
     Activity,
     ActivityType,
     LiftingSession,
     LinkChoices,
     LinkPreview,
+    MobilitySession,
     Plan,
     PlanSession,
     RunSession,
@@ -18,6 +27,7 @@ from run_app.models import (
     SkeletonWeek,
 )
 from run_app.plan import week_of
+from run_app.recovery import optional_through
 
 NOT_IN_PLAN = "This activity is not in the active plan."
 OTHER_WEEK = "Pick a session in the week of the activity."
@@ -29,10 +39,15 @@ class LinkStore(Protocol):
     def active(self) -> Plan | None: ...
 
     def save_links(
-        self, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+        self,
+        plan_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        mobility: Sequence[MobilitySession] = (),
     ) -> None:
-        """Store the linked activity and the state of each session, by its id. Only the active
-        plan changes, and a lift with a hand mark stays completed."""
+        """Store the linked activity and the state of each session, by its id, and the state of
+        each mobility session. Only the active plan changes, and a session with a hand mark stays
+        completed."""
         ...
 
     def unplanned_by_hand(self) -> frozenset[int]:
@@ -106,8 +121,14 @@ class LinkManager:
                 plan, plan.sessions, plan.lifts, self._plans.unplanned_by_hand()
             )
             changed_runs, changed_lifts = _changed(plan.sessions, runs), _changed(plan.lifts, lifts)
-            if changed_runs or changed_lifts:
-                self._plans.save_links(plan.id, changed_runs, changed_lifts)
+            excused = optional_through(plan)
+            mobility = [
+                replace(m, state=state)
+                for m in plan.mobility
+                if (state := mobility_state(m, self._today(), excused)) is not m.state
+            ]
+            if changed_runs or changed_lifts or mobility:
+                self._plans.save_links(plan.id, changed_runs, changed_lifts, mobility)
 
     def choices(self, garmin_id: int) -> LinkChoices:
         """The sessions of the activity's plan week that fit its type, by date, and its session
@@ -199,9 +220,12 @@ class LinkManager:
         lifts: Sequence[LiftingSession],
         removed: frozenset[int],
     ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
-        """The link function over the activities of the plan. It takes no lock."""
+        """The link function over the activities of the plan. It takes no lock. Week 1 of a
+        recovery block is optional."""
         activities = self._activities.list(since=plan.starts_on)
-        return link_sessions(runs, lifts, activities, self._today(), removed)
+        return link_sessions(
+            runs, lifts, activities, self._today(), removed, excused_through=optional_through(plan)
+        )
 
 
 def _changed[S: RunSession | LiftingSession](old: Sequence[S], new: Sequence[S]) -> list[S]:

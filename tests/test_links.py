@@ -38,6 +38,7 @@ from run_app.models import (
     SessionState,
 )
 from run_app.plan import ZONE_OF
+from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
     FakePlanBuildStore,
@@ -46,7 +47,16 @@ from tests.fakes import (
     a_run,
     a_strength,
 )
-from tests.plans import HALF, MILE_M, STARTS_ON, day, design_plan, run
+from tests.plans import (
+    HALF,
+    MAINTENANCE_TEMPLATE,
+    MILE_M,
+    STARTS_ON,
+    ZONES,
+    day,
+    design_plan,
+    run,
+)
 
 TODAY = day(1, 3)
 """Thursday of week 1."""
@@ -197,15 +207,26 @@ def test_a_run_well_short_of_the_plan_is_partial() -> None:
     ]
 
 
-def test_a_session_with_no_activity_is_missed_after_its_day() -> None:
+@pytest.mark.parametrize(
+    ("excused_through", "wednesday"),
+    [
+        (None, SessionState.MISSED),
+        (WED, SessionState.SKIPPED),
+        (TUE, SessionState.MISSED),
+        (day(1, 6), SessionState.SKIPPED),
+    ],
+    ids=["not excused", "excused through its day", "excused the day before", "excused ahead"],
+)
+def test_a_session_with_no_activity_is_missed_after_its_day_unless_excused(
+    excused_through: date | None, wednesday: SessionState
+) -> None:
     runs = [session(WED, 8000), session(TODAY, 8000), session(TUE, 8000)]
-    linked, _ = link_sessions(runs, [], [ran(1, TUE, 8000)], TODAY)
-    assert [s.state for s in linked] == [
-        SessionState.MISSED,
-        SessionState.PLANNED,
-        SessionState.COMPLETED,
-    ]
-    late, _ = link_sessions(linked, [], [ran(1, TUE, 8000), ran(2, WED, 8000)], TODAY)
+    linked, _ = link_sessions(runs, [], [ran(1, TUE, 8000)], TODAY, excused_through=excused_through)
+    assert [s.state for s in linked] == [wednesday, SessionState.PLANNED, SessionState.COMPLETED]
+    # A run that syncs late completes it, skipped or missed.
+    late, _ = link_sessions(
+        linked, [], [ran(1, TUE, 8000), ran(2, WED, 8000)], TODAY, excused_through=excused_through
+    )
     assert late[0].state is SessionState.COMPLETED
 
 
@@ -481,6 +502,49 @@ def test_after_downtime_one_link_misses_every_past_session() -> None:
 
     assert _states(plans) == [SessionState.MISSED] * 7
     assert len(plans.saved_links) == 1
+
+
+def test_week_1_of_a_recovery_block_is_skipped_not_missed_and_week_2_is_missed() -> None:
+    # Runs Wed, Thu and Sun of week 1, then Tue, Wed, Sat and Sun; mobility Tue and Thu.
+    block = recovery_block(STARTS_ON, 2, MAINTENANCE_TEMPLATE, ZONES, 40 * MILE_M, today=STARTS_ON)
+    runs = tuple(replace(s, id=100 + i) for i, s in enumerate(block.sessions))
+    tuesday, thursday = (replace(m, id=200 + i) for i, m in enumerate(block.mobility))
+    plan = Plan(
+        1,
+        PlanKind.RECOVERY,
+        PlanState.ACTIVE,
+        None,
+        STARTS_ON,
+        40 * MILE_M,
+        block.weeks,
+        runs,
+        MARK.at,
+        mobility=(replace(tuesday, mark=MARK), thursday),
+    )
+    plans = FakePlanStore(FakePlanBuildStore(), plan)
+    manager = LinkManager(
+        plans,
+        FakeActivityLookup(ran(1, day(1, 3), 11_200)),
+        today=lambda: day(2, 4),
+        now=lambda: MARK.at,
+    )
+
+    manager.link()
+    manager.link()
+
+    linked = plans.get(1)
+    assert linked is not None
+    skipped = SessionState.SKIPPED
+    assert [s.state for s in linked.sessions] == [
+        *[skipped, DONE, skipped],
+        *[MISSED, MISSED, PLANNED, PLANNED],
+    ]
+    assert [m.state for m in linked.mobility] == [DONE, skipped]
+    assert len(plans.saved_links) == 1
+    # A mobility session alone that changes is saved too.
+    plans.plans[0] = replace(linked, mobility=(linked.mobility[0], thursday))
+    manager.link()
+    assert plans.plans[0] == linked
 
 
 def _manager(plans: FakePlanStore, *activities: Activity) -> LinkManager:
