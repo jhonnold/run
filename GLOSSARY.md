@@ -12,6 +12,10 @@ _Avoid:_ race (as the general term), target.
 
 The finish time that you want at the goal event.
 
+## Predicted range
+
+The finish time range that code predicts for an event from the most recent result and the longest run of the baseline. A goal faster than the predicted range gets a warning, and you can keep it.
+
 ## Plan
 
 The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active.
