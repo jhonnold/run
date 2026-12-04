@@ -7388,51 +7388,93 @@ describe("a recovery block", () => {
     ).toBeNull();
   });
 
-  it("after the block, says code builds the maintenance plan", async () => {
-    renderBlock(RESULT, new Date(2026, 11, 14, 7));
+  it.each([
+    ["no build", null],
+    ["a failed event build", buildOf(EVENT, { state: "failed" })],
+    ["a rejected event plan", buildOf(EVENT, { state: "ready" })],
+  ])(
+    "after the block with %s, says code builds the maintenance plan",
+    async (_, latest) => {
+      renderAt("/plan", {
+        plans: plansWith(RECOVERY_PLANS, {
+          eventResult: () => Promise.resolve(RESULT),
+        }),
+        builds: buildsWith([latest]),
+        now: new Date(2026, 11, 14, 7),
+      });
 
-    const next = await screen.findByRole("region", { name: "What comes next" });
-    expect(within(next).getByText("Next · now")).toBeVisible();
-    expect(
-      within(next).getByText(
-        "The recovery block has ended. Code builds your maintenance plan now.",
-      ),
-    ).toBeVisible();
-    expect(
-      within(next).queryByRole("button", { name: "Try again" }),
-    ).toBeNull();
-  });
+      const next = await screen.findByRole("region", {
+        name: "What comes next",
+      });
+      expect(within(next).getByText("Next · now")).toBeVisible();
+      expect(
+        await within(next).findByText("Maintenance plan · 25 mi/week"),
+      ).toBeVisible();
+      expect(
+        within(next).getByText(
+          "The recovery block has ended. Code builds your maintenance plan now.",
+        ),
+      ).toBeVisible();
+      expect(
+        within(next).queryByRole("button", { name: "Try again" }),
+      ).toBeNull();
+    },
+  );
 
-  it("after a failed maintenance build, the runner tries again", async () => {
-    const targets: number[] = [];
-    renderAt("/plan", {
-      plans: plansWith(RECOVERY_PLANS),
-      builds: buildsWith(
-        [maintenanceBuild({ state: "failed", error: "Claude is down." })],
+  it.each([
+    [
+      "failed",
+      "The recovery block has ended, and your maintenance plan could not be built. Code tries again once a day, or you can try again now.",
+    ],
+    [
+      "ready",
+      "The recovery block has ended, and no maintenance plan waits for your approval. You can build one now.",
+    ],
+  ] as const)(
+    "after a %s maintenance build and no plan waiting, the runner tries again once",
+    async (state, text) => {
+      const targets: number[] = [];
+      let finish = (): void => undefined;
+      const builds = buildsWith(
+        [maintenanceBuild({ state, error: "Claude is down." })],
         [],
         targets,
-      ),
-      now: new Date(2026, 11, 14, 7),
-    });
+      );
+      renderAt("/plan", {
+        plans: plansWith(RECOVERY_PLANS),
+        builds: {
+          ...builds,
+          startMaintenance: (weeklyTargetM) =>
+            new Promise<PlanBuild>((resolve) => {
+              finish = () => {
+                resolve(builds.startMaintenance(weeklyTargetM));
+              };
+            }),
+        },
+        now: new Date(2026, 11, 14, 7),
+      });
 
-    const next = await screen.findByRole("region", { name: "What comes next" });
-    expect(
-      within(next).getByText(
-        "The recovery block has ended, and your maintenance plan could not be built. Code tries again once a day, or you can try again now.",
-      ),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("region", { name: "Plan build" }),
-    ).toHaveTextContent("Claude is down.");
-    fireEvent.click(within(next).getByRole("button", { name: "Try again" }));
+      const next = await screen.findByRole("region", {
+        name: "What comes next",
+      });
+      expect(await within(next).findByText(text)).toBeVisible();
+      expect(
+        screen.queryByRole("region", { name: "Plan build" }) !== null,
+      ).toBe(state === "failed");
+      const again = within(next).getByRole("button", { name: "Try again" });
+      fireEvent.click(again);
+      fireEvent.click(again);
+      expect(again).toBeDisabled();
+      finish();
 
-    expect(
-      await screen.findByRole("dialog", {
-        name: "Building your maintenance plan",
-      }),
-    ).toBeInTheDocument();
-    expect(targets).toEqual([20 * METERS_PER_MILE]);
-  });
+      expect(
+        await screen.findByRole("dialog", {
+          name: "Building your maintenance plan",
+        }),
+      ).toBeInTheDocument();
+      expect(targets).toEqual([20 * METERS_PER_MILE]);
+    },
+  );
 
   it("shows why a new try cannot start", async () => {
     renderAt("/plan", {

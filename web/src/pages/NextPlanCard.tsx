@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { Plan, PlanBuild, PlansClient } from "../api";
+import type { BuildsClient, Plan, PlanBuild, PlansClient } from "../api";
 import { targetText } from "../fields/TargetField";
 import { formatDay } from "../format";
 import { useSettings } from "../settings";
@@ -14,21 +14,23 @@ interface NextPlanCardProps {
   /** The active recovery block. */
   plan: Plan;
   plans: PlansClient;
+  builds: BuildsClient;
   /** The latest plan build that is not ready, if any. */
   build: PlanBuild | null;
   onAddEvent: () => void;
-  /** Start the failed maintenance build again. */
-  onTryAgain: () => Promise<void>;
+  /** Start the maintenance build again, with its weekly volume target. */
+  onTryAgain: (weeklyTargetM: number) => Promise<void>;
 }
 
 /**
  * What follows the recovery block: the maintenance plan, which code starts on the day after the
  * block with the saved weekly volume target, else with current fitness. When that build failed,
- * the runner can start it again.
+ * or the runner rejected its plan, the runner can start it again.
  */
 export function NextPlanCard({
   plan,
   plans,
+  builds,
   build,
   onAddEvent,
   onTryAgain,
@@ -41,6 +43,10 @@ export function NextPlanCard({
   const end = blockEnd(plan);
   const ended = isoDate(now) > end;
   const failed = build?.state === "failed" && build.kind === "maintenance";
+  // A ready maintenance build with no plan waiting: the runner rejected its plan.
+  const [rejected, setRejected] = useState<PlanBuild | null>(null);
+  const retry = ended ? (failed ? build : rejected) : null;
+  const retryM = retry?.weeklyTargetM ?? null;
   const last = fromIsoDate(end);
   const next = isoDate(
     new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1),
@@ -67,6 +73,22 @@ export function NextPlanCard({
     };
   }, [plans]);
 
+  useEffect(() => {
+    if (!ended || build !== null) return;
+    let live = true;
+    builds.latest().then(
+      (latest) => {
+        const ready =
+          latest?.state === "ready" && latest.kind === "maintenance";
+        if (live) setRejected(ready ? latest : null);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [builds, ended, build]);
+
   return (
     <section className="card" aria-label="What comes next">
       <span className="label">
@@ -81,10 +103,12 @@ export function NextPlanCard({
           ? "Starts on its own when the recovery block ends. Add an event now to build an event plan instead."
           : failed
             ? "The recovery block has ended, and your maintenance plan could not be built. Code tries again once a day, or you can try again now."
-            : "The recovery block has ended. Code builds your maintenance plan now."}
+            : rejected !== null
+              ? "The recovery block has ended, and no maintenance plan waits for your approval. You can build one now."
+              : "The recovery block has ended. Code builds your maintenance plan now."}
       </p>
       <div className="row__actions">
-        {ended && failed && (
+        {retryM !== null && (
           <button
             type="button"
             className="button button--primary"
@@ -92,7 +116,7 @@ export function NextPlanCard({
             onClick={() => {
               setBusy(true);
               setError(null);
-              onTryAgain().then(
+              onTryAgain(retryM).then(
                 () => {
                   setBusy(false);
                 },

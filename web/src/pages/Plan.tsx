@@ -321,15 +321,12 @@ export function Plan({
         <NextPlanCard
           plan={shown}
           plans={plans}
+          builds={builds}
           build={build}
           onAddEvent={() => {
             setAdding(true);
           }}
-          onTryAgain={() => {
-            const targetM = build?.weeklyTargetM ?? null;
-            if (targetM === null) {
-              return Promise.reject(new Error("This build has no target."));
-            }
+          onTryAgain={(targetM) => {
             return builds.startMaintenance(targetM).then((next) => {
               started(next);
               setOpen(true);
