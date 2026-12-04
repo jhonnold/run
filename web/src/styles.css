@@ -1983,6 +1983,33 @@ a.activity-name:hover {
   gap: 12px;
 }
 
+/*
+ * Overview: today's session beside the recent activities, then the week and the skeleton across.
+ * The adjustment card (#26) takes the column beside the session.
+ */
+@media (width >= 1024px) {
+  .today {
+    display: grid;
+    grid-auto-flow: row dense;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    align-items: start;
+    gap: 16px;
+  }
+
+  .today > * {
+    grid-column: 1 / -1;
+  }
+
+  .today > .today-session {
+    grid-column: 1;
+    align-self: stretch;
+  }
+
+  .today > .today-recent {
+    grid-column: 2;
+  }
+}
+
 /* Today's session: dark text on the accent color. */
 .today-session {
   border-color: var(--accent);

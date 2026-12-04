@@ -10,6 +10,9 @@ function daysAhead(days: number): string {
   return `${String(day.getFullYear())}-${month}-${date}`;
 }
 
+// The second test reads the plan that the first one approves.
+test.describe.configure({ mode: "serial" });
+
 // This server's proposer breaks the long run share on the first try of each build.
 test("a half marathon 16 weeks away with a goal that is much too fast: the runner keeps it, the build tries twice, and the approved plan shows", async ({
   page,
@@ -160,6 +163,9 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
   await expect(equipment).toBeEnabled();
   await expect(exercises).toHaveCount(4);
   await expect(card).not.toContainText(gymOnly);
+  await expect(
+    tuesday.getByRole("button", { name: /^LIFT/ }),
+  ).not.toContainText("· gym");
 
   // Mark Thursday's lift completed by hand, then undo the mark.
   await pick(thursday);
@@ -202,4 +208,66 @@ test("a half marathon 16 weeks away with a goal that is much too fast: the runne
   await expect(guardrails).toContainText(
     "Lifting sessions on lifting daysat most 1 a day",
   );
+});
+
+interface PlansBody {
+  active: { starts_on: string; sessions: { on: string }[] };
+}
+
+/** 9 AM local time on an ISO date. */
+function morningOf(isoDate: string): Date {
+  const [year = 0, month = 1, day = 1] = isoDate.split("-").map(Number);
+  return new Date(year, month - 1, day, 9);
+}
+
+test("Today shows the approved plan's session, rest day and week total as the Plan page does", async ({
+  page,
+  request,
+}) => {
+  const plans = (await (await request.get("/api/plans")).json()) as PlansBody;
+  const monday = plans.active.starts_on;
+  const firstRun = plans.active.sessions.map((s) => s.on).sort()[0] ?? "";
+  // The day of the week of the first run: 0 is Monday.
+  const runDay = Math.round(
+    (morningOf(firstRun).getTime() - morningOf(monday).getTime()) / 86_400_000,
+  );
+
+  await page.goto("/plan");
+  const plannedWeek = page
+    .getByRole("region", { name: "Detail window" })
+    .getByRole("region", { name: "Week 1" });
+  const total = await plannedWeek.locator(".zones__head .muted").textContent();
+  const run = plannedWeek
+    .getByRole("listitem")
+    .nth(runDay)
+    .locator(".session:not(.session--lift)")
+    .first();
+  const name = await run.locator("b").textContent();
+  const detail = (await run.locator(".muted").textContent()) ?? "";
+  const [, distance = "", range = ""] = /^(.+?) · \w+ (.+)$/.exec(detail) ?? [];
+  expect(range).toMatch(/\/mi$/);
+
+  // Monday of week 1 has no session in the default weekly template.
+  await page.clock.setFixedTime(morningOf(monday));
+  await page.goto("/");
+  await expect(
+    page.getByRole("region", { name: "Today's session" }),
+  ).toContainText("Rest day");
+  const week = page.getByRole("region", { name: "This week" });
+  const days = week.getByRole("listitem");
+  await expect(days).toHaveCount(7);
+  await expect(days.first()).toHaveAttribute("aria-current", "date");
+  await expect(days.first()).toContainText("Rest");
+  await expect(week).toContainText(new RegExp(`\\d+\\.\\d / ${total ?? ""}`));
+
+  await page.clock.setFixedTime(morningOf(firstRun));
+  await page.goto("/");
+  const session = page.getByRole("region", { name: "Today's session" });
+  await expect(session).toContainText(distance);
+  await expect(session).toContainText(range);
+  const today = days.nth(runDay);
+  await expect(today).toHaveAttribute("aria-current", "date");
+  const item = today.locator(".session:not(.week-strip__lift)").first();
+  await expect(item.locator("b")).toHaveText(name ?? "");
+  await expect(item.locator(".muted")).toHaveText(detail);
 });
