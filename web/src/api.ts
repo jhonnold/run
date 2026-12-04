@@ -2287,6 +2287,10 @@ export interface BuildsClient {
   startMaintenance: (weeklyTargetM: number) => Promise<PlanBuild>;
   /** The latest plan build, or null before the first one. */
   latest: () => Promise<PlanBuild | null>;
+  /** Change the event or the goal of the active event plan and start its rebuild. */
+  changeEvent: (event: GoalEvent) => Promise<PlanBuild>;
+  /** Remove the event: save the weekly volume target and start a maintenance plan build. */
+  removeEvent: (weeklyTargetM: number) => Promise<PlanBuild>;
 }
 
 function parseFailure(item: unknown): GuardrailFailure {
@@ -2389,4 +2393,15 @@ export const buildsClient: BuildsClient = {
     }),
   latest: async () =>
     parsePlanBuild(await requestJson("/api/plan-builds/latest", PlansError)),
+  changeEvent: (event) =>
+    startBuild("/api/plan-builds/event-change", {
+      name: event.name,
+      distance_m: event.distanceM,
+      run_on: event.runOn,
+      goal_s: event.goalS,
+    }),
+  removeEvent: (weeklyTargetM) =>
+    startBuild("/api/plan-builds/event-removal", {
+      weekly_target_m: weeklyTargetM,
+    }),
 };

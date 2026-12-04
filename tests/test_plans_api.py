@@ -1,6 +1,6 @@
 import json
 from collections import Counter
-from collections.abc import AsyncIterator, Generator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -271,6 +271,67 @@ def test_a_tune_up_request_out_of_bounds_is_rejected(
     response = client.post("/api/plan-builds/tune-ups", json={"tune_ups": races})
 
     assert response.status_code == 422
+
+
+def _post(client: TestClient, path: str, body: Mapping[str, object]) -> tuple[int, object]:
+    response = client.post(f"/api/plan-builds/{path}", json=body)
+    return response.status_code, response.json()["detail"]
+
+
+def _approve_latest(client: TestClient) -> None:
+    plan_id = client.get("/api/plan-builds/latest").json()["plan_id"]
+    assert client.post(f"/api/plans/{plan_id}/approve").status_code == 200
+
+
+def test_a_change_to_the_event_rebuilds_the_active_event_plan(generated: TestClient) -> None:
+    edited = {**HALF_BODY, "goal_s": 6120}
+    assert _post(generated, "event-change", edited) == (
+        409,
+        "Only an event plan has an event to change. Add a goal event first.",
+    )
+    generated.post("/api/plan-builds", json=HALF_BODY)
+    _approve_latest(generated)
+    generated.post("/api/plan-builds/tune-ups", json={"tune_ups": [WINTER_HALF]})
+    _approve_latest(generated)
+    assert _post(generated, "event-change", HALF_BODY) == (
+        422,
+        "The event and the goal did not change.",
+    )
+
+    started = generated.post("/api/plan-builds/event-change", json=edited)
+
+    assert started.status_code == 202
+    assert started.json()["event"] == {**edited, "tune_ups": [WINTER_HALF]}
+    plans = generated.get("/api/plans").json()
+    assert plans["active"]["event"] == {**HALF_BODY, "tune_ups": [WINTER_HALF]}
+    assert plans["pending"]["event"] == {**edited, "tune_ups": [WINTER_HALF]}
+    assert _post(generated, "event-change", {**edited, "goal_s": 6000}) == (
+        409,
+        "A new plan waits for your approval. Approve or reject it first.",
+    )
+    _approve_latest(generated)
+    _approve_maintenance(generated, 20)
+    assert _post(generated, "event-change", edited)[0] == 409
+
+
+def test_removing_the_event_builds_a_maintenance_plan(generated: TestClient) -> None:
+    assert _post(generated, "event-removal", _target(20)) == (409, "There is no event to remove.")
+    generated.post("/api/plan-builds", json=HALF_BODY)
+    _approve_latest(generated)
+    assert _post(generated, "event-removal", _target(4)) == (
+        422,
+        "Enter a weekly volume target from 5 to 99 mi.",
+    )
+
+    started = generated.post("/api/plan-builds/event-removal", json=_target(20))
+
+    assert started.status_code == 202
+    assert (started.json()["kind"], started.json()["event"]) == ("maintenance", None)
+    plans = generated.get("/api/plans").json()
+    assert (plans["active"]["kind"], plans["pending"]["kind"]) == ("event", "maintenance")
+    assert plans["pending"]["weekly_target_m"] == pytest.approx(20 * MILE_M)
+    assert generated.get("/api/maintenance-target").json() == _target(20)
+    assert _post(generated, "event-removal", _target(22))[0] == 409
 
 
 def test_a_database_that_cannot_be_read_is_unavailable(
