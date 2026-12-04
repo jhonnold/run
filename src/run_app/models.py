@@ -1067,6 +1067,85 @@ class TargetChange:
     build: PlanBuild | None = None
 
 
+class AdjustmentKind(StrEnum):
+    """Code classifies each adjustment. A minor one applies at once; a major one waits (#26)."""
+
+    MINOR = "minor"
+    MAJOR = "major"
+
+
+class AdjustmentStatus(StrEnum):
+    """The status of an adjustment in the log. #25 writes running, applied, failed and skipped;
+    #26 adds waiting, approved and rejected, and #28 undone."""
+
+    RUNNING = "running"
+    APPLIED = "applied"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    WAITING = "waiting"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    UNDONE = "undone"
+
+
+@dataclass(frozen=True)
+class SessionMove:
+    """A move of the session with the number `index`, from 1, to a day of its own week."""
+
+    index: int
+    day: Weekday
+
+
+@dataclass(frozen=True)
+class AdjustmentProposal:
+    """The moves that Claude proposes for a trigger, and the reason for the runner."""
+
+    moves: tuple[SessionMove, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class AdjustedSession:
+    """A session before and after an adjustment. None stays free for an added or removed one."""
+
+    before: PlanSession | None
+    after: PlanSession | None
+
+
+@dataclass(frozen=True)
+class Adjustment:
+    """One row of the adjustment log. `kind` is None with no result. `tries` counts the calls to
+    Claude, and `failures` the guardrails that each failed try broke. `at` is UTC."""
+
+    id: int
+    at: datetime
+    plan_id: int
+    trigger: TriggerKind
+    trigger_on: date | None
+    trigger_run_type: RunType | None
+    kind: AdjustmentKind | None
+    status: AdjustmentStatus
+    reason: str
+    tries: int
+    failures: tuple[BuildTry, ...]
+    changes: tuple[AdjustedSession, ...]
+
+
+@dataclass(frozen=True)
+class AdjustmentRequest:
+    """What Claude needs to propose moves for a trigger. `movable` holds the sessions that may
+    move, numbered from 1. A retry holds the previous proposal and its failures."""
+
+    plan: Plan
+    trigger: Trigger
+    movable: tuple[PlanSession, ...]
+    today: date
+    unit: DistanceUnit
+    template: WeeklyTemplate
+    previous: AdjustmentProposal | None = None
+    failures: tuple[GuardrailFailure, ...] = ()
+
+
 @dataclass(frozen=True)
 class ClaudeLogin:
     """The login state of the Claude CLI on the host."""
