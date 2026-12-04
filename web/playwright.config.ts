@@ -34,6 +34,7 @@ function server(
         ? {}
         : { PYTHONPATH: resolve(import.meta.dirname, "..") }),
       RUN_HEVY: "fake",
+      RUN_RECOVERY_JOB: "0",
       ...env,
     },
   };
@@ -73,6 +74,17 @@ function hevyServer() {
 // threshold run in its plan fires a trigger at startup.
 const ADJUST_PORT = 8128;
 
+// The recovery spec has its own server and database: an event plan whose goal event was
+// yesterday. Its recovery job is on, and off in the other servers.
+const RECOVERY_PORT = 8129;
+
+function recoveryServer() {
+  return server(RECOVERY_PORT, "fake", "seed_recovery.py", {
+    ...NO_ADJUST,
+    RUN_RECOVERY_JOB: "1",
+  });
+}
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -86,6 +98,7 @@ export default defineConfig({
         "links.spec.ts",
         "hevy.spec.ts",
         "adjust.spec.ts",
+        "recovery.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -114,6 +127,11 @@ export default defineConfig({
       testMatch: "adjust.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(ADJUST_PORT)}` },
     },
+    {
+      name: "recovery",
+      testMatch: "recovery.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(RECOVERY_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -124,5 +142,6 @@ export default defineConfig({
     server(LINKS_PORT, "fake", "seed_links.py", NO_ADJUST),
     hevyServer(),
     server(ADJUST_PORT, "fake", "seed_adjust.py"),
+    recoveryServer(),
   ],
 });
