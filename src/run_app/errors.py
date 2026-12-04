@@ -56,3 +56,15 @@ class ClaudeUnavailableError(Exception):
 
 class ClaudeNotLoggedInError(Exception):
     """The Claude CLI on the host has no login."""
+
+
+class InvalidEventError(Exception):
+    """A goal event breaks a rule. The message says which one, for the runner."""
+
+
+class MissingPlanInputError(Exception):
+    """A plan build needs an input that the runner has not given. The message says which one."""
+
+
+class BuildInProgressError(Exception):
+    """A plan build is already running."""

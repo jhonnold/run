@@ -1,9 +1,11 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import Engine
 
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
+from run_app.errors import BuildInProgressError
 from run_app.models import (
     BuildState,
     BuildTry,
@@ -26,6 +28,12 @@ def _without_ids(proposal: Proposal) -> Proposal:
     )
 
 
+def _built(builds: SqlPlanBuildStore) -> int:
+    build = builds.start(HALF, AT)
+    builds.finish(build.id, BuildState.READY, AT)
+    return build.id
+
+
 def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     build = builds.start(HALF, AT)
@@ -44,8 +52,8 @@ def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
 
 def test_one_plan_is_pending_and_one_is_active(migrated_engine: Engine) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
-    first = plans.add_pending(builds.start(HALF, AT).id, design_plan(), STARTS_ON, BASELINE_M, AT)
-    second = plans.add_pending(builds.start(HALF, AT).id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    first = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    second = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
 
     assert plans.pending() == second
     assert plans.get(first.id) == replace(first, state=PlanState.REJECTED)
@@ -55,7 +63,7 @@ def test_one_plan_is_pending_and_one_is_active(migrated_engine: Engine) -> None:
     assert active == replace(second, state=PlanState.ACTIVE, approved_at=later)
     assert (plans.active(), plans.pending()) == (active, None)
 
-    third = plans.add_pending(builds.start(HALF, AT).id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    third = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
     plans.approve(third.id, later)
     assert plans.get(second.id) == replace(active, state=PlanState.REPLACED)
     assert plans.active() == replace(third, state=PlanState.ACTIVE, approved_at=later)
@@ -97,6 +105,8 @@ def test_a_restart_fails_the_running_build(migrated_engine: Engine) -> None:
     done = builds.start(HALF, AT)
     builds.finish(done.id, BuildState.FAILED, AT, error="Not logged in.")
     running = builds.start(HALF, AT)
+    with pytest.raises(BuildInProgressError):
+        builds.start(HALF, AT)
 
     builds.abandon_running(AT, "The app restarted during the build.")
 

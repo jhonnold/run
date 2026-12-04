@@ -1,19 +1,25 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
-from run_app.errors import GarminKeyRejectedError
+from run_app.errors import BuildInProgressError, GarminKeyRejectedError
 from run_app.models import (
     Activity,
     ActivityFile,
     ActivityRoute,
     ActivityType,
     BaselineCorrections,
+    BuildState,
+    BuildTry,
+    Event,
     ExerciseKey,
     GarminFetch,
     GarminResponse,
+    GuardrailFailure,
     HeartRateZoneFetch,
     HeartRateZones,
     HomeGym,
+    PlanBuild,
     Proposal,
     ProposalRequest,
     Recording,
@@ -270,3 +276,49 @@ class FakeProposer:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+
+class FakePlanBuildStore:
+    def __init__(self) -> None:
+        self.builds: dict[int, PlanBuild] = {}
+        self.calls: dict[int, int] = {}
+
+    def start(self, event: Event, at: datetime) -> PlanBuild:
+        if any(build.state is BuildState.RUNNING for build in self.builds.values()):
+            raise BuildInProgressError
+        build_id = len(self.builds) + 1
+        build = PlanBuild(build_id, event, BuildState.RUNNING, (), None, None, at, None)
+        self.builds[build_id] = build
+        self.calls[build_id] = 0
+        return build
+
+    def add_try(self, build_id: int, failures: Sequence[GuardrailFailure]) -> None:
+        self.calls[build_id] += 1
+        if failures:
+            build = self.builds[build_id]
+            tries = (*build.tries, BuildTry(self.calls[build_id], tuple(failures)))
+            self.builds[build_id] = replace(build, tries=tries)
+
+    def finish(
+        self,
+        build_id: int,
+        state: BuildState,
+        at: datetime,
+        plan_id: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        build = self.builds[build_id]
+        self.builds[build_id] = replace(
+            build, state=state, finished_at=at, plan_id=plan_id, error=error
+        )
+
+    def get(self, build_id: int) -> PlanBuild | None:
+        return self.builds.get(build_id)
+
+    def latest(self) -> PlanBuild | None:
+        return self.builds[max(self.builds)] if self.builds else None
+
+    def abandon_running(self, at: datetime, error: str) -> None:
+        for build in list(self.builds.values()):
+            if build.state is BuildState.RUNNING:
+                self.finish(build.id, BuildState.FAILED, at, error=error)

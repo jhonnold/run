@@ -29,7 +29,7 @@ from run_app.adapters.tables import (
     UnitsRow,
     WeeklyTemplateRow,
 )
-from run_app.errors import DatabaseUnavailableError
+from run_app.errors import BuildInProgressError, DatabaseUnavailableError
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -775,7 +775,11 @@ class SqlPlanBuildStore:
         self._engine = engine
 
     def start(self, event: Event, at: datetime) -> PlanBuild:
-        """Store the event and a running build for it."""
+        """Store the event and a running build for it, unless a build is running.
+
+        The insert comes first, so the transaction holds the write lock when it looks for another
+        running build.
+        """
         try:
             with Session(self._engine) as session, session.begin():
                 event_row = EventRow(
@@ -796,6 +800,11 @@ class SqlPlanBuildStore:
                 )
                 session.add(row)
                 session.flush()
+                running = select(func.count()).where(
+                    PlanBuildRow.state == BuildState.RUNNING.value, PlanBuildRow.id != row.id
+                )
+                if session.scalar(running):
+                    raise BuildInProgressError
                 build = _build(session, row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error

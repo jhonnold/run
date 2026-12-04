@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from run_app.models import (
     Activity,
     ActivityType,
+    Baseline,
     BaselineProposal,
     BaselineValues,
     ProposedBaseline,
@@ -84,3 +85,21 @@ def _proposal(runs: Sequence[Activity], history_weeks: int) -> BaselineProposal:
         longest_run_on=longest.started_at_local.date(),
         easy_runs=len(slower),
     )
+
+
+def effective_values(baseline: Baseline) -> BaselineValues | None:
+    """The proposed values, with the runner's corrections in their place. None if one is missing."""
+    proposed = baseline.proposed.proposal
+    values = None if proposed is None else proposed.values
+    corrections = baseline.corrections
+    weekly = _pick(corrections.weekly_distance_m, values and values.weekly_distance_m)
+    runs = _pick(corrections.runs_per_week, values and values.runs_per_week)
+    longest = _pick(corrections.longest_run_m, values and values.longest_run_m)
+    pace = _pick(corrections.easy_pace_s_per_km, values and values.easy_pace_s_per_km)
+    if weekly is None or runs is None or longest is None or pace is None:
+        return None
+    return BaselineValues(weekly, runs, longest, pace)
+
+
+def _pick(correction: float | None, proposed: float | None) -> float | None:
+    return proposed if correction is None else correction
