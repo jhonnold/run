@@ -7,6 +7,7 @@ import {
   fetchGarminConnection,
   fetchHealth,
   fetchActivities,
+  fetchMissedSessions,
   fetchRunReview,
   fetchSyncStatus,
   linkClient,
@@ -351,6 +352,55 @@ describe("fetchActivities", () => {
     );
 
     await expect(fetchActivities(null)).rejects.toThrow("invalid response");
+  });
+});
+
+describe("fetchMissedSessions", () => {
+  const missed = {
+    id: 9,
+    on: "2026-11-27",
+    kind: "run",
+    run_type: "easy",
+    description: "",
+    distance_m: 4828,
+    state: "missed",
+    manual_link: false,
+  };
+
+  it("reads the missed sessions from a date", async () => {
+    const fetch = vi.fn(() =>
+      Promise.resolve(Response.json({ sessions: [missed] })),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    const sessions = await fetchMissedSessions("2026-09-07");
+
+    expect(sessions).toEqual([
+      {
+        id: 9,
+        on: "2026-11-27",
+        kind: "run",
+        runType: "easy",
+        description: "",
+        distanceM: 4828,
+        state: "missed",
+        manualLink: false,
+      },
+    ]);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/sessions/missed?since=2026-09-07",
+      undefined,
+    );
+  });
+
+  it.each([
+    ["no session", { sessions: [null] }],
+    ["a session state", { sessions: [{ ...missed, state: "late" }] }],
+    ["a body", { activities: [] }],
+  ])("fails on %s it does not know", async (_, body) => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(fetchMissedSessions(null)).rejects.toThrow("invalid response");
   });
 });
 

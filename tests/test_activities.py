@@ -389,11 +389,19 @@ def _week_1(client: TestClient) -> list[str]:
     return [s["state"] for s in sessions[:5]]
 
 
+def _missed(client: TestClient, since: date | None = None) -> list[tuple[object, ...]]:
+    params = {} if since is None else {"since": since.isoformat()}
+    sessions = client.get("/api/sessions/missed", params=params).json()["sessions"]
+    return [(s["id"], s["kind"], s["state"]) for s in sessions]
+
+
 def test_a_removed_link_leaves_the_activity_unplanned_and_its_session_missed(
     migrated_engine: Engine,
 ) -> None:
     with link_client(migrated_engine) as (client, plan):
         assert _week_1(client)[:3] == ["completed", "missed", "planned"]
+        monday, tuesday, wednesday = plan.lifts[0].id, plan.sessions[0].id, plan.sessions[1].id
+        assert _missed(client) == [(monday, "lift", "missed"), (wednesday, "run", "missed")]
 
         response = client.put("/api/activities/5/link", json={"session_id": None})
 
@@ -410,6 +418,12 @@ def test_a_removed_link_leaves_the_activity_unplanned_and_its_session_missed(
         assert change["session"]["id"] == plan.sessions[0].id
         assert _listed(client)[5] == (None, True)
         assert _week_1(client)[:3] == ["missed", "missed", "planned"]
+        assert [s[0] for s in _missed(client)] == [monday, tuesday, wednesday]
+        assert _missed(client, since=day(1, 2)) == [(wednesday, "run", "missed")]
+        with migrated_engine.begin() as connection:
+            connection.execute(text("DROP TABLE plan_session"))
+        response = client.get("/api/sessions/missed")
+        assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
 
 
 def test_a_manual_link_shows_on_the_review_and_the_preview_writes_nothing(

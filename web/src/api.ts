@@ -380,6 +380,36 @@ export async function fetchActivities(
   throw new ActivitiesError(INVALID);
 }
 
+/** Read the missed sessions of the active plan on or after an ISO date, or all of them. */
+export type MissedSessionsClient = (
+  since: string | null,
+) => Promise<ActivitySession[]>;
+
+function parseMissedSession(item: unknown): ActivitySession {
+  const session = parseActivitySession(item, ActivitiesError);
+  if (session === null) throw new ActivitiesError(INVALID);
+  return session;
+}
+
+export async function fetchMissedSessions(
+  since: string | null,
+): Promise<ActivitySession[]> {
+  const query = since === null ? "" : `?since=${since}`;
+  const body = await requestJson(
+    `/api/sessions/missed${query}`,
+    ActivitiesError,
+  );
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "sessions" in body &&
+    Array.isArray(body.sessions)
+  ) {
+    return body.sessions.map(parseMissedSession);
+  }
+  throw new ActivitiesError(INVALID);
+}
+
 /** Where the pace of a rep fell against the pace zone of its hard session. */
 export interface RepScore {
   verdict: "in_zone" | "fast" | "slow";
