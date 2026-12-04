@@ -1,0 +1,35 @@
+"""The values of the guardrails. The Plan page shows them and the prompt quotes them."""
+
+TOLERANCE = 0.005
+"""Every limit allows this share more, so that the rounding of meters cannot tip a plan over."""
+
+WEEKLY_INCREASE_MAX = 0.10
+"""A week may be at most this share above the highest earlier week. The baseline is week 0."""
+
+LONG_RUN_SHARE_MAX = 1 / 3
+"""The long run may be at most this share of its week's volume. The event week is exempt."""
+
+MAX_HARD_DAYS_IN_A_ROW = 1
+"""Hard sessions may fall on this many consecutive days at most."""
+
+TAPER_WEEKS: tuple[tuple[float, int], ...] = ((10_000, 2), (21_100, 3), (42_195, 4))
+"""The taper weeks before an event, the event week included, by the most distance in meters."""
+
+TAPER_WEEK_MAX = 0.85
+"""Each taper week may be at most this share of the week before."""
+
+REDUCED_RUN_MAX_MIN = 30
+"""In a reduced disruption, each run is easy and lasts at most this many minutes."""
+
+
+def taper_weeks(distance_m: float) -> int:
+    """The taper weeks for an event of `distance_m`, the event week included."""
+    for most_m, weeks in TAPER_WEEKS:
+        if distance_m <= most_m:
+            return weeks
+    return TAPER_WEEKS[-1][1]
+
+
+def within(value: float, limit: float) -> bool:
+    """Whether `value` is at most `limit`, with the tolerance."""
+    return value <= limit * (1 + TOLERANCE)
