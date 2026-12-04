@@ -4372,10 +4372,22 @@ describe("Activities", () => {
     }
 
     it("shows each activity's session and state, or that it is unplanned, and a missed session first on its day", async () => {
-      renderAt("/activities", withMissed);
-      await screen.findByText("No activity");
+      const missedLift: ActivitySession = {
+        ...missedRun,
+        id: 11,
+        on: "2026-11-16",
+        kind: "lift",
+        runType: null,
+        description: "",
+        distanceM: null,
+      };
+      renderAt("/activities", {
+        ...withMissed,
+        missed: () => Promise.resolve([missedRun, missedLift]),
+      });
+      await screen.findAllByText("No activity");
 
-      const [missed, extra, steady, long, strength, old] = table();
+      const [missed, extra, steady, long, strength, old, lifting] = table();
       expect(missed).toHaveTextContent(
         "Fri 11/27Missed sessionNo activityDay ended with no activity————Easy run · 9.0 miMissed",
       );
@@ -4387,6 +4399,14 @@ describe("Activities", () => {
       );
       expect(strength).toHaveTextContent(/LiftingCompleted$/);
       expect(old).toHaveTextContent(/Old run.*138$/);
+      expect(lifting).toHaveTextContent(
+        "Mon 11/16Missed sessionNo activityDay ended with no activity————LiftingMissed",
+      );
+      expect(
+        within(
+          screen.getByRole("region", { name: "Last week · Nov 16–22" }),
+        ).getByRole("article"),
+      ).toHaveTextContent("Mon, Nov 16Lifting · no activityLiftingMissed—");
       const thisWeek = screen.getByRole("region", {
         name: "This week · Nov 23–29",
       });
@@ -4399,7 +4419,9 @@ describe("Activities", () => {
       expect(cards[4]).toHaveTextContent("Garmin strength · 41 minCompleted");
       expect(cards[5]).not.toHaveTextContent(/Unplanned|Completed|Partial/);
       expect(
-        screen.getByText("Showing 5 and 1 missed session in the last 12 weeks"),
+        screen.getByText(
+          "Showing 5 and 2 missed sessions in the last 12 weeks",
+        ),
       ).toBeInTheDocument();
     });
 
