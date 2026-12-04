@@ -42,6 +42,7 @@ import type {
   LinkClient,
   LinkPreview,
   ListedActivity,
+  MissedSessionsClient,
   PaceZones,
   PaceZonesClient,
   Plan,
@@ -705,6 +706,7 @@ interface Clients {
   predictions?: PredictionsClient;
   claude?: ClaudeClient;
   links?: LinkClient;
+  missed?: MissedSessionsClient;
   mapView?: MapViewComponent;
   now?: Date;
 }
@@ -741,6 +743,7 @@ function renderAt(
     predictions = predictionsWith(null),
     claude = claudeWith(LOGGED_IN),
     links = linksWith(),
+    missed = () => Promise.resolve([]),
     mapView = FakeMapView,
     now = NOW,
   }: Clients = {},
@@ -759,6 +762,7 @@ function renderAt(
         predictions={predictions}
         claude={claude}
         links={links}
+        missed={missed}
         mapView={mapView}
         clock={() => now}
       />
@@ -4178,7 +4182,14 @@ describe("Activities", () => {
 
   it("reads 12 weeks from a Monday, or all time", async () => {
     const activities = listing();
-    renderAt("/activities", { activities });
+    const missed: (string | null)[] = [];
+    renderAt("/activities", {
+      activities,
+      missed: (since) => {
+        missed.push(since);
+        return Promise.resolve([]);
+      },
+    });
     await screen.findByRole("table");
 
     fireEvent.change(screen.getByLabelText("Range"), {
@@ -4189,6 +4200,7 @@ describe("Activities", () => {
       await screen.findByText("Showing 2 of all time"),
     ).toBeInTheDocument();
     expect(activities.calls).toEqual(["2026-09-07", null]);
+    expect(missed).toEqual(["2026-09-07", null]);
   });
 
   it("shows that the sync failed and keeps the old data", async () => {
@@ -4336,18 +4348,50 @@ describe("Activities", () => {
         distanceM: 2 * METERS_PER_MILE,
       },
     ];
+    /** A missed run of 9 mi on the day of the first activity. */
+    const missedRun: ActivitySession = {
+      ...longRun,
+      id: 10,
+      on: "2026-11-27",
+      runType: "easy",
+      state: "missed",
+    };
+    const withMissed = {
+      activities: () => Promise.resolve(activities),
+      missed: () => Promise.resolve([missedRun]),
+    };
+
+    function names(): (string | null | undefined)[] {
+      return table().map(
+        (row) => row.querySelector(".activity-name")?.textContent,
+      );
+    }
 
     function table(): HTMLElement[] {
       return within(screen.getByRole("table")).getAllByRole("row").slice(1);
     }
 
-    it("shows each activity's session and state, or that it is unplanned", async () => {
+    it("shows each activity's session and state, or that it is unplanned, and a missed session first on its day", async () => {
+      const missedLift: ActivitySession = {
+        ...missedRun,
+        id: 11,
+        on: "2026-11-16",
+        kind: "lift",
+        runType: null,
+        description: "",
+        distanceM: null,
+      };
       renderAt("/activities", {
-        activities: () => Promise.resolve(activities),
+        ...withMissed,
+        missed: () => Promise.resolve([missedRun, missedLift]),
       });
-      await screen.findByRole("table");
+      await screen.findAllByText("No activity");
 
-      const [extra, steady, long, strength, old] = table();
+      const [missed, extra, steady, long, strength, old, lifting] = table();
+      expect(missed).toHaveTextContent(
+        "Fri 11/27Missed sessionNo activityDay ended with no activity————Easy run · 9.0 miMissed",
+      );
+      expect(missed?.querySelector("a")).toBeNull();
       expect(extra).toHaveTextContent(/Extra run.*Unplanned$/);
       expect(steady).toHaveTextContent(/Steady 5 · 5\.0 miCompleted$/);
       expect(long).toHaveTextContent(
@@ -4355,50 +4399,159 @@ describe("Activities", () => {
       );
       expect(strength).toHaveTextContent(/LiftingCompleted$/);
       expect(old).toHaveTextContent(/Old run.*138$/);
+      expect(lifting).toHaveTextContent(
+        "Mon 11/16Missed sessionNo activityDay ended with no activity————LiftingMissed",
+      );
+      expect(
+        within(
+          screen.getByRole("region", { name: "Last week · Nov 16–22" }),
+        ).getByRole("article"),
+      ).toHaveTextContent("Mon, Nov 16Lifting · no activityLiftingMissed—");
       const thisWeek = screen.getByRole("region", {
         name: "This week · Nov 23–29",
       });
       const cards = within(thisWeek).getAllByRole("article");
-      expect(cards[0]).toHaveTextContent("Unplanned");
-      expect(cards[2]).toHaveTextContent("7.1 of 9.0 miPartial");
-      expect(cards[3]).toHaveTextContent("Garmin strength · 41 minCompleted");
-      expect(cards[4]).not.toHaveTextContent(/Unplanned|Completed|Partial/);
+      expect(cards[0]).toHaveTextContent(
+        "Fri, Nov 27Easy run · no activityPlan 9.0 miMissed—",
+      );
+      expect(cards[1]).toHaveTextContent("Unplanned");
+      expect(cards[3]).toHaveTextContent("7.1 of 9.0 miPartial");
+      expect(cards[4]).toHaveTextContent("Garmin strength · 41 minCompleted");
+      expect(cards[5]).not.toHaveTextContent(/Unplanned|Completed|Partial/);
+      expect(
+        screen.getByText(
+          "Showing 5 and 2 missed sessions in the last 12 weeks",
+        ),
+      ).toBeInTheDocument();
     });
 
-    it("counts each run once in the weekly miles, linked or unplanned, and no strength", async () => {
-      renderAt("/activities", {
-        activities: () => Promise.resolve(activities),
-      });
+    it("counts each run once in the weekly miles, linked or unplanned, and no strength or missed session", async () => {
+      renderAt("/activities", withMissed);
+      await screen.findByText("No activity");
 
-      // 3 + 5 + 7.1 + 2 miles: the activities alone, not the 9 + 5 miles of their sessions.
+      // 3 + 5 + 7.1 + 2 miles: the activities alone, not the 9 + 5 miles of their sessions, nor
+      // the 9 miles of the missed run.
       expect(
-        await screen.findByRole("img", { name: /Weekly miles/ }),
+        screen.getByRole("img", { name: /Weekly miles/ }),
       ).toHaveAccessibleName(
         "Weekly miles for 12 weeks. This week 17.1 miles.",
       );
       expect(
         screen.getByRole("region", { name: "This week · Nov 23–29" }),
       ).toHaveTextContent("17.1 mi · 5 activities");
+      expect(screen.getByText("November").nextSibling).toHaveTextContent(
+        "17.1 mi",
+      );
+      expect(
+        screen.getByText("Runs", { selector: "dt" }).nextSibling,
+      ).toHaveTextContent("4");
     });
 
     it.each([
       ["Unplanned", ["Extra run"]],
       ["Strength", ["Lift A · legs + core"]],
-    ])(
-      "shows only the %s activities with that filter",
-      async (filter, names) => {
-        renderAt("/activities", {
-          activities: () => Promise.resolve(activities),
-        });
-        await screen.findByRole("table");
+      ["Runs", ["Extra run", "Steady run", "Long run", "Old run"]],
+      ["Partial or missed", ["No activity", "Long run"]],
+    ])("shows only the %s rows with that filter", async (filter, shown) => {
+      renderAt("/activities", withMissed);
+      await screen.findByText("No activity");
 
-        fireEvent.click(screen.getByRole("button", { name: filter }));
+      fireEvent.click(screen.getByRole("button", { name: filter }));
 
-        expect(
-          table().map((row) => within(row).getByRole("link").textContent),
-        ).toEqual(names);
-      },
-    );
+      expect(names()).toEqual(shown);
+      expect(
+        within(screen.getByRole("table"))
+          .queryAllByRole("link")
+          .map((link) => link.textContent),
+      ).toEqual(shown.filter((name) => name !== "No activity"));
+    });
+
+    it("shows the partial activities and the missed sessions on the phone with that filter", async () => {
+      renderAt("/activities", withMissed);
+      await screen.findByText("No activity");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Partial or missed" }),
+      );
+
+      const cards = screen.getAllByRole("article");
+      expect(
+        cards.map((card) => card.querySelector(".activity-name")?.textContent),
+      ).toEqual(["Easy run · no activity", "Long run"]);
+      expect(
+        screen.getByRole("region", { name: "This week · Nov 23–29" }),
+      ).toHaveTextContent("7.1 mi · 1 activity");
+    });
+
+    it("says when no session is partial or missed", async () => {
+      renderAt("/activities", {
+        activities: () => Promise.resolve([run, lift]),
+      });
+      await screen.findByRole("table");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Partial or missed" }),
+      );
+
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.queryByRole("article")).toBeNull();
+      expect(
+        screen.getByText("No partial or missed sessions in this range."),
+      ).toBeInTheDocument();
+    });
+
+    it("searches a missed session by the name of its session", async () => {
+      renderAt("/activities", withMissed);
+      await screen.findByText("No activity");
+
+      fireEvent.change(screen.getByLabelText("Search"), {
+        target: { value: "EASY" },
+      });
+
+      expect(names()).toEqual(["No activity"]);
+      fireEvent.change(screen.getByLabelText("Search"), {
+        target: { value: "steady" },
+      });
+      expect(names()).toEqual(["Steady run"]);
+    });
+
+    it("shows the activities when the missed sessions cannot be read", async () => {
+      renderAt("/activities", {
+        activities: () => Promise.resolve(activities),
+        missed: () => Promise.reject(new Error("Database unavailable")),
+      });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Missed sessions are not shown. Database unavailable",
+      );
+      expect(table()).toHaveLength(5);
+      expect(
+        screen.getByRole("img", { name: /Weekly miles/ }),
+      ).toBeInTheDocument();
+    });
+
+    it("reads the missed sessions again after a sync, so a run uploaded late takes its row away", async () => {
+      let sessions = [missedRun];
+      const sync: SyncClient = {
+        get: () => Promise.resolve(synced),
+        syncNow: () =>
+          Promise.resolve({ ...synced, lastSyncedAt: "2026-11-29T16:24:00Z" }),
+      };
+      renderAt("/activities", {
+        activities: () => Promise.resolve(activities),
+        missed: () => Promise.resolve(sessions),
+        sync,
+      });
+      await screen.findByText("No activity");
+
+      sessions = [];
+      fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
+
+      await waitFor(() => {
+        expect(screen.queryByText("No activity")).toBeNull();
+      });
+      expect(table()).toHaveLength(5);
+    });
   });
 });
 

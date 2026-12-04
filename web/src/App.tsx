@@ -6,6 +6,7 @@ import {
   buildsClient,
   claudeClient,
   fetchActivities,
+  fetchMissedSessions,
   fetchRunReview,
   garminClient,
   linkClient,
@@ -21,6 +22,7 @@ import type {
   ClaudeClient,
   GarminClient,
   LinkClient,
+  MissedSessionsClient,
   PaceZonesClient,
   PlansClient,
   PredictionsClient,
@@ -59,6 +61,7 @@ interface AppProps {
   predictions?: PredictionsClient;
   claude?: ClaudeClient;
   links?: LinkClient;
+  missed?: MissedSessionsClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
   clock?: () => Date;
@@ -81,6 +84,7 @@ export function App({
   predictions = predictionsClient,
   claude = claudeClient,
   links = linkClient,
+  missed = fetchMissedSessions,
   mapView = MapView,
   clock = systemClock,
 }: AppProps): ReactElement {
@@ -118,7 +122,9 @@ export function App({
               />
               <Route
                 path="/activities"
-                element={<Activities getActivities={activities} />}
+                element={
+                  <Activities getActivities={activities} getMissed={missed} />
+                }
               />
               <Route
                 path="/activities/:garminId"
