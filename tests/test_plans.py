@@ -814,6 +814,8 @@ RACE_WEEK_2 = TuneUpRace("Parkrun", 5000, day(2, 5))
         ),
         pytest.param("event", [RACE_WEEK_2], InvalidEventError, id="added in a started week"),
         pytest.param("kept", [], InvalidEventError, id="removed in a started week"),
+        pytest.param("kept", [RACE_WEEK_2], InvalidEventError, id="unchanged"),
+        pytest.param("event", [], InvalidEventError, id="still no race"),
         pytest.param(
             "event", [replace(RACE_B, run_on=day(16, 5))], InvalidEventError, id="event week"
         ),

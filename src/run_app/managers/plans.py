@@ -608,12 +608,15 @@ def _check_name_and_distance(name: str, distance_m: float) -> None:
 
 
 def _check_tune_ups(races: Sequence[TuneUpRace], plan: Plan, event: Event, today: date) -> None:
-    """One race a day at most. Each race that is added or removed is in a week of the plan that
-    has not started, before the event week."""
+    """One race a day at most, and a change to the races. Each race that is added or removed is in
+    a week of the plan that has not started, before the event week."""
     for race in races:
         _check_name_and_distance(race.name, race.distance_m)
     if len({race.run_on for race in races}) < len(races):
         msg = "Pick one tune-up race a day at most."
+        raise InvalidEventError(msg)
+    if set(races) == set(event.tune_ups):
+        msg = "The tune-up races did not change."
         raise InvalidEventError(msg)
     first = plan.starts_on + timedelta(weeks=first_open_week(plan.starts_on, today) - 1)
     event_week = plan.starts_on + timedelta(weeks=week_count(plan.starts_on, event.run_on) - 1)
