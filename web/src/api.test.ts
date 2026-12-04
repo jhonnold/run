@@ -919,6 +919,9 @@ describe("the plans client", () => {
     groups: ["legs", "core"],
     heavy_legs: true,
     state: "planned",
+    profile: "home",
+    marked_at: null,
+    marked_min: null,
     exercises: [
       {
         exercise: "goblet_squat",
@@ -1008,6 +1011,9 @@ describe("the plans client", () => {
             groups: ["legs", "core"],
             heavyLegs: true,
             state: "planned",
+            profile: "home",
+            markedAt: null,
+            markedMin: null,
             exercises: [
               {
                 exercise: "goblet_squat",
@@ -1034,6 +1040,92 @@ describe("the plans client", () => {
         approvedAt: null,
       },
     });
+  });
+
+  it("reads a lifting session at the gym that the runner marked completed", async () => {
+    const marked = {
+      ...lift,
+      state: "completed",
+      profile: "gym",
+      marked_at: "2026-12-09T18:30:00Z",
+      marked_min: 38,
+    };
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ active: { ...plan, lifts: [marked] }, pending: null }),
+      ),
+    );
+
+    const plans = await plansClient.get();
+
+    expect(plans.active?.lifts[0]).toMatchObject({
+      state: "completed",
+      profile: "gym",
+      markedAt: "2026-12-09T18:30:00Z",
+      markedMin: 38,
+    });
+  });
+
+  it.each([
+    ["a session state", { state: "missed" }],
+    ["an equipment profile", { profile: "garage" }],
+    ["a hand mark with no minutes", { marked_min: "38" }],
+  ])("fails on %s it does not know", async (_, change) => {
+    const odd = { ...plan, lifts: [{ ...lift, ...change }] };
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: odd, pending: null })),
+    );
+
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
+  });
+
+  it("switches the profile, marks and unmarks a lifting session by its id", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ active: plan, pending: null })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const plans = await plansClient.setProfile(8, "gym");
+    await plansClient.mark(8, 38);
+    await plansClient.unmark(8);
+
+    expect(plans.active?.lifts[0]?.id).toBe(8);
+    const json = { "Content-Type": "application/json" };
+    expect(fetchMock.mock.calls).toEqual([
+      [
+        "/api/lifting-sessions/8/profile",
+        { method: "PUT", headers: json, body: '{"profile":"gym"}' },
+      ],
+      [
+        "/api/lifting-sessions/8/mark",
+        { method: "POST", headers: json, body: '{"minutes":38}' },
+      ],
+      ["/api/lifting-sessions/8/mark", { method: "DELETE" }],
+    ]);
+  });
+
+  it("gives the reason when the lifting session does not change", async () => {
+    const detail =
+      "No valid lifting session after 2 tries. The exercises stay as they were.";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 409 })),
+    );
+
+    await expect(plansClient.setProfile(8, "gym")).rejects.toThrow(detail);
+
+    const invalid = [
+      {
+        loc: ["body", "minutes"],
+        msg: "Input should be less than or equal to 300",
+      },
+    ];
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail: invalid }, { status: 422 })),
+    );
+
+    await expect(plansClient.mark(8, 301)).rejects.toThrow(
+      "Input should be less than or equal to 300",
+    );
   });
 
   it("fails on a run type or an exercise group it does not know", async () => {

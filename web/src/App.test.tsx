@@ -392,6 +392,9 @@ const LIFTS: LiftingSession[] = [
     groups: ["legs", "core"],
     heavyLegs: false,
     state: "planned",
+    profile: "home",
+    markedAt: null,
+    markedMin: null,
     exercises: [
       exercise("Reverse lunge", "legs", 2, 8),
       exercise("Side plank", "core", 2, 30, 0, true),
@@ -405,6 +408,9 @@ const LIFTS: LiftingSession[] = [
     groups: ["legs", "upper"],
     heavyLegs: true,
     state: "planned",
+    profile: "home",
+    markedAt: null,
+    markedMin: null,
     exercises: [
       exercise("Goblet squat", "legs", 3, 10, 50),
       exercise("Romanian deadlift", "legs", 3, 8, 40),
@@ -504,6 +510,9 @@ function plansWith(
       return Promise.resolve(current);
     },
     guardrails: () => Promise.resolve(LIMITS),
+    setProfile: () => Promise.reject(new PlansError("Not in this test.")),
+    mark: () => Promise.reject(new PlansError("Not in this test.")),
+    unmark: () => Promise.reject(new PlansError("Not in this test.")),
     ...overrides,
   };
 }
