@@ -124,12 +124,14 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.
 - Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions, apart from fixed sessions.
 - A plan build runs in the background. The app polls it for its state.
-- An event plan has a skeleton for every week and full sessions for the detail window only.
+- An event plan has a skeleton for every week and full sessions for the detail window only. Each weekly review adds full sessions for the weeks that enter the detail window, so that it covers the 2 weeks after the review. Claude proposes them in one call with 3 tries at most, and the guardrails check them. They apply with no approval. The review never changes the skeleton.
+- The event week has sessions only before the event day. The event counts as its long run, and its runs and the event together are at most the week's volume plus 10%.
 - Code places each tune-up race as a fixed session on its date. Adding or removing one rebuilds the weeks of the event plan that have not started, and the event plan stays active until the runner approves the new one.
 - The runner can change the name, distance, date or goal time of the event. A change rebuilds the weeks of the event plan that have not started and keeps its tune-up races, and the event plan stays active until the runner approves the new one. The taper of a new date or distance must fall in weeks that have not started.
 - The runner can remove the event. The app then builds a maintenance plan from current fitness that starts next Monday, and the event plan stays active until the runner approves it.
 - An event plan that the runner adds during maintenance starts from current fitness: the weekly volume and longest run of the last 4 full weeks of runs, or the baseline with too little history. The maintenance plan stays active until the runner approves the event plan.
 - A maintenance plan covers 4 weeks. Each week has easy runs, one long run, one light quality session and two lifting sessions.
+- A maintenance plan always shows 4 weeks. Each weekly review drops the oldest week and adds one. Code copies the last week at the aim of the new week. When that week fails the guardrails, Claude proposes it, with 3 tries at most.
 - A maintenance plan has no taper and no lifting load rule. It has three rules of its own:
   - weekly target: each week is near the weekly volume target, on a ramp from the baseline of at most 10% a week
   - light quality: each week has one hard session, a threshold run of at most 20% of the week
@@ -154,7 +156,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - a missed or partial hard session or long run. A missed session counts from 06:00 on the morning after its day, so a late upload can still complete it.
   - a pace or heart rate that is far from the target: an easy run or long run more than 15 s/km faster than the easy zone, or more than 5 bpm over the top of heart rate zone 2; the reps of a hard session together more than 10 s/km off their zone
   - a new or changed disruption, sick entry or niggle entry
-  - the weekly review on Sunday evening
+  - the weekly review, each Sunday at 20:00
   - a request from you
   - a change to the event or the goal
 - Code checks the triggers after each sync and each morning at 06:00. Each cause, a missed session or an activity, starts one adjustment at most, with 3 tries at most. Only sessions of the last 7 days count.
@@ -166,6 +168,8 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Reject leaves the plan as it was. With a note, Claude makes one new proposal that reads the note.
 - The app logs every adjustment with its trigger, its reason and the sessions that changed.
 - An adjustment changes the detail window first. It changes the skeleton only when that is necessary.
+- The weekly review runs one time for each week, also after a restart. When the app was down on Sunday evening, it runs at the next start, one time, for the latest week. It scores the week: the sessions completed, and the run distance done against the distance planned. A review that fails leaves the plan as it was, and the log shows it. It is not tried again: the next review adds every week that has not entered. A recovery block has no weekly review.
+- The Adjustments page shows the time of the next weekly review.
 - Every proposal passes the guardrails. An adjustment may not break a rule in a week where the plan kept that rule before. With no valid proposal after 3 tries, the plan stays as it was and the log shows the failure.
 - The trigger values live in one module in code. The Adjustments page shows them, and the review of a run says whether a trigger fired and why.
 

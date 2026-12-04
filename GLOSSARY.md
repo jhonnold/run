@@ -18,7 +18,7 @@ The finish time range that code predicts for an event from the most recent resul
 
 ## Plan
 
-The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active. Code starts a recovery block, and the maintenance plan after it, with no approval.
+The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active. Code starts a recovery block, the maintenance plan after it, and each week of a maintenance plan that the weekly review adds, with no approval.
 
 _Avoid:_ program, schedule.
 
@@ -28,7 +28,7 @@ A plan that ends at a goal event. It has a skeleton for every week and a detail 
 
 ## Maintenance plan
 
-A plan with no event. It holds a weekly volume target and rolls forward 4 weeks at a time.
+A plan with no event. It holds a weekly volume target and always shows 4 weeks: each weekly review adds one week and drops the oldest.
 
 ## Recovery block
 
@@ -44,7 +44,7 @@ The training focus of one skeleton week: base, build, peak or taper.
 
 ## Detail window
 
-The weeks of a plan that have full sessions. In an event plan, they are the next 2 weeks. In a maintenance plan, they are all 4 weeks.
+The weeks of a plan that have full sessions. In an event plan, they are weeks 1 and 2 at the start, and then the 2 weeks after the latest weekly review: each review adds full sessions for the weeks that enter it. Weeks that have passed keep their sessions. In a maintenance plan, they are all 4 weeks.
 
 ## Weekly volume target
 
@@ -206,4 +206,4 @@ A condition in code that starts an adjustment. Code checks the triggers before i
 
 ## Weekly review
 
-The Sunday evening run that scores the week and extends the detail window.
+The run each Sunday at 8 PM that scores the week and extends the detail window. It runs one time each week, also after a restart, and at the next start when the app was down. A recovery block has none.
