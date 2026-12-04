@@ -405,6 +405,7 @@ interface Clients {
   plans?: PlansClient;
   claude?: ClaudeClient;
   mapView?: MapViewComponent;
+  now?: Date;
 }
 
 function renderAt(
@@ -420,6 +421,7 @@ function renderAt(
     plans = plansWith(NO_PLANS),
     claude = claudeWith(LOGGED_IN),
     mapView = FakeMapView,
+    now = NOW,
   }: Clients = {},
 ): void {
   render(
@@ -435,7 +437,7 @@ function renderAt(
         plans={plans}
         claude={claude}
         mapView={mapView}
-        clock={() => NOW}
+        clock={() => now}
       />
     </MemoryRouter>,
   );
@@ -870,6 +872,18 @@ describe("Plan", () => {
     expect(rows[1]).toHaveTextContent("1Mon 11/30Base268.0Detail window");
     expect(rows[12]).toHaveTextContent("12Mon 2/15Peak4214.0Skeleton");
     expect(rows[16]).toHaveTextContent("16Mon 3/15Taper1813.1Event week");
+  });
+
+  it("counts the weeks to go from this week's Monday", async () => {
+    const monday = new Date("2026-11-30T12:00:00Z");
+    renderAt("/plan", {
+      plans: plansWith({ active: null, pending: PLAN }),
+      now: monday,
+    });
+
+    expect((await screen.findByText("To go")).parentElement).toHaveTextContent(
+      "To go15 weeks",
+    );
   });
 
   it("approves the new plan and shows it as the active plan", async () => {

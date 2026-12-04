@@ -1728,3 +1728,7 @@ a.activity-name:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.skeleton-table td {
+  white-space: nowrap;
+}

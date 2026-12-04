@@ -11,7 +11,7 @@ import type {
 import { formatDate, formatDuration, formatPace } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
-import { fromIsoDate } from "../weeks";
+import { fromIsoDate, weekStart } from "../weeks";
 import { PaceZonesPanel } from "./PaceZonesPanel";
 import { Skeleton } from "./Skeleton";
 
@@ -93,9 +93,18 @@ function PlanHeader({ plan }: { plan: EventPlan }): ReactElement {
   const { units } = useSettings();
   const { now } = useSync();
   const event = plan.event;
-  const daysToGo =
-    event === null ? 0 : fromIsoDate(event.runOn).getTime() - now.getTime();
-  const weeksToGo = Math.max(0, Math.ceil(daysToGo / (7 * DAY_MS)));
+  // Whole weeks from this week's Monday to the event week's Monday.
+  const weeksToGo =
+    event === null
+      ? 0
+      : Math.max(
+          0,
+          Math.round(
+            (weekStart(fromIsoDate(event.runOn)).getTime() -
+              weekStart(now).getTime()) /
+              (7 * DAY_MS),
+          ),
+        );
   return (
     <>
       <div>
@@ -109,10 +118,12 @@ function PlanHeader({ plan }: { plan: EventPlan }): ReactElement {
         <dl className="kpis">
           <div className="kpi">
             <dt className="label">Goal</dt>
-            <dd className="kpi__value">{formatDuration(event.goalS)}</dd>
-            <dd className="muted">
-              {formatPace(event.goalS, event.distanceM, units.distance)} /
-              {units.distance}
+            <dd className="kpi__value">
+              {formatDuration(event.goalS)}{" "}
+              <span className="kpi__unit">
+                {formatPace(event.goalS, event.distanceM, units.distance)} /
+                {units.distance}
+              </span>
             </dd>
           </div>
           <div className="kpi">
