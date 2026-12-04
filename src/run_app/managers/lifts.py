@@ -1,0 +1,189 @@
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from typing import Protocol
+
+from run_app.errors import (
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidProposalError,
+    LiftNotChangeableError,
+    LiftRebuildFailedError,
+    MissingPlanInputError,
+    SessionNotFoundError,
+)
+from run_app.guardrails import HARD_RUNS, check
+from run_app.managers.plans import (
+    PaceZoneSource,
+    SettingsSource,
+    gear_names,
+    guardrail_context,
+    home_exercises,
+)
+from run_app.models import (
+    EquipmentProfile,
+    Exercise,
+    Guardrail,
+    GuardrailFailure,
+    LiftingSession,
+    LiftRequest,
+    Plan,
+    Plans,
+    PlanState,
+    Proposal,
+    RunType,
+    SessionState,
+)
+
+MAX_LIFT_TRIES = 2
+"""The most calls to Claude for one rebuild of a lifting session (ADR 2)."""
+
+
+class LiftProposer(Protocol):
+    def propose_lift(self, request: LiftRequest) -> LiftingSession:
+        """Ask Claude to rebuild one lifting session. The date, id and state stay.
+
+        Raise `InvalidProposalError` when the answer does not fit the schema,
+        `ClaudeNotLoggedInError` when the CLI has no login, and `ClaudeUnavailableError` when
+        Claude cannot answer.
+        """
+        ...
+
+
+class LiftStore(Protocol):
+    def active(self) -> Plan | None: ...
+
+    def pending(self) -> Plan | None: ...
+
+    def plan_of_session(self, session_id: int) -> Plan | None: ...
+
+    def save_lift(self, lift: LiftingSession) -> LiftingSession:
+        """Store the lifting session in place of the one with its id. The date stays."""
+        ...
+
+    def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None: ...
+
+
+class LiftManager:
+    """Change one lifting session: switch its equipment profile.
+
+    A switch rebuilds the exercises with Claude, at most `MAX_LIFT_TRIES` tries. The rebuilt
+    session replaces the old one only when the plan breaks no guardrail that it did not break
+    before. It needs no approval, and nothing else in the plan changes.
+    """
+
+    def __init__(  # noqa: PLR0913 - a switch reads from each of them
+        self,
+        proposer: LiftProposer,
+        plans: LiftStore,
+        *,
+        zones: PaceZoneSource,
+        settings: SettingsSource,
+        today: Callable[[], date],
+        now: Callable[[], datetime],
+    ) -> None:
+        self._proposer = proposer
+        self._plans = plans
+        self._zones = zones
+        self._settings = settings
+        self._today = today
+        self._now = now
+
+    def plans(self) -> Plans:
+        return Plans(self._plans.active(), self._plans.pending())
+
+    def switch_profile(self, session_id: int, profile: EquipmentProfile) -> Plans:
+        """Rebuild the exercises of a planned lifting session, from today on, for the profile.
+
+        The plan must be active or pending. Raise `LiftRebuildFailedError` when no try passes:
+        the session stays as it was.
+        """
+        plan, lift = self._find(session_id)
+        if plan.state not in {PlanState.ACTIVE, PlanState.PENDING}:
+            msg = "This lifting session is not in the active or the new plan."
+            raise LiftNotChangeableError(msg)
+        if lift.state is not SessionState.PLANNED:
+            msg = "This lifting session is completed. Undo the mark first."
+            raise LiftNotChangeableError(msg)
+        if lift.on < self._today():
+            msg = "This lifting session is in the past."
+            raise LiftNotChangeableError(msg)
+        if lift.profile == profile:
+            return self.plans()
+        self._rebuild(session_id, plan, lift, profile)
+        return self.plans()
+
+    def _find(self, session_id: int) -> tuple[Plan, LiftingSession]:
+        """The plan and the lifting session with the id. A run session is not one."""
+        plan = self._plans.plan_of_session(session_id)
+        lift = None if plan is None else next((s for s in plan.lifts if s.id == session_id), None)
+        if plan is None or lift is None:
+            raise SessionNotFoundError
+        return plan, lift
+
+    def _rebuild(
+        self, session_id: int, plan: Plan, lift: LiftingSession, profile: EquipmentProfile
+    ) -> None:
+        zones = self._zones.current()
+        if zones is None:
+            msg = "Log a race or time trial first. Your pace zones come from it."
+            raise MissingPlanInputError(msg)
+        if plan.event is None:  # Every plan is an event plan until maintenance plans (#20).
+            msg = "This plan has no event."
+            raise LiftNotChangeableError(msg)
+        settings = self._settings
+        context = guardrail_context(
+            settings, plan.event, plan.starts_on, plan.baseline_weekly_m, zones
+        )
+        before = Counter(check(_proposal(plan, lift), context))
+        request = LiftRequest(
+            lift,
+            profile,
+            self._exercises(profile),
+            gear_names(settings.home_gym()),
+            sets=sum(e.sets for e in lift.exercises),
+            heavy_legs=_heavy_legs_allowed(plan, lift.on),
+            max_session_min=context.template.max_session_min,
+            weight=settings.units().weight,
+        )
+        failures: tuple[GuardrailFailure, ...] = ()
+        for tries in range(1, MAX_LIFT_TRIES + 1):
+            try:
+                answer = self._proposer.propose_lift(request)
+            except InvalidProposalError as error:
+                failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
+            except (ClaudeNotLoggedInError, ClaudeUnavailableError):
+                self._plans.add_rebuild(session_id, tries, self._now())
+                raise
+            else:
+                rebuilt = replace(answer, on=lift.on, id=session_id, profile=profile)
+                after = Counter(check(_proposal(plan, rebuilt), context))
+                failures = tuple((after - before).elements())
+                if not failures:
+                    self._plans.add_rebuild(session_id, tries, self._now())
+                    self._plans.save_lift(rebuilt)
+                    return
+                request = replace(request, previous=rebuilt)
+            request = replace(request, failures=failures)
+        self._plans.add_rebuild(session_id, MAX_LIFT_TRIES, self._now())
+        raise LiftRebuildFailedError(MAX_LIFT_TRIES, failures)
+
+    def _exercises(self, profile: EquipmentProfile) -> tuple[Exercise, ...]:
+        if profile == EquipmentProfile.GYM:
+            return tuple(self._settings.gym_exercises())
+        return home_exercises(self._settings)
+
+
+def _proposal(plan: Plan, lift: LiftingSession) -> Proposal:
+    """The plan with the lifting session in place of the one with its id."""
+    lifts = tuple(lift if old.id == lift.id else old for old in plan.lifts)
+    return Proposal(plan.weeks, plan.sessions, lifts)
+
+
+def _heavy_legs_allowed(plan: Plan, on: date) -> bool:
+    """Heavy legs is allowed when the next day holds no hard session and no long run."""
+    next_day = on + timedelta(days=1)
+    return all(
+        s.run_type not in HARD_RUNS | {RunType.LONG} for s in plan.sessions if s.on == next_day
+    )

@@ -1,0 +1,235 @@
+from dataclasses import replace
+from datetime import UTC, date, datetime
+
+import pytest
+
+from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.errors import (
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidProposalError,
+    LiftNotChangeableError,
+    LiftRebuildFailedError,
+    SessionNotFoundError,
+)
+from run_app.guardrails import check
+from run_app.lifting import FULL_GYM
+from run_app.managers.lifts import LiftManager, LiftProposer
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.settings import SettingsManager
+from run_app.models import (
+    EquipmentProfile,
+    ExerciseKey,
+    Guardrail,
+    GuardrailFailure,
+    HomeGym,
+    LiftExercise,
+    LiftingSession,
+    Plan,
+    PlanKind,
+    PlanState,
+    Proposal,
+    Result,
+    RunType,
+    SessionState,
+    WeightUnit,
+)
+from tests.fakes import (
+    FakeActivityLookup,
+    FakeLiftProposer,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
+)
+from tests.plans import (
+    GEAR,
+    HALF,
+    LB_KG,
+    STARTS_ON,
+    TEMPLATE,
+    allowed,
+    context,
+    day,
+    design_plan,
+    with_run,
+)
+
+TODAY = date(2026, 12, 4)
+NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
+MONDAY, FRIDAY = 150, 151
+"""The lifting sessions of week 1 in the active plan. Those of the new plan are 250 and 251."""
+TUESDAY_RUN = 100
+GYM = EquipmentProfile.GYM
+HOME = EquipmentProfile.HOME
+_X = ExerciseKey
+GYM_ANSWER = (
+    LiftExercise(_X.BACK_SQUAT, 3, 5, 95 * LB_KG),
+    LiftExercise(_X.LEG_PRESS, 3, 10, 0),
+    LiftExercise(_X.DEAD_BUG, 2, 10, 0),
+    LiftExercise(_X.PUSH_UP, 2, 10, 0),
+)
+
+
+def _plan(plan_id: int, state: PlanState, proposal: Proposal) -> Plan:
+    """The proposal as a stored plan. Runs have ids from `plan_id`00 and lifts from `plan_id`50."""
+    weeks = proposal.weeks
+    runs = tuple(replace(s, id=plan_id * 100 + i) for i, s in enumerate(proposal.sessions))
+    lifts = tuple(replace(s, id=plan_id * 100 + 50 + i) for i, s in enumerate(proposal.lifts))
+    return Plan(plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, runs, NOW, lifts=lifts)
+
+
+class Setup:
+    """An active and a new plan from the proposal, and the home gym gear of the design plan."""
+
+    def __init__(
+        self,
+        proposer: LiftProposer | None = None,
+        proposal: Proposal | None = None,
+        today: date = TODAY,
+    ) -> None:
+        proposal = proposal or design_plan()
+        self.proposer = proposer or GeneratedProposer()
+        self.plans = FakePlanStore(
+            FakePlanBuildStore(),
+            _plan(1, PlanState.ACTIVE, proposal),
+            _plan(2, PlanState.PENDING, proposal),
+        )
+        self.before = list(self.plans.plans)
+        settings = FakeSettingsStore()
+        settings.template = TEMPLATE
+        settings.home_gym = HomeGym(GEAR)
+        results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
+        self.manager = LiftManager(
+            self.proposer,
+            self.plans,
+            zones=PaceZoneManager(results, FakeActivityLookup(), lambda: today, lambda: NOW),
+            settings=SettingsManager(settings),
+            today=lambda: today,
+            now=lambda: NOW,
+        )
+
+    def lift(self, session_id: int) -> LiftingSession:
+        plan = self.plans.plan_of_session(session_id)
+        assert plan is not None
+        return next(s for s in plan.lifts if s.id == session_id)
+
+
+def _keys(lift: LiftingSession) -> set[ExerciseKey]:
+    return {e.exercise for e in lift.exercises}
+
+
+@pytest.mark.parametrize("session_id", [MONDAY, 250])
+def test_switch_to_gym_changes_that_session_only(session_id: int) -> None:
+    setup = Setup()
+    old = setup.lift(session_id)
+
+    plans = setup.manager.switch_profile(session_id, GYM)
+
+    new = setup.lift(session_id)
+    assert (new.id, new.on, new.profile, new.state) == (session_id, old.on, GYM, old.state)
+    assert {_X.LEG_PRESS, _X.BACK_SQUAT} <= _keys(new)
+    assert [e.sets for e in new.exercises] == [e.sets for e in old.exercises]
+    # Nothing else changes: not the weeks, the runs, the other lifts or the other plan.
+    assert setup.plans.plans == [
+        replace(plan, lifts=tuple(new if s.id == session_id else s for s in plan.lifts))
+        for plan in setup.before
+    ]
+    assert (plans.active, plans.pending) == (setup.plans.active(), setup.plans.pending())
+    assert setup.plans.rebuilds == [(session_id, 1, NOW)]
+
+
+def test_switch_back_to_home_gym_uses_home_exercises() -> None:
+    setup = Setup()
+    setup.manager.switch_profile(MONDAY, GYM)
+    gym = setup.lift(MONDAY)
+
+    plans = setup.manager.switch_profile(MONDAY, HOME)
+
+    home = setup.lift(MONDAY)
+    assert home.profile == HOME
+    assert _keys(home) <= allowed(GEAR)
+    assert _keys(home).isdisjoint(_keys(gym))
+    assert plans.active is not None
+    lifts = plans.active.lifts
+    assert check(Proposal(plans.active.weeks, plans.active.sessions, lifts), context()) == []
+    # The rule checks the profile of each session: the gym exercises are not allowed at home.
+    at_home = tuple(replace(gym, profile=HOME) if s.id == MONDAY else s for s in lifts)
+    failures = check(Proposal(plans.active.weeks, plans.active.sessions, at_home), context())
+    assert {f.guardrail for f in failures} == {Guardrail.EXERCISES}
+    assert setup.plans.rebuilds == [(MONDAY, 1, NOW), (MONDAY, 1, NOW)]
+
+
+def test_a_heavy_legs_answer_before_a_hard_run_is_retried_then_nothing_changes() -> None:
+    # The threshold run moves to Saturday, the day after Friday's light lifting session.
+    proposal = with_run(design_plan(), day(1, 2), RunType.EASY, 5)
+    proposal = with_run(proposal, day(1, 5), RunType.THRESHOLD, 4)
+    heavy = LiftingSession(day(1, 4), design_plan().lifts[0].exercises, "Heavy legs")
+    setup = Setup(FakeLiftProposer(heavy, heavy), proposal)
+
+    with pytest.raises(LiftRebuildFailedError, match="after 2 tries") as raised:
+        setup.manager.switch_profile(FRIDAY, GYM)
+
+    assert "Heavy legs lifting on Friday 2026-12-11" in str(raised.value)
+    assert isinstance(setup.proposer, FakeLiftProposer)
+    first, second = setup.proposer.requests
+    assert (first.profile, first.sets, first.heavy_legs) == (GYM, 10, False)
+    assert {e.key for e in first.exercises} == allowed(FULL_GYM)
+    assert first.gear == ("Dumbbells", "Kettlebell", "Flat bench")
+    assert (first.max_session_min, first.weight) == (75, WeightUnit.POUNDS)
+    assert (first.previous, first.failures) == (None, ())
+    assert second.previous is not None
+    assert second.previous.exercises == heavy.exercises
+    assert [f.guardrail for f in second.failures] == [Guardrail.HEAVY_LEGS]
+    assert setup.plans.plans == setup.before
+    assert setup.plans.rebuilds == [(FRIDAY, 2, NOW)]
+
+
+def test_an_invalid_answer_counts_as_a_try() -> None:
+    answer = replace(design_plan().lifts[0], exercises=GYM_ANSWER, description="Gym legs")
+    setup = Setup(FakeLiftProposer(InvalidProposalError("exercises: too short"), answer))
+
+    setup.manager.switch_profile(MONDAY, GYM)
+
+    assert isinstance(setup.proposer, FakeLiftProposer)
+    _, second = setup.proposer.requests
+    shape = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "exercises: too short")
+    assert (second.previous, second.failures) == (None, (shape,))
+    saved = setup.lift(MONDAY)
+    assert (saved.exercises, saved.description, saved.profile) == (GYM_ANSWER, "Gym legs", GYM)
+    assert setup.plans.rebuilds == [(MONDAY, 2, NOW)]
+
+
+@pytest.mark.parametrize("error", [ClaudeNotLoggedInError(), ClaudeUnavailableError("timeout")])
+def test_a_claude_error_stops_the_switch_at_once(error: Exception) -> None:
+    setup = Setup(FakeLiftProposer(error))
+
+    with pytest.raises(type(error)):
+        setup.manager.switch_profile(MONDAY, GYM)
+
+    assert setup.plans.plans == setup.before
+    assert setup.plans.rebuilds == [(MONDAY, 1, NOW)]
+
+
+def test_only_a_planned_lift_from_today_on_in_the_active_or_new_plan_can_switch() -> None:
+    setup = Setup(FakeLiftProposer())
+    setup.manager.switch_profile(MONDAY, HOME)  # The profile that it has: no call.
+    for session_id in (999, TUESDAY_RUN):
+        with pytest.raises(SessionNotFoundError):
+            setup.manager.switch_profile(session_id, GYM)
+    setup.plans.plans[0] = replace(
+        setup.plans.plans[0],
+        lifts=tuple(replace(s, state=SessionState.COMPLETED) for s in setup.plans.plans[0].lifts),
+    )
+    with pytest.raises(LiftNotChangeableError, match="completed"):
+        setup.manager.switch_profile(MONDAY, GYM)
+    setup.plans.plans[1] = replace(setup.plans.plans[1], state=PlanState.REJECTED)
+    with pytest.raises(LiftNotChangeableError, match="not in the active or the new plan"):
+        setup.manager.switch_profile(250, GYM)
+    past = Setup(FakeLiftProposer(), today=day(1, 1))
+    with pytest.raises(LiftNotChangeableError, match="in the past"):
+        past.manager.switch_profile(MONDAY, GYM)
+
+    assert isinstance(setup.proposer, FakeLiftProposer)
+    assert setup.proposer.requests == []
+    assert setup.plans.rebuilds == []
