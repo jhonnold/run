@@ -134,11 +134,15 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - weekly target: each week is near the weekly volume target, on a ramp from the baseline of at most 10% a week
   - light quality: each week has one hard session, a threshold run of at most 20% of the week
   - lifting sessions: each week has two lifting sessions, or one on each lifting day outside a disruption when it has fewer, and none with no approved exercises
+- After the date of the goal event, code replaces the event plan with a recovery block of 1 or 2 weeks, from the Monday after the event week. Its length comes from Settings: by distance (1 week up to 10K, else 2), 1 week or 2 weeks. Code builds it from the weekly template with no Claude call: easy runs only, no hard session, no long run and no lifting session, and mobility on the lifting days of week 1. The guardrails check it.
+- Code finds the run on the event date of about the event distance, and logs it as a result at the event distance. The Plan page shows its time against the goal.
+- On the day after the recovery block, code builds a maintenance plan from current fitness, with the saved weekly volume target, or with current fitness's weekly volume when none is saved. Code approves it. If the build fails, the recovery block stays, and the runner can try again.
 
 ### Links
 
 - The app links an activity to the session with the same date and type and the nearest distance or duration. The date is the local date where the activity started. A run links to a run session and a strength activity to a lifting session. Each activity links to one session at most, and each session to one activity at most.
 - A session becomes partial when its activity covers less than 80% of the planned distance. It becomes missed when its day ends with no activity and no hand mark. An activity that syncs later completes it.
+- Every session of week 1 of a recovery block is optional: with no activity or hand mark, it becomes skipped, not missed, after its day.
 - After each sync, and every minute, code links the activities of the active plan again from the start, so links and states survive a restart and a late upload. Completed sessions and their links stay when the plan is rebuilt.
 - Code scores each rep of a hard session against the pace zone of the session: in zone, fast or slow.
 - You can link an activity by hand to another session of its type in the same week of the active plan, or remove its link. A manual link takes priority over an automatic link: later syncs and plan rebuilds keep it. An activity whose link you removed stays unplanned until you link it by hand. The session that it leaves can link to another activity of its day. Before you confirm, the app shows what the change does to each session and activity.
