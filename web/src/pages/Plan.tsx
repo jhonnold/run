@@ -13,7 +13,8 @@ import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { fromIsoDate, weekStart } from "../weeks";
 import { GuardrailCard } from "./GuardrailCard";
-import { PaceZonesPanel } from "./PaceZonesPanel";
+import { DetailWindow } from "./DetailWindow";
+import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { Skeleton } from "./Skeleton";
 
 type PlansState =
@@ -41,6 +42,7 @@ export function Plan({
 }: PlanProps): ReactElement {
   const { units } = useSettings();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
+  const [zones, setZones] = usePaceZones(paceZones);
 
   useEffect(() => {
     let active = true;
@@ -85,8 +87,20 @@ export function Plan({
         </p>
       )}
       {shown !== null && <Skeleton plan={shown} unit={units.distance} />}
+      {shown !== null && (
+        <DetailWindow
+          plan={shown}
+          zones={zones.kind === "ready" ? zones.zones : null}
+          unit={units.distance}
+        />
+      )}
       <div className="plan-side">
-        <PaceZonesPanel client={paceZones} activities={activities} />
+        <PaceZonesPanel
+          client={paceZones}
+          activities={activities}
+          state={zones}
+          onSaved={setZones}
+        />
         <GuardrailCard client={plans} plan={shown} />
       </div>
     </>

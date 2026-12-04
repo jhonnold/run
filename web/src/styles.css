@@ -1826,3 +1826,61 @@ a.activity-name:hover {
     font-size: 11px;
   }
 }
+
+.detail-week {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.detail-week__days {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.detail-day {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.session {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.session__tag {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+@media (width >= 1024px) {
+  .detail-week__days {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+
+  .detail-day {
+    min-height: 120px;
+  }
+}
+
+/* Phone: a row for each day with a session. */
+@media (width < 1024px) {
+  .detail-day:not(:has(.session)) {
+    display: none;
+  }
+}
