@@ -3586,6 +3586,7 @@ describe("Settings", () => {
 
   it("selects the recovery block length, saves it on change, and shows why it does not save", async () => {
     const sent: RecoveryLength[] = [];
+    let finish = (): void => undefined;
     const settings = settingsWith();
     const saveRecoveryLength = settings.saveRecoveryLength;
     renderAt("/settings", {
@@ -3593,9 +3594,14 @@ describe("Settings", () => {
         ...settings,
         saveRecoveryLength: (length) => {
           sent.push(length);
-          return length === "two_weeks"
-            ? Promise.reject(new SettingsError("Database unavailable"))
-            : saveRecoveryLength(length);
+          if (length === "two_weeks") {
+            return Promise.reject(new SettingsError("Database unavailable"));
+          }
+          return new Promise<RecoveryLength>((resolve) => {
+            finish = () => {
+              resolve(saveRecoveryLength(length));
+            };
+          });
         },
       },
     });
@@ -3609,14 +3615,18 @@ describe("Settings", () => {
       "By distance: 1 week up to 10K, 2 weeks for longer events.",
     );
     fireEvent.change(field, { target: { value: "one_week" } });
+    expect(field).toBeDisabled();
+    finish();
     expect(await within(section).findByRole("status")).toHaveTextContent(
       "Saved",
     );
+    expect(field).toBeEnabled();
     expect(field).toHaveDisplayValue("1 week");
     fireEvent.change(field, { target: { value: "two_weeks" } });
     expect(await within(section).findByRole("alert")).toHaveTextContent(
       "Database unavailable",
     );
+    expect(field).toHaveDisplayValue("1 week");
     expect(within(section).queryByRole("status")).toBeNull();
     expect(sent).toEqual(["one_week", "two_weeks"]);
   });
