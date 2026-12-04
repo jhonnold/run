@@ -13,13 +13,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import {
-  GarminError,
-  HealthError,
-  PaceZonesError,
-  PlansError,
-  SettingsError,
-} from "./api";
+import { GarminError, PaceZonesError, PlansError, SettingsError } from "./api";
 import type {
   ActivitiesClient,
   Activity,
@@ -34,7 +28,6 @@ import type {
   GoalEvent,
   Gear,
   GuardrailLimits,
-  HealthClient,
   HomeGym,
   LiftExercise,
   LiftingSession,
@@ -61,9 +54,6 @@ import type {
 import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { isoDate, weekStart } from "./weeks";
-
-const healthy: HealthClient = () =>
-  Promise.resolve({ status: "ok", schemaRevision: "0001" });
 
 const NOT_CONNECTED: GarminConnection = {
   connected: false,
@@ -593,7 +583,6 @@ function buildsWith(
 }
 
 interface Clients {
-  getHealth?: HealthClient;
   garmin?: GarminClient;
   sync?: SyncClient;
   activities?: ActivitiesClient;
@@ -611,7 +600,6 @@ interface Clients {
 function renderAt(
   path: string,
   {
-    getHealth = healthy,
     garmin = garminWith(connectedFor(309)),
     sync = syncWith(NEVER_SYNCED),
     activities = () => Promise.resolve([]),
@@ -629,7 +617,6 @@ function renderAt(
   render(
     <MemoryRouter initialEntries={[path]}>
       <App
-        getHealth={getHealth}
         garmin={garmin}
         sync={sync}
         activities={activities}
@@ -694,11 +681,12 @@ describe("App", () => {
 
     for (const name of ["Main", "Tabs"]) {
       const links = within(nav(name));
+      const today = name === "Main" ? "Overview" : "Today";
       expect(links.getByRole("link", { name: "Plan" })).toHaveAttribute(
         "aria-current",
         "page",
       );
-      expect(links.getByRole("link", { name: "Today" })).not.toHaveAttribute(
+      expect(links.getByRole("link", { name: today })).not.toHaveAttribute(
         "aria-current",
       );
     }
@@ -742,24 +730,87 @@ describe("App", () => {
       screen.queryByRole("navigation", { name: "Menu" }),
     ).not.toBeInTheDocument();
   });
+});
 
-  it("shows the health value from the backend on Today", async () => {
-    renderAt("/");
+describe("Today", () => {
+  it("shows the active plan's event, the day and the phase and week, as the Plan page counts them", async () => {
+    renderAt("/", { plans: plansWith(PLAN_PLANS) });
 
-    expect(await screen.findByText("ok")).toBeInTheDocument();
-    expect(screen.getByText(/schema 0001/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Spring Half" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Sunday, Nov 29 · Event plan · starts Mon, Nov 30"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("To go").parentElement).toHaveTextContent(
+      "To go16 weeks",
+    );
+    cleanup();
+
+    renderAt("/", {
+      plans: plansWith(PLAN_PLANS),
+      now: new Date(2026, 11, 4, 7),
+    });
+    expect(
+      await screen.findByText(
+        "Friday, Dec 4 · Event plan · Base · week 1 of 16",
+      ),
+    ).toBeInTheDocument();
   });
 
-  it("shows an error and no value when the backend is down", async () => {
-    const getHealth: HealthClient = () =>
-      Promise.reject(new HealthError("The backend is not reachable."));
+  it("adds an event with no active plan, then shows the build on the Plan page", async () => {
+    const started: GoalEvent[] = [];
+    renderAt("/", { builds: buildsWith([buildOf(EVENT)], started) });
+    const card = await screen.findByRole("region", { name: "No active plan" });
 
-    renderAt("/", { getHealth });
+    fireEvent.click(within(card).getByRole("button", { name: "Add an event" }));
+    const dialog = screen.getByRole("dialog", { name: "Add an event" });
+    const field = (label: string) => within(dialog).getByLabelText(label);
+    fireEvent.change(field("Name"), { target: { value: "Spring Half" } });
+    fireEvent.change(field("Distance"), { target: { value: "Half marathon" } });
+    fireEvent.change(field("Date"), { target: { value: "2027-03-20" } });
+    fireEvent.change(field("Goal time"), { target: { value: "1:39:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Plan" }),
+    ).toBeInTheDocument();
+    expect(started).toEqual([EVENT]);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Building your plan · try 1 of 3",
+    );
+  });
+
+  it("links to the new plan that waits for approval, with no active plan", async () => {
+    renderAt("/", { plans: plansWith({ active: null, pending: PLAN }) });
+
+    const card = await screen.findByRole("region", { name: "New plan" });
+    expect(card).toHaveTextContent("A new plan waits for your approval");
+    expect(
+      within(card).getByRole("link", { name: "Review the plan" }),
+    ).toHaveAttribute("href", "/plan");
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Today" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
+  });
+
+  it("shows why the plans cannot load", async () => {
+    const get = () => Promise.reject(new PlansError("Database unavailable"));
+    renderAt("/", { plans: plansWith(NO_PLANS, { get }) });
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The backend is not reachable.",
+      "Database unavailable",
     );
-    expect(screen.queryByText("ok")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
+  });
+
+  it("sends the runner to setup when no Garmin key is stored", async () => {
+    renderAt("/", { garmin: garminWith(NOT_CONNECTED) });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Connect Garmin" }),
+    ).toBeInTheDocument();
   });
 });
 

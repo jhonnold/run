@@ -24,7 +24,7 @@ export function DeskNav(): ReactElement {
           className="desk-nav__link"
         >
           <Icon path={entry.icon} />
-          {entry.label}
+          {entry.deskLabel ?? entry.label}
         </NavLink>
       ))}
       {(synced !== null || expiresOn !== null) && (

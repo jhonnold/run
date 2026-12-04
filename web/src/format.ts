@@ -165,6 +165,23 @@ export function formatStart(localIso: string): string {
   return `${LONG_DATE.format(moment).replace(",", "")} · ${LOCAL_CLOCK.format(moment)}`;
 }
 
+/** Format an ISO date as, for example, "Mon, Nov 30". */
+export function formatDay(isoDate: string): string {
+  return LONG_DATE.format(new Date(`${isoDate}T00:00:00Z`));
+}
+
+const FULL_DAY = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/** Format an ISO date as, for example, "Friday, Dec 4". */
+export function formatFullDay(isoDate: string): string {
+  return FULL_DAY.format(new Date(`${isoDate}T00:00:00Z`));
+}
+
 export const KG_PER_LB = 0.45359237;
 
 /** Format a load in kilograms as whole pounds or half kilograms, for example "25 lb" or "11.5 kg". 0 is body weight. */

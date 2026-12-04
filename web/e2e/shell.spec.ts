@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 
+/** The path, the side navigation link and the heading of each page. */
 const PAGES = [
-  ["/", "Today"],
-  ["/activities", "Activities"],
-  ["/plan", "Plan"],
-  ["/health", "Health"],
-  ["/disruptions", "Disruptions"],
-  ["/adjustments", "Adjustments"],
-  ["/settings", "Settings"],
+  ["/", "Overview", "Today"],
+  ["/activities", "Activities", "Activities"],
+  ["/plan", "Plan", "Plan"],
+  ["/health", "Health", "Health"],
+  ["/disruptions", "Disruptions", "Disruptions"],
+  ["/adjustments", "Adjustments", "Adjustments"],
+  ["/settings", "Settings", "Settings"],
 ] as const;
 
 test.describe("at phone width", () => {
@@ -50,8 +51,8 @@ test.describe("at desktop width", () => {
     await expect(page.getByRole("navigation", { name: "Tabs" })).toBeHidden();
     await expect(page.getByRole("button", { name: "Open menu" })).toBeHidden();
 
-    for (const [path, title] of PAGES) {
-      const link = nav.getByRole("link", { name: title });
+    for (const [path, name, title] of PAGES) {
+      const link = nav.getByRole("link", { name });
       await link.click();
 
       await expect(page).toHaveURL(path);
