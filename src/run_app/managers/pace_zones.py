@@ -9,7 +9,7 @@ from run_app.pace_zones import MAX_DISTANCE_M, MIN_DISTANCE_M, latest, pace_zone
 
 class ResultStore(Protocol):
     def list(self) -> list[Result]:
-        """Return the results in the order they were first logged."""
+        """Return the results in the order they were last logged. A re-logged result moves last."""
         ...
 
     def save(self, result: Result, logged_at: datetime) -> None:

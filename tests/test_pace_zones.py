@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -81,10 +81,10 @@ def test_the_store_keeps_results_and_one_row_per_garmin_activity(migrated_engine
 
     store.save(TEN_K, NOW)
     store.save(from_garmin, NOW)
-    store.save(TEN_K, NOW)
-    store.save(replace(from_garmin, name="Parkrun"), NOW)
+    store.save(TEN_K, NOW + timedelta(minutes=1))
+    store.save(replace(from_garmin, name="Parkrun"), NOW + timedelta(minutes=2))
 
-    assert store.list() == [TEN_K, replace(from_garmin, name="Parkrun"), TEN_K]
+    assert store.list() == [TEN_K, TEN_K, replace(from_garmin, name="Parkrun")]
 
 
 def _manager(store: FakeResultStore, *activities: Activity) -> PaceZoneManager:

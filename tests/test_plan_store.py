@@ -1,0 +1,111 @@
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import Engine
+
+from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
+from run_app.models import (
+    BuildState,
+    BuildTry,
+    Guardrail,
+    GuardrailFailure,
+    PlanKind,
+    PlanState,
+    Proposal,
+)
+from tests.plans import HALF, MILE_M, STARTS_ON, design_plan
+
+AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
+BASELINE_M = 24 * MILE_M
+
+
+def _without_ids(proposal: Proposal) -> Proposal:
+    return Proposal(
+        tuple(replace(week, id=None) for week in proposal.weeks),
+        tuple(replace(run, id=None) for run in proposal.sessions),
+    )
+
+
+def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start(HALF, AT)
+
+    plan = plans.add_pending(build.id, design_plan(), STARTS_ON, BASELINE_M, AT)
+
+    assert plan == plans.get(plan.id) == plans.pending()
+    assert (plan.kind, plan.state, plan.event) == (PlanKind.EVENT, PlanState.PENDING, HALF)
+    assert (plan.starts_on, plan.baseline_weekly_m) == (STARTS_ON, BASELINE_M)
+    assert (plan.created_at, plan.approved_at) == (AT, None)
+    assert _without_ids(Proposal(plan.weeks, plan.sessions)) == design_plan()
+    assert all(week.id is not None for week in plan.weeks)
+    assert plans.active() is None
+    assert plans.get(plan.id + 1) is None
+
+
+def test_one_plan_is_pending_and_one_is_active(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    first = plans.add_pending(builds.start(HALF, AT).id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    second = plans.add_pending(builds.start(HALF, AT).id, design_plan(), STARTS_ON, BASELINE_M, AT)
+
+    assert plans.pending() == second
+    assert plans.get(first.id) == replace(first, state=PlanState.REJECTED)
+
+    later = AT + timedelta(hours=1)
+    active = plans.approve(second.id, later)
+    assert active == replace(second, state=PlanState.ACTIVE, approved_at=later)
+    assert (plans.active(), plans.pending()) == (active, None)
+
+    third = plans.add_pending(builds.start(HALF, AT).id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    plans.approve(third.id, later)
+    assert plans.get(second.id) == replace(active, state=PlanState.REPLACED)
+    assert plans.active() == replace(third, state=PlanState.ACTIVE, approved_at=later)
+
+    plans.reject(third.id)
+    assert plans.active() is None
+
+
+def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> None:
+    builds = SqlPlanBuildStore(migrated_engine)
+    build = builds.start(HALF, AT)
+    assert builds.latest() == build
+    assert (build.event, build.state, build.tries, build.started_at) == (
+        HALF,
+        BuildState.RUNNING,
+        (),
+        AT,
+    )
+
+    share = GuardrailFailure(Guardrail.LONG_RUN_SHARE, "The long run is 36%.", 7)
+    shape = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "weeks: Field required")
+    builds.add_try(build.id, [share, share])
+    builds.add_try(build.id, [shape])
+    builds.add_try(build.id, [])
+    builds.finish(build.id, BuildState.READY, AT, plan_id=None)
+
+    assert builds.get(build.id) == replace(
+        build,
+        state=BuildState.READY,
+        tries=(BuildTry(1, (share, share)), BuildTry(2, (shape,))),
+        finished_at=AT,
+    )
+    assert builds.calls_since(AT) == 3
+    assert builds.calls_since(AT + timedelta(seconds=1)) == 0
+
+
+def test_a_restart_fails_the_running_build(migrated_engine: Engine) -> None:
+    builds = SqlPlanBuildStore(migrated_engine)
+    done = builds.start(HALF, AT)
+    builds.finish(done.id, BuildState.FAILED, AT, error="Not logged in.")
+    running = builds.start(HALF, AT)
+
+    builds.abandon_running(AT, "The app restarted during the build.")
+
+    assert builds.get(done.id) == replace(
+        done, state=BuildState.FAILED, error="Not logged in.", finished_at=AT
+    )
+    assert builds.latest() == replace(
+        running,
+        state=BuildState.FAILED,
+        error="The app restarted during the build.",
+        finished_at=AT,
+    )

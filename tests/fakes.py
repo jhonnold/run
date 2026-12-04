@@ -160,12 +160,13 @@ class FakeResultStore:
         return list(self.results)
 
     def save(self, result: Result, logged_at: datetime) -> None:
-        """Add the result, or update the one from the same Garmin activity, as the store does."""
+        """Add the result last, in place of one from the same Garmin activity, as the store does."""
         del logged_at
-        for index, stored in enumerate(self.results):
-            if result.garmin_id is not None and stored.garmin_id == result.garmin_id:
-                self.results[index] = result
-                return
+        self.results = [
+            stored
+            for stored in self.results
+            if result.garmin_id is None or stored.garmin_id != result.garmin_id
+        ]
         self.results.append(result)
 
 
