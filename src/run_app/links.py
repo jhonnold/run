@@ -13,7 +13,17 @@ from datetime import date
 from math import inf
 
 from run_app.lifting import minutes
-from run_app.models import Activity, ActivityType, LiftingSession, RunSession, SessionState
+from run_app.models import (
+    Activity,
+    ActivityType,
+    Lap,
+    LiftingSession,
+    PaceZone,
+    RepScore,
+    RepVerdict,
+    RunSession,
+    SessionState,
+)
 
 PARTIAL_SHARE = 0.8
 """A run session is partial when its activity covers less than this share of the planned
@@ -126,3 +136,20 @@ def unplanned(
     """The activities that no session links to, in their input order."""
     linked = {s.activity.garmin_id for s in (*runs, *lifts) if s.activity is not None}
     return tuple(a for a in activities if a.garmin_id not in linked)
+
+
+def rep_score(lap: Lap, zone: PaceZone) -> RepScore | None:
+    """Score a rep against the pace zone of its hard session.
+
+    A pace from the fast bound to the slow bound, both included, is in the zone. There is no
+    tolerance: the zone is already a range. Off the zone, `off_s_per_km` is the distance to the
+    nearer bound. A lap with no distance or no time gets no score.
+    """
+    if lap.distance_m <= 0 or lap.timer_s <= 0:
+        return None
+    pace = lap.timer_s * 1000 / lap.distance_m
+    if pace < zone.fast_s_per_km:
+        return RepScore(RepVerdict.FAST, zone.fast_s_per_km - pace)
+    if pace > zone.slow_s_per_km:
+        return RepScore(RepVerdict.SLOW, pace - zone.slow_s_per_km)
+    return RepScore(RepVerdict.IN_ZONE, 0.0)

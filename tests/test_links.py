@@ -3,17 +3,24 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import permutations
 
-from run_app.links import link_sessions, unplanned
+import pytest
+
+from run_app.links import link_sessions, rep_score, unplanned
 from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
     ExerciseKey,
     HandMark,
+    Lap,
     LiftExercise,
     LiftingSession,
+    PaceZone,
+    PaceZoneName,
     Plan,
     PlanKind,
     PlanState,
+    RepScore,
+    RepVerdict,
     RunSession,
     RunType,
     SessionState,
@@ -245,6 +252,30 @@ def _states(plans: FakePlanStore) -> list[SessionState]:
     plan = plans.get(1)
     assert plan is not None
     return [s.state for s in (*plan.sessions[:5], *plan.lifts)]
+
+
+THRESHOLD = PaceZone(PaceZoneName.THRESHOLD, slow_s_per_km=280.0, fast_s_per_km=270.0)
+
+
+@pytest.mark.parametrize(
+    ("timer_s", "score"),
+    [
+        (270.0, RepScore(RepVerdict.IN_ZONE, 0.0)),
+        (280.0, RepScore(RepVerdict.IN_ZONE, 0.0)),
+        (269.0, RepScore(RepVerdict.FAST, 1.0)),
+        (286.0, RepScore(RepVerdict.SLOW, 6.0)),
+    ],
+    ids=["fast bound", "slow bound", "1 s/km fast", "6 s/km slow"],
+)
+def test_a_rep_is_in_zone_from_bound_to_bound_and_otherwise_off_by_the_nearer_bound(
+    timer_s: float, score: RepScore
+) -> None:
+    assert rep_score(Lap(timer_s, 1000.0), THRESHOLD) == score
+
+
+def test_a_lap_with_no_distance_or_no_time_gets_no_score() -> None:
+    assert rep_score(Lap(60.0, 0.0), THRESHOLD) is None
+    assert rep_score(Lap(0.0, 1000.0), THRESHOLD) is None
 
 
 def test_the_manager_links_and_saves_only_the_sessions_that_changed() -> None:

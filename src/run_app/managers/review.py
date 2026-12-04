@@ -1,11 +1,15 @@
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
 
 from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, GarminUnavailableError
+from run_app.guardrails import HARD_RUNS
+from run_app.links import rep_score, shows_unplanned
 from run_app.managers.charts import chart_points, time_in_hr_zones
 from run_app.managers.garmin import GarminKeyStore
+from run_app.managers.links import SessionLookup
 from run_app.managers.route import route, thumbnail
 from run_app.managers.splits import distance_splits
 from run_app.models import (
@@ -18,9 +22,13 @@ from run_app.models import (
     HrZoneTime,
     Lap,
     LapIntensity,
+    LiftingSession,
+    PaceZone,
+    PaceZones,
     Recording,
     ReviewLap,
     RunReview,
+    RunSession,
     Sample,
 )
 from run_app.units import METERS_PER_KM, METERS_PER_MILE
@@ -68,6 +76,10 @@ class HeartRateZoneLookup(Protocol):
     def get(self, sport: str) -> HeartRateZones | None: ...
 
 
+class PaceZoneSource(Protocol):
+    def current(self) -> PaceZones | None: ...
+
+
 class RecordingReader(Protocol):
     def read(self, content: bytes) -> Recording | None:
         """Return None when the file holds nothing that can be read."""
@@ -85,6 +97,8 @@ class ReviewManager:
         *,
         routes: ActivityRouteStore,
         hr_zones: HeartRateZoneLookup,
+        sessions: SessionLookup,
+        zones: PaceZoneSource,
         now: Callable[[], datetime],
     ) -> None:
         self._activities = activities
@@ -93,6 +107,8 @@ class ReviewManager:
         self._reader = reader
         self._routes = routes
         self._hr_zones = hr_zones
+        self._sessions = sessions
+        self._zones = zones
         self._keys = keys
         self._now = now
         self._lock = threading.Lock()
@@ -102,22 +118,28 @@ class ReviewManager:
         activity = self._activities.get(garmin_id)
         if activity is None:
             raise ActivityNotFoundError
+        session = self._sessions.sessions_of([garmin_id]).get(garmin_id)
+        unplanned = shows_unplanned(activity, session, self._sessions.first_plan_day())
+        summary = RunReview(activity, FileState.NONE, session=session, unplanned=unplanned)
         if activity.type != ActivityType.RUN:
-            return RunReview(activity, FileState.NONE)
+            return summary
         file = self.activity_file(garmin_id)
         if file is None:
-            return RunReview(activity, FileState.UNAVAILABLE)
+            return replace(summary, file=FileState.UNAVAILABLE)
         recording = self._reader.read(file.content) if file.content is not None else None
         if self._routes.get(garmin_id) is None:
             # Runs opened before routes were stored get their thumbnail now.
             self._store_route(garmin_id, recording)
         if recording is None:
-            return RunReview(activity, FileState.NONE)
+            return summary
         distance_m = activity.distance_m or 0.0
-        return RunReview(
-            activity,
-            FileState.READ,
-            laps=_named_laps(recording.laps),
+        zone = self._rep_zone(session)
+        laps = _named_laps(recording.laps, zone)
+        return replace(
+            summary,
+            file=FileState.READ,
+            laps=laps,
+            rep_zone=zone if any(lap.score is not None for lap in laps) else None,
             splits=distance_splits(
                 recording.samples, distance_m, activity.duration_s, METERS_PER_MILE
             ),
@@ -129,6 +151,15 @@ class ReviewManager:
             chart=chart_points(recording.samples),
             hr_zones=self._time_in_hr_zones(recording.samples, activity.duration_s),
         )
+
+    def _rep_zone(self, session: RunSession | LiftingSession | None) -> PaceZone | None:
+        """The pace zone of a linked hard session, not a race, from the current pace zones."""
+        if not isinstance(session, RunSession) or session.run_type not in HARD_RUNS:
+            return None
+        zones = self._zones.current()
+        if zones is None:
+            return None
+        return next((z for z in zones.zones if z.name == session.pace_zone), None)
 
     def _time_in_hr_zones(
         self, samples: Sequence[Sample], duration_s: float
@@ -177,13 +208,17 @@ class ReviewManager:
         self._routes.upsert(ActivityRoute(garmin_id, self._now(), points))
 
 
-def _named_laps(laps: Sequence[Lap]) -> tuple[ReviewLap, ...]:
-    """Name the laps of a workout by their step, and other laps by their number."""
+def _named_laps(laps: Sequence[Lap], zone: PaceZone | None) -> tuple[ReviewLap, ...]:
+    """Name the laps of a workout by their step, and other laps by their number.
+
+    With a zone, each rep of the workout gets its score.
+    """
     workout = any(lap.intensity in WORKOUT_LAP_NAMES for lap in laps)
     named: list[ReviewLap] = []
     reps = 0
     for number, lap in enumerate(laps, start=1):
         step = WORKOUT_LAP_NAMES.get(lap.intensity) if lap.intensity is not None else None
+        score = None
         if not workout:
             name = f"Lap {number}"
         elif step is not None:
@@ -191,5 +226,6 @@ def _named_laps(laps: Sequence[Lap]) -> tuple[ReviewLap, ...]:
         else:
             reps += 1
             name = f"Rep {reps}"
-        named.append(ReviewLap(name, lap.distance_m, lap.timer_s, lap.average_hr))
+            score = rep_score(lap, zone) if zone is not None else None
+        named.append(ReviewLap(name, lap.distance_m, lap.timer_s, lap.average_hr, score))
     return tuple(named)
