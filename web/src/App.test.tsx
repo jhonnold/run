@@ -10,7 +10,7 @@ import {
 import { useEffect } from "react";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import {
@@ -23,6 +23,7 @@ import {
 import type {
   ActivitiesClient,
   Activity,
+  BuildsClient,
   Baseline,
   BaselineCorrections,
   ClaudeClient,
@@ -30,6 +31,7 @@ import type {
   ExerciseChoice,
   GarminClient,
   GarminConnection,
+  GoalEvent,
   Gear,
   GuardrailLimits,
   HealthClient,
@@ -38,6 +40,7 @@ import type {
   PaceZones,
   PaceZonesClient,
   Plan,
+  PlanBuild,
   Plans,
   PlansClient,
   ResultEntry,
@@ -362,17 +365,19 @@ function run(
   };
 }
 
+const EVENT: GoalEvent = {
+  name: "Spring Half",
+  distanceM: 21_097.5,
+  runOn: "2027-03-20",
+  goalS: 5940,
+};
+
 /** The design's 16-week half marathon plan, from Mon Nov 30, the day after `NOW`. */
 const PLAN: Plan = {
   id: 3,
   kind: "event",
   state: "pending",
-  event: {
-    name: "Spring Half",
-    distanceM: 21_097.5,
-    runOn: "2027-03-20",
-    goalS: 5940,
-  },
+  event: EVENT,
   startsOn: "2026-11-30",
   baselineWeeklyM: 24 * METERS_PER_MILE,
   weeks: VOLUMES_MI.map((miles, index) => ({
@@ -434,6 +439,39 @@ function plansWith(
   };
 }
 
+/** A build of the plan's event, running with no failed try. */
+function buildOf(
+  event: GoalEvent,
+  changes: Partial<PlanBuild> = {},
+): PlanBuild {
+  return {
+    id: 5,
+    event,
+    state: "running",
+    tries: [],
+    error: null,
+    planId: null,
+    startedAt: "2026-11-29T16:30:00",
+    finishedAt: null,
+    ...changes,
+  };
+}
+
+/** Builds that start as running, then read as each of `latest` in turn; the last one stays. */
+function buildsWith(
+  latest: (PlanBuild | null)[],
+  started: GoalEvent[] = [],
+): BuildsClient {
+  return {
+    start: (event) => {
+      started.push(event);
+      return Promise.resolve(buildOf(event));
+    },
+    latest: () =>
+      Promise.resolve((latest.length > 1 ? latest.shift() : latest[0]) ?? null),
+  };
+}
+
 interface Clients {
   getHealth?: HealthClient;
   garmin?: GarminClient;
@@ -443,6 +481,7 @@ interface Clients {
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
   plans?: PlansClient;
+  builds?: BuildsClient;
   claude?: ClaudeClient;
   mapView?: MapViewComponent;
   now?: Date;
@@ -459,6 +498,7 @@ function renderAt(
     settings = settingsWith(),
     paceZones = paceZonesWith(null),
     plans = plansWith(NO_PLANS),
+    builds = buildsWith([null]),
     claude = claudeWith(LOGGED_IN),
     mapView = FakeMapView,
     now = NOW,
@@ -475,6 +515,7 @@ function renderAt(
         settings={settings}
         paceZones={paceZones}
         plans={plans}
+        builds={builds}
         claude={claude}
         mapView={mapView}
         clock={() => now}
@@ -1071,6 +1112,64 @@ describe("Plan", () => {
     expect(
       within(banner()).getByRole("button", { name: "Approve" }),
     ).toBeEnabled();
+  });
+});
+
+describe("Plan build", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function tick(): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+  }
+
+  it("follows a running build try by try, then shows the new plan", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const failure = { guardrail: "long_run_share", detail: "Long.", week: 9 };
+    let reads = 0;
+    renderAt("/plan", {
+      plans: plansWith(NO_PLANS, {
+        get: () =>
+          Promise.resolve(reads++ ? { active: null, pending: PLAN } : NO_PLANS),
+      }),
+      builds: buildsWith([
+        buildOf(EVENT),
+        buildOf(EVENT, { tries: [{ number: 1, failures: [failure] }] }),
+        buildOf(EVENT, { state: "ready", planId: 3 }),
+      ]),
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Building your plan · try 1 of 3",
+    );
+    await tick();
+    expect(screen.getByRole("status")).toHaveTextContent("try 2 of 3");
+    await tick();
+    expect(
+      await screen.findByText("New plan waiting for your approval"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows each failure of the last try, on as many lines as it has", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const detail = "weeks.3.volume\n  Input should be greater than 0";
+    const failures = [{ guardrail: "proposal_shape", detail, week: null }];
+    renderAt("/plan", {
+      builds: buildsWith([
+        buildOf(EVENT),
+        buildOf(EVENT, { state: "failed", tries: [{ number: 3, failures }] }),
+      ]),
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent("try 1 of 3");
+    await tick();
+    const status = screen.getByRole("region", { name: "Plan build" });
+    expect(status).toHaveTextContent("No valid plan after 3 tries");
+    expect(within(status).getByText(/weeks\.3\.volume/).textContent).toBe(
+      detail,
+    );
   });
 });
 

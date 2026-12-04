@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
 import type {
   ActivitiesClient,
+  BuildsClient,
   PaceZonesClient,
   Plan as EventPlan,
   Plans,
@@ -12,8 +13,9 @@ import { formatDate, formatDuration, formatPace } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { fromIsoDate, weekStart } from "../weeks";
-import { GuardrailCard } from "./GuardrailCard";
+import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
+import { GuardrailCard } from "./GuardrailCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { Skeleton } from "./Skeleton";
 
@@ -32,6 +34,7 @@ interface PlanProps {
   paceZones: PaceZonesClient;
   activities: ActivitiesClient;
   plans: PlansClient;
+  builds: BuildsClient;
 }
 
 /** The event plan: the new plan that waits for approval, else the active plan. */
@@ -39,25 +42,24 @@ export function Plan({
   paceZones,
   activities,
   plans,
+  builds,
 }: PlanProps): ReactElement {
   const { units } = useSettings();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
   const [zones, setZones] = usePaceZones(paceZones);
-
-  useEffect(() => {
-    let active = true;
+  const reload = useCallback(() => {
     plans.get().then(
       (loaded) => {
-        if (active) setState({ kind: "ready", plans: loaded });
+        setState({ kind: "ready", plans: loaded });
       },
       (error: unknown) => {
-        if (active) setState({ kind: "error", message: messageOf(error) });
+        setState({ kind: "error", message: messageOf(error) });
       },
     );
-    return () => {
-      active = false;
-    };
   }, [plans]);
+  const { build } = useBuild(builds, reload);
+
+  useEffect(reload, [reload]);
 
   const shown =
     state.kind === "ready" ? (state.plans.pending ?? state.plans.active) : null;
@@ -86,6 +88,7 @@ export function Plan({
           guardrails check each one.
         </p>
       )}
+      {build !== null && <BuildStatus build={build} />}
       {shown !== null && <Skeleton plan={shown} unit={units.distance} />}
       {shown !== null && (
         <DetailWindow
