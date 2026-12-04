@@ -54,6 +54,8 @@ from run_app.models import (
     RunSession,
     SessionState,
     StoredGarminKey,
+    SyncAttempt,
+    SyncHistory,
     Trigger,
     Units,
     WeeklyTemplate,
@@ -260,6 +262,16 @@ class FakeLinker:
         self.calls += 1
         if self.error is not None:
             raise self.error
+
+
+class FakeSyncHistory:
+    """The last successful sync, which a test sets."""
+
+    def __init__(self) -> None:
+        self.last_success: SyncAttempt | None = None
+
+    def history(self) -> SyncHistory:
+        return SyncHistory(self.last_success, self.last_success)
 
 
 class FakeRepSource:
@@ -743,6 +755,22 @@ class FakeAdjustmentStore:
         self.rows[adjustment_id] = replace(
             row, status=AdjustmentStatus.APPLIED, kind=kind, reason=reason, changes=content
         )
+
+
+class FakeRacingAdjustmentStore(FakeAdjustmentStore):
+    """`taken` and `start` disagree, as when another run takes a cause between them. With
+    `taken_first`, `taken` gives every key and `start` still starts. Otherwise `taken` gives
+    none and `start` gives None."""
+
+    def __init__(self, plans: FakePlanStore, *, taken_first: bool) -> None:
+        super().__init__(plans)
+        self.taken_first = taken_first
+
+    def taken(self, keys: Collection[str]) -> frozenset[str]:
+        return frozenset(keys) if self.taken_first else frozenset()
+
+    def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
+        return super().start(trigger, plan_id, at) if self.taken_first else None
 
 
 def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:

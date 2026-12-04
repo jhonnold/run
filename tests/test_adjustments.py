@@ -20,6 +20,7 @@ from run_app.managers.adjustments import (
     MAJOR,
     NO_VALID,
     PLAN_CHANGED,
+    RESTARTED,
     UNEXPECTED,
     AdjustmentManager,
 )
@@ -36,6 +37,7 @@ from run_app.models import (
     AdjustmentProposal,
     AdjustmentRequest,
     AdjustmentStatus,
+    BuildState,
     DistanceUnit,
     Guardrail,
     HandMark,
@@ -55,6 +57,7 @@ from run_app.models import (
     RunType,
     SessionMove,
     SessionState,
+    SyncAttempt,
     Trigger,
     TriggerKind,
     Weekday,
@@ -67,10 +70,12 @@ from tests.fakes import (
     FakeHeartRateZoneStore,
     FakePlanBuildStore,
     FakePlanStore,
+    FakeRacingAdjustmentStore,
     FakeReplacedMeanwhilePlanStore,
     FakeRepSource,
     FakeResultStore,
     FakeSettingsStore,
+    FakeSyncHistory,
 )
 from tests.plans import (
     HALF,
@@ -411,12 +416,15 @@ class Adjust:
         plans: FakePlanStore | None = None,
         reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
+        store: Callable[[FakePlanStore], FakeAdjustmentStore] = FakeAdjustmentStore,
     ) -> None:
         self.proposer = FakeAdjustmentProposer(*answers)
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
         self.before = list(self.plans.plans)
-        self.store = FakeAdjustmentStore(self.plans)
+        self.store = store(self.plans)
         self.reps = FakeRepSource(reps)
+        self.builds, self.syncs = FakePlanBuildStore(), FakeSyncHistory()
+        self.local_now = local_now
         settings = FakeSettingsStore()
         settings.template = SEED_TEMPLATE
         self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
@@ -425,12 +433,14 @@ class Adjust:
             self.proposer,
             self.store,
             self.plans,
+            builds=self.builds,
+            syncs=self.syncs,
             reps=self.reps,
             hr_zones=FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT)),
             zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: AT),
             settings=SettingsManager(settings),
             calls=self.store,
-            local_now=lambda: local_now,
+            local_now=lambda: self.local_now,
             now=lambda: AT,
         )
 
@@ -654,6 +664,46 @@ def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> No
     assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED] * 2
 
 
+@pytest.mark.parametrize("taken_first", [True, False], ids=["taken", "started elsewhere"])
+def test_a_cause_that_another_run_took_makes_no_request(*, taken_first: bool) -> None:
+    adjust = Adjust(
+        VALID, store=lambda plans: FakeRacingAdjustmentStore(plans, taken_first=taken_first)
+    )
+
+    adjust.manager.check()
+
+    assert adjust.proposer.requests == []
+
+
+def test_an_outage_stops_the_check_and_the_other_causes_wait_for_the_next() -> None:
+    """Three missed causes on Monday of week 2: week 1's easy run, made a long run, its threshold
+    run and its long run."""
+    seed = _seed_plan()
+    easy, threshold, long_run, *rest = seed.sessions
+    long_runs = (replace(easy, run_type=RunType.LONG), replace(long_run, state=SessionState.MISSED))
+    plan = replace(seed, sessions=(long_runs[0], threshold, long_runs[1], *rest))
+    week_4 = AdjustmentProposal((SessionMove(4, FRI),), "Week 4 too.")
+    down = ClaudeUnavailableError("Claude is down.")
+    adjust = Adjust(
+        down,
+        VALID,
+        week_4,
+        plans=FakePlanStore(FakePlanBuildStore(), plan),
+        local_now=SEED_NOW - timedelta(days=2),
+    )
+
+    adjust.manager.check()
+    assert (len(adjust.proposer.requests), len(adjust.store.list())) == (1, 1)
+
+    adjust.manager.check()
+    assert len(adjust.proposer.requests) == 3
+    assert sorted(r.status for r in adjust.store.list()) == [
+        AdjustmentStatus.APPLIED,
+        AdjustmentStatus.APPLIED,
+        AdjustmentStatus.FAILED,
+    ]
+
+
 def test_a_linked_run_far_from_target_fires_and_only_a_hard_session_reads_its_reps() -> None:
     adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=(IN_ZONE_REP,))
 
@@ -681,3 +731,57 @@ def test_a_linked_hard_session_older_than_the_last_7_days_is_not_read() -> None:
     adjust.manager.check()
 
     assert adjust.reps.sessions == []
+
+
+def test_a_row_running_at_a_restart_fails_and_its_cause_never_calls_again() -> None:
+    adjust = Adjust(VALID)
+    trigger = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", _seed_plan().sessions[1])
+    assert adjust.store.start(trigger, 1, AT) is not None
+
+    adjust.manager.abandon_running()
+    adjust.manager.check()
+
+    assert (adjust.row().status, adjust.row().reason) == (AdjustmentStatus.FAILED, RESTARTED)
+    assert adjust.proposer.requests == []
+
+
+def test_a_pending_plan_or_a_running_build_waits_and_takes_no_cause() -> None:
+    adjust = Adjust(VALID)
+    pending = replace(_seed_plan(), id=2, state=PlanState.PENDING)
+    adjust.plans.plans.append(pending)
+
+    adjust.manager.check()
+    adjust.plans.plans.remove(pending)
+    adjust.builds.start(HALF, AT)
+    adjust.manager.check()
+    assert (adjust.proposer.requests, adjust.store.list()) == ([], ())
+
+    adjust.builds.finish(1, BuildState.FAILED, AT)
+    adjust.manager.check()
+    assert adjust.row().status is AdjustmentStatus.APPLIED
+
+
+def test_the_job_checks_at_start_after_each_sync_and_from_six_each_morning() -> None:
+    """Each check reads the reps of the linked threshold run, while it is 7 days old at most."""
+    plans = _linked_plan(EASY_FAST + 1)
+    adjust = Adjust(plans=plans, reps=(), local_now=datetime.combine(day(2, 1), time(5)))
+
+    def check(hour: int, minute: int = 0) -> int:
+        adjust.local_now = datetime.combine(adjust.local_now.date(), time(hour, minute))
+        adjust.manager.check_if_due()
+        return len(adjust.reps.sessions)
+
+    assert check(5) == 1
+    assert check(5, 30) == 1
+    adjust.syncs.last_success = SyncAttempt(AT, AT)
+    assert check(5, 31) == 2
+    assert check(5, 59) == 2
+    assert check(6) == 3
+    assert check(23) == 3
+    adjust.local_now += timedelta(days=1)
+    assert check(5) == 3
+    assert check(6, 1) == 4
+    assert adjust.proposer.requests == []
+    # A start after 6:00 is that day's check.
+    adjust = Adjust(plans=plans, reps=(), local_now=datetime.combine(SEED_TODAY, time(7)))
+    assert (check(7), check(8)) == (1, 1)

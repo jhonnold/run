@@ -34,6 +34,12 @@ def no_hevy_send(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_adjust_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the adjustment job off, so that no fixture plan is adjusted against the real date."""
+    monkeypatch.setenv("RUN_ADJUST_JOB", "0")
+
+
+@pytest.fixture(autouse=True)
 def no_claude(monkeypatch: pytest.MonkeyPatch) -> None:
     """Build plans with the fake proposer and read a fake login, so that no test runs Claude."""
     monkeypatch.setenv("RUN_PROPOSER", "fake")

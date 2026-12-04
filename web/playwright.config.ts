@@ -6,9 +6,14 @@ import { defineConfig, devices } from "@playwright/test";
 
 /**
  * The server of a project: its port, a temp database seeded by `seed.py` and then by
- * `extraSeed` if given, and its proposer.
+ * `extraSeed` if given, and its proposer. `env` comes last and wins.
  */
-function server(port: number, proposer: string, extraSeed?: string) {
+function server(
+  port: number,
+  proposer: string,
+  extraSeed?: string,
+  env: Record<string, string> = {},
+) {
   const dataDir = mkdtempSync(join(tmpdir(), "run-e2e-"));
   const seed =
     extraSeed === undefined ? "" : ` && uv run python web/e2e/${extraSeed}`;
@@ -29,6 +34,7 @@ function server(port: number, proposer: string, extraSeed?: string) {
         ? {}
         : { PYTHONPATH: resolve(import.meta.dirname, "..") }),
       RUN_HEVY: "fake",
+      ...env,
     },
   };
 }
@@ -41,6 +47,7 @@ const PLAN_PORT = 8124;
 const MAINTENANCE_PORT = 8125;
 // The links spec has its own server and database: a plan that started last Monday.
 const LINKS_PORT = 8126;
+const NO_ADJUST = { RUN_ADJUST_JOB: "0" };
 // The Hevy spec has its own server and database: it connects a fake Hevy and sends its plan.
 const HEVY_PORT = 8127;
 // Workers load this file again, so the path is kept in the environment that they inherit.
@@ -51,7 +58,7 @@ const HEVY_FILE = (process.env["RUN_E2E_HEVY_FILE"] ??= join(
 
 /** The Hevy server sends every second and writes what the fake Hevy holds to `HEVY_FILE`. */
 function hevyServer() {
-  const base = server(HEVY_PORT, "fake");
+  const base = server(HEVY_PORT, "fake", undefined, NO_ADJUST);
   return {
     ...base,
     env: {
@@ -98,11 +105,13 @@ export default defineConfig({
       use: { baseURL: `http://127.0.0.1:${String(HEVY_PORT)}` },
     },
   ],
+  // These servers keep the adjustment job off, so that no trigger moves the sessions of
+  // their plans under their specs.
   webServer: [
-    server(PORT, "fake"),
-    server(PLAN_PORT, "fake-retry"),
-    server(MAINTENANCE_PORT, "fake-retry"),
-    server(LINKS_PORT, "fake", "seed_links.py"),
+    server(PORT, "fake", undefined, NO_ADJUST),
+    server(PLAN_PORT, "fake-retry", undefined, NO_ADJUST),
+    server(MAINTENANCE_PORT, "fake-retry", undefined, NO_ADJUST),
+    server(LINKS_PORT, "fake", "seed_links.py", NO_ADJUST),
     hevyServer(),
   ],
 });

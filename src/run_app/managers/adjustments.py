@@ -2,7 +2,7 @@ import logging
 import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Protocol
 
 from run_app.adjustments import (
@@ -30,24 +30,28 @@ from run_app.models import (
     AdjustmentProposal,
     AdjustmentRequest,
     AdjustmentStatus,
+    BuildState,
     Guardrail,
     GuardrailFailure,
     PaceZones,
     Plan,
+    PlanBuild,
     Proposal,
     ReviewLap,
     RunSession,
     SessionCheck,
+    SyncHistory,
     Trigger,
 )
 from run_app.plan import MAX_TRIES
-from run_app.trigger_limits import LOOKBACK_DAYS
+from run_app.trigger_limits import LATE_UPLOAD_HOUR, LOOKBACK_DAYS
 from run_app.triggers import AVERAGE_RUNS, fired_triggers, session_check
 
 NOTHING_MOVES = "No session can move to a later day of its week."
 NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not change."
 PLAN_CHANGED = "The plan changed while Claude answered. Nothing changed."
 MAJOR = "Claude proposed a major change. Only minor adjustments apply for now. Nothing changed."
+RESTARTED = "The app restarted during the adjustment."
 UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
 
 logger = logging.getLogger(__name__)
@@ -97,9 +101,21 @@ class AdjustmentStore(Protocol):
 
     def list(self) -> tuple[Adjustment, ...]: ...
 
+    def abandon_running(self, error: str) -> None: ...
+
 
 class PlanSource(Protocol):
     def active(self) -> Plan | None: ...
+
+    def pending(self) -> Plan | None: ...
+
+
+class BuildSource(Protocol):
+    def latest(self) -> PlanBuild | None: ...
+
+
+class SyncHistorySource(Protocol):
+    def history(self) -> SyncHistory: ...
 
 
 class RepSource(Protocol):
@@ -124,6 +140,8 @@ class AdjustmentManager:
         store: AdjustmentStore,
         plans: PlanSource,
         *,
+        builds: BuildSource,
+        syncs: SyncHistorySource,
         reps: RepSource,
         hr_zones: HeartRateZoneLookup,
         zones: PaceZoneSource,
@@ -135,6 +153,8 @@ class AdjustmentManager:
         self._proposer = proposer
         self._store = store
         self._plans = plans
+        self._builds = builds
+        self._syncs = syncs
         self._reps = reps
         self._hr_zones = hr_zones
         self._zones = zones
@@ -143,30 +163,62 @@ class AdjustmentManager:
         self._local_now = local_now
         self._now = now
         self._lock = threading.Lock()
+        self._started = False
+        self._synced: datetime | None = None
+        self._day_checked: date | None = None
 
     def log(self) -> AdjustmentLog:
         """The adjustments, newest first, and the calls to Claude in the last 7 days."""
         calls = self._calls.calls_since(self._now() - CALLS_WINDOW)
         return AdjustmentLog(self._store.list(), calls)
 
+    def abandon_running(self) -> None:
+        """Fail an adjustment that was running when the app stopped. Its cause stays taken."""
+        self._store.abandon_running(RESTARTED)
+
+    def check_if_due(self) -> None:
+        """Check the triggers at the first call, after each new successful sync, and at the first
+        call from 06:00 each day. The job calls it every minute."""
+        with self._lock:
+            local_now = self._local_now()
+            last = self._syncs.history().last_success
+            synced = None if last is None else last.finished_at
+            morning = local_now.time() >= time(LATE_UPLOAD_HOUR)
+            day_due = morning and self._day_checked != local_now.date()
+            if self._started and synced == self._synced and not day_due:
+                return
+            self._started, self._synced = True, synced
+            if morning:
+                self._day_checked = local_now.date()
+            self._check(local_now)
+
     def check(self) -> None:
         """Find the triggers that fire now, and adjust the plan for each new cause, in order."""
         with self._lock:
-            plan, zones = self._plans.active(), self._zones.current()
-            if plan is None or zones is None:
+            self._check(self._local_now())
+
+    def _check(self, local_now: datetime) -> None:
+        """Wait, with no cause taken, while a plan waits for approval, a build runs, or there are
+        no pace zones: a later check handles the causes."""
+        plan, zones = self._plans.active(), self._zones.current()
+        build = self._builds.latest()
+        if plan is None or zones is None or self._plans.pending() is not None:
+            return
+        if build is not None and build.state is BuildState.RUNNING:
+            return
+        checks = self._checks(plan, zones, local_now.date())
+        triggers = fired_triggers(plan, local_now, checks)
+        taken = self._store.taken([t.key for t in triggers])
+        for trigger in triggers:
+            if trigger.key in taken:
+                continue
+            # The adjustment before may have moved sessions.
+            plan = self._plans.active()
+            if plan is None:
                 return
-            local_now = self._local_now()
-            checks = self._checks(plan, zones, local_now.date())
-            triggers = fired_triggers(plan, local_now, checks)
-            taken = self._store.taken([t.key for t in triggers])
-            for trigger in triggers:
-                if trigger.key in taken:
-                    continue
-                # The adjustment before may have moved sessions.
-                plan = self._plans.active()
-                if plan is None:
-                    return
-                self._adjust(plan, trigger, zones, local_now.date())
+            if not self._adjust(plan, trigger, zones, local_now.date()):
+                # Claude is out: the other causes wait, with no row and no call, for a later check.
+                return
 
     def _checks(self, plan: Plan, zones: PaceZones, today: date) -> dict[int, SessionCheck]:
         """The check of each linked run of the last 7 days. Only a hard session reads its stored
@@ -182,23 +234,26 @@ class AdjustmentManager:
                 checks[s.activity.garmin_id] = session_check(s, reps, zones, floors)
         return checks
 
-    def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> None:
+    def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> bool:
+        """Adjust the plan for the trigger. False when Claude could not answer."""
         adjustment_id = self._store.start(trigger, plan.id, self._now())
         if adjustment_id is None:
-            return
+            return True
         try:
-            self._propose(adjustment_id, plan, trigger, zones, today)
+            return self._propose(adjustment_id, plan, trigger, zones, today)
         except Exception:
             logger.exception("The adjustment %s stopped on an unexpected error", adjustment_id)
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+            return True
 
     def _propose(
         self, adjustment_id: int, plan: Plan, trigger: Trigger, zones: PaceZones, today: date
-    ) -> None:
+    ) -> bool:
+        """False when Claude could not answer."""
         movable = movable_sessions(plan, today, trigger)
         if not move_possible(movable, today):
             self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, NOTHING_MOVES)
-            return
+            return True
         settings = self._settings
         context = guardrail_context(
             settings,
@@ -221,7 +276,7 @@ class AdjustmentManager:
                 self._store.add_try(adjustment_id, ())
                 message = NOT_LOGGED_IN if isinstance(error, ClaudeNotLoggedInError) else str(error)
                 self._store.finish(adjustment_id, AdjustmentStatus.FAILED, message)
-                return
+                return False
             else:
                 try:
                     after = apply_moves(plan, movable, answer, today)
@@ -232,11 +287,12 @@ class AdjustmentManager:
                     if not failures:
                         self._store.add_try(adjustment_id, ())
                         self._apply(adjustment_id, plan, after, answer.reason)
-                        return
+                        return True
                 request = replace(request, previous=answer)
             self._store.add_try(adjustment_id, failures)
             request = replace(request, failures=failures)
         self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_VALID)
+        return True
 
     def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
         """Apply a minor result at once. A major one is not applied: #26 makes it wait."""

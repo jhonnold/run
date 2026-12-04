@@ -17,6 +17,7 @@ from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adapters.claude_prompt import parse_proposal
 from run_app.adapters.db import (
     SqlActivityStore,
+    SqlAdjustmentStore,
     SqlPlanBuildStore,
     SqlPlanStore,
     SqlResultStore,
@@ -34,11 +35,13 @@ from run_app.guardrail_limits import (
 )
 from run_app.guardrails import HARD_RUNS, check
 from run_app.lifting import FULL_GYM, heavy_legs, suggest
+from run_app.managers.adjustments import RESTARTED
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    AdjustmentStatus,
     BaselineCorrections,
     BaselineValues,
     DistanceUnit,
@@ -61,6 +64,8 @@ from run_app.models import (
     RunType,
     SessionState,
     SkeletonWeek,
+    Trigger,
+    TriggerKind,
     TuneUpRace,
     Weekday,
     WeeklyTemplate,
@@ -749,6 +754,24 @@ def test_the_app_links_at_startup_so_past_sessions_are_missed(
     assert states() == {"planned"}
     monkeypatch.setenv("RUN_LINK_JOB", "1")
     assert states() == {"missed"}
+
+
+def test_the_app_fails_an_adjustment_that_a_restart_stopped_and_starts_none_itself(
+    migrated_engine: Engine,
+) -> None:
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    plans = SqlPlanStore(migrated_engine)
+    plan = plans.approve(plans.add_pending(build.id, design_plan(), STARTS_ON, 0, NOW).id, NOW)
+    store = SqlAdjustmentStore(migrated_engine)
+    trigger = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", plan.sessions[1])
+    store.start(trigger, plan.id, NOW)
+
+    # Tests turn the adjustment job off.
+    with TestClient(build_app()):
+        pass
+
+    [row] = store.list()
+    assert (row.status, row.reason) == (AdjustmentStatus.FAILED, RESTARTED)
 
 
 def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(
