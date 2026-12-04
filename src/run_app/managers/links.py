@@ -1,10 +1,27 @@
 import threading
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import date, datetime
 from typing import Protocol
 
-from run_app.links import link_sessions
-from run_app.models import Activity, LiftingSession, Plan, RunSession, SessionState
+from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
+from run_app.links import choose_link, link_key, link_preview, link_sessions, plan_week
+from run_app.models import (
+    Activity,
+    ActivityType,
+    LiftingSession,
+    LinkChoices,
+    LinkPreview,
+    Plan,
+    PlanSession,
+    RunSession,
+    SkeletonWeek,
+)
+from run_app.plan import week_of
+
+NOT_IN_PLAN = "This activity is not in the active plan."
+OTHER_WEEK = "Pick a session in the week of the activity."
+WRONG_TYPE = "A run links to a run session, and a strength activity to a lifting session."
+PLAN_CHANGED = "The plan changed. Open the link again."
 
 
 class LinkStore(Protocol):
@@ -15,6 +32,23 @@ class LinkStore(Protocol):
     ) -> None:
         """Store the linked activity and the state of each session, by its id. Only the active
         plan changes, and a lift with a hand mark stays completed."""
+        ...
+
+    def unplanned_by_hand(self) -> frozenset[int]:
+        """The Garmin ids of the activities whose link the runner removed."""
+        ...
+
+    def save_change(
+        self,
+        plan_id: int,
+        garmin_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        *,
+        removed_at: datetime | None,
+    ) -> bool:
+        """Store the sessions as `save_links` does, and with `removed_at` the activity as
+        unplanned by hand, else not, in one transaction. False when the plan is not active."""
         ...
 
 
@@ -32,19 +66,28 @@ class SessionLookup(Protocol):
 class ActivityList(Protocol):
     def list(self, since: date | None = None) -> list[Activity]: ...
 
+    def get(self, garmin_id: int) -> Activity | None: ...
+
 
 class LinkManager:
     """Link the activities to the sessions of the active plan, again from the start each time.
 
-    So a second run writes nothing, and a run after downtime or a late upload catches up.
+    So a second run writes nothing, and a run after downtime or a late upload catches up. The
+    runner's changes of link go through the same recompute, under the same lock.
     """
 
     def __init__(
-        self, plans: LinkStore, activities: ActivityList, *, today: Callable[[], date]
+        self,
+        plans: LinkStore,
+        activities: ActivityList,
+        *,
+        today: Callable[[], date],
+        now: Callable[[], datetime],
     ) -> None:
         self._plans = plans
         self._activities = activities
         self._today = today
+        self._now = now
         self._lock = threading.Lock()
 
     def link(self) -> None:
@@ -53,17 +96,119 @@ class LinkManager:
             plan = self._plans.active()
             if plan is None:
                 return
-            activities = self._activities.list(since=plan.starts_on)
-            runs, lifts = link_sessions(plan.sessions, plan.lifts, activities, self._today())
-            changed_runs = [
-                n for o, n in zip(plan.sessions, runs, strict=True) if _key(o) != _key(n)
-            ]
-            changed_lifts = [
-                n for o, n in zip(plan.lifts, lifts, strict=True) if _key(o) != _key(n)
-            ]
+            runs, lifts = self._recompute(
+                plan, plan.sessions, plan.lifts, self._plans.unplanned_by_hand()
+            )
+            changed_runs, changed_lifts = _changed(plan.sessions, runs), _changed(plan.lifts, lifts)
             if changed_runs or changed_lifts:
                 self._plans.save_links(plan.id, changed_runs, changed_lifts)
 
+    def choices(self, garmin_id: int) -> LinkChoices:
+        """The sessions of the activity's plan week that fit its type, by date, and its session
+        now."""
+        plan, activity = self._read(garmin_id)
+        week = _week(plan, activity)
+        sessions = sorted(
+            (
+                s
+                for s in (*plan.sessions, *plan.lifts)
+                if week_of(plan.starts_on, s.on) == week.number and _fits(activity, s)
+            ),
+            key=lambda s: s.on,
+        )
+        current = next(
+            (
+                s
+                for s in (*plan.sessions, *plan.lifts)
+                if s.activity is not None and s.activity.garmin_id == garmin_id
+            ),
+            None,
+        )
+        return LinkChoices(week.starts_on, tuple(sessions), current)
 
-def _key(session: RunSession | LiftingSession) -> tuple[int | None, SessionState]:
-    return (None if session.activity is None else session.activity.garmin_id, session.state)
+    def preview(self, garmin_id: int, session_id: int | None) -> LinkPreview:
+        """What a manual link to the session, or with None a removal, would change. It writes
+        nothing."""
+        with self._lock:
+            plan, activity, runs, lifts = self._apply(garmin_id, session_id)
+            return link_preview(plan.sessions, plan.lifts, runs, lifts, activity)
+
+    def change(self, garmin_id: int, session_id: int | None) -> LinkPreview:
+        """Link the activity by hand to the session, or with None remove its link, and store the
+        full recompute that follows. Give what it changed."""
+        with self._lock:
+            plan, activity, runs, lifts = self._apply(garmin_id, session_id)
+            saved = self._plans.save_change(
+                plan.id,
+                garmin_id,
+                _changed(plan.sessions, runs),
+                _changed(plan.lifts, lifts),
+                removed_at=self._now() if session_id is None else None,
+            )
+            if not saved:
+                raise LinkNotChangeableError(PLAN_CHANGED)
+            return link_preview(plan.sessions, plan.lifts, runs, lifts, activity)
+
+    def _read(self, garmin_id: int) -> tuple[Plan, Activity]:
+        activity = self._activities.get(garmin_id)
+        if activity is None:
+            raise ActivityNotFoundError
+        plan = self._plans.active()
+        if plan is None:
+            raise LinkNotChangeableError(NOT_IN_PLAN)
+        return plan, activity
+
+    def _apply(
+        self, garmin_id: int, session_id: int | None
+    ) -> tuple[Plan, Activity, tuple[RunSession, ...], tuple[LiftingSession, ...]]:
+        """The runner's choice, checked, then the full recompute of the active plan."""
+        plan, activity = self._read(garmin_id)
+        _choice(plan, activity, session_id)
+        runs, lifts, removed = choose_link(
+            plan.sessions, plan.lifts, activity, session_id, self._plans.unplanned_by_hand()
+        )
+        return (plan, activity, *self._recompute(plan, runs, lifts, removed))
+
+    def _recompute(
+        self,
+        plan: Plan,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        removed: frozenset[int],
+    ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
+        """The link function over the activities of the plan. It takes no lock."""
+        activities = self._activities.list(since=plan.starts_on)
+        return link_sessions(runs, lifts, activities, self._today(), removed)
+
+
+def _changed[S: RunSession | LiftingSession](old: Sequence[S], new: Sequence[S]) -> list[S]:
+    return [n for o, n in zip(old, new, strict=True) if link_key(o) != link_key(n)]
+
+
+def _week(plan: Plan, activity: Activity) -> SkeletonWeek:
+    """The plan week of the activity. Raise when the activity is not in the plan."""
+    number = plan_week(plan.starts_on, activity)
+    week = next((w for w in plan.weeks if w.number == number), None)
+    if week is None:  # Also before the first day: its week number is 0 or less.
+        raise LinkNotChangeableError(NOT_IN_PLAN)
+    return week
+
+
+def _fits(activity: Activity, session: PlanSession) -> bool:
+    if isinstance(session, RunSession):
+        return activity.type is ActivityType.RUN
+    return activity.type is ActivityType.STRENGTH
+
+
+def _choice(plan: Plan, activity: Activity, session_id: int | None) -> None:
+    """Raise when the activity, or the session with the id, cannot take the link."""
+    week = _week(plan, activity)
+    if session_id is None:
+        return
+    session = next((s for s in (*plan.sessions, *plan.lifts) if s.id == session_id), None)
+    if session is None:
+        raise SessionNotFoundError
+    if week_of(plan.starts_on, session.on) != week.number:
+        raise LinkNotChangeableError(OTHER_WEEK)
+    if not _fits(activity, session):
+        raise LinkNotChangeableError(WRONG_TYPE)

@@ -598,7 +598,7 @@ def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
     assert pending.lifts == (*(kept.lifts if kept else ()), *_from(lower, first_week).lifts)
     # Week 1 links after the build: a run well short, and a strength activity on the marked lift.
     run, lift = base.sessions[0], base.lifts[0]
-    links = [replace(run, state=SessionState.PARTIAL, activity=a_run(1, 30))]
+    links = [replace(run, state=SessionState.PARTIAL, activity=a_run(1, 30), manual_link=True)]
     setup.plans.save_links(1, links, [replace(lift, activity=a_strength(2, lift.on, 40))])
     setup.manager.approve(pending.id)
     replaced, active = setup.plans.plans
@@ -606,6 +606,7 @@ def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
     if first_week > 1:
         # The kept weeks hold the links, states and marks, under new ids.
         assert active.sessions[0] == replace(replaced.sessions[0], id=active.sessions[0].id)
+        assert active.sessions[0].manual_link
         assert active.lifts[0] == replace(replaced.lifts[0], id=active.lifts[0].id)
         assert (active.sessions[0].id, active.lifts[0].id) != (run.id, lift.id)
         assert active.lifts[0].activity is not None
@@ -740,7 +741,9 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
 
     setup.manager.run(setup.builds.start(event, NOW, base_plan_id=base.id).id)
     # A link made after the build stays: approval takes the started weeks as they are now.
-    short = replace(base.sessions[0], state=SessionState.PARTIAL, activity=a_run(1, 30))
+    short = replace(
+        base.sessions[0], state=SessionState.PARTIAL, activity=a_run(1, 30), manual_link=True
+    )
     linked = setup.plans.plans[0] = replace(base, sessions=(short, *base.sessions[1:]))
 
     assert setup.builds.builds[gone].error == "The event plan to rebuild is gone."
@@ -764,6 +767,7 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     assert (active.id, active.state) == (pending.id, PlanState.ACTIVE)
     assert [replace(s, id=None) for s in active.sessions] == [*linked.sessions, race(RACE_B)]
     assert active.sessions[0].activity is not None
+    assert active.sessions[0].manual_link
 
 
 RACE_A2 = TuneUpRace("Spring 10K", 10_000, day(6, 5))

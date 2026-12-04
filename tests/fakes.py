@@ -575,6 +575,14 @@ class FakePlanStore:
         return self.plans[index]
 
 
+class FakeReplacedMeanwhilePlanStore(FakePlanStore):
+    """`active` gives the first plan as active, though it is not: an approve replaced it after
+    the read, so a save finds it replaced."""
+
+    def active(self) -> Plan | None:
+        return next((replace(p, state=PlanState.ACTIVE) for p in self.plans), None)
+
+
 class StubLoginProbe:
     """Give the login, or raise the error."""
 

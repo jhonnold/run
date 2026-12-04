@@ -122,3 +122,7 @@ class LiftRebuildFailedError(Exception):
             f"{details}"
         )
         self.failures = tuple(failures)
+
+
+class LinkNotChangeableError(Exception):
+    """The link of the activity cannot change as asked. The message says why, for the runner."""
