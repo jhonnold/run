@@ -111,6 +111,7 @@ def test_by_distance_a_half_marathon_gives_a_longer_block_than_a_5k() -> None:
     assert block_weeks(RecoveryLength.BY_DISTANCE, 21_097.5) == 2
     assert block_weeks(RecoveryLength.BY_DISTANCE, 5000) == 1
     assert block_weeks(RecoveryLength.BY_DISTANCE, 10_000) == 1
+    assert block_weeks(RecoveryLength.BY_DISTANCE, 10_001) == 2
     assert block_weeks(RecoveryLength.ONE_WEEK, 42_195) == 1
     assert block_weeks(RecoveryLength.TWO_WEEKS, 5000) == 2
 
