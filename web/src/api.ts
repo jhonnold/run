@@ -1644,6 +1644,17 @@ export interface Adjustment {
   sessionsChanged: number;
   changes: AdjustmentChange[];
   failures: BuildTry[];
+  /** The skeleton weeks that a major adjustment changes. */
+  weeks: WeekChange[];
+  /** The rules that make it major. */
+  rules: MajorRule[];
+  /** The runner's note that it answers, after `followsId` was rejected. */
+  note: string | null;
+  followsId: number | null;
+  /** The note that the runner sent with its reject. */
+  rejectNote: string | null;
+  /** The ISO date on which a waiting proposal expires: its first changed day. */
+  expiresOn: string | null;
 }
 
 /** The limits of the triggers. A pace limit is in s/km. */
@@ -1803,7 +1814,20 @@ function parseAdjustment(item: unknown): Adjustment {
     "changes" in item &&
     Array.isArray(item.changes) &&
     "failures" in item &&
-    Array.isArray(item.failures)
+    Array.isArray(item.failures) &&
+    "weeks" in item &&
+    Array.isArray(item.weeks) &&
+    "rules" in item &&
+    Array.isArray(item.rules) &&
+    item.rules.every((rule) => isOneOf(MAJOR_RULES, rule)) &&
+    "note" in item &&
+    isNullableString(item.note) &&
+    "follows_id" in item &&
+    isNumberOrNull(item.follows_id) &&
+    "reject_note" in item &&
+    isNullableString(item.reject_note) &&
+    "expires_on" in item &&
+    isNullableString(item.expires_on)
   ) {
     return {
       id: item.id,
@@ -1819,6 +1843,12 @@ function parseAdjustment(item: unknown): Adjustment {
       sessionsChanged: item.sessions_changed,
       changes: item.changes.map(parseAdjustmentChange),
       failures: parseFailedTries(item.failures),
+      weeks: item.weeks.map(parseWeekChange),
+      rules: item.rules,
+      note: item.note,
+      followsId: item.follows_id,
+      rejectNote: item.reject_note,
+      expiresOn: item.expires_on,
     };
   }
   throw new AdjustmentsError(INVALID);
@@ -1881,6 +1911,120 @@ export async function fetchAdjustments(): Promise<AdjustmentLog> {
     await requestJson("/api/adjustments", AdjustmentsError),
   );
 }
+
+/** The rules that make an adjustment major: weekly volume, the long run progression, the goal. */
+export const MAJOR_RULES = ["volume", "long_run", "goal"] as const;
+export type MajorRule = (typeof MAJOR_RULES)[number];
+
+/** A skeleton week before and after an adjustment, in meters. */
+export interface WeekChange {
+  number: number;
+  volumeBeforeM: number;
+  volumeAfterM: number;
+  longRunBeforeM: number;
+  longRunAfterM: number;
+}
+
+function parseWeekChange(item: unknown): WeekChange {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "number" in item &&
+    typeof item.number === "number" &&
+    "volume_before_m" in item &&
+    typeof item.volume_before_m === "number" &&
+    "volume_after_m" in item &&
+    typeof item.volume_after_m === "number" &&
+    "long_run_before_m" in item &&
+    typeof item.long_run_before_m === "number" &&
+    "long_run_after_m" in item &&
+    typeof item.long_run_after_m === "number"
+  ) {
+    return {
+      number: item.number,
+      volumeBeforeM: item.volume_before_m,
+      volumeAfterM: item.volume_after_m,
+      longRunBeforeM: item.long_run_before_m,
+      longRunAfterM: item.long_run_after_m,
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+/** The rejected proposal, and the id of the new one that its note started, or null. */
+export interface RejectOutcome {
+  rejected: Adjustment;
+  followUpId: number | null;
+}
+
+/** The proposals that wait for approval, and the runner's decisions on them. */
+export interface WaitingClient {
+  list: () => Promise<Adjustment[]>;
+  approve: (id: number) => Promise<Adjustment>;
+  reject: (id: number, note: string | null) => Promise<RejectOutcome>;
+}
+
+/** A refused approve or reject. The message is the backend's sentence. */
+export class DecisionError extends Error {
+  override name = "DecisionError";
+}
+
+/** The waiting proposals, oldest first. A row that does not wait throws `AdjustmentsError`. */
+function parseWaiting(body: unknown): Adjustment[] {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "adjustments" in body &&
+    Array.isArray(body.adjustments)
+  ) {
+    const waiting = body.adjustments.map(parseAdjustment);
+    if (waiting.every((a) => a.status === "waiting" && a.expiresOn !== null)) {
+      return waiting;
+    }
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function parseRejectOutcome(body: unknown): RejectOutcome {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "rejected" in body &&
+    "follow_up_id" in body &&
+    isNumberOrNull(body.follow_up_id)
+  ) {
+    return {
+      rejected: parseAdjustment(body.rejected),
+      followUpId: body.follow_up_id,
+    };
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function decide(id: number, decision: "approve" | "reject"): string {
+  return `/api/adjustments/${String(id)}/${decision}`;
+}
+
+export const waitingClient: WaitingClient = {
+  list: async () =>
+    parseWaiting(
+      await requestJson("/api/adjustments/waiting", AdjustmentsError),
+    ),
+  approve: async (id) =>
+    parseAdjustment(
+      await requestJson(decide(id, "approve"), DecisionError, {
+        method: "POST",
+      }),
+    ),
+  reject: async (id, note) =>
+    parseRejectOutcome(
+      await requestJson(
+        decide(id, "reject"),
+        DecisionError,
+        sendJson("POST", { note }),
+      ),
+    ),
+};
 
 const NO_CHECKS = [
   "strength",

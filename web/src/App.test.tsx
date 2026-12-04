@@ -3716,6 +3716,12 @@ describe("Adjustments", () => {
     sessionsChanged: 1,
     changes: [{ before: easy, after: { ...easy, on: "2026-12-04" } }],
     failures: [],
+    weeks: [],
+    rules: [],
+    note: null,
+    followsId: null,
+    rejectNote: null,
+    expiresOn: null,
   };
   const FAILED: Adjustment = {
     ...APPLIED,

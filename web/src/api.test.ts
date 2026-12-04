@@ -4,6 +4,7 @@ import {
   ADJUSTMENT_STATUSES,
   AdjustmentsError,
   buildsClient,
+  DecisionError,
   claudeClient,
   connectGarmin,
   fetchGarminConnection,
@@ -22,6 +23,7 @@ import {
   RunReviewError,
   settingsClient,
   syncNow,
+  waitingClient,
 } from "./api";
 import type { WeeklyTemplate } from "./api";
 import { hevyClient } from "./hevyApi";
@@ -1387,6 +1389,12 @@ describe("the adjustments client", () => {
     sessions_changed: 1,
     changes: [{ before: session, after: { ...session, on: "2026-12-11" } }],
     failures: [],
+    weeks: [],
+    rules: [],
+    note: null,
+    follows_id: null,
+    reject_note: null,
+    expires_on: null,
   };
   const hardDays = { guardrail: "hard_days", detail: "Hard days.", week: 1 };
   const failed = {
@@ -1434,6 +1442,12 @@ describe("the adjustments client", () => {
       tries: 1,
       sessionsChanged: 1,
       failures: [],
+      weeks: [],
+      rules: [],
+      note: null,
+      followsId: null,
+      rejectNote: null,
+      expiresOn: null,
     });
     expect(changes).toMatchObject([
       {
@@ -1554,6 +1568,126 @@ describe("the adjustments client", () => {
 
     await expect(result).rejects.toThrow(AdjustmentsError);
     await expect(result).rejects.toThrow("invalid response");
+  });
+
+  const waiting = {
+    ...applied,
+    id: 3,
+    kind: "major",
+    status: "waiting",
+    changes: [
+      {
+        before: { ...session, id: 7 },
+        after: { ...session, id: 7, distance_m: 7000 },
+      },
+    ],
+    weeks: [
+      {
+        number: 3,
+        volume_before_m: 29000,
+        volume_after_m: 27954,
+        long_run_before_m: 16000,
+        long_run_after_m: 14400,
+      },
+    ],
+    rules: ["volume", "long_run"],
+    note: "Keep the long run",
+    follows_id: 1,
+    expires_on: "2026-12-10",
+  };
+
+  it("reads the waiting proposals with their weeks, rules and note", async () => {
+    serve({ adjustments: [waiting] });
+
+    const [found] = await waitingClient.list();
+
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/waiting", undefined);
+    expect(found).toMatchObject({
+      id: 3,
+      kind: "major",
+      status: "waiting",
+      weeks: [
+        {
+          number: 3,
+          volumeBeforeM: 29000,
+          volumeAfterM: 27954,
+          longRunBeforeM: 16000,
+          longRunAfterM: 14400,
+        },
+      ],
+      rules: ["volume", "long_run"],
+      note: "Keep the long run",
+      followsId: 1,
+      rejectNote: null,
+      expiresOn: "2026-12-10",
+    });
+    expect(found?.changes[0]?.after).toMatchObject({ id: 7, distanceM: 7000 });
+  });
+
+  it.each([
+    ["an unknown rule", { rules: ["speed"] }],
+    ["a week with no volume after", { weeks: [{ number: 3 }] }],
+    ["no weeks", { weeks: undefined }],
+    ["a note that is not text", { note: 5 }],
+    ["no follow-up id", { follows_id: undefined }],
+    ["a reject note that is not text", { reject_note: 1 }],
+    ["a row that does not wait", { status: "applied" }],
+    ["no expiry", { expires_on: null }],
+  ])("fails on a waiting proposal with %s", async (_, change) => {
+    serve({ adjustments: [{ ...waiting, ...change }] });
+
+    await expect(waitingClient.list()).rejects.toThrow(AdjustmentsError);
+  });
+
+  it("approves a proposal and reads the approved row", async () => {
+    serve({ ...waiting, status: "approved", expires_on: null });
+
+    const approved = await waitingClient.approve(3);
+
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/3/approve", {
+      method: "POST",
+    });
+    expect([approved.id, approved.status]).toEqual([3, "approved"]);
+  });
+
+  it("carries the backend's sentence when it refuses a decision", async () => {
+    const sentence = "The plan changed since the proposal. Nothing changed.";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail: sentence }, { status: 409 })),
+    );
+
+    const result = waitingClient.approve(3);
+
+    await expect(result).rejects.toThrow(DecisionError);
+    await expect(result).rejects.toThrow(sentence);
+    await expect(waitingClient.reject(3, "x")).rejects.toThrow(sentence);
+  });
+
+  it("rejects a proposal with the runner's note or none", async () => {
+    const rejected = { ...waiting, status: "rejected", expires_on: null };
+    serve({ rejected, follow_up_id: 9 });
+
+    const outcome = await waitingClient.reject(3, "x");
+
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/3/reject", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: "x" }),
+    });
+    expect([outcome.rejected.status, outcome.followUpId]).toEqual([
+      "rejected",
+      9,
+    ]);
+    serve({ rejected, follow_up_id: null });
+    await waitingClient.reject(3, null);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/adjustments/3/reject",
+      expect.objectContaining({ body: JSON.stringify({ note: null }) }),
+    );
+    serve({ rejected, follow_up_id: "9" });
+    await expect(waitingClient.reject(3, null)).rejects.toThrow(
+      AdjustmentsError,
+    );
   });
 
   const check = {
