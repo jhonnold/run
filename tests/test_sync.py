@@ -114,6 +114,7 @@ def test_each_activity_has_its_session_or_is_unplanned_from_the_first_plan_day(
     migrated_engine: Engine,
 ) -> None:
     before, linked, unlinked = a_run(1, 10), a_run(2, 24), a_run(3, 25)
+    first_day = a_run(5, 16)
     strength = a_strength(4, date(2026, 11, 25), 40)
     session = replace(
         run(date(2026, 11, 24), RunType.EASY, 4), id=7, activity=linked, state=SessionState.PARTIAL
@@ -138,13 +139,19 @@ def test_each_activity_has_its_session_or_is_unplanned_from_the_first_plan_day(
         FakeClock.START,
     )
     plans = FakePlanStore(FakePlanBuildStore(), replace(plan, lifts=(marked,)))
-    source = FakeActivitySource((before, linked, unlinked, strength))
+    source = FakeActivitySource((before, linked, unlinked, strength, first_day))
     manager = manager_with(migrated_engine, source, FakeClock(), sessions=plans)
     manager.sync()
 
     listed = {a.activity.garmin_id: (a.session, a.unplanned) for a in manager.activities()}
 
-    assert listed == {1: (None, False), 2: (session, False), 3: (None, True), 4: (marked, False)}
+    assert listed == {
+        1: (None, False),
+        2: (session, False),
+        3: (None, True),
+        4: (marked, False),
+        5: (None, True),
+    }
     # Before the first plan, no activity is unplanned.
     alone = manager_with(migrated_engine, source, FakeClock())
     assert {a.unplanned for a in alone.activities()} == {False}
