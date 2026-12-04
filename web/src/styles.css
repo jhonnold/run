@@ -1913,6 +1913,55 @@ a.activity-name:hover {
   align-self: flex-start;
 }
 
+.goal-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--warn);
+  border-radius: 12px;
+  background: var(--warn-soft);
+}
+
+.goal-warning p {
+  margin: 0;
+}
+
+.goal-warning__title {
+  font-weight: 700;
+}
+
+.goal-warning__text {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.goal-warning__text b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-warning__bar {
+  position: relative;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.goal-warning__band {
+  position: absolute;
+  inset-block: 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+}
+
+.goal-warning__goal {
+  position: absolute;
+  inset-block: 2px;
+  width: 3px;
+  background: var(--warn);
+}
+
 .dialog__note {
   margin: 0;
   padding: 12px;

@@ -1,19 +1,30 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { BuildsClient, PlanBuild } from "../api";
-import { EMPTY_EVENT, EventFields, toGoalEvent } from "../fields/EventFields";
+import type { BuildsClient, PlanBuild, PredictionsClient } from "../api";
+import {
+  EMPTY_EVENT,
+  EventFields,
+  distanceOf,
+  goalTooFast,
+  toGoalEvent,
+} from "../fields/EventFields";
+import { usePrediction } from "../prediction";
 import { Icon } from "../shell/Icon";
 
 interface EventDialogProps {
   builds: BuildsClient;
+  predictions: PredictionsClient;
   onClose: () => void;
   onStarted: (build: PlanBuild) => void;
 }
 
+const NOTHING = (): void => undefined;
+
 /** Add a goal event and start a plan build for it. */
 export function EventDialog({
   builds,
+  predictions,
   onClose,
   onStarted,
 }: EventDialogProps): ReactElement {
@@ -22,16 +33,19 @@ export function EventDialog({
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const event = toGoalEvent(draft);
+  const prediction = usePrediction(predictions, distanceOf(draft));
+  // While the start request runs, the dialog stays open to show a failure.
+  const close = starting ? NOTHING : onClose;
 
   useEffect(() => {
     function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") onClose();
+      if (key.key === "Escape") close();
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => {
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [onClose]);
+  }, [close]);
 
   function start(): void {
     if (event === null) return;
@@ -62,12 +76,18 @@ export function EventDialog({
             type="button"
             className="icon-button"
             aria-label="Close"
-            onClick={onClose}
+            onClick={close}
           >
             <Icon path="M6 6l12 12M18 6L6 18" size={20} />
           </button>
         </div>
-        <EventFields value={draft} onChange={setDraft} />
+        <EventFields
+          value={draft}
+          onChange={setDraft}
+          prediction={prediction}
+          onKeep={start}
+          busy={starting}
+        />
         <p className="dialog__note">
           Claude drafts the plan from your baseline and pace zones, and the
           guardrails check it. The new plan waits for your approval.
@@ -78,13 +98,15 @@ export function EventDialog({
           </p>
         )}
         <div className="dialog__actions">
-          <button type="button" className="button" onClick={onClose}>
+          <button type="button" className="button" onClick={close}>
             Cancel
           </button>
           <button
             type="button"
             className="button button--primary"
-            disabled={event === null || starting}
+            disabled={
+              event === null || starting || goalTooFast(event, prediction)
+            }
             onClick={start}
           >
             Build my plan
