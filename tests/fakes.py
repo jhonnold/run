@@ -358,6 +358,7 @@ class FakePlanStore:
             proposal.weeks,
             proposal.sessions,
             at,
+            lifts=proposal.lifts,
         )
         self.plans.append(plan)
         return plan
