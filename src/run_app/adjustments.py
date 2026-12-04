@@ -3,23 +3,29 @@
 A minor adjustment only moves open sessions to a later day of their own week. The type,
 distance, description, exercises and link of each session stay as they are. The trigger's own
 missed session may move too: that reschedules it, and it becomes planned. Code, not
-Claude, classifies the result; anything that is not such a move is major.
+Claude, classifies the result; anything that is not such a move is major. `major_rules` says
+which rules of the specification make it major.
 """
 
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, timedelta
+from math import fsum
 
 from run_app.errors import InvalidProposalError
-from run_app.guardrails import check
+from run_app.guardrails import HARD_RUNS, check
 from run_app.models import (
     AdjustedSession,
     AdjustmentKind,
     AdjustmentProposal,
+    Guardrail,
     GuardrailContext,
     GuardrailFailure,
     LiftingSession,
+    MajorRule,
+    Phase,
     Plan,
     PlanSession,
     Proposal,
@@ -27,11 +33,34 @@ from run_app.models import (
     RunType,
     SessionState,
     Trigger,
+    WeekChange,
     Weekday,
 )
 from run_app.plan import week_of
 
 DAYS = list(Weekday)
+
+SAME_DISTANCE_M = 1.0
+"""Two distances at most this far apart, in meters, are the same: the difference is float noise,
+for example from a round trip through miles. A larger change of a week's run distance, a long run
+or a hard session counts for the rules of a major adjustment."""
+
+NUMBER_RULES = frozenset(
+    {
+        Guardrail.WEEKLY_INCREASE,
+        Guardrail.START_VOLUME,
+        Guardrail.LONG_RUN_SHARE,
+        Guardrail.TAPER,
+        Guardrail.LIFTING_LOAD,
+        Guardrail.SESSION_LENGTH,
+        Guardrail.VOLUME_MATCH,
+        Guardrail.WEEKLY_TARGET,
+        Guardrail.LIGHT_QUALITY,
+    }
+)
+"""The guardrails whose texts hold a percentage or minutes, which a change of distance changes."""
+
+_NUMBERS = re.compile(r"-?\d+(?:\.\d+)?(?:%| min\b)")
 
 
 def _monday(on: date) -> date:
@@ -161,6 +190,104 @@ def added_failures(
     before: Proposal, after: Proposal, context: GuardrailContext
 ) -> tuple[GuardrailFailure, ...]:
     """The guardrail failures that `after` has and `before` has not. A failure that the plan
-    already had, for example after the weekly template changed, does not count."""
-    added = Counter(check(after, context)) - Counter(check(before, context))
-    return tuple(added.elements())
+    already had, for example after the weekly template changed, does not count.
+
+    A failure of `NUMBER_RULES` in a week counts as the one that the plan had when only its
+    percentages and minutes differ: a shorter run changes them, and the week broke the rule
+    before. Its dates still count, so a move behaves as with whole failures. Each failure of
+    `before` covers one failure of `after`.
+    """
+    old = Counter(_key(f) for f in check(before, context))
+    added: list[GuardrailFailure] = []
+    for failure in check(after, context):
+        key = _key(failure)
+        if old[key] > 0:
+            old[key] -= 1
+        else:
+            added.append(failure)
+    return tuple(added)
+
+
+def _key(failure: GuardrailFailure) -> GuardrailFailure:
+    if failure.guardrail in NUMBER_RULES and failure.week is not None:
+        return replace(failure, detail=_NUMBERS.sub("#", failure.detail))
+    return failure
+
+
+def major_rules(before: Plan, after: Proposal) -> frozenset[MajorRule]:
+    """The rules that make the change from `before` to `after` major, by the plan week of each
+    session's date. Weekly volume: a week's run distance or its skeleton volume changes. The long
+    run progression: a long run or a week's skeleton long run changes. The chance of the goal: a
+    hard session gets shorter or changes its type, or, in an event plan, a session changes its
+    distance, type or week in a taper week or the event week. A distance changes by more than
+    `SAME_DISTANCE_M`. A move inside the week fires no rule."""
+    weeks = {w.number: w for w in before.weeks}
+    later = {w.number: w for w in after.weeks}
+    skeleton = [(weeks.get(n), later.get(n)) for n in weeks.keys() | later.keys()]
+    old, new = _run_volume(before, before.sessions), _run_volume(before, after.sessions)
+    runs = [
+        (b, a)
+        for b, a in _pairs(before, after) or []
+        if isinstance(b, RunSession) and isinstance(a, RunSession)
+    ]
+    rules: set[MajorRule] = set()
+    if any(_differ(old.get(n, 0), new.get(n, 0)) for n in old.keys() | new.keys()) or any(
+        b is None or a is None or _differ(b.volume_m, a.volume_m) for b, a in skeleton
+    ):
+        rules.add(MajorRule.VOLUME)
+    if any(
+        RunType.LONG in {b.run_type, a.run_type} and _content_changed(before, b, a) for b, a in runs
+    ) or any(b is None or a is None or _differ(b.long_run_m, a.long_run_m) for b, a in skeleton):
+        rules.add(MajorRule.LONG_RUN)
+    if any(_goal(before, b, a) for b, a in runs):
+        rules.add(MajorRule.GOAL)
+    return frozenset(rules)
+
+
+def _differ(a: float, b: float) -> bool:
+    return abs(a - b) > SAME_DISTANCE_M
+
+
+def _run_volume(plan: Plan, sessions: Sequence[RunSession]) -> dict[int, float]:
+    """The run distance of each plan week. `fsum` rounds once, so the limit is exact."""
+    weeks: dict[int, list[float]] = {}
+    for s in sessions:
+        weeks.setdefault(week_of(plan.starts_on, s.on), []).append(s.distance_m)
+    return {number: fsum(distances) for number, distances in weeks.items()}
+
+
+def _content_changed(plan: Plan, b: RunSession, a: RunSession) -> bool:
+    """Its distance, type or plan week changes."""
+    return (
+        b.run_type != a.run_type
+        or _differ(b.distance_m, a.distance_m)
+        or week_of(plan.starts_on, b.on) != week_of(plan.starts_on, a.on)
+    )
+
+
+def _goal(plan: Plan, b: RunSession, a: RunSession) -> bool:
+    if b.run_type in HARD_RUNS and (
+        a.run_type != b.run_type or b.distance_m - a.distance_m > SAME_DISTANCE_M
+    ):
+        return True
+    return _content_changed(plan, b, a) and (_goal_week(plan, b.on) or _goal_week(plan, a.on))
+
+
+def _goal_week(plan: Plan, on: date) -> bool:
+    """A taper week or the event week of an event plan."""
+    if plan.event is None:
+        return False
+    number = week_of(plan.starts_on, on)
+    phases = {w.number: w.phase for w in plan.weeks}
+    return number == week_of(plan.starts_on, plan.event.run_on) or phases.get(number) is Phase.TAPER
+
+
+def changed_weeks(before: Plan, after: Proposal) -> tuple[WeekChange, ...]:
+    """The skeleton weeks whose volume or long run differs, by number."""
+    later = {w.number: w for w in after.weeks}
+    return tuple(
+        WeekChange(w.number, w.volume_m, a.volume_m, w.long_run_m, a.long_run_m)
+        for w in sorted(before.weeks, key=lambda w: w.number)
+        if (a := later.get(w.number)) is not None
+        and (a.volume_m, a.long_run_m) != (w.volume_m, w.long_run_m)
+    )

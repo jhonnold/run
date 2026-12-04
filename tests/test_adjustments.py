@@ -12,7 +12,9 @@ from run_app.adjustments import (
     added_failures,
     apply_moves,
     changed_sessions,
+    changed_weeks,
     classify,
+    major_rules,
     movable_sessions,
     move_possible,
 )
@@ -24,6 +26,7 @@ from run_app.errors import (
     ClaudeUnavailableError,
     InvalidProposalError,
 )
+from run_app.guardrails import check
 from run_app.managers.adjustments import (
     MAJOR,
     NO_VALID,
@@ -48,12 +51,15 @@ from run_app.models import (
     BuildState,
     DistanceUnit,
     Guardrail,
+    GuardrailFailure,
     HandMark,
     HeartRateCheck,
     HeartRateZones,
+    MajorRule,
     NoCheck,
     PaceZone,
     PaceZoneName,
+    Phase,
     Plan,
     PlanKind,
     PlanState,
@@ -69,6 +75,7 @@ from run_app.models import (
     SyncAttempt,
     Trigger,
     TriggerKind,
+    WeekChange,
     Weekday,
 )
 from run_app.plan import ZONE_OF, maintenance_weeks
@@ -285,22 +292,127 @@ def _no_exercises(proposal: Proposal) -> Proposal:
 
 
 Change = Callable[[Proposal], Proposal]
-CHANGES: dict[str, Change] = {
-    "removed": lambda p: replace(p, sessions=p.sessions[1:]),
-    "distance": lambda p: _swap(p, replace(p.sessions[THU], distance_m=1)),
-    "type": lambda p: _swap(p, replace(p.sessions[THU], run_type=RunType.INTERVAL)),
-    "text": lambda p: _swap(p, replace(p.sessions[THU], description="Hills")),
-    "other week": lambda p: _swap(p, replace(p.sessions[THU], on=day(2, 4))),
-    "skeleton": lambda p: with_week(p, 1, volume_mi=40),
-    "exercises": _no_exercises,
+VOLUME, LONG_RUN, GOAL = MajorRule.VOLUME, MajorRule.LONG_RUN, MajorRule.GOAL
+WED, SUN = 1, 4
+"""The positions of Wednesday's threshold run and Sunday's long run of week 1."""
+
+
+def _shorter(position: int, meters: float, **changes: object) -> Change:
+    """The session at `position` made `meters` shorter, with `changes`."""
+    return lambda p: _swap(
+        p,
+        replace(
+            p.sessions[position], distance_m=p.sessions[position].distance_m - meters, **changes
+        ),
+    )
+
+
+def _first_week(**changes: float) -> Change:
+    return lambda p: replace(p, weeks=(replace(p.weeks[0], **changes), *p.weeks[1:]))
+
+
+def _long_run(meters: float) -> Change:
+    week = design_plan().weeks[0]
+    return lambda p: _first_week(long_run_m=week.long_run_m - meters)(_shorter(SUN, meters)(p))
+
+
+MINOR, MAJOR_ = AdjustmentKind.MINOR, AdjustmentKind.MAJOR
+CHANGES: dict[str, tuple[Change, AdjustmentKind, set[MajorRule]]] = {
+    "move inside the week": (
+        lambda p: _swap(p, replace(p.sessions[THU], on=day(1, 4))),
+        MINOR,
+        set(),
+    ),
+    "removed": (lambda p: replace(p, sessions=p.sessions[1:]), MAJOR_, {VOLUME}),
+    "distance": (lambda p: _swap(p, replace(p.sessions[THU], distance_m=1)), MAJOR_, {VOLUME}),
+    "easy run 1 m shorter": (_shorter(THU, 1.0), MAJOR_, set()),
+    "easy run 1.5 m shorter": (_shorter(THU, 1.5), MAJOR_, {VOLUME}),
+    "week volume 1 m lower": (
+        _first_week(volume_m=design_plan().weeks[0].volume_m - 1),
+        MAJOR_,
+        set(),
+    ),
+    "week volume lower": (lambda p: with_week(p, 1, volume_mi=20), MAJOR_, {VOLUME}),
+    "long run 1 m shorter": (_long_run(1.0), MAJOR_, set()),
+    "long run shorter": (_long_run(1.5), MAJOR_, {VOLUME, LONG_RUN}),
+    "skeleton long run": (lambda p: with_week(p, 1, long_run_mi=7), MAJOR_, {LONG_RUN}),
+    "skeleton long run 1 m": (
+        _first_week(long_run_m=design_plan().weeks[0].long_run_m - 1),
+        MAJOR_,
+        set(),
+    ),
+    "threshold run easy": (
+        _shorter(WED, 0, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY]),
+        MAJOR_,
+        {GOAL},
+    ),
+    "threshold run 1 m shorter": (_shorter(WED, 1.0), MAJOR_, set()),
+    "threshold run shorter": (_shorter(WED, 1.5), MAJOR_, {VOLUME, GOAL}),
+    "type": (
+        lambda p: _swap(p, replace(p.sessions[THU], run_type=RunType.INTERVAL)),
+        MAJOR_,
+        set(),
+    ),
+    "text": (lambda p: _swap(p, replace(p.sessions[THU], description="Hills")), MAJOR_, set()),
+    "other week": (
+        lambda p: _swap(p, replace(p.sessions[THU], on=day(2, 4))),
+        MAJOR_,
+        {VOLUME},
+    ),
+    "exercises": (_no_exercises, MAJOR_, set()),
 }
 
 
-@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES.keys())
-def test_any_change_but_a_move_inside_the_week_is_major(change: Change) -> None:
+@pytest.mark.parametrize(("change", "kind", "rules"), CHANGES.values(), ids=CHANGES.keys())
+def test_any_change_but_a_move_inside_the_week_is_major_and_names_its_rules(
+    change: Change, kind: AdjustmentKind, rules: set[MajorRule]
+) -> None:
+    """A rule counts a change of more than 1 m. A change that fires no rule is still major."""
     plan = _plan()
 
-    assert classify(plan, change(_proposal(plan))) is AdjustmentKind.MAJOR
+    assert classify(plan, change(_proposal(plan))) is kind
+    assert major_rules(plan, change(_proposal(plan))) == rules
+
+
+@pytest.mark.parametrize(
+    ("week", "meters", "rules"),
+    [
+        pytest.param(Phase.TAPER, 1.5, {VOLUME, GOAL}, id="taper week"),
+        pytest.param(Phase.TAPER, 1.0, set[MajorRule](), id="taper week, 1 m"),
+        pytest.param("event", 1.5, {VOLUME, GOAL}, id="event week"),
+        pytest.param(Phase.BASE, 1.5, {VOLUME}, id="base week"),
+        pytest.param("maintenance", 1.5, {VOLUME}, id="taper week of a maintenance plan"),
+    ],
+)
+def test_a_shorter_run_in_a_taper_week_or_the_event_week_may_change_the_goal(
+    week: Phase | str, meters: float, rules: set[MajorRule]
+) -> None:
+    plan = _plan()
+    taper = replace(plan, weeks=(replace(plan.weeks[0], phase=Phase.TAPER), *plan.weeks[1:]))
+    plans = {
+        Phase.TAPER: taper,
+        "event": replace(plan, event=replace(HALF, run_on=day(1, 6))),
+        Phase.BASE: plan,
+        "maintenance": replace(taper, kind=PlanKind.MAINTENANCE, event=None),
+    }
+    before = plans[week]
+
+    after = _shorter(THU, meters)(_proposal(before))
+
+    assert major_rules(before, after) == rules
+    assert changed_weeks(before, after) == ()
+
+
+def test_changed_weeks_lists_only_the_weeks_that_differ() -> None:
+    plan = _plan()
+    week = plan.weeks[0]
+
+    after = _long_run(1.5)(_proposal(plan))
+
+    assert changed_weeks(plan, after) == (
+        WeekChange(1, week.volume_m, week.volume_m, week.long_run_m, week.long_run_m - 1.5),
+    )
+    assert changed_weeks(plan, _proposal(plan)) == ()
 
 
 def test_only_the_failures_that_a_move_adds_count() -> None:
@@ -314,6 +426,43 @@ def test_only_the_failures_that_a_move_adds_count() -> None:
         Guardrail.LONG_RUN_DAY
     ]
     assert added_failures(plan, sunday_long, saturday) == ()
+
+
+def test_a_week_that_broke_a_number_rule_may_break_it_with_other_numbers() -> None:
+    """A rule with percentages or minutes counts by rule, week and the rest of its text. A date
+    in the text, and every other rule, count as whole failures."""
+    seed = replace(maintenance_context(), template=SEED_TEMPLATE)
+    plan = _proposal(_seed_plan())
+    # The threshold run of week 3 is 28% of the week before, and 29% after.
+    shorter = _swap(plan, replace(plan.sessions[3], distance_m=4_000))
+    assert {f.guardrail for f in check(plan, seed)} >= {Guardrail.LIGHT_QUALITY}
+    assert added_failures(plan, shorter, seed) == ()
+
+    design = _proposal(_plan())
+    long_run = with_week(design, 1, long_run_mi=10)
+    volume = with_week(long_run, 1, volume_mi=40)
+    assert [f.detail for f in added_failures(long_run, volume, context())] == [
+        "Week 1 is 67% above the highest earlier week (max +10%).",
+        "The sessions of week 1 must add up to its volume, ±10%.",
+    ]
+
+    on_friday = _swap(design, replace(design.sessions[5], on=day(2, 4)))
+    thursday = replace(design.sessions[THU], on=day(1, 4))
+    assert added_failures(on_friday, _swap(on_friday, thursday), context()) == (
+        GuardrailFailure(
+            Guardrail.RUN_DAYS, "A run on Friday 2026-12-11, which is not a run day.", 1
+        ),
+    )
+
+    # A run that takes too long, moved to another day, is a new failure.
+    long_easy = _swap(design, replace(design.sessions[THU], distance_m=12 * MILE_M))
+    swapped = _swap(
+        _swap(long_easy, replace(long_easy.sessions[THU], on=day(1, 5))),
+        replace(design.sessions[3], on=day(1, 3)),
+    )
+    assert [f.detail for f in added_failures(long_easy, swapped, context())] == [
+        "The run on 2026-12-12 takes 128 min at the slow end of its pace zone (max 75 min)."
+    ]
 
 
 SEED_TEMPLATE = replace(

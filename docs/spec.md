@@ -159,10 +159,14 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - a change to the event or the goal
 - Code checks the triggers after each sync and each morning at 06:00. Each cause, a missed session or an activity, starts one adjustment at most, with 3 tries at most. Only sessions of the last 7 days count.
 - A minor adjustment moves sessions to other days of their own week. It keeps each session's type and distance, and it applies at once. Pace targets follow the pace zones, which code updates from the most recent result with no adjustment. When you approve a pending rebuild, the weeks that have started come from the active plan as it is then, so a move in the current week stays, and the rebuild replaces a move in a later week.
-- A major adjustment changes weekly volume, the long run progression or the chance of the goal. It waits for your approval.
+- Claude may also shorten a run session after today, or make a hard session an easy run. It never makes a session longer or harder, and it does not remove or add sessions. Code sets the pace zone. The volume and long run of that week's skeleton follow the sessions.
+- Code classifies each proposal. A proposal that only moves sessions inside their week is minor. Any other proposal is major. It changes weekly volume (the run distance of a week), the long run progression (the distance of a long run), or the chance of the goal (a hard session gets shorter or easy, or a change falls in a taper week or the event week). The Adjustments page and the card say which.
+- A major adjustment waits for your approval and does not change the plan. Today and the Adjustments page show it with the changed sessions day by day, and the skeleton chart shows the proposed weeks. The Adjustments entry shows the number of waiting proposals.
+- Approve applies exactly the changes shown. If the plan changed since, or a guardrail now fails, nothing changes and the log shows the failure. A waiting proposal ends as failed when its first changed day comes, or when another plan becomes active.
+- Reject leaves the plan as it was. With a note, Claude makes one new proposal that reads the note.
 - The app logs every adjustment with its trigger, its reason and the sessions that changed.
 - An adjustment changes the detail window first. It changes the skeleton only when that is necessary.
-- Every proposal passes the guardrails. An adjustment may not add a failure that the plan did not have before. With no valid proposal after 3 tries, the plan stays as it was and the log shows the failure.
+- Every proposal passes the guardrails. An adjustment may not break a rule in a week where the plan kept that rule before. With no valid proposal after 3 tries, the plan stays as it was and the log shows the failure.
 - The trigger values live in one module in code. The Adjustments page shows them, and the review of a run says whether a trigger fired and why.
 
 ### Disruptions and health

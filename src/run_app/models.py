@@ -1153,6 +1153,26 @@ class AdjustmentStatus(StrEnum):
     UNDONE = "undone"
 
 
+class MajorRule(StrEnum):
+    """The rules that make an adjustment major: it changes weekly volume, the long run
+    progression, or the chance of the goal."""
+
+    VOLUME = "volume"
+    LONG_RUN = "long_run"
+    GOAL = "goal"
+
+
+@dataclass(frozen=True)
+class WeekChange:
+    """A skeleton week before and after an adjustment. Distances in meters."""
+
+    number: int
+    volume_before_m: float
+    volume_after_m: float
+    long_run_before_m: float
+    long_run_after_m: float
+
+
 @dataclass(frozen=True)
 class SessionMove:
     """A move of the session with the number `index`, from 1, to a day of its own week."""
