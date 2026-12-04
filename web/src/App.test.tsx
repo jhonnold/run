@@ -1375,7 +1375,24 @@ describe("Plan", () => {
     expect(
       (await screen.findByText("Predicted")).parentElement,
     ).toHaveTextContent("Predicted1:38:44–1:42:46 from your 10K");
+    expect(screen.getByText("1:39:00")).not.toHaveClass("kpi__value--warn");
     cleanup();
+
+    // A goal of exactly the fast end is in the range; one second faster is not.
+    for (const [fastS, warn] of [
+      [5940, false],
+      [5941, true],
+    ] as const) {
+      renderAt("/plan", {
+        plans,
+        predictions: predictionsWith({ ...PREDICTION, fastS }),
+      });
+      await screen.findByText("Predicted");
+      expect(
+        screen.getByText("1:39:00").classList.contains("kpi__value--warn"),
+      ).toBe(warn);
+      cleanup();
+    }
 
     const failed = vi.fn(() => Promise.reject(new Error("No database.")));
     renderAt("/plan", { plans, predictions: { get: failed } });

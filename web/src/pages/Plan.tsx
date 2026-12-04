@@ -5,16 +5,12 @@ import type {
   ActivitiesClient,
   BuildsClient,
   PaceZonesClient,
-  Plan as EventPlan,
   Plans,
   PlansClient,
   PredictionsClient,
 } from "../api";
-import { formatDate, formatDuration, formatPace } from "../format";
-import { usePrediction } from "../prediction";
+import { formatDate } from "../format";
 import { useSettings } from "../settings";
-import { useSync } from "../sync";
-import { fromIsoDate, weekStart } from "../weeks";
 import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
@@ -22,6 +18,7 @@ import { GuardrailCard } from "./GuardrailCard";
 import { LiftingCard } from "./LiftingCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
+import { PlanHeader } from "./PlanHeader";
 import { Skeleton } from "./Skeleton";
 
 type PlansState =
@@ -32,8 +29,6 @@ type PlansState =
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Unknown error.";
 }
-
-const DAY_MS = 86_400_000;
 
 interface PlanProps {
   paceZones: PaceZonesClient;
@@ -99,7 +94,11 @@ export function Plan({
       {shown === null ? (
         <h1 className="page-title">Plan</h1>
       ) : (
-        <PlanHeader plan={shown} predictions={predictions} />
+        <PlanHeader
+          plan={shown}
+          predictions={predictions}
+          label={`${shown.state === "pending" ? "New event plan" : "Event plan"} · ${String(shown.weeks.length)} weeks · starts ${formatDate(shown.startsOn)}`}
+        />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
@@ -200,82 +199,6 @@ export function Plan({
           />
         )}
       </div>
-    </>
-  );
-}
-
-interface PlanHeaderProps {
-  plan: EventPlan;
-  predictions: PredictionsClient;
-}
-
-function PlanHeader({ plan, predictions }: PlanHeaderProps): ReactElement {
-  const { units } = useSettings();
-  const { now } = useSync();
-  const event = plan.event;
-  const prediction = usePrediction(predictions, event?.distanceM ?? null);
-  // A goal faster than the predicted range is kept, and the goal shows in the warning color.
-  const tooFast =
-    event !== null && prediction !== null && event.goalS < prediction.fastS;
-  // Whole weeks from this week's Monday to the event week's Monday.
-  const weeksToGo =
-    event === null
-      ? 0
-      : Math.max(
-          0,
-          Math.round(
-            (weekStart(fromIsoDate(event.runOn)).getTime() -
-              weekStart(now).getTime()) /
-              (7 * DAY_MS),
-          ),
-        );
-  return (
-    <>
-      <div>
-        <p className="label">
-          {plan.state === "pending" ? "New event plan" : "Event plan"} ·{" "}
-          {plan.weeks.length} weeks · starts {formatDate(plan.startsOn)}
-        </p>
-        <h1 className="page-title">{event?.name ?? "Plan"}</h1>
-      </div>
-      {event !== null && (
-        <dl className={prediction === null ? "kpis" : "kpis kpis--4"}>
-          <div className="kpi">
-            <dt className="label">Goal</dt>
-            <dd
-              className={tooFast ? "kpi__value kpi__value--warn" : "kpi__value"}
-            >
-              {formatDuration(event.goalS)}{" "}
-              <span className="kpi__unit">
-                {formatPace(event.goalS, event.distanceM, units.distance)} /
-                {units.distance}
-              </span>
-            </dd>
-          </div>
-          {prediction !== null && (
-            <div className="kpi">
-              <dt className="label">Predicted</dt>
-              <dd className="kpi__value">
-                {formatDuration(prediction.fastS)}–
-                {formatDuration(prediction.slowS)}{" "}
-                <span className="kpi__unit">
-                  from your {prediction.result.name}
-                </span>
-              </dd>
-            </div>
-          )}
-          <div className="kpi">
-            <dt className="label">Event</dt>
-            <dd className="kpi__value">{formatDate(event.runOn)}</dd>
-          </div>
-          <div className="kpi">
-            <dt className="label">To go</dt>
-            <dd className="kpi__value">
-              {weeksToGo} <span className="kpi__unit">weeks</span>
-            </dd>
-          </div>
-        </dl>
-      )}
     </>
   );
 }
