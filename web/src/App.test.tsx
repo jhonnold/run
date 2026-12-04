@@ -898,12 +898,31 @@ describe("Plan", () => {
     const card = screen.getByRole("region", { name: "Guardrails" });
 
     expect(await within(card).findAllByRole("listitem")).toHaveLength(6);
-    expect(card).toHaveTextContent("Weekly increase limitmax +10%");
-    expect(card).toHaveTextContent("Long run share of weekmax 33%");
+    expect(card).toHaveTextContent(
+      "Weekly increase limitmax +10% over the highest earlier week",
+    );
+    expect(card).toHaveTextContent(
+      "Long run share of weekmax 33% · event week exempt",
+    );
     expect(card).toHaveTextContent(
       "Taper before the eventwk 14–16 · each ≤ 85%",
     );
     expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
+  });
+
+  it("shows an error in the guardrail card and the rest of the page", async () => {
+    const guardrails = () => Promise.reject(new Error("No database."));
+    renderAt("/plan", {
+      plans: plansWith({ active: PLAN, pending: null }, { guardrails }),
+    });
+    const card = screen.getByRole("region", { name: "Guardrails" });
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "No database.",
+    );
+    expect(
+      screen.getByRole("region", { name: "Skeleton by week" }),
+    ).toBeInTheDocument();
   });
 
   it("counts the weeks to go from this week's Monday", async () => {

@@ -31,8 +31,14 @@ function taper(limits: GuardrailLimits, plan: Plan | null): string {
 
 function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
   return [
-    ["Weekly increase limit", `max +${percent(limits.weeklyIncreaseMax)}`],
-    ["Long run share of week", `max ${percent(limits.longRunShareMax)}`],
+    [
+      "Weekly increase limit",
+      `max +${percent(limits.weeklyIncreaseMax)} over the highest earlier week`,
+    ],
+    [
+      "Long run share of week",
+      `max ${percent(limits.longRunShareMax)} · event week exempt`,
+    ],
     ["Hard days in a row", `max ${String(limits.maxHardDaysInARow)}`],
     ["No heavy legs before a hard day or long run", "always"],
     ["Taper before the event", taper(limits, plan)],
@@ -78,7 +84,11 @@ export function GuardrailCard({
     <section className="card zones" aria-label="Guardrails">
       <span className="label">Guardrails</span>
       {state.kind === "loading" && <p className="muted">Loading…</p>}
-      {state.kind === "error" && <p className="form-error">{state.message}</p>}
+      {state.kind === "error" && (
+        <p className="form-error" role="alert">
+          {state.message}
+        </p>
+      )}
       {state.kind === "ready" && (
         <ul className="zones__list">
           {rows(state.limits, plan).map(([name, value]) => (
