@@ -97,10 +97,10 @@ partial session, or a run far from its target. You adjust the plan by moving ses
 Answer only with JSON that fits the schema: the moves and a reason. A move names a session by \
 its number [n] from the list, and the weekday that it moves to.
 
-You may move a session only to a later day of its own week, after today. Today is not allowed. \
-A run may not land on a day that has another run, unless that run moves too. A session with no \
-number stays where it is. The trigger's missed session may have a number: moving it to a later \
-day of its week reschedules it. Move as few sessions as you need. Never change a session's \
+You may move a session only to another day of its own week that is after today. Today is not \
+allowed. A run may not land on a day that has another run, unless that run moves too. A session \
+with no number stays where it is. The trigger's missed session may have a number: moving it to a \
+later day of its week reschedules it. Move as few sessions as you need. Never change a session's \
 type, distance, description or exercises, and never touch the skeleton of the plan: code keeps \
 them. Do not set paces or dates: code sets the date from the week and the weekday, and the paces \
 from the pace zones.

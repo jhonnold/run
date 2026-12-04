@@ -636,7 +636,7 @@ def test_an_adjustment_retry_holds_the_previous_moves_and_their_failures() -> No
 def test_the_adjustment_system_prompt_allows_moves_inside_the_week_only() -> None:
     system = adjust_system_prompt()
 
-    assert "only to a later day of its own week, after today" in system
+    assert "only to another day of its own week that is after today" in system
     assert "A run may not land on a day that has another run, unless that run moves too." in system
     assert f"hard sessions on at most {MAX_HARD_DAYS_IN_A_ROW} day in a row" in system
     assert "Never change a session's type, distance" in system
