@@ -586,6 +586,28 @@ def test_a_move_to_a_held_session_unplans_the_activity_that_it_held() -> None:
     assert _runs(plans)[:2] == [(2, DONE, True), (None, MISSED, False)]
 
 
+def test_a_move_to_a_held_session_links_the_activity_that_it_held_to_the_freed_session() -> None:
+    plan = _store().plans[0]
+    tuesday = (
+        replace(plan.sessions[0], distance_m=5 * MILE_M),
+        replace(plan.sessions[1], on=TUE, distance_m=8 * MILE_M),
+    )
+    plans = FakePlanStore(FakePlanBuildStore(), replace(plan, sessions=tuesday))
+    five, eight = ran(1, TUE, 5 * MILE_M), ran(2, TUE, 8 * MILE_M)
+    manager = _manager(plans, five, eight)
+    manager.link()
+
+    preview = manager.change(1, 101)
+
+    assert [(m.activity, m.session and m.session.id) for m in preview.activities] == [
+        (five, 101),
+        (eight, 100),
+    ]
+    assert _runs(plans) == [(2, DONE, False), (1, PARTIAL, True)]
+    manager.link()
+    assert _runs(plans) == [(2, DONE, False), (1, PARTIAL, True)]
+
+
 @pytest.mark.parametrize(
     ("activity", "session_id", "error"),
     [
