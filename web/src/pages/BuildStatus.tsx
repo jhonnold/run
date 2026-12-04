@@ -9,8 +9,9 @@ export const MAX_TRIES = 3;
 export const POLL_MS = 2000;
 
 /**
- * The latest plan build, once this page has seen it run. While it runs, read it again every
- * 2 s; when it is ready, call `onReady`. `started` shows a build that the page just started.
+ * The latest plan build, once this page has seen it run, or when it failed: its failures stay
+ * on view after a reload. While it runs, read it again every 2 s; when it is ready, call
+ * `onReady`. `started` shows a build that the page just started.
  */
 export function useBuild(
   client: BuildsClient,
@@ -23,7 +24,7 @@ export function useBuild(
     let active = true;
     client.latest().then(
       (latest) => {
-        if (active && latest?.state === "running") {
+        if (active && latest !== null && latest.state !== "ready") {
           setBuild(latest);
           setWatched(true);
         }
@@ -66,14 +67,28 @@ export function useBuild(
   };
 }
 
+interface BuildStatusProps {
+  build: PlanBuild;
+  /** Show the build in its dialog. */
+  onOpen: () => void;
+}
+
 /** One line on the plan build: its try, or why it failed. A ready build shows the new plan. */
-export function BuildStatus({ build }: { build: PlanBuild }): ReactElement {
+export function BuildStatus({ build, onOpen }: BuildStatusProps): ReactElement {
+  const open = (
+    <button type="button" className="link-button" onClick={onOpen}>
+      Show each try
+    </button>
+  );
   if (build.state === "running") {
     const current = Math.min(build.tries.length + 1, MAX_TRIES);
     return (
-      <p role="status" className="row">
-        Building your plan · try {current} of {MAX_TRIES}
-      </p>
+      <div className="row">
+        <span role="status">
+          Building your plan · try {current} of {MAX_TRIES}
+        </span>
+        {open}
+      </div>
     );
   }
   if (build.state === "ready") return <></>;
@@ -90,6 +105,7 @@ export function BuildStatus({ build }: { build: PlanBuild }): ReactElement {
           </span>
         ))}
       </div>
+      {open}
     </section>
   );
 }

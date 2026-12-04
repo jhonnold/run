@@ -64,13 +64,26 @@ export function Plan({
     );
   }, [plans]);
   const { build, started } = useBuild(builds, reload);
-  // The build dialog shows a build that the runner started here, until Run in background.
+  // The build dialog is open, and the failed build that the runner closed.
   const [open, setOpen] = useState(false);
+  const [dismissed, setDismissed] = useState<number | null>(null);
 
   useEffect(reload, [reload]);
 
   const shown =
     state.kind === "ready" ? (state.plans.pending ?? state.plans.active) : null;
+  const pending = state.kind === "ready" ? state.plans.pending : null;
+  // A failed build stays on view until it is closed, or a newer plan waits for approval.
+  const visible =
+    build !== null &&
+    build.id !== dismissed &&
+    !(
+      build.state === "failed" &&
+      pending !== null &&
+      pending.createdAt > build.startedAt
+    )
+      ? build
+      : null;
 
   return (
     <>
@@ -109,14 +122,22 @@ export function Plan({
             Add an event
           </button>
         )}
-      {build !== null && !open && <BuildStatus build={build} />}
-      {build !== null && open && (
+      {visible !== null && !open && (
+        <BuildStatus
+          build={visible}
+          onOpen={() => {
+            setOpen(true);
+          }}
+        />
+      )}
+      {visible !== null && open && (
         <PlanBuildDialog
-          build={build}
+          build={visible}
           builds={builds}
           plans={plans}
           onStarted={started}
           onClose={() => {
+            if (visible.state === "failed") setDismissed(visible.id);
             setOpen(false);
           }}
           onRejected={(next) => {
