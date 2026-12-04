@@ -1,3 +1,4 @@
+import threading
 from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import replace
@@ -226,6 +227,9 @@ class HevyManager:
         self._creates = RateBudget(CREATE_BUDGET, BUDGET_WINDOW, now)
         self._updates = RateBudget(UPDATE_BUDGET, BUDGET_WINDOW, now)
         self._paused_until: datetime | None = None
+        self._run = threading.Lock()
+        """Held by a send run, and by `connect` while it stores the key, so a run never saves the
+        routines of a key that was replaced while it ran."""
 
     def status(self) -> HevyConnection:
         return self._store.connection()
@@ -233,7 +237,8 @@ class HevyManager:
     def connect(self, api_key: str) -> HevyConnection:
         """Check the key with Hevy, and store it only when Hevy accepts it."""
         user = self._client.user(api_key)
-        self._store.save_key(StoredHevyKey(api_key, user.id), self._now())
+        with self._run:
+            self._store.save_key(StoredHevyKey(api_key, user.id), self._now())
         return self.status()
 
     def ensure_folder(self, key: StoredHevyKey) -> int:
@@ -280,6 +285,10 @@ class HevyManager:
         Hevy is called only for a slot whose routine is missing, changed or failed, and a failed
         slot only after its retry time. With no key, nothing is called.
         """
+        with self._run:
+            self._send()
+
+    def _send(self) -> None:
         key = self._store.load_key()
         if key is None:
             return

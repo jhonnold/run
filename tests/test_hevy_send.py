@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
@@ -18,6 +19,7 @@ from run_app.hevy import (
     HEVY_TITLES,
     HevyFolder,
     HevyTemplate,
+    HevyUser,
     RoutineDraft,
     RoutineSlot,
     RoutineState,
@@ -458,3 +460,43 @@ def test_hevy_out_of_reach_before_any_routine_fails_each_slot_until_the_retry_ti
 
     assert len(hevy.calls) == 1
     assert {r.error for r in store.routines().values()} == {"Hevy is not reachable."}
+
+
+class _ConnectedDuringARun(FakeHevyClient):
+    """Hevy where the runner stores the key of another account while the first routine is made."""
+
+    manager: HevyManager | None = None
+    connect: threading.Thread | None = None
+
+    def create_routine(self, api_key: str, draft: RoutineDraft) -> str:
+        manager = self.manager
+        if self.connect is None and manager is not None:
+            self.user_of = HevyUser("u2", is_pro=True)
+            stored = threading.Event()
+
+            def connect() -> None:
+                manager.connect("other-key")
+                stored.set()
+
+            self.connect = threading.Thread(target=connect)
+            self.connect.start()
+            stored.wait(timeout=0.3)  # a run that does not hold the key back lets it through
+        return super().create_routine(api_key, draft)
+
+
+def test_a_key_of_another_account_stored_during_a_run_is_not_overwritten_by_the_run(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    racing = _ConnectedDuringARun()
+    racing.known_folders, racing.known_templates = hevy.known_folders, hevy.known_templates
+    racing.manager = manager_with(migrated_engine, racing, FakeClock())
+
+    racing.manager.send()
+    assert racing.connect is not None
+    racing.connect.join()
+
+    assert store.load_key() == StoredHevyKey("other-key", "u2")
+    assert {(r.state, r.routine_id) for r in store.routines().values()} == {
+        (RoutineState.SENDING, None)
+    }
