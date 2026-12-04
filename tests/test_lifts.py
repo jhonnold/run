@@ -237,6 +237,20 @@ def test_only_a_planned_lift_from_today_on_in_the_active_or_new_plan_can_switch(
     assert setup.plans.rebuilds == []
 
 
+def test_a_mark_made_while_claude_answers_stays_and_the_switch_is_refused() -> None:
+    answer = replace(design_plan().lifts[0], exercises=GYM_ANSWER)
+    setup = Setup(FakeLiftProposer(answer))
+    assert isinstance(setup.proposer, FakeLiftProposer)
+    setup.proposer.while_answering = lambda: setup.manager.mark(MONDAY, 40)
+
+    with pytest.raises(LiftNotChangeableError, match="completed during the rebuild"):
+        setup.manager.switch_profile(MONDAY, GYM)
+
+    old = setup.before[0].lifts[0]
+    assert setup.lift(MONDAY) == replace(old, state=SessionState.COMPLETED, mark=HandMark(40, NOW))
+    assert setup.plans.rebuilds == [(MONDAY, 1, NOW)]
+
+
 def test_mark() -> None:
     setup = Setup()
 

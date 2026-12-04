@@ -195,6 +195,10 @@ class LiftManager:
                 failures = tuple((after - before).elements())
                 if not failures:
                     self._plans.add_rebuild(session_id, tries, self._now())
+                    # The runner may have marked the session while Claude answered.
+                    if self._find(session_id)[1].state is not SessionState.PLANNED:
+                        msg = "This lifting session was completed during the rebuild."
+                        raise LiftNotChangeableError(msg)
                     self._plans.save_lift(rebuilt)
                     return
                 request = replace(request, previous=rebuilt)
