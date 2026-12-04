@@ -51,3 +51,9 @@ def migrated_engine(database_path: Path) -> Iterator[Engine]:
     upgrade_to_head(engine)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def no_recovery_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the recovery job off, so that no fixture plan moves on against the real date."""
+    monkeypatch.setenv("RUN_RECOVERY_JOB", "0")

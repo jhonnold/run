@@ -13,13 +13,19 @@ logger = logging.getLogger(__name__)
 async def poll_garmin(
     poll: Callable[[], None],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    polled: asyncio.Event | None = None,
 ) -> None:
-    """Call `poll` in a worker thread every minute until the task is cancelled."""
+    """Call `poll` in a worker thread every minute until the task is cancelled.
+
+    `polled` is set once each poll has ended, with or without an error."""
     while True:
         try:
             await asyncio.to_thread(poll)
         except DatabaseUnavailableError:
             logger.exception("The Garmin poll could not read the database")
+        finally:
+            if polled is not None:
+                polled.set()
         await sleep(CHECK_SECONDS)
 
 
@@ -90,3 +96,33 @@ def adjust_once(check: Callable[[], None]) -> None:
         check()
     except Exception:  # Every error is logged, and the next run tries again.
         logger.exception("Checking the triggers failed")
+
+
+ADVANCE_SECONDS = 60
+"""How often the recovery job checks whether a goal event or a recovery block has passed."""
+
+
+async def advance_plans(
+    advance: Callable[[], None],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ready: asyncio.Event | None = None,
+) -> None:
+    """Call `advance` in a worker thread every minute until the task is cancelled.
+
+    The first call waits for `ready`, the end of the first Garmin poll, so that a race that the
+    app missed while it was off is synced before the result is looked for. One call ends before
+    the next one starts.
+    """
+    if ready is not None:
+        await ready.wait()
+    while True:
+        await asyncio.to_thread(advance_once, advance)
+        await sleep(ADVANCE_SECONDS)
+
+
+def advance_once(advance: Callable[[], None]) -> None:
+    """Call `advance` and log any error, so that a bug never ends the job or touches the others."""
+    try:
+        advance()
+    except Exception:  # Every error is logged, and the next run tries again.
+        logger.exception("Advancing the plans failed")

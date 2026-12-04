@@ -1,11 +1,29 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
+from time import monotonic as time_now
+from time import sleep
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from run_app.adapters.db import SqlActivityStore, SqlPlanBuildStore, SqlPlanStore
+from run_app.adapters.db import (
+    SqlActivityStore,
+    SqlPlanBuildStore,
+    SqlPlanStore,
+    SqlResultStore,
+    SqlSettingsStore,
+)
 from run_app.app import build_app
-from run_app.models import Activity, ActivityType, BuildState
+from run_app.models import (
+    Activity,
+    ActivityType,
+    BuildState,
+    Phase,
+    Proposal,
+    Result,
+    SkeletonWeek,
+)
 from run_app.recovery import block_start, recovery_block
 from tests.plans import HALF, STARTS_ON, TEMPLATE, ZONES, design_plan
 
@@ -55,3 +73,37 @@ def test_the_event_result_is_the_goal_event_of_the_last_block_and_its_race(
         },
         "met": True,
     }
+
+
+def test_with_the_job_on_the_app_starts_the_block_and_records_the_race_the_day_after_the_event(
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real today: the event was yesterday. The Garmin poll is off, so the job runs at once."""
+    yesterday = datetime.now().astimezone().date() - timedelta(days=1)
+    first = yesterday - timedelta(days=yesterday.weekday(), weeks=11)
+    weeks = tuple(
+        SkeletonWeek(n, first + timedelta(weeks=n - 1), Phase.BASE, 30_000, 12_000)
+        for n in range(1, 13)
+    )
+    plans, builds = SqlPlanStore(migrated_engine), SqlPlanBuildStore(migrated_engine)
+    build = builds.start(replace(HALF, run_on=yesterday), AT)
+    pending = plans.add_pending(build.id, Proposal(weeks, ()), first, 30_000, AT)
+    builds.finish(build.id, BuildState.READY, AT, plan_id=pending.id)
+    plans.approve(pending.id, AT)
+    SqlResultStore(migrated_engine).save(Result(5000, 1260, first, "Time trial"), AT)
+    SqlSettingsStore(migrated_engine).save_weekly_template(TEMPLATE)
+    start = datetime.combine(yesterday, time(8))
+    race = replace(RACE, started_at_local=start, started_at_utc=start.replace(tzinfo=UTC))
+    SqlActivityStore(migrated_engine).upsert([race])
+    monkeypatch.setenv("RUN_RECOVERY_JOB", "1")
+
+    with TestClient(build_app()) as client:
+        deadline = time_now() + 10
+        while (found := client.get("/api/event-result").json()) is None or not found["activity"]:
+            assert time_now() < deadline, "no recovery block with its race in 10 s"
+            sleep(0.05)
+        active = client.get("/api/plans").json()["active"]
+
+    assert (found["activity"]["garmin_id"], found["met"]) == (3001, True)
+    assert (active["kind"], active["starts_on"]) == ("recovery", block_start(yesterday).isoformat())
+    assert len(active["weeks"]) == 2

@@ -74,3 +74,9 @@ def adjust_job() -> bool:
     """Whether the app checks the triggers after each sync and each morning. Tests turn it off
     with `0`."""
     return os.environ.get("RUN_ADJUST_JOB", "1") != "0"
+
+
+def recovery_job() -> bool:
+    """Whether the app starts the recovery block and the maintenance plan after it on its own,
+    checked every minute. Tests turn it off with `0`."""
+    return os.environ.get("RUN_RECOVERY_JOB", "1") != "0"
