@@ -72,19 +72,26 @@ def test_a_key_that_hevy_accepts_is_stored_and_never_sent_back(migrated_engine: 
         (HevyRateLimitedError(), 502, "Hevy is not reachable. Try again later."),
     ],
 )
+@pytest.mark.parametrize("stored", [None, StoredHevyKey("good-key", "u1")])
 def test_a_key_that_hevy_does_not_accept_is_not_stored(
-    migrated_engine: Engine, error: Exception, status: int, detail: str
+    migrated_engine: Engine,
+    error: Exception,
+    status: int,
+    detail: str,
+    stored: StoredHevyKey | None,
 ) -> None:
+    store = SqlHevyStore(migrated_engine)
+    if stored is not None:
+        store.save_key(stored, datetime(2026, 12, 1, tzinfo=UTC))
+    before = store.connection()
     hevy = FakeHevyClient()
     hevy.fail["user"] = error
     with _client(migrated_engine, hevy) as client:
         response = client.put("/api/hevy/connection", json={"api_key": KEY})
-        after = client.get("/api/hevy/connection")
 
     assert (response.status_code, response.json()["detail"]) == (status, detail)
     assert KEY not in response.text
-    assert after.json()["connected"] is False
-    assert SqlHevyStore(migrated_engine).load_key() is None
+    assert (store.load_key(), store.connection()) == (stored, before)
 
 
 @pytest.mark.parametrize(
