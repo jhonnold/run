@@ -13,6 +13,7 @@ import type {
 import { formatLoad, formatShortDate } from "../format";
 import { useSync } from "../sync";
 import { isoDate } from "../weeks";
+import { HevyRoutineLine } from "./HevyRoutineLine";
 import { MarkLiftDialog } from "./MarkLiftDialog";
 
 /** The groups and minutes of a lifting session, for example "legs + core · 40 min". */
@@ -126,6 +127,7 @@ export function LiftingCard({
           </li>
         ))}
       </ul>
+      {lift.id !== null && <HevyRoutineLine sessionId={lift.id} />}
       {lift.markedMin !== null && (
         <div className="lift__mark">
           <span className="chip">
