@@ -950,6 +950,7 @@ def test_the_api_sends_the_check_of_an_activity() -> None:
         "over_limit": ["pace"],
         "fired": "pace",
         "adjustment": {"id": 1, "status": "applied", "kind": "minor"},
+        "job_on": False,
     }
     assert (threshold["pace"], threshold["pace_not_checked"]) == (None, "no_reps")
     assert threshold["heart_rate_not_checked"] == "hard_session"

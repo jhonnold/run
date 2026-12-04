@@ -112,7 +112,7 @@ class ActivityCheckBody(BaseModel):
     """The trigger check of one activity, with the trigger job's code and limits. `not_checked`
     says why there is no check; `over_limit` lists what is over its limit; `fired` is the trigger
     that fires now, null outside the last 7 days; `adjustment` is the adjustment of the
-    activity, once code has handled it."""
+    activity, once code has handled it. `job_on` says whether the job checks the triggers."""
 
     not_checked: NoCheck | None
     partial: bool
@@ -123,6 +123,7 @@ class ActivityCheckBody(BaseModel):
     over_limit: list[TriggerKind]
     fired: TriggerKind | None
     adjustment: AdjustmentRefBody | None
+    job_on: bool
 
 
 LIMITS = TriggerLimitsBody(
@@ -170,7 +171,9 @@ def get_adjustments(
 
 @router.get("/adjustments/activities/{garmin_id}")
 def get_activity_check(
-    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)], garmin_id: int
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
+    job_on: Annotated[bool, Depends(adjust_job_on)],
+    garmin_id: int,
 ) -> ActivityCheckBody:
     """Whether a trigger fired for the activity, and why or why not. It never calls Claude."""
     try:
@@ -183,10 +186,10 @@ def get_activity_check(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
         ) from error
-    return _activity_check(found)
+    return _activity_check(found, job_on=job_on)
 
 
-def _activity_check(found: ActivityCheck) -> ActivityCheckBody:
+def _activity_check(found: ActivityCheck, *, job_on: bool) -> ActivityCheckBody:
     check, adjustment = found.check, found.adjustment
     return ActivityCheckBody(
         not_checked=found.not_checked,
@@ -200,6 +203,7 @@ def _activity_check(found: ActivityCheck) -> ActivityCheckBody:
         adjustment=None
         if adjustment is None
         else AdjustmentRefBody(id=adjustment.id, status=adjustment.status, kind=adjustment.kind),
+        job_on=job_on,
     )
 
 
