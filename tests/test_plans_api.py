@@ -23,7 +23,7 @@ from run_app.adapters.db import (
 from run_app.api.plans import plan_manager
 from run_app.app import build_app
 from run_app.guardrails import check
-from run_app.lifting import suggest
+from run_app.lifting import FULL_GYM, heavy_legs, suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
@@ -32,11 +32,13 @@ from run_app.models import (
     BaselineCorrections,
     BaselineValues,
     DistanceUnit,
+    EquipmentProfile,
     Event,
     GearKey,
     Guardrail,
     GuardrailContext,
     HomeGym,
+    LiftRequest,
     PlanState,
     ProposalRequest,
     Result,
@@ -324,6 +326,7 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
         baseline.weekly_distance_m,
         ZONES,
         frozenset(e.key for e in exercises),
+        gym_exercises=frozenset(e.key for e in suggest(FULL_GYM)),
     )
 
     proposal = GeneratedProposer().propose(request)
@@ -333,3 +336,29 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
     assert len(proposal.lifts) == len(lifting_days) * DETAIL_WEEKS * bool(exercises)
     broken = GeneratedProposer(retry=True).propose(request)
     assert [f.guardrail for f in check(broken, context)] == [Guardrail.LONG_RUN_SHARE]
+    # Each lift switches to the gym and back home with other exercises, and still passes.
+    allowed = {EquipmentProfile.HOME: exercises, EquipmentProfile.GYM: tuple(suggest(FULL_GYM))}
+    for lift in proposal.lifts:
+        switched = lift
+        for profile in (EquipmentProfile.GYM, EquipmentProfile.HOME):
+            sets = sum(e.sets for e in switched.exercises)
+            lift_request = LiftRequest(
+                switched,
+                profile,
+                allowed[profile],
+                (),
+                sets,
+                heavy_legs=False,
+                max_session_min=60,
+                weight=WeightUnit.POUNDS,
+            )
+            rebuilt = GeneratedProposer(retry=True).propose_lift(lift_request)
+            lifts = tuple(rebuilt if other.on == lift.on else other for other in proposal.lifts)
+            assert check(replace(proposal, lifts=lifts), context) == []
+            assert rebuilt.profile == profile
+            assert sum(e.sets for e in rebuilt.exercises) == sets
+            assert heavy_legs(rebuilt) == heavy_legs(lift)
+            assert {e.exercise for e in rebuilt.exercises}.isdisjoint(
+                {e.exercise for e in switched.exercises}
+            )
+            switched = rebuilt

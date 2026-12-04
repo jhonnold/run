@@ -1,5 +1,6 @@
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,8 +17,19 @@ from claude_agent_sdk import (
 )
 
 from run_app.adapters.claude import ClaudeLoginProbe, ClaudeProposer
+from run_app.adapters.claude_lift_prompt import LIFT_SCHEMA, lift_system_prompt
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
-from run_app.models import BaselineValues, ClaudeLogin, DistanceUnit, ProposalRequest
+from run_app.models import (
+    BaselineValues,
+    ClaudeLogin,
+    DistanceUnit,
+    EquipmentProfile,
+    ExerciseKey,
+    LiftExercise,
+    LiftRequest,
+    ProposalRequest,
+    WeightUnit,
+)
 from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -86,6 +98,38 @@ def test_a_result_turns_into_a_proposal_and_the_call_reads_nothing_from_the_host
     assert (tmp_path / "claude").is_dir()
     assert options.output_format is not None
     assert options.output_format["type"] == "json_schema"
+
+
+def test_a_lift_answer_turns_into_a_lifting_session(tmp_path: Path) -> None:
+    monday = design_plan().lifts[0]
+    request = LiftRequest(
+        monday,
+        EquipmentProfile.GYM,
+        (),
+        (),
+        sets=10,
+        heavy_legs=True,
+        max_session_min=75,
+        weight=WeightUnit.KILOGRAMS,
+    )
+    squat = {"exercise": "back_squat", "sets": 4, "reps": 6, "load": 40}
+    query = FakeQuery(_result(output={"description": "Gym legs", "exercises": [squat]}))
+
+    lift = _proposer(query, tmp_path).propose_lift(request)
+
+    assert lift == replace(
+        monday,
+        exercises=(LiftExercise(ExerciseKey.BACK_SQUAT, 4, 6, 40),),
+        description="Gym legs",
+        profile=EquipmentProfile.GYM,
+    )
+    [(prompt, options)] = query.calls
+    assert "Lifting session: Monday 2026-12-07, gym profile." in prompt
+    assert options.system_prompt == lift_system_prompt()
+    assert options.tools == []
+    assert options.output_format == {"type": "json_schema", "schema": LIFT_SCHEMA}
+    with pytest.raises(InvalidProposalError):
+        _proposer(FakeQuery(_result(output={"exercises": []})), tmp_path).propose_lift(request)
 
 
 def test_an_answer_off_the_schema_is_invalid(tmp_path: Path) -> None:
@@ -159,11 +203,19 @@ def test_the_probe_reads_a_cli_with_no_login(tmp_path: Path) -> None:
     assert ClaudeLoginProbe(cli).status() == ClaudeLogin(logged_in=False)
 
 
-@pytest.mark.parametrize(("output", "sleep_s"), [("", 0), ("Unknown command: auth", 0), ("", 1)])
+@pytest.mark.parametrize(
+    ("output", "code", "sleep_s"),
+    [
+        ("", 1, 0),
+        ("Unknown command: auth", 1, 0),
+        # A hung CLI would answer well, but only after the timeout.
+        ('{"loggedIn": true, "authMethod": "claude.ai"}', 0, 1),
+    ],
+)
 def test_a_missing_old_or_hung_cli_is_unavailable(
-    tmp_path: Path, output: str, sleep_s: int
+    tmp_path: Path, output: str, code: int, sleep_s: int
 ) -> None:
     with pytest.raises(ClaudeUnavailableError):
         ClaudeLoginProbe(str(tmp_path / "missing")).status()
     with pytest.raises(ClaudeUnavailableError):
-        ClaudeLoginProbe(_fake_cli(tmp_path, output, 1, sleep_s), timeout_s=0.2).status()
+        ClaudeLoginProbe(_fake_cli(tmp_path, output, code, sleep_s), timeout_s=0.2).status()

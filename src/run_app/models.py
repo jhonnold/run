@@ -769,6 +769,28 @@ class ProposalRequest:
     """The names of the home gym gear, added gear included."""
 
 
+@dataclass(frozen=True)
+class LiftRequest:
+    """What Claude needs to rebuild one lifting session for an equipment profile.
+
+    `sets` is the working sets of the old session, and the new one keeps them. `heavy_legs` says
+    whether heavy legs is allowed. A retry holds the previous session and its failures.
+    """
+
+    session: LiftingSession
+    profile: EquipmentProfile
+    exercises: tuple[Exercise, ...]
+    """The exercises that the profile allows, legs first."""
+    gear: tuple[str, ...]
+    """The names of the home gym gear. The gym profile ignores them: it has every gear."""
+    sets: int
+    heavy_legs: bool
+    max_session_min: int
+    weight: WeightUnit
+    previous: LiftingSession | None = None
+    failures: tuple[GuardrailFailure, ...] = ()
+
+
 class BuildState(StrEnum):
     RUNNING = "running"
     READY = "ready"

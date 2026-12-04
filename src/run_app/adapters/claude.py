@@ -1,4 +1,5 @@
-"""Ask Claude for plan proposals through the Agent SDK, and read the login of the Claude CLI.
+"""Ask Claude for plan proposals and lifting sessions through the Agent SDK, and read the login
+of the Claude CLI.
 
 The SDK runs the Claude CLI of the host with its login (ADR 2). Every call reads no settings, no
 project files and no MCP servers, and offers Claude no tools.
@@ -19,8 +20,14 @@ from claude_agent_sdk import (
     ResultMessage,
 )
 from claude_agent_sdk import query as sdk_query
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
+from run_app.adapters.claude_lift_prompt import (
+    LIFT_SCHEMA,
+    lift_system_prompt,
+    lift_user_prompt,
+    parse_lift,
+)
 from run_app.adapters.claude_prompt import (
     PROPOSAL_SCHEMA,
     parse_proposal,
@@ -28,7 +35,7 @@ from run_app.adapters.claude_prompt import (
     user_prompt,
 )
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
-from run_app.models import ClaudeLogin, Proposal, ProposalRequest
+from run_app.models import ClaudeLogin, LiftingSession, LiftRequest, Proposal, ProposalRequest
 
 MAX_TURNS = 4
 """The CLI answers through an internal structured output tool, which takes 2 turns."""
@@ -40,7 +47,8 @@ class Query(Protocol):
 
 
 class ClaudeProposer:
-    """Ask Claude for a proposal that fits the proposal schema. One call per proposal."""
+    """Ask Claude for a proposal that fits the proposal schema, or for one lifting session that
+    fits the lift schema. One call per answer."""
 
     def __init__(
         self, cli_path: str, model: str | None, cwd: Path, query: Query = sdk_query
@@ -51,29 +59,36 @@ class ClaudeProposer:
         self._query = query
 
     def propose(self, request: ProposalRequest) -> Proposal:
-        self._cwd.mkdir(parents=True, exist_ok=True)
-        answer = anyio.run(self._answer, user_prompt(request))
+        answer = self._ask(user_prompt(request), system_prompt(), PROPOSAL_SCHEMA)
         return parse_proposal(answer, request.starts_on, request.unit, request.weight)
 
-    def _options(self) -> ClaudeAgentOptions:
+    def propose_lift(self, request: LiftRequest) -> LiftingSession:
+        answer = self._ask(lift_user_prompt(request), lift_system_prompt(), LIFT_SCHEMA)
+        return parse_lift(answer, request)
+
+    def _ask(self, prompt: str, system: str, schema: dict[str, JsonValue]) -> object:
+        self._cwd.mkdir(parents=True, exist_ok=True)
+        return anyio.run(self._answer, prompt, system, schema)
+
+    def _options(self, system: str, schema: dict[str, JsonValue]) -> ClaudeAgentOptions:
         return ClaudeAgentOptions(
-            system_prompt=system_prompt(),
+            system_prompt=system,
             tools=[],
             setting_sources=[],
             strict_mcp_config=True,
             mcp_servers={},
             cwd=self._cwd,
             max_turns=MAX_TURNS,
-            output_format={"type": "json_schema", "schema": PROPOSAL_SCHEMA},
+            output_format={"type": "json_schema", "schema": schema},
             cli_path=self._cli_path,
             model=self._model,
         )
 
-    async def _answer(self, prompt: str) -> object:
+    async def _answer(self, prompt: str, system: str, schema: dict[str, JsonValue]) -> object:
         logged_out = False
         result: ResultMessage | None = None
         try:
-            async for message in self._query(prompt=prompt, options=self._options()):
+            async for message in self._query(prompt=prompt, options=self._options(system, schema)):
                 if isinstance(message, AssistantMessage) and message.error is not None:
                     logged_out = logged_out or message.error == "authentication_failed"
                 elif isinstance(message, ResultMessage):
@@ -98,7 +113,7 @@ def _output(result: ResultMessage | None, *, logged_out: bool) -> object:
         msg = "Claude gave no result."
         raise ClaudeUnavailableError(msg)
     if result.is_error and result.subtype.startswith("error_max"):
-        msg = f"Claude gave no proposal that fits the schema ({result.subtype})."
+        msg = f"Claude gave no answer that fits the schema ({result.subtype})."
         raise InvalidProposalError(msg)
     if result.is_error:
         raise ClaudeUnavailableError(result.result or result.subtype)
