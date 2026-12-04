@@ -156,6 +156,18 @@ class ReviewManager:
             hr_zones=self._time_in_hr_zones(recording.samples, activity.duration_s),
         )
 
+    def stored_reps(self, session: RunSession) -> tuple[ReviewLap, ...] | None:
+        """The scored reps of the session's stored activity file. None with no stored file or no
+        content. It never downloads, so a trigger check never calls Garmin."""
+        file = None if session.activity is None else self._files.get(session.activity.garmin_id)
+        recording = (
+            None if file is None or file.content is None else self._reader.read(file.content)
+        )
+        if recording is None:
+            return None
+        laps = _named_laps(recording.laps, self._rep_zone(session))
+        return tuple(lap for lap in laps if lap.score is not None)
+
     def _rep_zone(self, session: RunSession | LiftingSession | None) -> PaceZone | None:
         """The pace zone of a linked hard session, not a race, from the current pace zones."""
         if not isinstance(session, RunSession) or session.run_type not in HARD_RUNS:

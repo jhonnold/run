@@ -50,6 +50,7 @@ from run_app.models import (
     ProposalRequest,
     Recording,
     Result,
+    ReviewLap,
     RunSession,
     SessionState,
     StoredGarminKey,
@@ -259,6 +260,19 @@ class FakeLinker:
         self.calls += 1
         if self.error is not None:
             raise self.error
+
+
+class FakeRepSource:
+    """Give the same stored reps for every session, or None for no stored file. Record each
+    session asked for."""
+
+    def __init__(self, reps: tuple[ReviewLap, ...] | None = None) -> None:
+        self.reps = reps
+        self.sessions: list[RunSession] = []
+
+    def stored_reps(self, session: RunSession) -> tuple[ReviewLap, ...] | None:
+        self.sessions.append(session)
+        return self.reps
 
 
 class FakeActivityFileSource:

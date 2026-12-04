@@ -31,6 +31,7 @@ from run_app.models import (
     Result,
     ReviewLap,
     RunReview,
+    RunSession,
     RunType,
     Sample,
     SessionTotals,
@@ -624,3 +625,24 @@ def test_the_thumbnail_spreads_its_points_from_start_to_finish() -> None:
     assert len(points) <= THUMBNAIL_POINTS
     assert points[0] == samples[0].position
     assert points[-1] == samples[-1].position
+
+
+def test_stored_reps_read_the_stored_file_and_never_download() -> None:
+    source, files = FakeActivityFileSource(), FakeActivityFileStore()
+    session = plan_with(RunType.THRESHOLD).sessions_of([1])[1]
+    assert isinstance(session, RunSession)
+    recording = workout(PaceZoneName.THRESHOLD)
+    manager = manager_with(source, files, recording=recording, results=(ZONES.result,))
+
+    assert manager.stored_reps(session) is None
+    files.add(ActivityFile(1, FakeClock.START, b"zip"))
+    reps = manager.stored_reps(session)
+
+    assert reps is not None
+    assert [(lap.name, lap.score is not None) for lap in reps] == [
+        ("Rep 1", True),
+        ("Rep 2", True),
+        ("Rep 3", True),
+    ]
+    assert manager.stored_reps(replace(session, activity=None)) is None
+    assert source.downloads == []
