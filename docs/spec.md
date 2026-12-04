@@ -107,7 +107,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 - Claude returns a plan as a structured proposal. Code validates it. See [ADR 3](adr/0003-claude-proposes-code-validates.md).
 - If a proposal fails a guardrail, the app sends the failure to Claude and asks again. After repeated failures, the app keeps the current plan and shows an error.
-- Code calculates the pace zones from a recent race or time trial. Claude does not set paces.
+- Code calculates the pace zones from the most recent result (Daniels VDOT). Claude does not set paces.
 - The guardrails are:
   - a limit on the increase in weekly volume from one week to the next
   - a limit on the long run as a share of weekly volume
