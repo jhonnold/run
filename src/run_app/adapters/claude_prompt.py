@@ -53,6 +53,24 @@ _POSITIVE: dict[str, JsonValue] = {"type": "number", "exclusiveMinimum": 0}
 _WEEKDAY: dict[str, JsonValue] = {"enum": [weekday.value for weekday in Weekday]}
 _DESCRIPTION: dict[str, JsonValue] = {"type": "string", "maxLength": DESCRIPTION_MAX}
 
+LIFT_EXERCISES_SCHEMA: dict[str, JsonValue] = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": MAX_EXERCISES,
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["exercise", "sets", "reps", "load"],
+        "properties": {
+            "exercise": {"enum": [key.value for key in ExerciseKey]},
+            "sets": {"type": "integer", "minimum": 1, "maximum": MAX_SETS},
+            "reps": {"type": "integer", "minimum": 1, "maximum": MAX_REPS},
+            "load": {"type": "number", "minimum": 0, "maximum": MAX_LOAD},
+        },
+    },
+}
+"""The exercises of a lifting session, in order. Loads are in the runner's weight unit."""
+
 PROPOSAL_SCHEMA: dict[str, JsonValue] = {
     "type": "object",
     "additionalProperties": False,
@@ -98,22 +116,7 @@ PROPOSAL_SCHEMA: dict[str, JsonValue] = {
                     "week": {"enum": DETAIL_WEEK_NUMBERS},
                     "weekday": _WEEKDAY,
                     "description": _DESCRIPTION,
-                    "exercises": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": MAX_EXERCISES,
-                        "items": {
-                            "type": "object",
-                            "additionalProperties": False,
-                            "required": ["exercise", "sets", "reps", "load"],
-                            "properties": {
-                                "exercise": {"enum": [key.value for key in ExerciseKey]},
-                                "sets": {"type": "integer", "minimum": 1, "maximum": MAX_SETS},
-                                "reps": {"type": "integer", "minimum": 1, "maximum": MAX_REPS},
-                                "load": {"type": "number", "minimum": 0, "maximum": MAX_LOAD},
-                            },
-                        },
-                    },
+                    "exercises": LIFT_EXERCISES_SCHEMA,
                 },
             },
         },

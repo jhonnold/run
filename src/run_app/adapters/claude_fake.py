@@ -1,4 +1,4 @@
-"""A proposer that builds a plan from the request in code and calls no one.
+"""A proposer that builds a plan or rebuilds a lifting session in code and calls no one.
 
 Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fake-retry`), with
 a login probe that runs no CLI.
@@ -7,13 +7,17 @@ a login probe that runs no CLI.
 from dataclasses import replace
 from datetime import date, timedelta
 
+from run_app.errors import InvalidProposalError
 from run_app.guardrail_limits import LONG_RUN_SHARE_MAX, TAPER_WEEK_MAX, taper_weeks
+from run_app.lifting import exercise
 from run_app.models import (
     ClaudeLogin,
     Exercise,
     ExerciseGroup,
+    ExerciseKey,
     LiftExercise,
     LiftingSession,
+    LiftRequest,
     PaceZoneName,
     Phase,
     Proposal,
@@ -68,6 +72,28 @@ class GeneratedProposer:
         ]
         detail = [lift for week_lifts in lifts[:DETAIL_WEEKS] for lift in week_lifts]
         return Proposal(tuple(weeks), tuple(sessions), tuple(detail))
+
+    def propose_lift(self, request: LiftRequest) -> LiftingSession:
+        """Rebuild the session slot by slot: the same group, sets and load, and the last exercise
+        of the list in that group that the session does not hold yet.
+
+        The gym-only exercises come last in the catalog, so a switch to the gym picks them. With
+        `retry` too, the first try passes.
+        """
+        picked: list[LiftExercise] = []
+        for old in request.session.exercises:
+            group = exercise(old.exercise).group
+            in_group = [e for e in request.exercises if e.group == group]
+            used: set[ExerciseKey] = {e.exercise for e in picked}
+            pool = [e for e in in_group if e.key not in used] or in_group
+            if not pool:
+                msg = f"The exercise list has no {group} exercise."
+                raise InvalidProposalError(msg)
+            pick = pool[-1]
+            picked.append(
+                LiftExercise(pick.key, old.sets, TIMED_S if pick.timed else REPS, old.load_kg)
+            )
+        return replace(request.session, exercises=tuple(picked), profile=request.profile)
 
 
 def _meters(request: ProposalRequest, minutes: int, zone: PaceZoneName) -> float:

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
+from run_app.adapters.claude_lift_prompt import lift_system_prompt, lift_user_prompt, parse_lift
 from run_app.adapters.claude_prompt import (
     PROPOSAL_SCHEMA,
     parse_proposal,
@@ -14,14 +15,16 @@ from run_app.adapters.claude_prompt import (
 )
 from run_app.errors import InvalidProposalError
 from run_app.guardrails import check
-from run_app.lifting import suggest
+from run_app.lifting import FULL_GYM, suggest
 from run_app.models import (
     BaselineValues,
     DistanceUnit,
+    EquipmentProfile,
     ExerciseKey,
     Guardrail,
     GuardrailFailure,
     LiftExercise,
+    LiftRequest,
     ProposalRequest,
     RunType,
     Weekday,
@@ -233,3 +236,90 @@ def test_a_retry_after_an_answer_off_the_schema_holds_the_failure() -> None:
 
     assert "previous proposal" not in prompt
     assert "- proposal_shape: weeks: Field required" in prompt
+
+
+def _lift_request() -> LiftRequest:
+    """Monday's lift of the design plan, to rebuild for the gym in pounds."""
+    monday = design_plan().lifts[0]
+    return LiftRequest(
+        replace(monday, id=7),
+        EquipmentProfile.GYM,
+        tuple(suggest(FULL_GYM)),
+        ("Dumbbells", "Sandbag"),
+        sets=10,
+        heavy_legs=False,
+        max_session_min=75,
+        weight=LB,
+    )
+
+
+def test_a_lift_answer_keeps_the_date_and_gets_the_profile_and_kilograms() -> None:
+    squat = {"exercise": "back_squat", "sets": 4, "reps": 6, "load": 95}
+    data = {"description": "Gym legs", "exercises": [squat, EXERCISE]}
+
+    lift = parse_lift(data, _lift_request())
+
+    assert lift == replace(
+        _lift_request().session,
+        exercises=(
+            LiftExercise(ExerciseKey.BACK_SQUAT, 4, 6, 95 * LB_KG),
+            LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25 * LB_KG),
+        ),
+        description="Gym legs",
+        profile=EquipmentProfile.GYM,
+    )
+    assert (lift.on, lift.id) == (STARTS_ON, 7)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "not an object",
+        {"description": ""},
+        {"description": "", "exercises": []},
+        {"description": "", "exercises": [EXERCISE], "on": "2026-12-08"},
+        {"description": "", "exercises": [EXERCISE], "minutes": 40},
+        {"description": "", "exercises": [{**EXERCISE, "load": -5}]},
+    ],
+)
+def test_a_lift_answer_off_the_schema_is_invalid(data: JsonValue) -> None:
+    with pytest.raises(InvalidProposalError):
+        parse_lift(data, _lift_request())
+
+
+def test_the_lift_prompts_ask_for_the_sets_and_ban_heavy_legs() -> None:
+    prompt = lift_user_prompt(_lift_request())
+
+    assert "Lifting session: Monday 2026-12-07, gym profile." in prompt
+    assert "Gear: a full commercial gym: Dumbbells, Kettlebell, " in prompt
+    assert "Leg press." in prompt
+    assert "Sandbag" not in prompt
+    assert "back_squat: Back squat (legs); " in prompt
+    assert "Give exactly 10 working sets." in prompt
+    assert "It must not be heavy legs: fewer than 6 sets of legs exercises under load." in prompt
+    assert "It lasts at most 75 min." in prompt
+    assert "for the home gym profile:" in prompt
+    assert '"exercise":"goblet_squat","sets":3,"reps":8,"load":25.0' in prompt
+    assert "failed" not in prompt
+    assert "2.5 min a set" in lift_system_prompt()
+    assert "legs and core first, a small amount of upper body" in lift_system_prompt()
+
+
+def test_a_home_lift_prompt_lists_the_home_gear_and_allows_heavy_legs() -> None:
+    request = replace(_lift_request(), profile=EquipmentProfile.HOME, heavy_legs=True)
+
+    prompt = lift_user_prompt(request)
+
+    assert "home gym profile.\nGear: Dumbbells, Sandbag." in prompt
+    assert "heavy legs" not in prompt
+
+
+def test_a_lift_retry_holds_the_previous_session_and_its_failures() -> None:
+    failure = GuardrailFailure(Guardrail.HEAVY_LEGS, "Heavy legs lifting on Monday.", 1)
+    previous = design_plan().lifts[1]
+
+    prompt = lift_user_prompt(replace(_lift_request(), previous=previous, failures=(failure,)))
+
+    assert 'Your previous session:\n{"description":"Light legs + core"' in prompt
+    assert "- heavy_legs: Heavy legs lifting on Monday." in prompt
+    assert prompt.endswith("Return a corrected session.")
