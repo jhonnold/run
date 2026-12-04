@@ -9,11 +9,12 @@ import type {
   RunType,
 } from "../api";
 import { formatShortDate, metersPer } from "../format";
-import { fromIsoDate, isoDate } from "../weeks";
+import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 
-const RUN_TYPES: Record<RunType, [string, string]> = {
+/** The tag and name of each run type, for example ["LONG", "Long run"]. */
+export const RUN_TYPES: Record<RunType, [string, string]> = {
   easy: ["EASY", "Easy run"],
   long: ["LONG", "Long run"],
   threshold: ["T", "Threshold run"],
@@ -21,18 +22,35 @@ const RUN_TYPES: Record<RunType, [string, string]> = {
   repetition: ["R", "Repetitions"],
 };
 
-/** The 7 ISO dates of the week that starts on `monday`. */
-function weekDays(monday: string): string[] {
-  const start = fromIsoDate(monday);
-  return Array.from({ length: 7 }, (_, index) =>
-    isoDate(
-      new Date(start.getFullYear(), start.getMonth(), start.getDate() + index),
-    ),
-  );
+/** A distance with 1 decimal and the unit, for example "8.0 mi". */
+export function inUnit(meters: number, unit: DistanceUnit): string {
+  return `${(meters / metersPer(unit)).toFixed(1)} ${unit}`;
 }
 
-function inUnit(meters: number, unit: DistanceUnit): string {
-  return `${(meters / metersPer(unit)).toFixed(1)} ${unit}`;
+/** The pace range of the session's zone now, for example "9:05–9:35 /mi", or null with no zones. */
+export function paceRange(
+  session: RunSession,
+  zones: PaceZones | null,
+  unit: DistanceUnit,
+): string | null {
+  const zone = zones?.zones.find((item) => item.name === session.paceZone);
+  return zone === undefined ? null : `${formatZone(zone, unit)} /${unit}`;
+}
+
+/** The distance, zone code and pace range of a run session, for example "8.0 mi · E 9:05–9:35 /mi". */
+export function runDetail(
+  session: RunSession,
+  zones: PaceZones | null,
+  unit: DistanceUnit,
+): string {
+  const code = ZONE_LABELS[session.paceZone][0];
+  const range = paceRange(session, zones, unit);
+  return `${inUnit(session.distanceM, unit)} · ${code}${range === null ? "" : ` ${range}`}`;
+}
+
+/** The groups, minutes, legs load and profile of a lifting session. */
+export function liftDetail(lift: LiftingSession): string {
+  return `${liftSummary(lift)} · ${lift.heavyLegs ? "heavy legs" : "light"} · ${PROFILE_NAMES[lift.profile].toLowerCase()}`;
 }
 
 interface DetailWindowProps {
@@ -58,14 +76,6 @@ export function DetailWindow({
     .filter(({ days }) =>
       [...plan.sessions, ...plan.lifts].some((s) => days.includes(s.on)),
     );
-
-  function detail(session: RunSession): string {
-    const zone = zones?.zones.find((item) => item.name === session.paceZone);
-    const code = ZONE_LABELS[session.paceZone][0];
-    const range =
-      zone === undefined ? "" : ` ${formatZone(zone, unit)} /${unit}`;
-    return `${inUnit(session.distanceM, unit)} · ${code}${range}`;
-  }
 
   return (
     <section className="card" aria-label="Detail window">
@@ -104,7 +114,9 @@ export function DetailWindow({
                         <b>
                           {session.description || RUN_TYPES[session.runType][1]}
                         </b>
-                        <span className="muted">{detail(session)}</span>
+                        <span className="muted">
+                          {runDetail(session, zones, unit)}
+                        </span>
                       </div>
                     ))}
                   {plan.lifts
@@ -121,11 +133,7 @@ export function DetailWindow({
                       >
                         <span className="session__tag">LIFT</span>
                         <b>{lift.description || "Lifting"}</b>
-                        <span className="muted">
-                          {liftSummary(lift)} ·{" "}
-                          {lift.heavyLegs ? "heavy legs" : "light"} ·{" "}
-                          {PROFILE_NAMES[lift.profile].toLowerCase()}
-                        </span>
+                        <span className="muted">{liftDetail(lift)}</span>
                         {lift.state === "completed" && (
                           <span className="chip">Done</span>
                         )}

@@ -1,4 +1,4 @@
-import type { Activity } from "./api";
+import type { Activity, Plan, SkeletonWeek } from "./api";
 
 /** Weeks run from Monday to Sunday. Dates are ISO dates (YYYY-MM-DD) in local time. */
 
@@ -20,10 +20,39 @@ export function weekStart(now: Date, weeksBack = 0): Date {
 
 export const RANGE_WEEKS = 12;
 
+const DAY_MS = 86_400_000;
+
 /** The local date of an ISO date or of a local ISO time with no offset. */
 export function fromIsoDate(iso: string): Date {
   const [year, month, day] = iso.slice(0, 10).split("-").map(Number);
   return new Date(year ?? 0, (month ?? 1) - 1, day ?? 1);
+}
+
+/** The 7 ISO dates of the week that starts on `monday`. */
+export function weekDays(monday: string): string[] {
+  const start = fromIsoDate(monday);
+  return Array.from({ length: 7 }, (_, index) =>
+    isoDate(
+      new Date(start.getFullYear(), start.getMonth(), start.getDate() + index),
+    ),
+  );
+}
+
+/** Whole weeks from the Monday of `now` to the Monday of the week of `runOn`, at least 0. */
+export function weeksToGo(runOn: string, now: Date): number {
+  return Math.max(
+    0,
+    Math.round(
+      (weekStart(fromIsoDate(runOn)).getTime() - weekStart(now).getTime()) /
+        (7 * DAY_MS),
+    ),
+  );
+}
+
+/** The skeleton week of the plan that holds `now`, or null before or after the plan. */
+export function planWeek(plan: Plan, now: Date): SkeletonWeek | null {
+  const monday = isoDate(weekStart(now));
+  return plan.weeks.find((week) => week.startsOn === monday) ?? null;
 }
 
 export interface WeekDistance {
