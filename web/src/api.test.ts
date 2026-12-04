@@ -620,6 +620,11 @@ describe("fetchRunReview", () => {
     ["an unknown zone", { rep_zone: { name: "z2" } }],
     ["no linked session key", { session: undefined }],
     ["no linkable flag", { linkable: undefined }],
+    ["a linkable flag that is not a boolean", { linkable: "yes" }],
+    [
+      "a manual link that is not a boolean",
+      { session: { ...scored.session, manual_link: "yes" } },
+    ],
   ])("fails on %s", async (_name, change) => {
     stubFetch(() => Promise.resolve(Response.json({ ...scored, ...change })));
 
