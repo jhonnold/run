@@ -911,6 +911,10 @@ def test_a_mobility_session_keeps_its_mark_and_its_state(
 
     assert _active(plans).mobility == (marked, replace(thursday, state=SessionState.SKIPPED))
     assert marked.mark == MARK
+    # A tick that read the session while it was marked writes after the undo: it stays open.
+    undone = plans.save_mobility(replace(marked, state=SessionState.PLANNED, mark=None))
+    plans.save_links(plan.id, [], [], mobility=[marked])
+    assert _active(plans).mobility[0] == undone
     assert _active(plans).sessions == plan.sessions
     with pytest.raises(SessionNotFoundError):
         plans.save_mobility(replace(tuesday, id=plan.sessions[0].id))
