@@ -72,7 +72,7 @@ def test_a_key_of_another_user_forgets_the_folder_templates_and_routine_ids(
     store = _connected(migrated_engine)
     store.save_folder_id(7)
     store.save_template(ExerciseKey.GOBLET_SQUAT, SQUAT)
-    store.save_routine(replace(SENT, retry_at=NOW))
+    store.save_routine(replace(SENT, error="Hevy is not reachable.", retry_at=NOW))
     removed = replace(SENT, slot=FRIDAY, routine_id="r2", state=RoutineState.REMOVED)
     store.save_routine(removed)
 

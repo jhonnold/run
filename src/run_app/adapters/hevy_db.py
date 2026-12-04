@@ -114,6 +114,7 @@ class SqlHevyStore:
                         if routine.state != RoutineState.REMOVED:
                             routine.state = RoutineState.SENDING.value
                             routine.retry_at = None
+                            routine.error = None
                 row.api_key = key.api_key
                 row.connected_at = connected_at
         except SQLAlchemyError as error:
