@@ -172,7 +172,13 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Lifting load decreases in the peak and taper weeks of an event plan.
 - Code decides heavy legs and the length of a lifting session from its exercises.
 - In the first build, a Garmin strength activity or a manual mark completes a lifting session. A strength activity on the day of a marked lifting session links to it, so the session counts one time.
-- In version 1.1, the app sends each planned lifting session to Hevy as a routine and reads completed Hevy workouts by polling. This needs a Hevy Pro API key. Hevy webhooks need a public address, so the app does not use them.
+- In version 1.1, the app sends each planned lifting session to Hevy as a routine:
+  - The runner enters a Hevy Pro API key in Settings. The app checks it with Hevy and stores it only when Hevy accepts it.
+  - About every minute, the app sends each planned lifting session of the active plan, from today on, to Hevy as one routine. It finds a session's routine by its date, so a rebuild or a profile switch updates the same routine. It never makes a second one.
+  - The app matches each exercise to a Hevy exercise template by name. When Hevy has none, it makes a custom template.
+  - Hevy cannot delete a routine. A removed session's routine is renamed "not in the plan" and reused for a later session.
+  - The app sends at most 30 new routines and 15 updates in 5 minutes, below Hevy's limits of 40 and 20. A failed send shows its reason and retries after 5 minutes.
+  - The app reads completed Hevy workouts by polling. Hevy webhooks need a public address, so the app does not use them.
 - When Garmin and Hevy both record the same lifting session, the app counts it one time.
 
 ## Testing decisions
@@ -182,7 +188,7 @@ Tests use four seams. Each test uses recorded or fixed data and makes no network
 1. The guardrail validator. Input: a plan or a proposal. Output: accept, or a list of failures.
 2. The link function. Input: sessions and activities. Output: links and session states.
 3. The trigger function. Input: plan state and new data. Output: the triggers that fire.
-4. The Garmin, Hevy and Claude adapters. Each has a fake that replays recorded responses.
+4. The Garmin, Hevy and Claude adapters. Each has a fake that replays recorded responses. The Hevy adapter tests use bodies made from Hevy's OpenAPI document until real responses are recorded.
 
 Tests for the plan flow use the fake Claude adapter with fixed proposals, valid and invalid.
 

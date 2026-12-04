@@ -184,6 +184,12 @@ _Avoid:_ manual completion.
 
 The exercises that you approved for lifting sessions. The app suggests exercises that the gear of the home gym profile allows. Each exercise has a group: legs, core or upper.
 
+## Routine
+
+A lifting session as Hevy holds it, in the folder RUN: the exercises, sets, repetitions and loads, each exercise matched to a Hevy exercise template. The app sends each planned lifting session from today on as one routine and updates it when the session changes. Hevy cannot delete a routine, so the app renames the routine of a removed session to "not in the plan" and reuses it later.
+
+_Avoid:_ workout (a workout is what you did in Hevy).
+
 ## Trigger
 
 A condition in code that starts an adjustment. Code checks the triggers before it calls Claude.
