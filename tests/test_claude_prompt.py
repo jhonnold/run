@@ -248,6 +248,9 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
     assert "6 or more sets of legs exercises under load" in prompt
     assert "2.5 min a set" in prompt
     assert "no hard run in the 1 day before" in prompt
+    # A rebuild asks for weeks from a later week, so the rules name no first week of sessions.
+    assert "Give run sessions only for the weeks asked for up to week 2," in prompt
+    assert "weeks 1 to" not in prompt
     assert "Tune-up race" not in maintenance_system_prompt()
     assert "legs and core first, a small amount of upper body" in prompt
 

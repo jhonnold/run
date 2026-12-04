@@ -450,10 +450,12 @@ def system_prompt() -> str:
 
 Give a skeleton week for every week from the first week asked for to the event week: its \
 phase (base, build, peak or taper), its volume, its long run and its lifting load (lift_sets: the \
-sets of its lifting sessions). Give run sessions for weeks 1 to {DETAIL_WEEKS} only, each with a \
-short description such as "6 x 800 m". Distances are in the runner's unit.
+sets of its lifting sessions). Give run sessions only for the weeks asked for up to week \
+{DETAIL_WEEKS}, each with a short description such as "6 x 800 m". Distances are in the runner's \
+unit.
 
-Give one lifting session on each lifting day of weeks 1 to {DETAIL_WEEKS}, {_EXERCISE_LIST}
+Give one lifting session on each lifting day of the weeks asked for up to week {DETAIL_WEEKS}, \
+{_EXERCISE_LIST}
 
 The plan must pass every one of these rules:
 {_WEEKLY_INCREASE}
@@ -470,9 +472,11 @@ week is at most {_percent(TAPER_WEEK_MAX)} of the week before.
 {_DISRUPTIONS}
 - Skeleton weeks: one skeleton week for each week from the first week asked for to the event \
 week.
-- Detail window: sessions in weeks 1 to {DETAIL_WEEKS} only, and each of them has sessions.
+- Detail window: sessions only in the weeks asked for up to week {DETAIL_WEEKS}, and each of them \
+has sessions.
 {_TEMPLATE_DAYS}
-- Long run day: each of weeks 1 to {DETAIL_WEEKS} has one long run, on the long run day.
+- Long run day: each week asked for up to week {DETAIL_WEEKS} has one long run, on the long run \
+day.
 {_SESSION_LENGTH}
 - Volume match: the sessions of a week add up to its volume, ±{_percent(VOLUME_MATCH)}. Its long \
 run session is its skeleton long run, ±{_percent(LONG_RUN_MATCH)}. The sets of its lifting \
