@@ -16,6 +16,7 @@ from run_app.guardrail_limits import (
     MAX_HARD_DAYS_IN_A_ROW,
     MINUTES_PER_SET,
     REDUCED_RUN_MAX_MIN,
+    START_VOLUME_MIN,
     TAPER_WEEK_MAX,
     VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
@@ -82,6 +83,22 @@ def _weekly_increase(proposal: Proposal, context: GuardrailContext) -> list[Guar
             )
         peak = max(peak, week.volume_m)
     return failures
+
+
+def _start_volume(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Week 1 of an event plan starts near the baseline. None with no baseline."""
+    baseline = context.baseline_weekly_m
+    least = baseline * START_VOLUME_MIN
+    return [
+        GuardrailFailure(
+            Guardrail.START_VOLUME,
+            f"Week 1 is {_percent(week.volume_m / baseline)} of the baseline weekly volume "
+            f"(min {_percent(START_VOLUME_MIN)}).",
+            week.number,
+        )
+        for week in proposal.weeks
+        if week.number == 1 and baseline > 0 and not within(least, week.volume_m)
+    ]
 
 
 def _event_week(context: GuardrailContext) -> int | None:
@@ -576,7 +593,8 @@ STRUCTURE_RULES: dict[Guardrail, Rule] = {
 def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
     """The rules of the plan's kind. This is the one place that picks rules by kind.
 
-    An event plan tapers and lowers its lifting load in the peak and taper weeks. A maintenance
+    An event plan starts near the baseline, tapers and lowers its lifting load in the peak and
+    taper weeks. A maintenance
     plan, with no event, holds its weekly volume target, one light quality session and its
     lifting sessions each week.
     """
@@ -588,6 +606,7 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
             Guardrail.LIFTING_SESSIONS: _lifting_sessions,
         }
     return {
+        Guardrail.START_VOLUME: _start_volume,
         Guardrail.TAPER: lambda proposal, _: _taper(proposal, event),
         Guardrail.LIFTING_LOAD: _lifting_load,
     }

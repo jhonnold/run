@@ -474,7 +474,7 @@ def test_a_plan_from_before_lifting_sessions_has_none(
 def test_the_guardrail_values(client: TestClient) -> None:
     limits = client.get("/api/guardrails").json()
 
-    assert limits["weekly_increase_max"] == 0.1
+    assert (limits["weekly_increase_max"], limits["start_volume_min"]) == (0.1, 0.75)
     assert (limits["heavy_leg_sets"], limits["lifting_drop_max"]) == (6, 0.75)
     assert limits["minutes_per_set"] == 2.5
     assert limits["long_run_share_max"] == pytest.approx(1 / 3)
@@ -516,7 +516,8 @@ def test_the_fake_retry_proposer_fails_once_then_passes(
         (42_195, 30, 24),
         (42_195, 4, 24),
         (HALF.distance_m, 4, 24),
-        (5000, 16, 60),
+        # The template caps week 1 at 40 mi: 89% of the baseline, above the start volume.
+        (5000, 16, 45),
     ],
 )
 @pytest.mark.parametrize(

@@ -174,6 +174,8 @@ class GuardrailLimitsBody(BaseModel):
     """The values of the guardrails. Shares are fractions: 0.1 is 10%."""
 
     weekly_increase_max: float
+    start_volume_min: float
+    """Week 1 of an event plan is at least this share of the baseline weekly volume."""
     long_run_share_max: float
     max_hard_days_in_a_row: int
     taper_weeks: list[TaperWeeksBody]
@@ -434,6 +436,7 @@ def get_guardrails() -> GuardrailLimitsBody:
     """The values of the guardrails, as the validator uses them."""
     return GuardrailLimitsBody(
         weekly_increase_max=guardrail_limits.WEEKLY_INCREASE_MAX,
+        start_volume_min=guardrail_limits.START_VOLUME_MIN,
         long_run_share_max=guardrail_limits.LONG_RUN_SHARE_MAX,
         max_hard_days_in_a_row=guardrail_limits.MAX_HARD_DAYS_IN_A_ROW,
         taper_weeks=[

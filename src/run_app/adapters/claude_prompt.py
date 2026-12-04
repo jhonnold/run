@@ -20,6 +20,7 @@ from run_app.guardrail_limits import (
     MAINTENANCE_LIFTS,
     MINUTES_PER_SET,
     REDUCED_RUN_MAX_MIN,
+    START_VOLUME_MIN,
     TAPER_WEEK_MAX,
     TAPER_WEEKS,
     VOLUME_MATCH,
@@ -430,6 +431,7 @@ Give one lifting session on each lifting day of weeks 1 to {DETAIL_WEEKS}, {_EXE
 
 The plan must pass every one of these rules:
 {_WEEKLY_INCREASE}
+- Start volume: week 1 is at least {_percent(START_VOLUME_MIN)} of the baseline weekly volume.
 - Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume. \
 The event week is exempt.
 {_HARD_DAYS}
@@ -530,13 +532,20 @@ Distances are in {"miles" if unit == DistanceUnit.MILES else "kilometers"}. Load
 
 
 def _event_prompt(request: ProposalRequest, event: Event) -> str:
-    unit = request.unit
+    unit, baseline = request.unit, request.baseline.weekly_distance_m
+    # Week 1 between the start volume and the weekly increase over the baseline, as the rules say.
+    first = (
+        f"\nWeek 1: from {_distance(baseline * START_VOLUME_MIN, unit)} to "
+        f"{_distance(baseline * (1 + WEEKLY_INCREASE_MAX), unit)}."
+        if baseline > 0
+        else ""
+    )
     return f"""Goal event: {event.name}, {_distance(event.distance_m, unit)} on \
 {event.run_on.strftime("%A")} {event.run_on}, goal time {_duration(event.goal_s)}.
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
 {taper_weeks(event.distance_m)} weeks taper.
-{_runner(request)}
+{_runner(request)}{first}
 If the exercise list is empty or there are no lifting days, give no lifting sessions and \
 lift_sets 0.
 Give the skeleton for weeks 1 to {request.weeks} and sessions for weeks 1 to {DETAIL_WEEKS} only."""

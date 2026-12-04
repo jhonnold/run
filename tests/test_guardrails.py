@@ -127,6 +127,9 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         # Week 1 at 27 mi is 12% over the baseline of 24 mi.
         _plan(lambda p: with_week(p, 1, volume_mi=27)),
     ],
+    # The first week of the event plan is near the recent weekly miles, not near zero: from a 36 mi
+    # baseline, week 1 at 26 mi is 72% (min 75%).
+    Guardrail.START_VOLUME: [_context(lambda c: replace(c, baseline_weekly_m=36 * MILE_M))],
     # A 13 mi long run is 36% of the 36 mi of week 7.
     Guardrail.LONG_RUN_SHARE: [_plan(lambda p: with_week(p, 7, long_run_mi=13))],
     # Thursday of week 1 turns to threshold, the day after Wednesday's threshold run.

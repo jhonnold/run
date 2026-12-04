@@ -6,6 +6,9 @@ TOLERANCE = 0.005
 WEEKLY_INCREASE_MAX = 0.10
 """A week may be at most this share above the highest earlier week. The baseline is week 0."""
 
+START_VOLUME_MIN = 0.75
+"""Week 1 of an event plan is at least this share of the baseline weekly volume, week 0."""
+
 LONG_RUN_SHARE_MAX = 1 / 3
 """The long run may be at most this share of its week's volume. The event week is exempt."""
 

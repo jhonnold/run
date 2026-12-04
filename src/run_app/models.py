@@ -694,6 +694,7 @@ class Guardrail(StrEnum):
     """The guardrails of the specification, then the structure rules of a plan."""
 
     WEEKLY_INCREASE = "weekly_increase"
+    START_VOLUME = "start_volume"
     LONG_RUN_SHARE = "long_run_share"
     HARD_DAYS = "hard_days"
     HEAVY_LEGS = "heavy_legs"

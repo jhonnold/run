@@ -111,6 +111,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - The predicted range of the event is the Daniels VDOT equivalent time of the most recent result, ±2%. A longest run in the baseline that is short for the distance makes it up to 8% slower. A goal faster than the predicted range gets a warning, and the runner can keep it.
 - The guardrails are:
   - a limit on the increase in weekly volume from one week to the next
+  - a first week of an event plan of at least 75% of the baseline weekly volume
   - a limit on the long run as a share of weekly volume
   - no hard run sessions on consecutive days
   - no heavy leg lifting on the day before a hard run session or a long run
