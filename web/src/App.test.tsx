@@ -1592,7 +1592,72 @@ describe("Settings", () => {
   });
 });
 
+const STEP_7 = "What are you training for?";
+
 describe("Setup", () => {
+  function enterEvent(): void {
+    const field = (label: string) => screen.getByLabelText(label);
+    fireEvent.change(field("Name"), { target: { value: "Spring Half" } });
+    fireEvent.change(field("Distance"), { target: { value: "Half marathon" } });
+    fireEvent.change(field("Date"), { target: { value: "2027-03-20" } });
+    fireEvent.change(field("Goal time"), { target: { value: "1:39:00" } });
+  }
+
+  it("builds a plan at step 7, and the Plan page follows it in the background", async () => {
+    const started: GoalEvent[] = [];
+    renderAt("/setup?step=7", {
+      paceZones: paceZonesWith(ZONES_10K),
+      builds: buildsWith([null, buildOf(EVENT)], started),
+    });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: STEP_7 }),
+    ).toBeInTheDocument();
+    enterEvent();
+    const build = screen.getByRole("button", { name: "Build my plan" });
+    await waitFor(() => {
+      expect(build).toBeEnabled();
+    });
+    fireEvent.click(build);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Building your event plan",
+    });
+    expect(started).toEqual([EVENT]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Run in background" }),
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Building your plan · try 1 of 3",
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Plan" }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks for a result at step 7 before a plan build, or skips to Today", async () => {
+    renderAt("/setup?step=7");
+
+    const note = await screen.findByRole("region", { name: "Pace zones" });
+    expect(note).toHaveTextContent("No pace zones yet");
+    enterEvent();
+    expect(
+      screen.getByRole("button", { name: "Build my plan" }),
+    ).toBeDisabled();
+    fireEvent.click(
+      within(note).getByRole("button", { name: "Log a race or time trial" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Log a race or time trial",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Today" }),
+    ).toBeInTheDocument();
+  });
+
   it("sends the runner to setup when no Garmin key is stored", async () => {
     renderAt("/activities", { garmin: garminWith(NOT_CONNECTED) });
 
@@ -1621,7 +1686,7 @@ describe("Setup", () => {
   });
 
   it("lists the seven steps and opens only the built ones", async () => {
-    renderAt("/setup?step=7");
+    renderAt("/setup?step=8");
 
     const steps = within(
       await screen.findByRole("navigation", { name: "Setup steps" }),
@@ -1643,7 +1708,7 @@ describe("Setup", () => {
       false,
       false,
       false,
-      true,
+      false,
     ]);
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
   });
@@ -1715,7 +1780,7 @@ describe("Setup", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Today" }),
+      await screen.findByRole("heading", { level: 1, name: STEP_7 }),
     ).toBeInTheDocument();
     await expect(settings.getBaseline()).resolves.toMatchObject({
       corrections: { ...NO_CORRECTIONS, runsPerWeek: 5 },
@@ -1785,7 +1850,7 @@ describe("Setup", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Today" }),
+      await screen.findByRole("heading", { level: 1, name: STEP_7 }),
     ).toBeInTheDocument();
 
     cleanup();
@@ -1831,7 +1896,7 @@ describe("Setup", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Today" }),
+      await screen.findByRole("heading", { level: 1, name: STEP_7 }),
     ).toBeInTheDocument();
     const { corrections } = await settings.getBaseline();
     expect(corrections.runsPerWeek).toBe(3);

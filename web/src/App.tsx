@@ -85,7 +85,12 @@ export function App({
       <SettingsProvider client={settings}>
         <SyncProvider client={sync} clock={clock}>
           <Routes>
-            <Route path="/setup" element={<Setup />} />
+            <Route
+              path="/setup"
+              element={
+                <Setup clients={{ paceZones, activities, plans, builds }} />
+              }
+            />
             <Route element={<Shell />}>
               <Route index element={<Today getHealth={getHealth} />} />
               <Route
