@@ -29,6 +29,7 @@ from run_app.adapters.tables import (
     PlanSessionRow,
     PlanWeekRow,
     ResultRow,
+    TuneUpRaceRow,
     UnitsRow,
     WeeklyTemplateRow,
 )
@@ -74,6 +75,7 @@ from run_app.models import (
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
+    TuneUpRace,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -903,7 +905,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         id=row.id,
         kind=PlanKind(row.kind),
         state=PlanState(row.state),
-        event=None if event is None else _event(event),
+        event=None if event is None else _event(session, event),
         starts_on=row.starts_on,
         baseline_weekly_m=row.baseline_weekly_m,
         weeks=tuple(
@@ -920,8 +922,12 @@ def _plan(session: Session, row: PlanRow) -> Plan:
     )
 
 
-def _event(row: EventRow) -> Event:
-    return Event(row.name, row.distance_m, row.run_on, row.goal_s)
+def _event(session: Session, row: EventRow) -> Event:
+    races = session.scalars(
+        select(TuneUpRaceRow).where(TuneUpRaceRow.event_id == row.id).order_by(TuneUpRaceRow.run_on)
+    )
+    tune_ups = tuple(TuneUpRace(r.name, r.distance_m, r.run_on) for r in races)
+    return Event(row.name, row.distance_m, row.run_on, row.goal_s, tune_ups)
 
 
 class SqlPlanBuildStore:
@@ -933,8 +939,9 @@ class SqlPlanBuildStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def start(self, event: Event, at: datetime) -> PlanBuild:
-        """Store the event and a running build for it, unless a build is running."""
+    def start(self, event: Event, at: datetime, base_plan_id: int | None = None) -> PlanBuild:
+        """Store the event with its tune-up races, and a running build for it, unless a build is
+        running. `base_plan_id` is the event plan that the build rebuilds, if one."""
 
         def new_row(session: Session) -> PlanBuildRow:
             event_row = EventRow(
@@ -946,7 +953,18 @@ class SqlPlanBuildStore:
             )
             session.add(event_row)
             session.flush()
-            return PlanBuildRow(kind=PlanKind.EVENT.value, event_id=event_row.id)
+            session.add_all(
+                TuneUpRaceRow(
+                    event_id=event_row.id,
+                    name=race.name,
+                    distance_m=race.distance_m,
+                    run_on=race.run_on,
+                )
+                for race in event.tune_ups
+            )
+            return PlanBuildRow(
+                kind=PlanKind.EVENT.value, event_id=event_row.id, base_plan_id=base_plan_id
+            )
 
         return self._start(new_row, at)
 
@@ -1082,7 +1100,9 @@ def _build(session: Session, row: PlanBuildRow) -> PlanBuild:
         tries.setdefault(int(number or 0), []).append(failure)
     return PlanBuild(
         id=row.id,
-        event=None if row.event_id is None else _event(session.get_one(EventRow, row.event_id)),
+        event=None
+        if row.event_id is None
+        else _event(session, session.get_one(EventRow, row.event_id)),
         state=BuildState(row.state),
         tries=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
         error=row.error,
