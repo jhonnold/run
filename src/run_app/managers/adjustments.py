@@ -3,7 +3,7 @@ import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from run_app.adjustments import (
     added_failures,
@@ -14,13 +14,17 @@ from run_app.adjustments import (
     classify,
     major_rules,
     movable_sessions,
+    replay,
 )
 from run_app.errors import (
     ActivityNotFoundError,
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
     InvalidProposalError,
     PlanChangedError,
+    ProposalNotAppliedError,
 )
 from run_app.managers.claude import CALLS_WINDOW, CallCounter
 from run_app.managers.plans import NOT_LOGGED_IN, PaceZoneSource, SettingsSource, guardrail_context
@@ -37,6 +41,7 @@ from run_app.models import (
     AdjustmentStatus,
     BuildState,
     Guardrail,
+    GuardrailContext,
     GuardrailFailure,
     MajorRule,
     NoCheck,
@@ -69,6 +74,8 @@ NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not chang
 PLAN_CHANGED = "The plan changed while Claude answered. Nothing changed."
 REPLACED = "Another plan became active. Nothing changed."
 EXPIRED = "The proposal waited past its first changed day. Nothing changed."
+STALE = "The plan changed since the proposal. Nothing changed."
+NO_ZONES = "No pace zones. Nothing changed."
 RESTARTED = "The app restarted during the adjustment."
 UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
 
@@ -134,6 +141,15 @@ class AdjustmentStore(Protocol):
 
     def end_waiting(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
         """End the adjustment only while it waits. False when it no longer waits."""
+        ...
+
+    def get(self, adjustment_id: int) -> Adjustment | None: ...
+
+    def approve(self, adjustment_id: int) -> None:
+        """Write the stored change of a waiting adjustment in place, and mark it approved, in one
+        transaction. Raise `PlanChangedError`, and write nothing, when the plan, a session or a
+        week is not as the change stored it; `AdjustmentNotWaitingError` when it no longer
+        waits."""
         ...
 
     def list(self) -> tuple[Adjustment, ...]: ...
@@ -220,6 +236,50 @@ class AdjustmentManager:
         if plan is None:
             return ()
         return tuple(row for row in self._store.waiting() if row.plan_id == plan.id)
+
+    def approve(self, adjustment_id: int) -> Adjustment:
+        """Apply exactly the changes of a waiting proposal, after the runner's approval. It does
+        not wait for a check, which holds the lock during calls to Claude: the store's
+        transaction checks each session and week again.
+
+        Raise `AdjustmentNotFoundError`, `AdjustmentNotWaitingError`, or
+        `ProposalNotAppliedError` with a sentence for the runner when another plan is active,
+        the first changed day has come, the plan changed since, or a guardrail now fails. Then
+        the proposal ends as failed, and the plan stays as it was.
+        """
+        row = self._store.get(adjustment_id)
+        if row is None:
+            raise AdjustmentNotFoundError
+        if row.status is not AdjustmentStatus.WAITING:
+            raise AdjustmentNotWaitingError
+        plan, zones = self._plans.active(), self._zones.current()
+        if plan is None or plan.id != row.plan_id:
+            self._refuse(row, REPLACED)
+        if first_changed_day(row) <= self._local_now().date():
+            self._refuse(row, EXPIRED)
+        if zones is None:
+            self._refuse(row, NO_ZONES)
+        try:
+            after = replay(plan, row.changes, row.weeks)
+        except PlanChangedError:
+            self._refuse(row, STALE)
+        before = Proposal(plan.weeks, plan.sessions, plan.lifts)
+        failures = added_failures(before, after, self._context(plan, zones))
+        if failures:
+            self._refuse(row, _breaks(failures[0]))
+        try:
+            self._store.approve(adjustment_id)
+        except PlanChangedError:
+            self._refuse(row, STALE)
+        approved = self._store.get(adjustment_id)
+        return replace(row, status=AdjustmentStatus.APPROVED) if approved is None else approved
+
+    def _refuse(self, row: Adjustment, reason: str) -> NoReturn:
+        """End the waiting proposal as failed, with the reason. Another decision or the sweep may
+        have ended it first."""
+        if not self._store.end_waiting(row.id, AdjustmentStatus.FAILED, reason):
+            raise AdjustmentNotWaitingError
+        raise ProposalNotAppliedError(reason)
 
     def abandon_running(self) -> None:
         """Fail an adjustment that was running when the app stopped. Its cause stays taken."""
@@ -376,14 +436,7 @@ class AdjustmentManager:
             self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, reason)
             return True
         settings = self._settings
-        context = guardrail_context(
-            settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
-            zones,
-            weekly_target_m=plan.weekly_target_m,
-        )
+        context = self._context(plan, zones)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         unit, template = settings.units().distance, settings.weekly_template()
         request = AdjustmentRequest(
@@ -417,6 +470,16 @@ class AdjustmentManager:
         self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_VALID)
         return True
 
+    def _context(self, plan: Plan, zones: PaceZones) -> GuardrailContext:
+        return guardrail_context(
+            self._settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            weekly_target_m=plan.weekly_target_m,
+        )
+
     def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
         """Apply a minor result at once. A major one waits for approval, and the plan stays."""
         kind = classify(plan, after)
@@ -434,3 +497,9 @@ class AdjustmentManager:
 def first_changed_day(adjustment: Adjustment) -> date:
     """The first day that the adjustment changes: the earliest date of its sessions after."""
     return min((c.after.on for c in adjustment.changes if c.after is not None), default=date.max)
+
+
+def _breaks(failure: GuardrailFailure) -> str:
+    rule = failure.guardrail.replace("_", " ")
+    week = "" if failure.week is None else f" in week {failure.week}"
+    return f"The plan changed since the proposal, and it now breaks {rule}{week}. Nothing changed."

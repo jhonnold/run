@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -26,14 +27,19 @@ from run_app.adjustments import (
     major_rules,
     movable_sessions,
     move_possible,
+    replay,
 )
 from run_app.api.adjustments import adjustment_manager
 from run_app.app import build_app
 from run_app.errors import (
     ActivityNotFoundError,
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
     InvalidProposalError,
+    PlanChangedError,
+    ProposalNotAppliedError,
 )
 from run_app.guardrails import check
 from run_app.managers.adjustments import (
@@ -44,6 +50,7 @@ from run_app.managers.adjustments import (
     PLAN_CHANGED,
     REPLACED,
     RESTARTED,
+    STALE,
     UNEXPECTED,
     AdjustmentManager,
 )
@@ -810,6 +817,7 @@ class Adjust:
         self.local_now = local_now
         settings = FakeSettingsStore()
         settings.template = SEED_TEMPLATE
+        self.settings_store = settings
         self.settings = SettingsManager(settings)
         self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
         self.hr_zones = FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT))
@@ -1203,6 +1211,155 @@ def test_a_waiting_proposal_ends_when_its_first_day_comes_or_another_plan_is_act
     }
     assert [r.id for r in adjust.manager.waiting()] == [kept]
     assert adjust.proposer.requests == []
+
+
+def _replayed() -> tuple[Plan, Proposal, tuple[AdjustedSession, ...], tuple[WeekChange, ...]]:
+    """Thursday's easy run of the design plan moved to Friday, and Sunday's long run cut to 7 mi,
+    on Wednesday of week 1, as the log stores them."""
+    plan, after = _edited(SessionEdit(5, 7 * MILE_M), moves=(SessionMove(2, FRI),))
+    return plan, after, changed_sessions(plan, after), changed_weeks(plan, after)
+
+
+def test_a_replay_puts_the_stored_change_in_place() -> None:
+    plan, after, changes, weeks = _replayed()
+
+    assert len(changes) == 2
+    assert replay(plan, changes, weeks) == after
+
+
+def _session(plan: Plan, position: int, **changes: object) -> Plan:
+    sessions = list(plan.sessions)
+    sessions[position] = replace(sessions[position], **changes)
+    return replace(plan, sessions=tuple(sessions))
+
+
+LINK = Activity(5, ActivityType.RUN, "Run", AT, AT, 3600, 12_000)
+
+
+REPLAYED = _replayed()[0]
+
+
+@pytest.mark.parametrize(
+    "meanwhile",
+    [
+        pytest.param(_session(REPLAYED, SUN, activity=LINK), id="linked"),
+        pytest.param(_session(REPLAYED, SUN, state=SessionState.SKIPPED), id="skipped"),
+        pytest.param(_session(REPLAYED, SUN, distance_m=6 * MILE_M), id="distance"),
+        pytest.param(_session(REPLAYED, THU, on=day(1, 5)), id="moved"),
+        pytest.param(_session(REPLAYED, SUN, id=77), id="unknown id"),
+        pytest.param(
+            replace(REPLAYED, weeks=(replace(REPLAYED.weeks[0], volume_m=1), *REPLAYED.weeks[1:])),
+            id="week volume",
+        ),
+    ],
+)
+def test_a_replay_of_a_plan_that_changed_meanwhile_is_refused(meanwhile: Plan) -> None:
+    _, _, changes, weeks = _replayed()
+
+    with pytest.raises(PlanChangedError):
+        replay(meanwhile, changes, weeks)
+
+
+def _waiting(*answers: AdjustmentProposal) -> tuple[Adjust, Adjustment]:
+    """The partial long run of the seed plan, with a major answer that waits."""
+    adjust = Adjust(*answers, plans=FakePlanStore(FakePlanBuildStore(), _partial_only()))
+    adjust.manager.check()
+    [row] = adjust.manager.waiting()
+    return adjust, row
+
+
+def test_approve_applies_exactly_the_changes_that_the_proposal_shows() -> None:
+    adjust, row = _waiting(HOLD)
+
+    approved = adjust.manager.approve(row.id)
+
+    [plan] = adjust.plans.plans
+    before = adjust.before[0]
+    [change] = row.changes
+    assert change.after is not None
+    assert plan.sessions == tuple(
+        change.after if s.id == change.after.id else s for s in before.sessions
+    )
+    [week] = row.weeks
+    assert plan.weeks[2] == replace(
+        before.weeks[2], volume_m=week.volume_after_m, long_run_m=week.long_run_after_m
+    )
+    assert (plan.weeks[:2], plan.weeks[3:], plan.lifts) == (
+        before.weeks[:2],
+        before.weeks[3:],
+        before.lifts,
+    )
+    assert approved == replace(row, status=AdjustmentStatus.APPROVED)
+    assert len(adjust.proposer.requests) == 1
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjust.manager.approve(row.id)
+    with pytest.raises(AdjustmentNotFoundError):
+        adjust.manager.approve(999)
+
+
+MOVE_AND_HOLD = AdjustmentProposal((SessionMove(1, FRI),), "-", (SessionEdit(3, 14_400),))
+"""Week 3's Monday easy run to Friday, and its Saturday long run from 16 to 14.4 km."""
+
+
+def _moved_meanwhile(adjust: Adjust) -> None:
+    plan = adjust.plans.plans[0]
+    adjust.plans.plans[0] = _session(plan, 6, on=day(3, 6))
+
+
+def _replaced(adjust: Adjust) -> None:
+    plan = adjust.plans.plans[0]
+    adjust.plans.plans[0] = replace(plan, state=PlanState.REPLACED)
+    adjust.plans.plans.append(replace(plan, id=2))
+
+
+def _past(adjust: Adjust) -> None:
+    adjust.local_now = datetime.combine(day(3, 4), time(7))
+
+
+def _no_friday_runs(adjust: Adjust) -> None:
+    adjust.settings_store.template = replace(SEED_TEMPLATE, run_days=SEED_TEMPLATE.run_days - {FRI})
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "reason"),
+    [
+        pytest.param(_moved_meanwhile, STALE, id="moved since"),
+        pytest.param(_replaced, REPLACED, id="another plan"),
+        pytest.param(_past, EXPIRED, id="first day passed"),
+        pytest.param(
+            _no_friday_runs,
+            "The plan changed since the proposal, and it now breaks run days in week 3. Nothing "
+            "changed.",
+            id="guardrail",
+        ),
+    ],
+)
+def test_approve_of_a_plan_that_changed_meanwhile_applies_nothing(
+    meanwhile: Callable[[Adjust], None], reason: str
+) -> None:
+    adjust, row = _waiting(MOVE_AND_HOLD)
+    meanwhile(adjust)
+    plans = list(adjust.plans.plans)
+
+    with pytest.raises(ProposalNotAppliedError, match=reason.split(",", maxsplit=1)[0]):
+        adjust.manager.approve(row.id)
+
+    assert adjust.plans.plans == plans
+    assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.FAILED, reason=reason)
+
+
+def test_approve_does_not_wait_for_a_running_check() -> None:
+    adjust, row = _waiting(HOLD)
+    done: list[Adjustment] = []
+
+    # A check holds the lock during calls to Claude.
+    with adjust.manager._lock:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        thread = threading.Thread(target=lambda: done.append(adjust.manager.approve(row.id)))
+        thread.start()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert [r.status for r in done] == [AdjustmentStatus.APPROVED]
 
 
 def test_a_run_after_today_that_cannot_move_can_still_change() -> None:
