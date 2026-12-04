@@ -65,8 +65,8 @@ function checkText(
   unit: DistanceUnit,
 ): [string, string[]] {
   const { notChecked, pace, heartRate, overLimit, fired, adjustment } = check;
-  if (notChecked !== null)
-    return ["No trigger fired", [NOT_CHECKED[notChecked]]];
+  const none = adjustment === null ? "No trigger fired" : "A trigger fired";
+  if (notChecked !== null) return [none, [NOT_CHECKED[notChecked]]];
   const lines: string[] = [];
   if (pace !== null) lines.push(paceLine(pace, unit));
   if (check.paceNotChecked !== null)
