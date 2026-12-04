@@ -11,6 +11,7 @@ from sqlalchemy import Engine
 
 from run_app.adapters.claude import ClaudeProposer
 from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.adapters.claude_prompt import parse_proposal
 from run_app.adapters.db import (
     SqlActivityStore,
     SqlPlanBuildStore,
@@ -124,6 +125,73 @@ def test_an_event_out_of_range_is_rejected(client: TestClient) -> None:
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Enter a distance from 5K to the marathon."
+
+
+def _build(client: TestClient) -> int:
+    client.post("/api/plan-builds", json=HALF_BODY)
+    plan_id: int = client.get("/api/plans").json()["pending"]["id"]
+    return plan_id
+
+
+def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    assert client.get("/api/plans").json() == {"active": None, "pending": None}
+    first = _build(client)
+    assert client.get("/api/plans").json()["active"] is None
+
+    approved = client.post(f"/api/plans/{first}/approve")
+
+    assert approved.status_code == 200
+    active = approved.json()["active"]
+    assert (active["id"], active["state"], approved.json()["pending"]) == (first, "active", None)
+    assert (len(active["weeks"]), active["weeks"][0]["phase"]) == (16, "base")
+    assert active["sessions"][0]["pace_zone"] == "easy"
+    assert active["event"] == HALF_BODY
+    second = _build(client)
+    client.post(f"/api/plans/{second}/approve")
+    old = SqlPlanStore(migrated_engine).get(first)
+    assert old is not None
+    assert old.state is PlanState.REPLACED
+
+
+def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:
+    plan_id = _build(client)
+
+    rejected = client.post(f"/api/plans/{plan_id}/reject")
+
+    assert rejected.json() == {"active": None, "pending": None}
+    again = client.post(f"/api/plans/{plan_id}/approve")
+    assert again.status_code == 409
+    assert again.json()["detail"] == "This plan is not waiting for approval."
+    assert client.post("/api/plans/999/reject").status_code == 404
+
+
+def test_a_plan_that_fails_the_guardrails_now_stays_pending(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    invalid = parse_proposal(
+        json.loads((FIXTURES / "proposal-invalid.json").read_text()),
+        STARTS_ON,
+        DistanceUnit.MILES,
+    )
+    plan = SqlPlanStore(migrated_engine).add_pending(build.id, invalid, STARTS_ON, 24 * MILE_M, NOW)
+
+    response = client.post(f"/api/plans/{plan.id}/approve")
+
+    assert response.status_code == 409
+    assert "of the week (max 33%)" in response.json()["detail"]
+    plans = client.get("/api/plans").json()
+    assert (plans["active"], plans["pending"]["id"]) == (None, plan.id)
+
+
+def test_the_guardrail_values(client: TestClient) -> None:
+    limits = client.get("/api/guardrails").json()
+
+    assert limits["weekly_increase_max"] == 0.1
+    assert limits["long_run_share_max"] == pytest.approx(1 / 3)
+    assert limits["taper_weeks"][1] == {"max_distance_m": 21_100, "weeks": 3}
 
 
 def test_the_fake_retry_proposer_fails_once_then_passes(

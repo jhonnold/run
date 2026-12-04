@@ -360,3 +360,27 @@ class FakePlanStore:
         )
         self.plans.append(plan)
         return plan
+
+    def get(self, plan_id: int) -> Plan | None:
+        return next((p for p in self.plans if p.id == plan_id), None)
+
+    def active(self) -> Plan | None:
+        return next((p for p in self.plans if p.state is PlanState.ACTIVE), None)
+
+    def pending(self) -> Plan | None:
+        return next((p for p in self.plans if p.state is PlanState.PENDING), None)
+
+    def approve(self, plan_id: int, at: datetime) -> Plan:
+        self.plans = [
+            replace(p, state=PlanState.REPLACED) if p.state is PlanState.ACTIVE else p
+            for p in self.plans
+        ]
+        return self._set(plan_id, state=PlanState.ACTIVE, approved_at=at)
+
+    def reject(self, plan_id: int) -> None:
+        self._set(plan_id, state=PlanState.REJECTED)
+
+    def _set(self, plan_id: int, **changes: PlanState | datetime) -> Plan:
+        index = next(i for i, p in enumerate(self.plans) if p.id == plan_id)
+        self.plans[index] = replace(self.plans[index], **changes)
+        return self.plans[index]
