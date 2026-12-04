@@ -750,8 +750,8 @@ def _moved_since(stores: Stores, plan: Plan, _: Plan) -> None:
     adjustments = stores[2]
     other = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT)
     assert other is not None
-    saturday = _moves(plan, {plan.sessions[2].id or 0: Weekday.SATURDAY})
-    adjustments.apply(other, plan.id, saturday, AdjustmentKind.MINOR, "")
+    friday = _moves(plan, {plan.sessions[2].id or 0: Weekday.FRIDAY})
+    adjustments.apply(other, plan.id, friday, AdjustmentKind.MINOR, "")
 
 
 def _replaced_since(stores: Stores, _: Plan, copy: Plan) -> None:
