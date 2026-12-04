@@ -312,7 +312,7 @@ def _lifting_load(proposal: Proposal, _: GuardrailContext) -> list[GuardrailFail
 
 
 def _skeleton_weeks(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    count = plan_weeks(context.starts_on, context.event)
+    count = context.recovery_weeks or plan_weeks(context.starts_on, context.event)
     numbers = sorted(week.number for week in proposal.weeks)
     if numbers == list(range(1, count + 1)):
         return []
@@ -325,8 +325,8 @@ def _skeleton_weeks(proposal: Proposal, context: GuardrailContext) -> list[Guard
 
 
 def _window(context: GuardrailContext) -> range:
-    """The week numbers of the detail window."""
-    return range(1, detail_weeks(context.event) + 1)
+    """The week numbers of the detail window. Every week of a recovery block has sessions."""
+    return range(1, (context.recovery_weeks or detail_weeks(context.event)) + 1)
 
 
 def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int, list[RunSession]]:
@@ -615,6 +615,34 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
     return failures
 
 
+def _recovery(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """A recovery block has easy runs only, and mobility in place of lifting in week 1."""
+    failures = [
+        GuardrailFailure(
+            Guardrail.RECOVERY,
+            f"A {s.run_type} run on {s.on}: a recovery block has easy runs only.",
+            week_of(context.starts_on, s.on),
+        )
+        for s in proposal.sessions
+        if s.run_type is not RunType.EASY
+    ]
+    failures.extend(
+        GuardrailFailure(
+            Guardrail.RECOVERY,
+            f"A lifting session on {lift.on}: week 1 of a recovery block has mobility in place of "
+            "lifting.",
+            1,
+        )
+        for lift in proposal.lifts
+        if week_of(context.starts_on, lift.on) == 1
+    )
+    return failures
+
+
+def _no_failures(_: Proposal, __: GuardrailContext) -> list[GuardrailFailure]:
+    return []
+
+
 GUARDRAILS: dict[Guardrail, Rule] = {
     Guardrail.WEEKLY_INCREASE: _weekly_increase,
     Guardrail.LONG_RUN_SHARE: _long_run_share,
@@ -645,8 +673,12 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
 
     An event plan starts near the baseline, holds its tune-up races, tapers and lowers its
     lifting load in the peak and taper weeks. A maintenance plan, with no event, holds its weekly
-    volume target, one light quality session and its lifting sessions each week.
+    volume target, one light quality session and its lifting sessions each week. A recovery
+    block, with `recovery_weeks` and no event, has easy runs only, no lifting session in week 1,
+    and no long run.
     """
+    if context.recovery_weeks is not None:
+        return {Guardrail.RECOVERY: _recovery, Guardrail.LONG_RUN_DAY: _no_failures}
     event = context.event
     if event is None:
         return {

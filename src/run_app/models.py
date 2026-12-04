@@ -964,6 +964,7 @@ class Guardrail(StrEnum):
     LIFTING_LOAD = "lifting_load"
     WEEKLY_TARGET = "weekly_target"
     LIGHT_QUALITY = "light_quality"
+    RECOVERY = "recovery"
     SKELETON_WEEKS = "skeleton_weeks"
     DETAIL_WINDOW = "detail_window"
     RUN_DAYS = "run_days"
@@ -1022,6 +1023,8 @@ class GuardrailContext:
     first_week: int = 1
     """The first week to check. A rebuild keeps the weeks before it, so their failures do not
     count. Failures with no week always count."""
+    recovery_weeks: int | None = None
+    """A recovery block of this many weeks. It has no event, and takes the rules of its kind."""
 
 
 @dataclass(frozen=True)

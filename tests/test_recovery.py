@@ -3,10 +3,12 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from run_app.guardrails import check
 from run_app.models import (
     Activity,
     ActivityType,
     EventResult,
+    GuardrailContext,
     PaceZoneName,
     Plan,
     PlanKind,
@@ -73,13 +75,15 @@ def _block_plan(weeks: int, kind: PlanKind = PlanKind.RECOVERY) -> Plan:
 @pytest.mark.parametrize("template", TEMPLATES.values(), ids=list(TEMPLATES))
 @pytest.mark.parametrize("length", list(RecoveryLength))
 @pytest.mark.parametrize("distance_m", list(DISTANCES))
-def test_a_block_has_easy_runs_and_mobility_in_week_1(
+def test_a_block_has_easy_runs_mobility_in_week_1_and_passes_the_guardrails(
     distance_m: float, length: RecoveryLength, template: WeeklyTemplate
 ) -> None:
     peak = DISTANCES[distance_m]
     weeks = block_weeks(length, distance_m)
     block = recovery_block(STARTS_ON, weeks, template, ZONES, peak, today=STARTS_ON)
+    context = GuardrailContext(None, STARTS_ON, template, peak, ZONES, recovery_weeks=weeks)
 
+    assert check(block, context) == []
     assert block == recovery_block(STARTS_ON, weeks, template, ZONES, peak, today=STARTS_ON)
     assert {s.run_type for s in block.sessions} == {RunType.EASY}
     assert {s.pace_zone for s in block.sessions} == {PaceZoneName.EASY}
