@@ -680,6 +680,7 @@ class FakeAdjustmentStore:
             0,
             (),
             (),
+            trigger.facts,
         )
         self._keys[adjustment_id] = trigger.key
         return adjustment_id

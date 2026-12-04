@@ -365,6 +365,8 @@ class AdjustmentRow(Base):
     tries: Mapped[int]
     failures: Mapped[list[list[int | str | None]]] = mapped_column(JSON)
     changes: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON)
+    trigger_facts: Mapped[dict[str, JsonValue] | None] = mapped_column(JSON)
+    """What the trigger measured, in SI units: planned_m, done_m, pace and heart_rate."""
 
 
 class LiftRebuildRow(Base):
