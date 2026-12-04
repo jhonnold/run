@@ -12,6 +12,7 @@ import { formatDate, formatDuration, formatPace } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { fromIsoDate, weekStart } from "../weeks";
+import { GuardrailCard } from "./GuardrailCard";
 import { PaceZonesPanel } from "./PaceZonesPanel";
 import { Skeleton } from "./Skeleton";
 
@@ -84,7 +85,10 @@ export function Plan({
         </p>
       )}
       {shown !== null && <Skeleton plan={shown} unit={units.distance} />}
-      <PaceZonesPanel client={paceZones} activities={activities} />
+      <div className="plan-side">
+        <PaceZonesPanel client={paceZones} activities={activities} />
+        <GuardrailCard client={plans} plan={shown} />
+      </div>
     </>
   );
 }

@@ -1719,8 +1719,86 @@ a.activity-name:hover {
 
 /* Plan page */
 
-.skeleton-table td:nth-child(3) {
+.phase--base {
+  --phase: #8fb4ff;
+}
+
+.phase--build {
+  --phase: var(--accent);
+}
+
+.phase--peak {
+  --phase: var(--warn);
+}
+
+.phase--taper {
+  --phase: var(--text-2);
+}
+
+.skeleton-table td[class^="phase--"] {
+  color: var(--phase);
   font-weight: 600;
+}
+
+.skeleton__bars {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 3px;
+  height: 180px;
+}
+
+.skeleton__col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  color: var(--muted);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.skeleton__bar {
+  position: relative;
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: var(--phase);
+}
+
+.skeleton__track {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  width: 100%;
+}
+
+.skeleton__long {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  border: 1.5px solid var(--bg);
+  border-radius: 999px;
+  background: var(--text);
+}
+
+.plan-side {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+
+.guardrail {
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  font-size: 13px;
+}
+
+.guardrail svg {
+  color: var(--accent);
 }
 
 .plan-error {
@@ -1731,4 +1809,20 @@ a.activity-name:hover {
 
 .skeleton-table td {
   white-space: nowrap;
+}
+
+@media (width >= 1024px) {
+  .plan-side {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .skeleton__bars {
+    gap: 6px;
+    height: 220px;
+  }
+
+  .skeleton__col {
+    font-size: 11px;
+  }
 }

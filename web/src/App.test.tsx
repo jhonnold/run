@@ -31,6 +31,7 @@ import type {
   GarminClient,
   GarminConnection,
   Gear,
+  GuardrailLimits,
   HealthClient,
   HomeGym,
   ListedActivity,
@@ -369,6 +370,19 @@ const PLAN: Plan = {
 
 const NO_PLANS: Plans = { active: null, pending: null };
 
+const LIMITS: GuardrailLimits = {
+  weeklyIncreaseMax: 0.1,
+  longRunShareMax: 1 / 3,
+  maxHardDaysInARow: 1,
+  taperWeeks: [
+    { maxDistanceM: 10_000, weeks: 2 },
+    { maxDistanceM: 21_100, weeks: 3 },
+    { maxDistanceM: 42_195, weeks: 4 },
+  ],
+  taperWeekMax: 0.85,
+  reducedRunMaxMin: 30,
+};
+
 /** Plans kept in memory: approve makes the pending plan active, reject drops it. */
 function plansWith(
   plans: Plans,
@@ -389,7 +403,7 @@ function plansWith(
       current = { ...current, pending: null };
       return Promise.resolve(current);
     },
-    guardrails: () => Promise.reject(new PlansError("Not used.")),
+    guardrails: () => Promise.resolve(LIMITS),
     ...overrides,
   };
 }
@@ -872,6 +886,43 @@ describe("Plan", () => {
     expect(rows[1]).toHaveTextContent("1Mon 11/30Base268.0Detail window");
     expect(rows[12]).toHaveTextContent("12Mon 2/15Peak4214.0Skeleton");
     expect(rows[16]).toHaveTextContent("16Mon 3/15Taper1813.1Event week");
+    expect(
+      screen.getByRole("img", {
+        name: "Weekly miles across 16 weeks, peaking at 42 in week 12.",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the guardrail values, with the taper weeks of the event", async () => {
+    renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
+    const card = screen.getByRole("region", { name: "Guardrails" });
+
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(6);
+    expect(card).toHaveTextContent(
+      "Weekly increase limitmax +10% over the highest earlier week",
+    );
+    expect(card).toHaveTextContent(
+      "Long run share of weekmax 33% · event week exempt",
+    );
+    expect(card).toHaveTextContent(
+      "Taper before the eventwk 14–16 · each ≤ 85%",
+    );
+    expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
+  });
+
+  it("shows an error in the guardrail card and the rest of the page", async () => {
+    const guardrails = () => Promise.reject(new Error("No database."));
+    renderAt("/plan", {
+      plans: plansWith({ active: PLAN, pending: null }, { guardrails }),
+    });
+    const card = screen.getByRole("region", { name: "Guardrails" });
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "No database.",
+    );
+    expect(
+      screen.getByRole("region", { name: "Skeleton by week" }),
+    ).toBeInTheDocument();
   });
 
   it("counts the weeks to go from this week's Monday", async () => {
