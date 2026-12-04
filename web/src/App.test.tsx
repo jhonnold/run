@@ -1265,6 +1265,43 @@ describe("Plan build", () => {
     expect(screen.getByText(/^No event plan yet/)).toBeInTheDocument();
   });
 
+  it("shows a failed build on the first load, until the runner closes it", async () => {
+    const failures = [{ guardrail: "taper", detail: "No taper.", week: 16 }];
+    const tries = [1, 2, 3].map((number) => ({ number, failures }));
+    renderAt("/plan", {
+      builds: buildsWith([buildOf(EVENT, { state: "failed", tries })]),
+    });
+
+    const status = await screen.findByRole("region", { name: "Plan build" });
+    expect(status).toHaveTextContent("No valid plan after 3 tries");
+    fireEvent.click(
+      within(status).getByRole("button", { name: "Show each try" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "No valid plan after 3 tries",
+    });
+    expect(within(dialog).getAllByText("No taper.")).toHaveLength(3);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Plan build" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add an event" })).toBeEnabled();
+  });
+
+  it("does not show a failed build older than the new plan", async () => {
+    renderAt("/plan", {
+      plans: plansWith({ active: null, pending: PLAN }),
+      builds: buildsWith([
+        buildOf(EVENT, { state: "failed", startedAt: "2026-11-29T15:00:00" }),
+      ]),
+    });
+
+    expect(
+      await screen.findByText("New plan waiting for your approval"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Plan build" })).toBeNull();
+  });
+
   it("shows each failed try in the dialog, and tries again with the same event", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const tries = [1, 2, 3].map((number) => ({
