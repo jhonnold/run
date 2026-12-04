@@ -23,6 +23,7 @@ import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { GuardrailCard } from "./GuardrailCard";
 import { LiftingCard } from "./LiftingCard";
+import { NextPlanCard } from "./NextPlanCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
@@ -133,7 +134,7 @@ export function Plan({
   const recovery = shown?.kind === "recovery";
   const eventResult = useEventResult(plans, active?.kind === "recovery");
   const shownEvent = shown?.event ?? null;
-  const canAdd = maintenance && pending === null && !running;
+  const canAdd = (maintenance || recovery) && pending === null && !running;
   const fitness = useFitness(plans, canAdd);
   // A change to the tune-up races rebuilds the active event plan.
   const tuneUps =
@@ -257,8 +258,11 @@ export function Plan({
           builds={builds}
           predictions={predictions}
           fitness={
-            maintenance && fitness.kind === "ready" ? fitness.fitness : null
+            (maintenance || recovery) && fitness.kind === "ready"
+              ? fitness.fitness
+              : null
           }
+          active={recovery ? "recovery block" : undefined}
           onClose={closeDialog}
           onStarted={(next) => {
             started(next);
@@ -310,6 +314,26 @@ export function Plan({
           selected={lift}
           onSelect={(item) => {
             setLiftOn(item.on);
+          }}
+        />
+      )}
+      {shown !== null && recovery && canAdd && (
+        <NextPlanCard
+          plan={shown}
+          plans={plans}
+          build={build}
+          onAddEvent={() => {
+            setAdding(true);
+          }}
+          onTryAgain={() => {
+            const targetM = build?.weeklyTargetM ?? null;
+            if (targetM === null) {
+              return Promise.reject(new Error("This build has no target."));
+            }
+            return builds.startMaintenance(targetM).then((next) => {
+              started(next);
+              setOpen(true);
+            });
           }}
         />
       )}
@@ -399,7 +423,7 @@ function PendingBanner({
         <span className="muted">
           {active === null
             ? "It passed the guardrails. Approve it to make it your active plan."
-            : `It passed the guardrails. Your ${active.kind === "maintenance" ? "maintenance plan" : "event plan"} stays active until you approve this one.`}
+            : `It passed the guardrails. Your ${active.kind === "maintenance" ? "maintenance plan" : active.kind === "recovery" ? "recovery block" : "event plan"} stays active until you approve this one.`}
         </span>
       </div>
       <div className="row__actions">
