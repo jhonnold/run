@@ -1714,9 +1714,10 @@ class SqlAdjustmentStore:
             raise DatabaseUnavailableError from error
 
     def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
-        """Log a waiting adjustment as rejected, with the runner's note, in one transaction. With
-        a note, also start the one adjustment that answers it: running, with the trigger of the
-        rejected one, no key, the note and `follows_id`. Give its id, or None with no note.
+        """Log a waiting adjustment as rejected, with the runner's note as its `reject_note`, in
+        one transaction. Its own `note`, the request that it answers, stays. With a note, also
+        start the one adjustment that answers it: running, with the trigger of the rejected one,
+        no key, the note and `follows_id`. Give its id, or None with no note.
 
         Raise `AdjustmentNotFoundError` or `AdjustmentNotWaitingError`. The plan never changes.
         """
@@ -1724,7 +1725,7 @@ class SqlAdjustmentStore:
             with Session(self._engine) as session, session.begin():
                 row = _waiting_row(session, adjustment_id)
                 row.status = AdjustmentStatus.REJECTED.value
-                row.note = note
+                row.reject_note = note
                 if note is None:
                     return None
                 follow_up = AdjustmentRow(

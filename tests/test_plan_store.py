@@ -1229,7 +1229,11 @@ def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
     assert follow_up is not None
     rejected = adjustments.get(second)
     assert rejected is not None
-    assert (rejected.status, rejected.note) == (AdjustmentStatus.REJECTED, "Keep the long run")
+    assert (rejected.status, rejected.note, rejected.reject_note) == (
+        AdjustmentStatus.REJECTED,
+        None,
+        "Keep the long run",
+    )
     assert adjustments.get(follow_up) == replace(
         waiting,
         id=follow_up,
@@ -1246,7 +1250,18 @@ def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
     assert _rows(migrated_engine, stores) == rows
     with pytest.raises(AdjustmentNotWaitingError):
         adjustments.reject(second, "Again", later)
-    assert len(adjustments.list()) == 3
+    # A follow-up keeps the note that it answers when it is rejected, with another note or none.
+    adjustments.wait(follow_up, waiting.changes, waiting.weeks, waiting.rules, REASON)
+    third = adjustments.reject(follow_up, "Not Saturday", later)
+    assert third is not None
+    adjustments.wait(third, waiting.changes, waiting.weeks, waiting.rules, REASON)
+    assert adjustments.reject(third, None, later) is None
+    answered, latest = adjustments.get(follow_up), adjustments.get(third)
+    assert answered is not None
+    assert latest is not None
+    assert (answered.note, answered.reject_note) == ("Keep the long run", "Not Saturday")
+    assert (latest.note, latest.reject_note, latest.follows_id) == ("Not Saturday", None, follow_up)
+    assert len(adjustments.list()) == 4
     assert adjustments.taken([MISSED.key, "activity:7"]) == {MISSED.key, "activity:7"}
     if sql:
         with Session(migrated_engine) as session:

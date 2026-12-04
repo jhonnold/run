@@ -905,7 +905,7 @@ class FakeAdjustmentStore:
 
     def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
         row = self._waiting(adjustment_id)
-        self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.REJECTED, note=note)
+        self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.REJECTED, reject_note=note)
         if note is None:
             return None
         follow_up = len(self.rows) + 1
