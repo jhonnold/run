@@ -1266,6 +1266,11 @@ const RUN_TYPES = [
 
 export type RunType = (typeof RUN_TYPES)[number];
 
+const PLAN_KINDS = ["event", "maintenance"] as const;
+
+/** An event plan ends at a goal event; a maintenance plan holds a weekly volume target. */
+export type PlanKind = (typeof PLAN_KINDS)[number];
+
 const PLAN_STATES = ["pending", "active", "replaced", "rejected"] as const;
 
 export type PlanState = (typeof PLAN_STATES)[number];
@@ -1332,9 +1337,12 @@ export interface LiftingSession {
 
 export interface Plan {
   id: number;
-  kind: "event";
+  kind: PlanKind;
   state: PlanState;
+  /** The goal event of an event plan; null in a maintenance plan. */
   event: GoalEvent | null;
+  /** The weekly volume target of a maintenance plan, in meters; null in an event plan. */
+  weeklyTargetM: number | null;
   /** The ISO date (YYYY-MM-DD) of the plan's first Monday. */
   startsOn: string;
   baselineWeeklyM: number;
@@ -1374,6 +1382,30 @@ export interface GuardrailLimits {
    */
   liftingDropMax: number;
   minutesPerSet: number;
+  /** How far a maintenance week may be from its aim. */
+  weeklyTargetMatch: number;
+  /** The most volume of the light quality session, as a share of its week. */
+  lightQualityShareMax: number;
+  /** The lifting sessions of each maintenance week. */
+  maintenanceLifts: number;
+}
+
+const REBUILD_OUTCOMES = [
+  "started",
+  "unchanged",
+  "no_maintenance_plan",
+  "plan_pending",
+  "build_running",
+] as const;
+
+/** What a change of the weekly volume target did. `started`: a rebuild began. */
+export type RebuildOutcome = (typeof REBUILD_OUTCOMES)[number];
+
+/** A saved weekly volume target in meters, and the build of the rebuild, when one started. */
+export interface TargetChange {
+  weeklyTargetM: number;
+  rebuild: RebuildOutcome;
+  build: PlanBuild | null;
 }
 
 export interface PlansClient {
@@ -1388,6 +1420,13 @@ export interface PlansClient {
   mark: (liftId: number, minutes: number) => Promise<Plans>;
   /** Undo the hand mark: the lifting session is planned again. */
   unmark: (liftId: number) => Promise<Plans>;
+  /** The weekly volume target in meters, or null before the first one. */
+  target: () => Promise<number | null>;
+  /**
+   * Save the target. With an active maintenance plan, its weeks that have not started are
+   * rebuilt. Rejects with the reason when the target is out of its limits.
+   */
+  changeTarget: (weeklyTargetM: number) => Promise<TargetChange>;
 }
 
 export class PlansError extends Error {
@@ -1569,10 +1608,12 @@ function parsePlan(item: unknown): Plan | null {
     "id" in item &&
     typeof item.id === "number" &&
     "kind" in item &&
-    item.kind === "event" &&
+    isOneOf(PLAN_KINDS, item.kind) &&
     "state" in item &&
     isOneOf(PLAN_STATES, item.state) &&
     "event" in item &&
+    "weekly_target_m" in item &&
+    isNumberOrNull(item.weekly_target_m) &&
     "starts_on" in item &&
     typeof item.starts_on === "string" &&
     "baseline_weekly_m" in item &&
@@ -1593,6 +1634,7 @@ function parsePlan(item: unknown): Plan | null {
       kind: item.kind,
       state: item.state,
       event: item.event === null ? null : parseGoalEvent(item.event),
+      weeklyTargetM: item.weekly_target_m,
       startsOn: item.starts_on,
       baselineWeeklyM: item.baseline_weekly_m,
       weeks: item.weeks.map(parseSkeletonWeek),
@@ -1652,7 +1694,13 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     "lifting_drop_max" in body &&
     typeof body.lifting_drop_max === "number" &&
     "minutes_per_set" in body &&
-    typeof body.minutes_per_set === "number"
+    typeof body.minutes_per_set === "number" &&
+    "weekly_target_match" in body &&
+    typeof body.weekly_target_match === "number" &&
+    "light_quality_share_max" in body &&
+    typeof body.light_quality_share_max === "number" &&
+    "maintenance_lifts" in body &&
+    typeof body.maintenance_lifts === "number"
   ) {
     return {
       weeklyIncreaseMax: body.weekly_increase_max,
@@ -1664,6 +1712,9 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
       heavyLegSets: body.heavy_leg_sets,
       liftingDropMax: body.lifting_drop_max,
       minutesPerSet: body.minutes_per_set,
+      weeklyTargetMatch: body.weekly_target_match,
+      lightQualityShareMax: body.light_quality_share_max,
+      maintenanceLifts: body.maintenance_lifts,
     };
   }
   throw new PlansError(INVALID);
@@ -1713,7 +1764,48 @@ export const plansClient: PlansClient = {
   mark: (liftId, minutes) =>
     changeLift(liftId, "mark", sendJson("POST", { minutes })),
   unmark: (liftId) => changeLift(liftId, "mark", { method: "DELETE" }),
+  target: async () =>
+    parseTarget(await requestJson("/api/maintenance-target", PlansError)),
+  changeTarget: async (weeklyTargetM) =>
+    parseTargetChange(
+      await requestJson(
+        "/api/maintenance-target",
+        PlansError,
+        sendJson("PUT", { weekly_target_m: weeklyTargetM }),
+      ),
+    ),
 };
+
+function parseTarget(body: unknown): number | null {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "weekly_target_m" in body &&
+    isNumberOrNull(body.weekly_target_m)
+  ) {
+    return body.weekly_target_m;
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseTargetChange(body: unknown): TargetChange {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "weekly_target_m" in body &&
+    typeof body.weekly_target_m === "number" &&
+    "rebuild" in body &&
+    isOneOf(REBUILD_OUTCOMES, body.rebuild) &&
+    "build" in body
+  ) {
+    return {
+      weeklyTargetM: body.weekly_target_m,
+      rebuild: body.rebuild,
+      build: parsePlanBuild(body.build),
+    };
+  }
+  throw new PlansError(INVALID);
+}
 
 const BUILD_STATES = ["running", "ready", "failed"] as const;
 
@@ -1736,7 +1828,11 @@ export interface BuildTry {
 /** A plan build. `tries` lists the failed tries: while it runs, the current try is one more. */
 export interface PlanBuild {
   id: number;
-  event: GoalEvent;
+  kind: PlanKind;
+  /** The goal event of an event build; null in a maintenance build. */
+  event: GoalEvent | null;
+  /** The weekly volume target of a maintenance build, in meters; null in an event build. */
+  weeklyTargetM: number | null;
   state: BuildState;
   tries: BuildTry[];
   /** Why the build stopped early, for example no Claude login. */
@@ -1751,6 +1847,8 @@ export interface PlanBuild {
 export interface BuildsClient {
   /** Start a plan build for the event. Rejects with the reason, e.g. a build already runs. */
   start: (event: GoalEvent) => Promise<PlanBuild>;
+  /** Save the weekly volume target in meters and start a maintenance plan build. */
+  startMaintenance: (weeklyTargetM: number) => Promise<PlanBuild>;
   /** The latest plan build, or null before the first one. */
   latest: () => Promise<PlanBuild | null>;
 }
@@ -1791,7 +1889,11 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
     typeof body === "object" &&
     "id" in body &&
     typeof body.id === "number" &&
+    "kind" in body &&
+    isOneOf(PLAN_KINDS, body.kind) &&
     "event" in body &&
+    "weekly_target_m" in body &&
+    isNumberOrNull(body.weekly_target_m) &&
     "state" in body &&
     isOneOf(BUILD_STATES, body.state) &&
     "tries" in body &&
@@ -1807,7 +1909,9 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
   ) {
     return {
       id: body.id,
-      event: parseGoalEvent(body.event),
+      kind: body.kind,
+      event: body.event === null ? null : parseGoalEvent(body.event),
+      weeklyTargetM: body.weekly_target_m,
       state: body.state,
       tries: body.tries.map(parseBuildTry),
       error: body.error,
@@ -1819,23 +1923,26 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
   throw new PlansError(INVALID);
 }
 
+async function startBuild(path: string, body: object): Promise<PlanBuild> {
+  const build = parsePlanBuild(
+    await requestJson(path, PlansError, sendJson("POST", body)),
+  );
+  if (build === null) throw new PlansError(INVALID);
+  return build;
+}
+
 export const buildsClient: BuildsClient = {
-  start: async (event) => {
-    const build = parsePlanBuild(
-      await requestJson("/api/plan-builds", PlansError, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: event.name,
-          distance_m: event.distanceM,
-          run_on: event.runOn,
-          goal_s: event.goalS,
-        }),
-      }),
-    );
-    if (build === null) throw new PlansError(INVALID);
-    return build;
-  },
+  start: (event) =>
+    startBuild("/api/plan-builds", {
+      name: event.name,
+      distance_m: event.distanceM,
+      run_on: event.runOn,
+      goal_s: event.goalS,
+    }),
+  startMaintenance: (weeklyTargetM) =>
+    startBuild("/api/plan-builds/maintenance", {
+      weekly_target_m: weeklyTargetM,
+    }),
   latest: async () =>
     parsePlanBuild(await requestJson("/api/plan-builds/latest", PlansError)),
 };

@@ -106,6 +106,35 @@ const TEXT = {
   },
 } as const;
 
+/** The texts that differ for a maintenance build, which has no event and no skeleton. */
+const MAINTENANCE_TEXT = {
+  running: {
+    ...TEXT.running,
+    kicker: "Maintenance plan",
+    title: "Building your maintenance plan",
+  },
+  failed: {
+    ...TEXT.failed,
+    note: "Your current plan is kept. You can try again with the same weekly volume target.",
+  },
+  ready: {
+    ...TEXT.ready,
+    note: "Review the 4 weeks of sessions before you approve.",
+  },
+} as const;
+
+/** Start a build of the same kind: the same event, or the same weekly volume target. */
+function startAgain(
+  builds: BuildsClient,
+  build: PlanBuild,
+): Promise<PlanBuild> {
+  if (build.event !== null) return builds.start(build.event);
+  if (build.weeklyTargetM !== null) {
+    return builds.startMaintenance(build.weeklyTargetM);
+  }
+  return Promise.reject(new Error("This build has no event and no target."));
+}
+
 function StepMark({ mark }: { mark: Mark }): ReactElement {
   return (
     <span
@@ -146,7 +175,9 @@ export function PlanBuildDialog({
   const [pending, setPending] = useState<EventPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const text = TEXT[build.state];
+  const text = (build.kind === "maintenance" ? MAINTENANCE_TEXT : TEXT)[
+    build.state
+  ];
   const planId = build.planId;
 
   useEffect(() => {
@@ -243,7 +274,7 @@ export function PlanBuildDialog({
                 className="button button--primary"
                 disabled={busy}
                 onClick={() => {
-                  act(() => builds.start(build.event), onStarted);
+                  act(() => startAgain(builds, build), onStarted);
                 }}
               >
                 Try again

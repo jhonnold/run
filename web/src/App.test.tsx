@@ -428,6 +428,7 @@ const PLAN: Plan = {
   kind: "event",
   state: "pending",
   event: EVENT,
+  weeklyTargetM: null,
   startsOn: "2026-11-30",
   baselineWeeklyM: 24 * METERS_PER_MILE,
   weeks: VOLUMES_MI.map((miles, index) => ({
@@ -472,6 +473,9 @@ const LIMITS: GuardrailLimits = {
   heavyLegSets: 6,
   liftingDropMax: 0.75,
   minutesPerSet: 2.5,
+  weeklyTargetMatch: 0.1,
+  lightQualityShareMax: 0.2,
+  maintenanceLifts: 2,
 };
 
 /** The predicted range of a half marathon from a 10K in 44:10 and a longest run of 10 km. */
@@ -551,6 +555,9 @@ function plansWith(
       current = changeLift(current, liftId, changes);
       return Promise.resolve(current);
     },
+    target: () => Promise.resolve(null),
+    changeTarget: (weeklyTargetM) =>
+      Promise.resolve({ weeklyTargetM, rebuild: "unchanged", build: null }),
     ...overrides,
   };
 }
@@ -562,7 +569,9 @@ function buildOf(
 ): PlanBuild {
   return {
     id: 5,
+    kind: "event",
     event,
+    weeklyTargetM: null,
     state: "running",
     tries: [],
     error: null,
@@ -573,15 +582,30 @@ function buildOf(
   };
 }
 
+/** A maintenance build of 20 miles a week, running with no failed try. */
+function maintenanceBuild(changes: Partial<PlanBuild> = {}): PlanBuild {
+  return buildOf(EVENT, {
+    kind: "maintenance",
+    event: null,
+    weeklyTargetM: 20 * METERS_PER_MILE,
+    ...changes,
+  });
+}
+
 /** Builds that start as running, then read as each of `latest` in turn; the last one stays. */
 function buildsWith(
   latest: (PlanBuild | null)[],
   started: GoalEvent[] = [],
+  targets: number[] = [],
 ): BuildsClient {
   return {
     start: (event) => {
       started.push(event);
       return Promise.resolve(buildOf(event));
+    },
+    startMaintenance: (weeklyTargetM) => {
+      targets.push(weeklyTargetM);
+      return Promise.resolve(maintenanceBuild({ weeklyTargetM }));
     },
     latest: () =>
       Promise.resolve((latest.length > 1 ? latest.shift() : latest[0]) ?? null),
@@ -2191,6 +2215,121 @@ describe("Plan build", () => {
       detail,
     );
     expect(screen.getByRole("button", { name: "Add an event" })).toBeEnabled();
+  });
+});
+
+describe("Maintenance plan", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A maintenance plan of 4 weeks at 20 miles, with no event. */
+  const MAINTENANCE: Plan = {
+    ...PLAN,
+    kind: "maintenance",
+    state: "active",
+    event: null,
+    weeklyTargetM: 20 * METERS_PER_MILE,
+    weeks: PLAN.weeks.slice(0, 4).map((week) => ({ ...week, phase: "base" })),
+    approvedAt: "2026-11-29T17:00:00",
+  };
+
+  it.each(["/", "/plan"])(
+    "shows an active maintenance plan at %s with no goal",
+    async (path) => {
+      renderAt(path, {
+        plans: plansWith({ active: MAINTENANCE, pending: null }),
+        builds: buildsWith([maintenanceBuild({ state: "ready", planId: 3 })]),
+      });
+
+      expect(await screen.findByText(/ · starts /)).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Plan" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Goal")).toBeNull();
+      expect(screen.queryByText("To go")).toBeNull();
+    },
+  );
+
+  it("follows a running maintenance build, then shows its 4 weeks to review", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    const pending = { ...MAINTENANCE, state: "pending" as const };
+    renderAt("/plan", {
+      plans: plansWith(NO_PLANS, {
+        get: () =>
+          Promise.resolve(reads++ ? { active: null, pending } : NO_PLANS),
+      }),
+      builds: buildsWith([
+        maintenanceBuild(),
+        maintenanceBuild({ state: "ready", planId: 3 }),
+      ]),
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Building your plan · try 1 of 3",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show each try" }));
+    const running = screen.getByRole("dialog", {
+      name: "Building your maintenance plan",
+    });
+    expect(running).toHaveTextContent("Maintenance plan");
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+
+    const ready = await screen.findByRole("dialog", {
+      name: "New plan ready to review",
+    });
+    expect(ready).toHaveTextContent("Review the 4 weeks of sessions");
+    expect(
+      await within(ready).findByText(
+        /^4 weeks · \d+ mi · peak \d+ mi in week \d$/,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(ready).getByRole("button", { name: "Review and approve" }),
+    );
+    expect(
+      screen.getByText("New plan waiting for your approval"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the failures of a maintenance build, and tries again with the same target", async () => {
+    const failure = {
+      guardrail: "weekly_target",
+      detail: "Week 4 is 15 mi, under its aim.",
+      week: 4,
+    };
+    const targets: number[] = [];
+    renderAt("/plan", {
+      builds: buildsWith(
+        [
+          maintenanceBuild({
+            state: "failed",
+            tries: [1, 2, 3].map((number) => ({ number, failures: [failure] })),
+          }),
+        ],
+        [],
+        targets,
+      ),
+    });
+    const row = await screen.findByRole("region", { name: "Plan build" });
+    expect(row).toHaveTextContent("No valid plan after 3 tries");
+    expect(row).toHaveTextContent(failure.detail);
+    fireEvent.click(screen.getByRole("button", { name: "Show each try" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "No valid plan after 3 tries",
+    });
+    expect(dialog).toHaveTextContent("Try 3 failedWeek 4 is 15 mi");
+    expect(dialog).toHaveTextContent("the same weekly volume target");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Building your maintenance plan",
+      }),
+    ).toBeInTheDocument();
+    expect(targets).toEqual([20 * METERS_PER_MILE]);
   });
 });
 

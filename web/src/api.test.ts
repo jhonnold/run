@@ -953,6 +953,7 @@ describe("the plans client", () => {
       run_on: "2027-03-28",
       goal_s: 6300,
     },
+    weekly_target_m: null,
     starts_on: "2026-12-07",
     baseline_weekly_m: 38_624,
     weeks: [week],
@@ -979,6 +980,7 @@ describe("the plans client", () => {
           runOn: "2027-03-28",
           goalS: 6300,
         },
+        weeklyTargetM: null,
         startsOn: "2026-12-07",
         baselineWeeklyM: 38_624,
         weeks: [
@@ -1193,6 +1195,9 @@ describe("the plans client", () => {
           heavy_leg_sets: 6,
           lifting_drop_max: 0.75,
           minutes_per_set: 2.5,
+          weekly_target_match: 0.1,
+          light_quality_share_max: 0.2,
+          maintenance_lifts: 2,
         }),
       ),
     );
@@ -1207,7 +1212,71 @@ describe("the plans client", () => {
       heavyLegSets: 6,
       liftingDropMax: 0.75,
       minutesPerSet: 2.5,
+      weeklyTargetMatch: 0.1,
+      lightQualityShareMax: 0.2,
+      maintenanceLifts: 2,
     });
+  });
+
+  it("reads a maintenance plan, with no event and a weekly volume target", async () => {
+    const maintenance = {
+      ...plan,
+      kind: "maintenance",
+      event: null,
+      weekly_target_m: 32_186.88,
+    };
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: maintenance, pending: null })),
+    );
+
+    const plans = await plansClient.get();
+
+    expect(plans.active).toMatchObject({
+      kind: "maintenance",
+      event: null,
+      weeklyTargetM: 32_186.88,
+    });
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ active: { ...plan, kind: "recovery" }, pending: null }),
+      ),
+    );
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
+  });
+
+  it("reads the weekly volume target, and puts a new one", async () => {
+    stubFetch(() => Promise.resolve(Response.json({ weekly_target_m: null })));
+    await expect(plansClient.target()).resolves.toBeNull();
+
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          weekly_target_m: 35_000,
+          rebuild: "plan_pending",
+          build: null,
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(plansClient.changeTarget(35_000)).resolves.toEqual({
+      weeklyTargetM: 35_000,
+      rebuild: "plan_pending",
+      build: null,
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/maintenance-target", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: '{"weekly_target_m":35000}',
+    });
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ weekly_target_m: 35_000, rebuild: "x", build: null }),
+      ),
+    );
+    await expect(plansClient.changeTarget(35_000)).rejects.toThrow(
+      "invalid response",
+    );
   });
 });
 
@@ -1224,7 +1293,9 @@ describe("the plan builds client", () => {
   };
   const build = {
     id: 5,
+    kind: "event",
     event,
+    weekly_target_m: null,
     state: "running",
     tries: [
       {
@@ -1259,6 +1330,8 @@ describe("the plan builds client", () => {
       }),
     ).resolves.toEqual({
       id: 5,
+      kind: "event",
+      weeklyTargetM: null,
       event: {
         name: "Spring Half",
         distanceM: 21_097.5,
@@ -1307,5 +1380,45 @@ describe("the plan builds client", () => {
 
     stubFetch(() => Promise.resolve(Response.json({ ...build, state: "x" })));
     await expect(buildsClient.latest()).rejects.toThrow("invalid response");
+  });
+
+  it("posts a weekly volume target and reads a maintenance build that failed", async () => {
+    const failure = {
+      guardrail: "proposal_shape",
+      detail: "The answer has no sessions.",
+      week: null,
+    };
+    const failed = {
+      ...build,
+      kind: "maintenance",
+      event: null,
+      weekly_target_m: 32_186.88,
+      state: "failed",
+      tries: [{ number: 1, failures: [failure] }],
+      error: "No valid plan after 3 tries.",
+      finished_at: "2026-12-04T18:01:00",
+    };
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json(failed, { status: 202 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(buildsClient.startMaintenance(32_186.88)).resolves.toEqual({
+      id: 5,
+      kind: "maintenance",
+      event: null,
+      weeklyTargetM: 32_186.88,
+      state: "failed",
+      tries: [{ number: 1, failures: [failure] }],
+      error: "No valid plan after 3 tries.",
+      planId: null,
+      startedAt: "2026-12-04T18:00:00",
+      finishedAt: "2026-12-04T18:01:00",
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds/maintenance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: '{"weekly_target_m":32186.88}',
+    });
   });
 });
