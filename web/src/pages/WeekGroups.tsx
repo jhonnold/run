@@ -6,6 +6,8 @@ import { RouteThumbnail } from "../map/RouteThumbnail";
 import { formatDistance, formatPace, metersPer } from "../format";
 import { useSettings } from "../settings";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
+import { partialOf } from "./DetailWindow";
+import { ActivityChip } from "./SessionChip";
 
 const DAY = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
@@ -99,10 +101,12 @@ function ActivityCard({
   const { distanceM, durationS, averageHr } = activity;
   const run = activity.type === "run";
   const hr = averageHr === null ? "" : ` · ${String(averageHr)} bpm`;
+  const partial = partialOf(activity, distance);
   const meta =
-    run && distanceM !== null
+    partial ??
+    (run && distanceM !== null
       ? `${formatPace(durationS, distanceM, distance)} /${distance}${hr}`
-      : `Garmin strength · ${String(Math.round(durationS / 60))} min`;
+      : `Garmin strength · ${String(Math.round(durationS / 60))} min`);
   const big =
     run && distanceM !== null
       ? formatDistance(distanceM, distance)
@@ -125,6 +129,10 @@ function ActivityCard({
           {activity.name}
         </Link>
         <span className="activity-sub">{meta}</span>
+        <ActivityChip
+          session={activity.session}
+          unplanned={activity.unplanned}
+        />
       </div>
       <span className="activity-card__big">{big}</span>
     </article>

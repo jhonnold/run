@@ -16,6 +16,8 @@ import { Icon } from "../shell/Icon";
 import type { SyncState } from "../sync";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, weekStart } from "../weeks";
+import { linkedSessionName, partialOf } from "./DetailWindow";
+import { ActivityChip } from "./SessionChip";
 import { WeekGroups } from "./WeekGroups";
 import { MonthKpis, WeeklyMilesChart } from "./WeeklyMiles";
 
@@ -23,12 +25,13 @@ const RUN_ICON = "M3 12h4l3-8 4 16 3-8h4";
 const LIFT_ICON = "M6 9v6M9 7v10M15 7v10M18 9v6M9 12h6";
 
 type Range = "weeks" | "all";
-type Filter = "all" | Activity["type"];
+type Filter = "all" | Activity["type"] | "unplanned";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
   ["run", "Runs"],
   ["strength", "Strength"],
+  ["unplanned", "Unplanned"],
 ];
 
 type ListState =
@@ -78,7 +81,10 @@ export function Activities({ getActivities }: ActivitiesProps): ReactElement {
     list.kind === "ready"
       ? list.activities.filter(
           (activity) =>
-            (filter === "all" || activity.type === filter) &&
+            (filter === "all" ||
+              (filter === "unplanned"
+                ? activity.unplanned
+                : activity.type === filter)) &&
             activity.name.toLowerCase().includes(query),
         )
       : [];
@@ -245,6 +251,8 @@ function ActivityTable({
             <th scope="col" className="num">
               HR
             </th>
+            <th scope="col">Linked session</th>
+            <th scope="col">State</th>
           </tr>
         </thead>
         <tbody>
@@ -259,8 +267,9 @@ function ActivityTable({
 
 function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
   const { distance } = useSettings().units;
-  const { distanceM, durationS } = activity;
+  const { distanceM, durationS, session } = activity;
   const run = activity.type === "run";
+  const partial = partialOf(activity, distance);
   return (
     <tr>
       <td className="muted">{formatShortDate(activity.startedAt)}</td>
@@ -282,6 +291,7 @@ function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
           {activity.name}
         </Link>
         {!run && <span className="activity-sub">Garmin strength activity</span>}
+        {partial !== null && <span className="activity-sub">{partial}</span>}
       </td>
       <td className="num activity-dist">
         {distanceM === null ? "—" : formatDistance(distanceM, distance)}
@@ -293,6 +303,10 @@ function ActivityRow({ activity }: { activity: ListedActivity }): ReactElement {
           : "—"}
       </td>
       <td className="num">{activity.averageHr ?? "—"}</td>
+      <td>{session !== null && linkedSessionName(session, distance)}</td>
+      <td>
+        <ActivityChip session={session} unplanned={activity.unplanned} />
+      </td>
     </tr>
   );
 }

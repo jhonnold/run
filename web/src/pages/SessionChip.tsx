@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 
-import type { SessionState } from "../api";
+import type { ListedActivity, SessionState } from "../api";
 
 /**
  * The chip text of each session state: "plan" on the Plan and Today pages, "activity" on the
@@ -26,6 +26,22 @@ const LABELS = {
 interface SessionChipProps {
   state: SessionState;
   labels: keyof typeof LABELS;
+}
+
+/**
+ * The state of the session an activity links to, or "Unplanned". An activity from before the
+ * first plan has neither, so it shows no chip.
+ */
+export function ActivityChip({
+  session,
+  unplanned,
+}: Pick<ListedActivity, "session" | "unplanned">): ReactElement | null {
+  if (session !== null) {
+    return <SessionChip state={session.state} labels="activity" />;
+  }
+  return unplanned ? (
+    <span className="chip chip--unplanned">Unplanned</span>
+  ) : null;
 }
 
 /** The state of a session as a chip, or nothing for a planned session. */

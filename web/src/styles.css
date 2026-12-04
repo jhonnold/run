@@ -2510,3 +2510,13 @@ a.activity-name:hover {
   background: var(--line);
   color: var(--muted);
 }
+
+.chip--unplanned {
+  border: 1px solid #4a525e;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.activity-card__text .chip {
+  align-self: flex-start;
+}
