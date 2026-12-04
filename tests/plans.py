@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 
-from run_app.lifting import suggest
+from run_app.lifting import FULL_GYM, suggest
 from run_app.models import (
     Disruption,
     DisruptionMode,
@@ -132,7 +132,7 @@ def without_lifts(proposal: Proposal) -> Proposal:
 
 
 def context() -> GuardrailContext:
-    """The exercises for the home gym gear, an off day and a reduced weekend."""
+    """The exercises for the home gym gear and for full gear, an off day and a reduced weekend."""
     return GuardrailContext(
         event=HALF,
         starts_on=STARTS_ON,
@@ -144,6 +144,7 @@ def context() -> GuardrailContext:
             Disruption(day(2, 0), day(2, 0), DisruptionMode.OFF),
             Disruption(day(2, 4), day(2, 5), DisruptionMode.REDUCED),
         ),
+        gym_exercises=allowed(FULL_GYM),
     )
 
 

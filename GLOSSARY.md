@@ -66,7 +66,7 @@ The sets of the lifting sessions of one week. The skeleton gives it for every we
 
 ## Session state
 
-The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption or your own choice excused the session.
+The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption or your own choice excused the session. A hand mark or a link completes a session.
 
 ## Activity
 
@@ -146,7 +146,13 @@ A minor pain or injury that you log. It limits the sessions near it.
 
 ## Equipment profile
 
-The list of gear that a lifting session can use. The home gym profile holds the gear that you entered and is the default. The gym profile assumes a full commercial gym.
+The list of gear that a lifting session can use. The home gym profile holds the gear that you entered and is the default. The gym profile assumes a full commercial gym. It assumes every gear in the catalog. Each lifting session has one profile.
+
+## Hand mark
+
+Your statement that you did a lifting session, with its duration. It completes the session until you undo it. An activity that links later does not count it twice.
+
+_Avoid:_ manual completion.
 
 ## Exercise list
 

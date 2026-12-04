@@ -137,6 +137,10 @@ class SettingsSource(Protocol):
         """The exercises that the home gym gear allows, each with whether it is approved."""
         ...
 
+    def gym_exercises(self) -> list[Exercise]:
+        """The exercises that the gym profile allows."""
+        ...
+
 
 class PlanManager:
     """Build an event plan: Claude proposes, the guardrails check, 3 tries at most.
@@ -189,13 +193,12 @@ class PlanManager:
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
-        context = GuardrailContext(
+        context = self._context(
             build.event,
             request.starts_on,
             request.template,
             request.baseline.weekly_distance_m,
             request.zones,
-            frozenset(e.key for e in request.exercises),
         )
         for _ in range(MAX_TRIES):
             try:
@@ -245,14 +248,7 @@ class PlanManager:
         if plan.event is None:  # Every plan is an event plan until maintenance plans (#20).
             raise PlanNotFoundError
         template = self._settings.weekly_template()
-        context = GuardrailContext(
-            plan.event,
-            plan.starts_on,
-            template,
-            plan.baseline_weekly_m,
-            zones,
-            frozenset(e.key for e in self._exercises()),
-        )
+        context = self._context(plan.event, plan.starts_on, template, plan.baseline_weekly_m, zones)
         failures = check(Proposal(plan.weeks, plan.sessions, plan.lifts), context)
         if failures:
             raise GuardrailsFailedError(failures)
@@ -303,6 +299,25 @@ class PlanManager:
                 *(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear),
                 *home_gym.custom_gear,
             ),
+        )
+
+    def _context(
+        self,
+        event: Event,
+        starts_on: date,
+        template: WeeklyTemplate,
+        baseline_weekly_m: float,
+        zones: PaceZones,
+    ) -> GuardrailContext:
+        """The context with the exercises that each equipment profile allows now."""
+        return GuardrailContext(
+            event,
+            starts_on,
+            template,
+            baseline_weekly_m,
+            zones,
+            frozenset(e.key for e in self._exercises()),
+            gym_exercises=frozenset(e.key for e in self._settings.gym_exercises()),
         )
 
     def _exercises(self) -> tuple[Exercise, ...]:

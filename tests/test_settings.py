@@ -105,6 +105,7 @@ def test_the_defaults_apply_before_the_first_save() -> None:
     choices = manager.exercise_list()
     assert choices
     assert all(choice.approved and choice.exercise.needs == () for choice in choices)
+    assert ExerciseKey.BACK_SQUAT in {exercise.key for exercise in manager.gym_exercises()}
 
 
 def test_added_gear_is_trimmed_and_kept_once() -> None:
@@ -139,6 +140,10 @@ def test_an_approved_exercise_that_the_gear_no_longer_allows_stays_approved() ->
     manager.save_approved_exercises(frozenset({ExerciseKey.DEAD_BUG}))
 
     assert store.approved == frozenset({ExerciseKey.KETTLEBELL_SWING, ExerciseKey.DEAD_BUG})
+    # The gym leaves out the exercises that the runner turned down at home, and no others.
+    gym = {exercise.key for exercise in manager.gym_exercises()}
+    assert ExerciseKey.SIDE_PLANK not in gym
+    assert {ExerciseKey.KETTLEBELL_SWING, ExerciseKey.DEAD_BUG} <= gym
 
 
 @pytest.mark.parametrize(

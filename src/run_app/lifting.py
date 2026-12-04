@@ -1,8 +1,17 @@
-"""The catalog of gear and exercises, the exercises that the home gym gear allows, and what
-code decides about a lifting session from its exercises."""
+"""The catalog of gear and exercises, the exercises that each equipment profile allows, and
+what code decides about a lifting session from its exercises."""
+
+from collections.abc import Sequence
 
 from run_app.guardrail_limits import HEAVY_LEG_SETS, MINUTES_PER_SET
-from run_app.models import Exercise, ExerciseGroup, ExerciseKey, GearKey, LiftingSession
+from run_app.models import (
+    Exercise,
+    ExerciseChoice,
+    ExerciseGroup,
+    ExerciseKey,
+    GearKey,
+    LiftingSession,
+)
 
 GEAR_NAMES: dict[GearKey, str] = {
     GearKey.DUMBBELLS: "Dumbbells",
@@ -16,6 +25,9 @@ GEAR_NAMES: dict[GearKey, str] = {
     GearKey.CABLE_MACHINE: "Cable machine",
     GearKey.LEG_PRESS: "Leg press",
 }
+
+FULL_GYM = frozenset(GearKey)
+"""The gear of the gym profile: every gear in the catalog."""
 
 MAX_UPPER = 3
 """The most upper body exercises that the app suggests."""
@@ -134,6 +146,12 @@ def suggest(gear: frozenset[GearKey]) -> list[Exercise]:
         in_group = [exercise for exercise in allowed if exercise.group == group]
         suggested.extend(in_group[:MAX_UPPER] if group == ExerciseGroup.UPPER else in_group)
     return suggested
+
+
+def gym_exercises(home: Sequence[ExerciseChoice]) -> list[Exercise]:
+    """The exercises that full gear allows, less the home exercises that the runner turned down."""
+    turned_down = {choice.exercise.key for choice in home if not choice.approved}
+    return [exercise for exercise in suggest(FULL_GYM) if exercise.key not in turned_down]
 
 
 def heavy_legs(session: LiftingSession) -> bool:

@@ -2,17 +2,24 @@ from datetime import date
 
 from run_app.lifting import (
     EXERCISES,
+    FULL_GYM,
     GEAR_NAMES,
     MAX_UPPER,
     allows,
     groups,
+    gym_exercises,
     heavy_legs,
     minutes,
     suggest,
 )
-from run_app.models import ExerciseGroup, ExerciseKey, GearKey, LiftExercise, LiftingSession
-
-EVERYTHING = frozenset(GearKey)
+from run_app.models import (
+    ExerciseChoice,
+    ExerciseGroup,
+    ExerciseKey,
+    GearKey,
+    LiftExercise,
+    LiftingSession,
+)
 
 
 def test_an_exercise_that_needs_gear_that_is_not_selected_is_not_suggested() -> None:
@@ -41,7 +48,7 @@ def test_one_item_of_each_set_of_gear_is_enough() -> None:
 
 
 def test_legs_come_first_then_core_then_a_few_upper() -> None:
-    groups = [exercise.group for exercise in suggest(EVERYTHING)]
+    groups = [exercise.group for exercise in suggest(FULL_GYM)]
 
     assert groups == sorted(groups, key=list(ExerciseGroup).index)
     assert groups.count(ExerciseGroup.UPPER) == MAX_UPPER
@@ -55,6 +62,21 @@ def test_the_catalog_has_each_exercise_once_with_a_group_and_uses_all_gear() -> 
     assert {exercise.group for exercise in EXERCISES} == set(ExerciseGroup)
     used = {gear for exercise in EXERCISES for options in exercise.needs for gear in options}
     assert used == set(GearKey) == set(GEAR_NAMES)
+
+
+def test_the_gym_allows_full_gear_less_the_home_exercises_that_were_turned_down() -> None:
+    home = [
+        ExerciseChoice(e, approved=e.key != ExerciseKey.GOBLET_SQUAT)
+        for e in suggest(frozenset({GearKey.DUMBBELLS}))
+    ]
+
+    keys = [exercise.key for exercise in gym_exercises(home)]
+
+    assert ExerciseKey.BACK_SQUAT in keys
+    assert ExerciseKey.LEG_PRESS in keys
+    assert ExerciseKey.ROMANIAN_DEADLIFT in keys
+    assert ExerciseKey.GOBLET_SQUAT not in keys
+    assert keys == [e.key for e in suggest(FULL_GYM) if e.key != ExerciseKey.GOBLET_SQUAT]
 
 
 def _session(*exercises: tuple[ExerciseKey, int, float]) -> LiftingSession:

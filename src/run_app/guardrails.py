@@ -25,6 +25,7 @@ from run_app.lifting import minutes as lift_minutes
 from run_app.models import (
     Disruption,
     DisruptionMode,
+    EquipmentProfile,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
@@ -197,17 +198,28 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
     return failures
 
 
+_NOT_ALLOWED = {
+    EquipmentProfile.HOME: "an approved exercise that the home gym gear allows",
+    EquipmentProfile.GYM: "an exercise that the gym profile allows",
+}
+
+
 def _exercises(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Each lifting session against the exercises that its own equipment profile allows."""
+    allowed = {
+        EquipmentProfile.HOME: context.exercises,
+        EquipmentProfile.GYM: context.gym_exercises,
+    }
     return [
         GuardrailFailure(
             Guardrail.EXERCISES,
-            f"The lifting session on {lift.on} has {exercise_name(e.exercise)}, which is not an "
-            "approved exercise that the home gym gear allows.",
+            f"The lifting session on {lift.on} has {exercise_name(e.exercise)}, which is not "
+            f"{_NOT_ALLOWED[lift.profile]}.",
             week_of(context.starts_on, lift.on),
         )
         for lift in proposal.lifts
         for e in lift.exercises
-        if e.exercise not in context.exercises
+        if e.exercise not in allowed[lift.profile]
     ]
 
 

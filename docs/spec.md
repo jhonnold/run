@@ -156,6 +156,8 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 - You enter the gear of the home gym profile once and can edit it. The gym profile needs no gear list.
 - Claude builds each lifting session from the exercise list and the active equipment profile.
+- The gym profile allows the exercises that full gear allows, minus those that you turned down.
+- A switch of one lifting session to another profile rebuilds its exercises with one small Claude call, at most 2 tries. The guardrails check it before it replaces them, and it needs no approval.
 - Lifting load decreases in the peak and taper weeks of an event plan.
 - Code decides heavy legs and the length of a lifting session from its exercises.
 - In the first build, a Garmin strength activity or a manual mark completes a lifting session.

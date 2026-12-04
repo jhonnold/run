@@ -27,12 +27,14 @@ from run_app.models import (
     BuildState,
     BuildTry,
     DistanceUnit,
+    EquipmentProfile,
     Event,
     ExerciseKey,
     GearKey,
     Guardrail,
     GuardrailFailure,
     HomeGym,
+    LiftExercise,
     Plan,
     PlanKind,
     Plans,
@@ -270,6 +272,13 @@ def test_no_plan_is_active_until_the_runner_approves_it() -> None:
 
 def test_an_approved_plan_replaces_the_active_plan() -> None:
     setup = Setup()
+    # Monday's lift of the pending plan goes to the gym, for a back squat.
+    monday = setup.plans.plans[1].lifts[0]
+    squat = (LiftExercise(ExerciseKey.BACK_SQUAT, 3, 8, 25), *monday.exercises[1:])
+    gym = replace(monday, exercises=squat, profile=EquipmentProfile.GYM)
+    setup.plans.plans[1] = replace(
+        setup.plans.plans[1], lifts=(gym, *setup.plans.plans[1].lifts[1:])
+    )
 
     setup.manager.approve(2)
 
