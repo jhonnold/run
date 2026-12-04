@@ -301,6 +301,19 @@ class PlanManager:
         self._event_rebuild_request(event, active)
         return self._builds.start(event, self._now(), base_plan_id=active.id)
 
+    def remove_event(self, weekly_target_m: float) -> PlanBuild:
+        """Build a maintenance plan from current fitness in place of the active event plan, as
+        `start_maintenance` does. It starts next Monday. The event plan stays active until the
+        runner approves the new plan, and is then replaced: its weeks stay on it, the weeks that
+        were run with their links."""
+        active = self._plans.active()
+        if active is None or active.event is None:
+            msg = "There is no event to remove."
+            raise MissingPlanInputError(msg)
+        if self._plans.pending() is not None:
+            raise PlanPendingError
+        return self.start_maintenance(weekly_target_m)
+
     def run(self, build_id: int) -> None:
         """Do the build. An unexpected error fails it, so that a new build can start."""
         try:
@@ -501,13 +514,22 @@ class PlanManager:
 
     def _maintenance_request(self, weekly_target_m: float, base: Plan | None) -> ProposalRequest:
         """A new plan from next Monday, or a rebuild of the `base` plan's weeks that have not
-        started, with its start and its baseline. With all 4 started, a new plan."""
-        zones, baseline, _ = self._inputs()
+        started, with its start and its baseline. With all 4 started, a new plan. A new plan in
+        place of an event plan starts from current fitness."""
+        zones, baseline, raw = self._inputs()
         if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
             msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
             raise MissingPlanInputError(msg)
         today = self._today()
         first = 1 if base is None else first_open_week(base.starts_on, today)
+        active = self._plans.active()
+        if base is None and active is not None and active.kind is PlanKind.EVENT:
+            fitness = _fitness(raw, zones)
+            baseline = replace(
+                baseline,
+                weekly_distance_m=fitness.weekly_distance_m,
+                longest_run_m=fitness.longest_run_m,
+            )
         if base is None or first > MAINTENANCE_WEEKS:
             request = self._runner_request(
                 None, plan_start(today), MAINTENANCE_WEEKS, zones, baseline

@@ -1121,3 +1121,65 @@ def test_current_fitness_needs_pace_zones_and_a_baseline() -> None:
     for setup in (Setup(result=False), Setup(baseline=False)):
         with pytest.raises(MissingPlanInputError):
             setup.manager.current_fitness()
+
+
+def test_removing_the_event_builds_a_maintenance_plan_from_current_fitness() -> None:
+    """A 20 mi baseline, 4 full weeks of 30 mi and the active event plan."""
+    setup = Setup(maintenance_plan(), activities=_weeks_of_runs(5))
+    setup.settings.baseline = BaselineCorrections(20 * MILE_M, 5, 8 * MILE_M, 372.8)
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.manager.reject(2)
+    event_plan = setup.plans.plans[0]
+
+    build = setup.manager.remove_event(TARGET_M)
+    setup.manager.run(build.id)
+
+    assert (build.kind, build.event, build.base_plan_id) == (PlanKind.MAINTENANCE, None, None)
+    assert setup.settings.maintenance_target == TARGET_M
+    [request] = setup.proposer.requests
+    assert (request.starts_on, request.first_week, request.kept) == (STARTS_ON, 1, None)
+    assert request.baseline == BaselineValues(30 * MILE_M, 5, 10 * MILE_M, 372.8)
+    pending = setup.manager.plans().pending
+    assert pending is not None
+    assert (pending.kind, pending.baseline_weekly_m) == (PlanKind.MAINTENANCE, 30 * MILE_M)
+    # The event plan stays active until approval.
+    assert setup.manager.plans() == Plans(event_plan, pending)
+
+    active = setup.manager.approve(pending.id)
+
+    assert (active.kind, active.starts_on, active.weekly_target_m) == (
+        PlanKind.MAINTENANCE,
+        STARTS_ON,
+        TARGET_M,
+    )
+    assert setup.manager.plans() == Plans(active, None)
+    assert setup.plans.plans[0] == replace(event_plan, state=PlanState.REPLACED)
+
+
+@pytest.mark.parametrize(
+    ("plans", "target_m", "error"),
+    [
+        ("none", TARGET_M, MissingPlanInputError),
+        ("maintenance", TARGET_M, MissingPlanInputError),
+        ("pending", TARGET_M, PlanPendingError),
+        ("running", TARGET_M, BuildInProgressError),
+        ("event", 5000, InvalidTargetError),
+    ],
+)
+def test_removing_the_event_needs_an_event_plan_and_nothing_waiting(
+    plans: str, target_m: float, error: type[Exception]
+) -> None:
+    setup = Setup() if plans == "pending" else _event_plan_setup()
+    if plans == "none":
+        setup.plans.plans = []
+    elif plans == "maintenance":
+        setup.plans.plans = [_maintenance_plan(1)]
+    elif plans == "running":
+        setup.builds.start(HALF, NOW)
+    builds, before = dict(setup.builds.builds), list(setup.plans.plans)
+
+    with pytest.raises(error):
+        setup.manager.remove_event(target_m)
+
+    assert (setup.builds.builds, setup.plans.plans) == (builds, before)
+    assert setup.settings.maintenance_target is None
