@@ -1,0 +1,158 @@
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, text
+
+from run_app.adapters.db import SqlAdjustmentStore, SqlPlanBuildStore, SqlPlanStore
+from run_app.app import build_app
+from run_app.models import (
+    AdjustedSession,
+    AdjustmentKind,
+    AdjustmentStatus,
+    BuildState,
+    Guardrail,
+    GuardrailFailure,
+    HeartRateCheck,
+    SessionCheck,
+    Trigger,
+    TriggerKind,
+)
+from tests.plans import HALF, STARTS_ON, day, design_plan
+
+REASON = "Moved Thursday's easy run to Friday after the missed threshold run."
+
+
+def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
+    migrated_engine: Engine,
+) -> None:
+    """The app's own manager reads the log, so the times are relative to the real now."""
+    now = datetime.now(UTC)
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start(HALF, now)
+    builds.add_try(build.id, ())
+    builds.finish(build.id, BuildState.READY, now)
+    plan = plans.approve(plans.add_pending(build.id, design_plan(), STARTS_ON, 0, now).id, now)
+    store = SqlAdjustmentStore(migrated_engine)
+    # An old adjustment's calls are not this week's.
+    old = store.start(
+        Trigger(TriggerKind.MISSED, "missed:old", plan.sessions[0]),
+        plan.id,
+        now - timedelta(days=8),
+    )
+    assert old is not None
+    store.add_try(old, ())
+    # A run with a high heart rate: 3 failed tries.
+    heart_rate = HeartRateCheck(158, 151, 7, 5, fired=True)
+    check = SessionCheck(partial=False, pace=None, heart_rate=heart_rate)
+    hot = Trigger(TriggerKind.HEART_RATE, "activity:7", plan.sessions[0], check)
+    failed = store.start(hot, plan.id, now)
+    assert failed is not None
+    days = GuardrailFailure(Guardrail.HARD_DAYS, "Hard days on 2026-12-09 and 2026-12-10.", 1)
+    for _ in range(3):
+        store.add_try(failed, [days])
+    store.finish(failed, AdjustmentStatus.FAILED, "No valid adjustment after 3 tries.")
+    # A missed threshold run: Thursday's easy run moves to Friday.
+    later = now + timedelta(minutes=1)
+    applied = store.start(Trigger(TriggerKind.MISSED, "missed:t", plan.sessions[1]), plan.id, later)
+    assert applied is not None
+    store.add_try(applied, ())
+    thursday = plan.sessions[2]
+    moved = AdjustedSession(thursday, replace(thursday, on=day(1, 4)))
+    store.apply(applied, plan.id, [moved], AdjustmentKind.MINOR, REASON)
+
+    with TestClient(build_app()) as client:
+        body = client.get("/api/adjustments").json()
+
+    first, second, _ = body["adjustments"]
+    assert first == {
+        "id": applied,
+        "at": later.isoformat().replace("+00:00", "Z"),
+        "kind": "minor",
+        "trigger": "missed",
+        "trigger_on": "2026-12-09",
+        "trigger_run_type": "threshold",
+        "facts": {
+            "planned_m": plan.sessions[1].distance_m,
+            "done_m": None,
+            "pace": None,
+            "heart_rate": None,
+        },
+        "status": "applied",
+        "reason": REASON,
+        "tries": 1,
+        "sessions_changed": 1,
+        "changes": [
+            {
+                "before": {
+                    "id": None,
+                    "on": "2026-12-10",
+                    "kind": "run",
+                    "run_type": "easy",
+                    "description": thursday.description,
+                    "distance_m": thursday.distance_m,
+                    "state": "planned",
+                    "manual_link": False,
+                },
+                "after": {
+                    "id": None,
+                    "on": "2026-12-11",
+                    "kind": "run",
+                    "run_type": "easy",
+                    "description": thursday.description,
+                    "distance_m": thursday.distance_m,
+                    "state": "planned",
+                    "manual_link": False,
+                },
+            }
+        ],
+        "failures": [],
+    }
+    # A failed row has no kind, no change, and the guardrails of each try.
+    assert (second["kind"], second["status"], second["tries"]) == (None, "failed", 3)
+    assert second["reason"] == "No valid adjustment after 3 tries."
+    assert (second["sessions_changed"], second["changes"]) == (0, [])
+    assert second["facts"]["heart_rate"] == {
+        "average_bpm": 158,
+        "ceiling_bpm": 151,
+        "over_bpm": 7,
+        "limit_bpm": 5,
+        "fired": True,
+    }
+    assert second["failures"][2] == {
+        "number": 3,
+        "failures": [{"guardrail": "hard_days", "detail": days.detail, "week": 1}],
+    }
+    # The calls of the last 7 days, the build's included: the number that Settings shows.
+    assert body["calls_7_days"] == 5
+    assert body["limits"] == {
+        "late_upload_hour": 6,
+        "lookback_days": 7,
+        "partial_share": 0.8,
+        "easy_fast_limit_s_per_km": 15,
+        "rep_limit_s_per_km": 10,
+        "hr_limit_bpm": 5,
+    }
+
+
+def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> None:
+    with TestClient(build_app()) as client:
+        with migrated_engine.begin() as connection:
+            connection.execute(text("DROP TABLE adjustment"))
+        response = client.get("/api/adjustments")
+
+    assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
+
+
+@pytest.mark.usefixtures("migrated_engine")
+@pytest.mark.parametrize("job", ["0", "1"], ids=["off", "on"])
+def test_the_log_says_whether_the_job_checks_the_triggers(
+    monkeypatch: pytest.MonkeyPatch, job: str
+) -> None:
+    """No plan, so the job has nothing to check."""
+    monkeypatch.setenv("RUN_ADJUST_JOB", job)
+    with TestClient(build_app()) as client:
+        body = client.get("/api/adjustments").json()
+
+    assert (body["adjustments"], body["job_on"]) == ([], job == "1")
