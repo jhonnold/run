@@ -1244,8 +1244,8 @@ class Adjustment:
 
 @dataclass(frozen=True)
 class AdjustmentRequest:
-    """What Claude needs to propose moves for a trigger. `movable` holds the sessions that may
-    move, numbered from 1. A retry holds the previous proposal and its failures."""
+    """What Claude needs to propose moves and edits for a trigger. `movable` holds the sessions
+    that may change, numbered from 1. A retry holds the previous proposal and its failures."""
 
     plan: Plan
     trigger: Trigger
@@ -1255,6 +1255,10 @@ class AdjustmentRequest:
     template: WeeklyTemplate
     previous: AdjustmentProposal | None = None
     failures: tuple[GuardrailFailure, ...] = ()
+    note: str | None = None
+    """The runner's note with the reject of the last proposal: a wish, quoted as data."""
+    rejected: tuple[AdjustedSession, ...] = ()
+    """The changes of the proposal that the runner rejected with the note."""
 
 
 @dataclass(frozen=True)
