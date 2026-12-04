@@ -14,6 +14,7 @@ import {
 } from "../weeks";
 import { RUN_TYPES, inUnit, liftDetail, runDetail } from "./DetailWindow";
 import { ZONE_LABELS } from "./PaceZone";
+import { SessionChip } from "./SessionChip";
 import { NOT_PLANNED } from "./TodaySession";
 
 export type ActivitiesState =
@@ -124,6 +125,7 @@ export function WeekStrip({
                   <span className="muted">
                     {runDetail(session, zones, unit)}
                   </span>
+                  <SessionChip state={session.state} labels="plan" />
                 </div>
               ))}
               {lifts.map((lift) => (
@@ -131,9 +133,7 @@ export function WeekStrip({
                   <span className="session__tag">LIFT</span>
                   <b>{lift.description || "Lifting"}</b>
                   <span className="muted">{liftDetail(lift)}</span>
-                  {lift.state === "completed" && (
-                    <span className="chip">Done</span>
-                  )}
+                  <SessionChip state={lift.state} labels="plan" />
                 </div>
               ))}
             </li>

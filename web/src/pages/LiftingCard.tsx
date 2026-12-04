@@ -145,6 +145,14 @@ export function LiftingCard({
           )}
         </div>
       )}
+      {lift.markedMin === null && lift.activity !== null && (
+        <div className="lift__mark">
+          <span className="chip">
+            Completed · Garmin strength ·{" "}
+            {Math.round(lift.activity.durationS / 60)} min
+          </span>
+        </div>
+      )}
       {active && markable && (
         <button
           type="button"

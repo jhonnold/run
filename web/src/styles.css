@@ -2493,3 +2493,20 @@ a.activity-name:hover {
   align-items: flex-end;
   gap: 12px;
 }
+
+/* Session states: partial in orange, missed as a red outline, skipped in grey. */
+.chip--partial {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.chip--missed {
+  border: 1px solid var(--error);
+  background: transparent;
+  color: var(--error);
+}
+
+.chip--skipped {
+  background: var(--line);
+  color: var(--muted);
+}

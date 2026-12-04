@@ -52,6 +52,7 @@ import type {
   RunReview,
   RunSession,
   Route,
+  SessionActivity,
   RunReviewClient,
   SettingsClient,
   SyncClient,
@@ -556,6 +557,25 @@ function changeLift(
       ),
     };
   return { active: change(plans.active), pending: change(plans.pending) };
+}
+
+/** The plans with the changes on the run sessions of each ISO date. */
+function changeRuns(
+  plans: Plans,
+  changes: Record<string, Partial<RunSession>>,
+): Plans {
+  const change = (plan: Plan | null): Plan | null =>
+    plan && {
+      ...plan,
+      sessions: plan.sessions.map((s) => ({ ...s, ...changes[s.on] })),
+    };
+  return { active: change(plans.active), pending: change(plans.pending) };
+}
+
+/** A run linked to a session: its miles and seconds. */
+function linkedRun(miles: number, durationS = 3600): SessionActivity {
+  const distanceM = miles * METERS_PER_MILE;
+  return { garminId: 31, name: "Run", distanceM, durationS };
 }
 
 /**
@@ -1208,6 +1228,25 @@ describe("Today", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Connect Garmin" }),
     ).toBeInTheDocument();
+  });
+
+  it("shows today's run as done, and counts the miles of the activities alone", async () => {
+    const plans = changeRuns(PLAN_PLANS, {
+      "2026-12-01": { state: "completed", activity: linkedRun(3.1, 2400) },
+    });
+    const week = await weekOn(1, 7, { plans: plansWith(plans) });
+
+    // The linked run counts once: 5 + 3.1 miles, not the 5 miles of its session on top.
+    expect(await within(week).findByText("8.1")).toBeInTheDocument();
+    expect(week).toHaveTextContent("8.1 / 19.0 mi");
+    expect(within(week).getAllByRole("listitem")[1]).toHaveTextContent(
+      "EASY 5.0Easy rundid 3.10 mi · 12:54 /miDone",
+    );
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent(
+      "Today · Easy run5.0 miPace zone · Easydid 3.10 mi · 12:54 /miDone",
+    );
   });
 });
 
@@ -2063,6 +2102,99 @@ describe("Plan", () => {
     expect(
       within(banner()).getByRole("button", { name: "Approve" }),
     ).toBeEnabled();
+  });
+
+  it("shows the state of each run session, with what its activity did", async () => {
+    const plans = changeRuns(PLAN_PLANS, {
+      "2026-12-01": { state: "partial", activity: linkedRun(4) },
+      "2026-12-02": { state: "missed" },
+      "2026-12-05": { state: "completed", activity: linkedRun(8.05, 3864) },
+      // The activity of this link is gone: the session shows its plan.
+      "2026-12-09": { state: "completed" },
+      "2026-12-12": { state: "partial", activity: linkedRun(7.1) },
+    });
+    renderAt("/plan", { plans: plansWith(plans) });
+
+    const week1 = await screen.findByRole("region", { name: "Week 1" });
+    const days = within(week1).getAllByRole("listitem");
+    expect(days[1]).toHaveTextContent("EASYEasy run4.0 of 5.0 miPartial");
+    expect(days[2]).toHaveTextContent("T2 x 2 miNo activityMissed");
+    expect(days[5]).toHaveTextContent("LONGLong rundid 8.05 mi · 8:00 /miDone");
+    const week2 = screen.getByRole("region", { name: "Week 2" });
+    const later = within(week2).getAllByRole("listitem");
+    expect(later[2]).toHaveTextContent("I6 x 800 m6.0 mi · IDone");
+    expect(later[5]).toHaveTextContent("LONGLong run7.1 of 9.0 miPartial");
+  });
+
+  it.each([
+    ["completed", "Done"],
+    ["partial", "Partial"],
+    ["missed", "Missed"],
+    ["skipped", "Skipped"],
+  ] as const)(
+    "shows a %s tune-up race and lifting session as %s on the Plan and Today pages",
+    async (state, label) => {
+      const raced = changeRuns(RACE_PLANS, { "2026-12-06": { state } });
+      const plans = changeLift(raced, 11, { state });
+      renderAt("/plan", { plans: plansWith(plans) });
+
+      const week = await screen.findByRole("region", { name: "Week 1" });
+      let days = within(week).getAllByRole("listitem");
+      expect(days[6]).toHaveTextContent(new RegExp(`Parkrun.*${label}$`));
+      expect(days[1]).toHaveTextContent(new RegExp(`home gym${label}$`));
+      cleanup();
+
+      renderAt("/", {
+        plans: plansWith(plans),
+        now: new Date(2026, 11, 6, 7),
+      });
+      const today = await screen.findByRole("region", {
+        name: "Today's session",
+      });
+      expect(today).toHaveTextContent(new RegExp(`${label}$`));
+      const strip = screen.getByRole("region", { name: "This week" });
+      days = within(strip).getAllByRole("listitem");
+      expect(days[6]).toHaveTextContent(new RegExp(`${label}$`));
+      expect(days[1]).toHaveTextContent(new RegExp(`home gym${label}$`));
+    },
+  );
+
+  it("shows a lifting session that a strength activity completed, and keeps it completed when the mark is undone", async () => {
+    const strength: SessionActivity = {
+      garminId: 2001,
+      name: "Strength",
+      distanceM: null,
+      durationS: 2460,
+    };
+    const plans = changeLift(PLAN_PLANS, 11, {
+      state: "completed",
+      activity: strength,
+      markedAt: "2026-12-01T18:30:00Z",
+      markedMin: 38,
+    });
+    const unmark = (liftId: number) =>
+      Promise.resolve(
+        changeLift(plans, liftId, { markedAt: null, markedMin: null }),
+      );
+    renderAt("/plan", { plans: plansWith(plans, { unmark }) });
+    const card = await screen.findByRole("region", { name: "Lifting session" });
+    expect(
+      within(card).getByText("Completed · marked by you · 38 min"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Undo" }));
+
+    expect(
+      await within(card).findByText("Completed · Garmin strength · 41 min"),
+    ).toBeInTheDocument();
+    expect(within(card).queryByText(/marked by you/)).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: "Mark completed" }),
+    ).toBeNull();
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    expect(
+      within(detail).getByRole("button", { name: /Lift B/ }),
+    ).toHaveTextContent(/home gymDone$/);
   });
 });
 
