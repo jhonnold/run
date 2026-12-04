@@ -14,6 +14,7 @@ from run_app.adjustments import (
     move_possible,
 )
 from run_app.errors import (
+    ActivityNotFoundError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
     InvalidProposalError,
@@ -21,8 +22,10 @@ from run_app.errors import (
 )
 from run_app.managers.claude import CALLS_WINDOW, CallCounter
 from run_app.managers.plans import NOT_LOGGED_IN, PaceZoneSource, SettingsSource, guardrail_context
-from run_app.managers.review import RUN_SPORTS, HeartRateZoneLookup
+from run_app.managers.review import RUN_SPORTS, ActivityLookup, HeartRateZoneLookup
 from run_app.models import (
+    ActivityCheck,
+    ActivityType,
     AdjustedSession,
     Adjustment,
     AdjustmentKind,
@@ -33,19 +36,27 @@ from run_app.models import (
     BuildState,
     Guardrail,
     GuardrailFailure,
+    NoCheck,
     PaceZones,
     Plan,
     PlanBuild,
     Proposal,
     ReviewLap,
     RunSession,
+    RunType,
     SessionCheck,
     SyncHistory,
     Trigger,
 )
 from run_app.plan import MAX_TRIES
 from run_app.trigger_limits import LATE_UPLOAD_HOUR, LOOKBACK_DAYS
-from run_app.triggers import AVERAGE_RUNS, fired_triggers, session_check
+from run_app.triggers import (
+    AVERAGE_RUNS,
+    activity_key,
+    fired_triggers,
+    not_measured,
+    session_check,
+)
 
 NOTHING_MOVES = "No session can move to a later day of its week."
 NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not change."
@@ -101,6 +112,8 @@ class AdjustmentStore(Protocol):
 
     def list(self) -> tuple[Adjustment, ...]: ...
 
+    def by_key(self, key: str) -> Adjustment | None: ...
+
     def abandon_running(self, error: str) -> None: ...
 
 
@@ -143,6 +156,7 @@ class AdjustmentManager:
         builds: BuildSource,
         syncs: SyncHistorySource,
         reps: RepSource,
+        activities: ActivityLookup,
         hr_zones: HeartRateZoneLookup,
         zones: PaceZoneSource,
         settings: SettingsSource,
@@ -156,6 +170,7 @@ class AdjustmentManager:
         self._builds = builds
         self._syncs = syncs
         self._reps = reps
+        self._activities = activities
         self._hr_zones = hr_zones
         self._zones = zones
         self._settings = settings
@@ -220,18 +235,54 @@ class AdjustmentManager:
                 # Claude is out: the other causes wait, with no row and no call, for a later check.
                 return
 
-    def _checks(self, plan: Plan, zones: PaceZones, today: date) -> dict[int, SessionCheck]:
-        """The check of each linked run of the last 7 days. Only a hard session reads its stored
-        reps."""
-        since = today - timedelta(days=LOOKBACK_DAYS)
-        floors = next(
+    def activity_check(self, garmin_id: int) -> ActivityCheck:
+        """Whether a trigger fires for the activity, and why or why not, with the job's code and
+        limits. It never calls Claude, never starts an adjustment and never downloads a file."""
+        activity = self._activities.get(garmin_id)
+        if activity is None:
+            raise ActivityNotFoundError
+        adjustment = self._store.by_key(activity_key(garmin_id))
+        plan, zones = self._plans.active(), self._zones.current()
+        sessions = () if plan is None else plan.sessions
+        session = next(
+            (s for s in sessions if s.activity and s.activity.garmin_id == garmin_id), None
+        )
+        reason = None
+        if activity.type is not ActivityType.RUN:
+            reason = NoCheck.STRENGTH
+        elif session is None:
+            reason = NoCheck.UNLINKED
+        elif session.run_type is RunType.RACE:
+            reason = NoCheck.RACE
+        elif zones is None:
+            reason = NoCheck.NO_PACE_ZONES
+        if reason is not None or plan is None or session is None or zones is None:
+            return ActivityCheck(reason, adjustment=adjustment)
+        floors, reps = self._floors(), self._stored_reps(session)
+        check = session_check(session, reps, zones, floors)
+        pace, heart_rate = not_measured(session, reps, floors, check)
+        triggers = fired_triggers(plan, self._local_now(), {garmin_id: check})
+        fired = next((t.kind for t in triggers if t.key == activity_key(garmin_id)), None)
+        return ActivityCheck(None, check, pace, heart_rate, fired, adjustment)
+
+    def _floors(self) -> tuple[int, ...] | None:
+        """The heart rate zone floors of a run."""
+        return next(
             (z.floors_bpm for sport in RUN_SPORTS if (z := self._hr_zones.get(sport))), None
         )
+
+    def _stored_reps(self, session: RunSession) -> tuple[ReviewLap, ...] | None:
+        """Only a hard session reads its stored reps."""
+        return None if session.run_type in AVERAGE_RUNS else self._reps.stored_reps(session)
+
+    def _checks(self, plan: Plan, zones: PaceZones, today: date) -> dict[int, SessionCheck]:
+        """The check of each linked run of the last 7 days."""
+        since = today - timedelta(days=LOOKBACK_DAYS)
+        floors = self._floors()
         checks: dict[int, SessionCheck] = {}
         for s in plan.sessions:
             if s.activity is not None and s.on >= since:
-                reps = None if s.run_type in AVERAGE_RUNS else self._reps.stored_reps(s)
-                checks[s.activity.garmin_id] = session_check(s, reps, zones, floors)
+                checks[s.activity.garmin_id] = session_check(s, self._stored_reps(s), zones, floors)
         return checks
 
     def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> bool:

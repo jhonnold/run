@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 import pytest
+from fastapi.testclient import TestClient
 
 from run_app.adapters.claude_adjust_prompt import adjust_user_prompt
 from run_app.adapters.claude_fake import GeneratedProposer
@@ -15,7 +16,14 @@ from run_app.adjustments import (
     movable_sessions,
     move_possible,
 )
-from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
+from run_app.api.adjustments import adjustment_manager
+from run_app.app import build_app
+from run_app.errors import (
+    ActivityNotFoundError,
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidProposalError,
+)
 from run_app.managers.adjustments import (
     MAJOR,
     NO_VALID,
@@ -43,6 +51,7 @@ from run_app.models import (
     HandMark,
     HeartRateCheck,
     HeartRateZones,
+    NoCheck,
     PaceZone,
     PaceZoneName,
     Plan,
@@ -405,6 +414,8 @@ OFF_DAY = AdjustmentProposal((SessionMove(1, Weekday.TUESDAY),), "-")
 """A run on Tuesday, not a run day: it adds a `run_days` failure."""
 ON_A_RUN = AdjustmentProposal((SessionMove(1, Weekday.WEDNESDAY),), "-")
 FLOORS = (100, 130, 151, 165, 178)
+UNLINKED_RUN = Activity(8, ActivityType.RUN, "Run", SEED_NOW, SEED_NOW, 1800.0, 5000.0, 140)
+STRENGTH = Activity(9, ActivityType.STRENGTH, "Strength", SEED_NOW, SEED_NOW, 2400.0)
 
 
 class Adjust:
@@ -428,6 +439,8 @@ class Adjust:
         settings = FakeSettingsStore()
         settings.template = SEED_TEMPLATE
         self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
+        self.hr_zones = FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT))
+        linked = [s.activity for p in self.plans.plans for s in p.sessions if s.activity]
         today = local_now.date
         self.manager = AdjustmentManager(
             self.proposer,
@@ -436,7 +449,8 @@ class Adjust:
             builds=self.builds,
             syncs=self.syncs,
             reps=self.reps,
-            hr_zones=FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT)),
+            activities=FakeActivityLookup(*linked, UNLINKED_RUN, STRENGTH),
+            hr_zones=self.hr_zones,
             zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: AT),
             settings=SettingsManager(settings),
             calls=self.store,
@@ -785,3 +799,158 @@ def test_the_job_checks_at_start_after_each_sync_and_from_six_each_morning() -> 
     # A start after 6:00 is that day's check.
     adjust = Adjust(plans=plans, reps=(), local_now=datetime.combine(SEED_TODAY, time(7)))
     assert (check(7), check(8)) == (1, 1)
+
+
+def _with_long_run(plans: FakePlanStore, **changes: object) -> FakePlanStore:
+    """The linked long run (activity 2) with other values of its session or its activity."""
+    plan = plans.plans[0]
+    easy, threshold, long_run, *rest = plan.sessions
+    assert long_run.activity is not None
+    activity = {k: v for k, v in changes.items() if k in {"average_hr", "distance_m"}}
+    session = {k: v for k, v in changes.items() if k not in activity}
+    long_run = replace(long_run, activity=replace(long_run.activity, **activity), **session)
+    plans.plans[0] = replace(plan, sessions=(easy, threshold, long_run, *rest))
+    return plans
+
+
+def _cleared(adjust: Adjust, *, zones: bool = False, hr_zones: bool = False) -> Adjust:
+    if zones:
+        adjust.results.results = []
+    if hr_zones:
+        adjust.hr_zones.zones = {}
+    return adjust
+
+
+ON_TARGET = EASY_FAST + 1
+
+
+def _on_target_beside_a_missed_threshold_run() -> Adjust:
+    easy, threshold, long_run, *rest = _seed_plan().sessions
+    done = _linked(long_run, 2, ON_TARGET, 150)
+    plan = replace(_seed_plan(), sessions=(easy, threshold, done, *rest))
+    return Adjust(plans=FakePlanStore(FakePlanBuildStore(), plan))
+
+
+@pytest.mark.parametrize(
+    ("setup", "garmin_id", "reasons"),
+    [
+        pytest.param(Adjust, 9, (NoCheck.STRENGTH, None, None), id="strength"),
+        pytest.param(Adjust, 8, (NoCheck.UNLINKED, None, None), id="unlinked run"),
+        pytest.param(
+            _on_target_beside_a_missed_threshold_run,
+            2,
+            (None, None, None),
+            id="on target, beside another trigger",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=_with_long_run(_linked_plan(ON_TARGET), run_type=RunType.RACE)),
+            2,
+            (NoCheck.RACE, None, None),
+            id="race",
+        ),
+        pytest.param(
+            lambda: _cleared(Adjust(plans=_linked_plan(ON_TARGET)), zones=True),
+            2,
+            (NoCheck.NO_PACE_ZONES, None, None),
+            id="no pace zones",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=_linked_plan(ON_TARGET), reps=None),
+            1,
+            (None, NoCheck.NO_FILE, NoCheck.HARD_SESSION),
+            id="hard session, no stored file",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=_linked_plan(ON_TARGET), reps=()),
+            1,
+            (None, NoCheck.NO_REPS, NoCheck.HARD_SESSION),
+            id="hard session, no reps",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=_with_long_run(_linked_plan(ON_TARGET), distance_m=None)),
+            2,
+            (None, NoCheck.NO_PACE, None),
+            id="no distance",
+        ),
+        pytest.param(
+            lambda: _cleared(Adjust(plans=_linked_plan(ON_TARGET)), hr_zones=True),
+            2,
+            (None, None, NoCheck.NO_HR_ZONES),
+            id="no heart rate zones",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=_with_long_run(_linked_plan(ON_TARGET), average_hr=None)),
+            2,
+            (None, None, NoCheck.NO_HEART_RATE),
+            id="no heart rate",
+        ),
+    ],
+)
+def test_the_review_check_says_why_code_did_not_check_a_trigger(
+    setup: Callable[[], Adjust], garmin_id: int, reasons: tuple[NoCheck | None, ...]
+) -> None:
+    found = setup().manager.activity_check(garmin_id)
+
+    assert (found.not_checked, found.pace_not_checked, found.heart_rate_not_checked) == reasons
+    assert found.fired is None
+
+
+def test_the_review_check_says_what_fired_and_points_to_its_adjustment() -> None:
+    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=(IN_ZONE_REP,))
+
+    threshold, fast = adjust.manager.activity_check(1), adjust.manager.activity_check(2)
+    adjust.local_now += timedelta(days=8)
+    old = adjust.manager.activity_check(2)
+    adjust.local_now = SEED_NOW
+    calls_before = (list(adjust.proposer.requests), adjust.store.list())
+    adjust.manager.check()
+    handled = adjust.manager.activity_check(2)
+
+    assert threshold.check is not None
+    assert threshold.check.pace is not None
+    assert (threshold.check.pace.basis, threshold.check.pace.fired) == ("reps", False)
+    assert threshold.fired is None
+    assert fast.check is not None
+    assert fast.check.heart_rate == HeartRateCheck(150, 151, -1, 5, fired=False)
+    assert (fast.fired, fast.adjustment) == (TriggerKind.PACE, None)
+    # Older than the last 7 days: over its limit, but the job fires no trigger.
+    assert (old.check, old.fired) == (fast.check, None)
+    assert calls_before == ([], ())
+    assert handled.adjustment == adjust.row()
+    assert adjust.row().status is AdjustmentStatus.APPLIED
+    with pytest.raises(ActivityNotFoundError):
+        adjust.manager.activity_check(99)
+
+
+def test_the_api_sends_the_check_of_an_activity() -> None:
+    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=())
+    adjust.manager.check()
+    app = build_app()
+    app.dependency_overrides[adjustment_manager] = lambda: adjust.manager
+
+    with TestClient(app) as client:
+        long_run = client.get("/api/adjustments/activities/2").json()
+        threshold = client.get("/api/adjustments/activities/1").json()
+        missing = client.get("/api/adjustments/activities/99")
+
+    assert long_run["pace"]["basis"] == "average"
+    assert long_run["pace"]["fired"] is True
+    assert {k: v for k, v in long_run.items() if k != "pace"} == {
+        "not_checked": None,
+        "partial": False,
+        "pace_not_checked": None,
+        "heart_rate": {
+            "average_bpm": 150,
+            "ceiling_bpm": 151,
+            "over_bpm": -1,
+            "limit_bpm": 5,
+            "fired": False,
+        },
+        "heart_rate_not_checked": None,
+        "over_limit": ["pace"],
+        "fired": "pace",
+        "adjustment": {"id": 1, "status": "applied", "kind": "minor"},
+    }
+    assert (threshold["pace"], threshold["pace_not_checked"]) == (None, "no_reps")
+    assert threshold["heart_rate_not_checked"] == "hard_session"
+    assert missing.status_code == 404

@@ -281,6 +281,8 @@ def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Eng
         MISSED.key,
         "activity:7",
     }
+    assert adjustments.by_key("activity:8") is None
+    assert adjustments.by_key("activity:7") == adjustments.list()[0]
     assert adjustments.list() == (
         Adjustment(
             later,

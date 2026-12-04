@@ -7,13 +7,17 @@ from pydantic import BaseModel
 from run_app import links, trigger_limits
 from run_app.api.activities import ActivitySessionBody, session_body
 from run_app.api.plans import BuildTryBody, FailureBody
-from run_app.errors import DatabaseUnavailableError
+from run_app.errors import ActivityNotFoundError, DatabaseUnavailableError
 from run_app.managers.adjustments import AdjustmentManager
 from run_app.models import (
+    ActivityCheck,
     AdjustedSession,
     Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
+    HeartRateCheck,
+    NoCheck,
+    PaceCheck,
     PaceZoneName,
     RepVerdict,
     RunType,
@@ -98,6 +102,29 @@ class AdjustmentsResponse(BaseModel):
     job_on: bool
 
 
+class AdjustmentRefBody(BaseModel):
+    id: int
+    status: AdjustmentStatus
+    kind: AdjustmentKind | None
+
+
+class ActivityCheckBody(BaseModel):
+    """The trigger check of one activity, with the trigger job's code and limits. `not_checked`
+    says why there is no check; `over_limit` lists what is over its limit; `fired` is the trigger
+    that fires now, null outside the last 7 days; `adjustment` is the adjustment of the
+    activity, once code has handled it."""
+
+    not_checked: NoCheck | None
+    partial: bool
+    pace: PaceFactsBody | None
+    pace_not_checked: NoCheck | None
+    heart_rate: HeartRateFactsBody | None
+    heart_rate_not_checked: NoCheck | None
+    over_limit: list[TriggerKind]
+    fired: TriggerKind | None
+    adjustment: AdjustmentRefBody | None
+
+
 LIMITS = TriggerLimitsBody(
     late_upload_hour=trigger_limits.LATE_UPLOAD_HOUR,
     lookback_days=trigger_limits.LOOKBACK_DAYS,
@@ -141,6 +168,41 @@ def get_adjustments(
     )
 
 
+@router.get("/adjustments/activities/{garmin_id}")
+def get_activity_check(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)], garmin_id: int
+) -> ActivityCheckBody:
+    """Whether a trigger fired for the activity, and why or why not. It never calls Claude."""
+    try:
+        found = manager.activity_check(garmin_id)
+    except ActivityNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No such activity."
+        ) from error
+    except DatabaseUnavailableError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
+        ) from error
+    return _activity_check(found)
+
+
+def _activity_check(found: ActivityCheck) -> ActivityCheckBody:
+    check, adjustment = found.check, found.adjustment
+    return ActivityCheckBody(
+        not_checked=found.not_checked,
+        partial=check is not None and check.partial,
+        pace=None if check is None else _pace(check.pace),
+        pace_not_checked=found.pace_not_checked,
+        heart_rate=None if check is None else _heart_rate(check.heart_rate),
+        heart_rate_not_checked=found.heart_rate_not_checked,
+        over_limit=[] if check is None else list(check.fired),
+        fired=found.fired,
+        adjustment=None
+        if adjustment is None
+        else AdjustmentRefBody(id=adjustment.id, status=adjustment.status, kind=adjustment.kind),
+    )
+
+
 def _adjustment(adjustment: Adjustment) -> AdjustmentBody:
     return AdjustmentBody(
         id=adjustment.id,
@@ -169,11 +231,17 @@ def _adjustment(adjustment: Adjustment) -> AdjustmentBody:
 
 
 def _facts(facts: TriggerFacts) -> TriggerFactsBody:
-    pace, heart_rate = facts.pace, facts.heart_rate
     return TriggerFactsBody(
         planned_m=facts.planned_m,
         done_m=facts.done_m,
-        pace=None
+        pace=_pace(facts.pace),
+        heart_rate=_heart_rate(facts.heart_rate),
+    )
+
+
+def _pace(pace: PaceCheck | None) -> PaceFactsBody | None:
+    return (
+        None
         if pace is None
         else PaceFactsBody(
             basis=pace.basis,
@@ -183,8 +251,13 @@ def _facts(facts: TriggerFacts) -> TriggerFactsBody:
             direction=pace.direction,
             limit_s_per_km=pace.limit_s_per_km,
             fired=pace.fired,
-        ),
-        heart_rate=None
+        )
+    )
+
+
+def _heart_rate(heart_rate: HeartRateCheck | None) -> HeartRateFactsBody | None:
+    return (
+        None
         if heart_rate is None
         else HeartRateFactsBody(
             average_bpm=heart_rate.average_bpm,
@@ -192,7 +265,7 @@ def _facts(facts: TriggerFacts) -> TriggerFactsBody:
             over_bpm=heart_rate.over_bpm,
             limit_bpm=heart_rate.limit_bpm,
             fired=heart_rate.fired,
-        ),
+        )
     )
 
 

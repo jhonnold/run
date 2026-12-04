@@ -1373,6 +1373,16 @@ class SqlAdjustmentStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def by_key(self, key: str) -> Adjustment | None:
+        """The adjustment of a cause, in any status. None when code has not handled the cause."""
+        query = select(AdjustmentRow).where(AdjustmentRow.trigger_key == key)
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).one_or_none()
+                return None if row is None else _adjustment(row)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def list(self) -> tuple[Adjustment, ...]:
         """The newest adjustments first."""
         query = select(AdjustmentRow).order_by(AdjustmentRow.at.desc(), AdjustmentRow.id.desc())
