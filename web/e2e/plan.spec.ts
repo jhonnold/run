@@ -271,3 +271,148 @@ test("Today shows the approved plan's session, rest day and week total as the Pl
   await expect(item.locator("b")).toHaveText(name ?? "");
   await expect(item.locator(".muted")).toHaveText(detail);
 });
+
+interface Session {
+  on: string;
+  run_type: string;
+  distance_m: number;
+}
+
+interface EventPlanBody {
+  active: { starts_on: string; event: { run_on: string }; sessions: Session[] };
+  pending: unknown;
+}
+
+/** The ISO date some days after an ISO date. */
+function addDays(isoDate: string, days: number): string {
+  const day = morningOf(isoDate);
+  day.setDate(day.getDate() + days);
+  const month = String(day.getMonth() + 1).padStart(2, "0");
+  const date = String(day.getDate()).padStart(2, "0");
+  return `${String(day.getFullYear())}-${month}-${date}`;
+}
+
+/** The number of the plan week that holds an ISO date, from 1. */
+function weekOf(startsOn: string, isoDate: string): number {
+  const days = Math.round(
+    (morningOf(isoDate).getTime() - morningOf(startsOn).getTime()) / 86_400_000,
+  );
+  return Math.floor(days / 7) + 1;
+}
+
+test("tune-up races: the runner adds two, each stays as a fixed session through the next change, and removes one", async ({
+  page,
+  request,
+}) => {
+  async function sessions(): Promise<EventPlanBody["active"]> {
+    const body = (await (
+      await request.get("/api/plans")
+    ).json()) as EventPlanBody;
+    expect(body.pending).toBeNull();
+    return body.active;
+  }
+  const on = (all: Session[], day: string) => all.filter((s) => s.on === day);
+  const plan = await sessions();
+  const startsOn = plan.starts_on;
+  // The demo: a 10K four weeks before the goal event.
+  const tenK = addDays(plan.event.run_on, -28);
+  const tenKWeek = weekOf(startsOn, tenK);
+  expect(tenKWeek).toBe(12);
+  // A 5K on the day after the threshold run of week 2.
+  const threshold = plan.sessions.find(
+    (s) => s.run_type === "threshold" && weekOf(startsOn, s.on) === 2,
+  );
+  expect(threshold).toBeDefined();
+  const dayBefore = threshold?.on ?? "";
+  const fiveK = addDays(dayBefore, 1);
+  expect(weekOf(startsOn, fiveK)).toBe(2);
+  expect(on(plan.sessions, fiveK).map((s) => s.run_type)).not.toContain("race");
+
+  const skeleton = page.getByRole("region", { name: "Skeleton by week" });
+  const tenKRow = skeleton.getByRole("row").nth(tenKWeek);
+  const card = page.getByRole("region", { name: "Tune-up races" });
+
+  /** Add a tune-up race on the Plan page, then approve the new plan. */
+  async function add(name: string, distance: string, date: string) {
+    await page.goto("/plan");
+    await page.getByRole("button", { name: "Add tune-up race" }).click();
+    const form = page.getByRole("dialog", { name: "Add a tune-up race" });
+    await expect(form.getByLabel("Goal time")).toHaveCount(0);
+    await form.getByLabel("Name").fill(name);
+    await form.getByLabel("Distance").selectOption(distance);
+    await form.getByLabel("Date").fill(date);
+    await form.getByRole("button", { name: "Save and rebuild" }).click();
+    await approve();
+  }
+
+  /** Approve the new plan of the rebuild from its build dialog. */
+  async function approve() {
+    const build = page.getByRole("dialog", {
+      name: "New plan ready to review",
+    });
+    await build.getByRole("button", { name: "Review and approve" }).click();
+    const banner = page.getByRole("region", { name: "New plan" });
+    await expect(banner).toContainText(
+      "New event plan waiting for your approval",
+    );
+    await banner.getByRole("button", { name: "Approve" }).click();
+    await expect(banner).toBeHidden();
+  }
+
+  await page.goto("/plan");
+  await expect(card).toContainText("No tune-up races.");
+  await expect(tenKRow).toHaveText(new RegExp(`^${String(tenKWeek)}Mon `));
+  await expect(tenKRow).not.toContainText("10K");
+
+  // AC1: the tune-up race shows on its date as a fixed session.
+  await add("City 10K", "10K", tenK);
+  await expect(tenKRow).toContainText(/ · 10K [A-Z][a-z]{2} \d+/);
+  await expect(card.getByRole("listitem")).toHaveText([
+    /^City 10K · 10K · \w{3} \w{3} \d+ · fixed session/,
+  ]);
+  let active = await sessions();
+  expect(on(active.sessions, tenK)).toEqual([
+    expect.objectContaining({ run_type: "race", distance_m: 10_000 }),
+  ]);
+
+  // AC2: no hard run on the day before the tune-up race. AC3: the 10K stays.
+  await add("Parkrun 5K", "5K", fiveK);
+  active = await sessions();
+  expect(on(active.sessions, fiveK)).toEqual([
+    expect.objectContaining({ run_type: "race", distance_m: 5000 }),
+  ]);
+  expect(on(active.sessions, dayBefore).map((s) => s.run_type)).toEqual([
+    "easy",
+  ]);
+  expect(on(active.sessions, tenK)).toEqual([
+    expect.objectContaining({ run_type: "race", distance_m: 10_000 }),
+  ]);
+  const weekTwo = page
+    .getByRole("region", { name: "Detail window" })
+    .getByRole("region", { name: "Week 2" });
+  const raceDay = weekTwo
+    .getByRole("listitem")
+    .nth(
+      Math.round(
+        (morningOf(fiveK).getTime() -
+          morningOf(addDays(startsOn, 7)).getTime()) /
+          86_400_000,
+      ),
+    );
+  await expect(raceDay).toContainText(/RACEParkrun 5K3\.1 mi · fixed session/);
+  await expect(card.getByRole("listitem")).toHaveCount(2);
+
+  // AC4: the runner removes the 10K. AC3: the 5K stays.
+  const tenKItem = card.getByRole("listitem").filter({ hasText: "City 10K" });
+  await tenKItem.getByRole("button", { name: "Remove" }).click();
+  await tenKItem.getByRole("button", { name: "Remove and rebuild" }).click();
+  await approve();
+  await expect(card.getByRole("listitem")).toHaveText([/^Parkrun 5K · 5K · /]);
+  await expect(tenKRow).toHaveText(new RegExp(`^${String(tenKWeek)}Mon `));
+  await expect(tenKRow).not.toContainText("10K");
+  active = await sessions();
+  expect(on(active.sessions, tenK)).toEqual([]);
+  expect(active.sessions.filter((s) => s.run_type === "race")).toEqual([
+    expect.objectContaining({ on: fiveK, distance_m: 5000 }),
+  ]);
+});
