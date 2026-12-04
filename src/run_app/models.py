@@ -721,9 +721,10 @@ class RunType(StrEnum):
 class SessionState(StrEnum):
     """The state of a session: planned, completed, partial, missed or skipped.
 
-    Skipped means that a disruption or your own choice excused the session. A hand mark or a link
-    completes a session. A run session is partial when its activity covers less than 80% of the
-    planned distance. A session is missed when its day ends with no activity and no hand mark.
+    Skipped means that a disruption, the first week of a recovery block or your own choice excused
+    the session. A hand mark or a link completes a session. A run session is partial when its
+    activity covers less than 80% of the planned distance. A session is missed when its day ends
+    with no activity and no hand mark.
     """
 
     PLANNED = "planned"
@@ -786,7 +787,7 @@ class EquipmentProfile(StrEnum):
 
 @dataclass(frozen=True)
 class HandMark:
-    """The runner's statement that they did a lifting session, with its duration.
+    """The runner's statement that they did a lifting or mobility session, with its duration.
 
     `at` is when they marked it, in UTC.
     """
@@ -854,6 +855,19 @@ class LinkChoices:
 
 
 @dataclass(frozen=True)
+class MobilitySession:
+    """A session of mobility work on one date, with a duration and no distance. It links to no
+    activity: a hand mark completes it."""
+
+    on: date
+    minutes: int
+    description: str = ""
+    id: int | None = None
+    state: SessionState = SessionState.PLANNED
+    mark: HandMark | None = None
+
+
+@dataclass(frozen=True)
 class Proposal:
     """A plan that Claude returns: the skeleton weeks and the sessions of the detail window.
 
@@ -863,11 +877,13 @@ class Proposal:
     weeks: tuple[SkeletonWeek, ...]
     sessions: tuple[RunSession, ...]
     lifts: tuple[LiftingSession, ...] = ()
+    mobility: tuple[MobilitySession, ...] = ()
 
 
 class PlanKind(StrEnum):
     EVENT = "event"
     MAINTENANCE = "maintenance"
+    RECOVERY = "recovery"
 
 
 class PlanState(StrEnum):
@@ -884,7 +900,8 @@ class Plan:
     """A stored plan. `baseline_weekly_m` is the baseline weekly volume when the plan was built.
 
     An event plan has an event. A maintenance plan has none, and keeps the weekly volume target of
-    its build. Times are UTC with no offset.
+    its build. A recovery block has none either: its goal event is in its `EventResult`. Times are
+    UTC with no offset.
     """
 
     id: int
@@ -899,6 +916,7 @@ class Plan:
     approved_at: datetime | None = None
     lifts: tuple[LiftingSession, ...] = ()
     weekly_target_m: float | None = None
+    mobility: tuple[MobilitySession, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -907,6 +925,28 @@ class Plans:
 
     active: Plan | None
     pending: Plan | None
+
+
+@dataclass(frozen=True)
+class EventResult:
+    """The goal event of a recovery block, and the run that finished it, if code found one."""
+
+    plan_id: int
+    event: Event
+    activity: Activity | None
+
+    @property
+    def met(self) -> bool | None:
+        """Whether the finish time is at most the goal. None with no finish."""
+        return None if self.activity is None else self.activity.duration_s <= self.event.goal_s
+
+
+class RecoveryLength(StrEnum):
+    """The length of the recovery block: by the event distance, 1 week or 2 weeks."""
+
+    BY_DISTANCE = "by_distance"
+    ONE_WEEK = "one_week"
+    TWO_WEEKS = "two_weeks"
 
 
 class Guardrail(StrEnum):
@@ -1186,6 +1226,8 @@ class NoCheck(StrEnum):
     UNLINKED = "unlinked"
     """No run session of the active plan links to the activity."""
     RACE = "race"
+    RECOVERY = "recovery"
+    """A recovery block gets no adjustment."""
     NO_PACE_ZONES = "no_pace_zones"
     NO_FILE = "no_file"
     """A hard session's reps come from the stored activity file, and none is stored."""

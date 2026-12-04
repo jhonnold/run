@@ -1871,6 +1871,7 @@ const NO_CHECKS = [
   "strength",
   "unlinked",
   "race",
+  "recovery",
   "no_pace_zones",
   "no_file",
   "no_reps",

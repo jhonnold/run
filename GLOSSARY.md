@@ -18,7 +18,7 @@ The finish time range that code predicts for an event from the most recent resul
 
 ## Plan
 
-The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active.
+The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active. Code starts a recovery block, and the maintenance plan after it, with no approval.
 
 _Avoid:_ program, schedule.
 
@@ -32,7 +32,7 @@ A plan with no event. It holds a weekly volume target and rolls forward 4 weeks 
 
 ## Recovery block
 
-A plan of 1 to 2 easy weeks that follows a goal event. The maintenance plan starts when it ends.
+A plan of 1 or 2 easy weeks that code builds after a goal event: easy runs only, mobility in place of lifting in week 1, and every session of week 1 optional. Settings sets its length: by distance (1 week up to 10K, else 2), 1 week or 2 weeks. The maintenance plan starts on the day after it ends.
 
 ## Skeleton
 
@@ -56,9 +56,13 @@ The one hard session of each week of a maintenance plan: a threshold run of at m
 
 ## Session
 
-One planned unit of training on one date. A session is a run session or a lifting session.
+One planned unit of training on one date. A session is a run session, a lifting session or a mobility session.
 
 _Avoid:_ workout (Garmin and Hevy use that word for their own records).
+
+## Mobility session
+
+A session of mobility work with a duration and no distance. It links to no activity: a hand mark completes it. It is not sent to Hevy and does not count toward load.
 
 ## Fixed session
 
@@ -90,7 +94,7 @@ The sets of the lifting sessions of one week. The skeleton gives it for every we
 
 ## Session state
 
-The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption or your own choice excused the session. A hand mark or a link completes a session. A run session is partial when its activity covers less than 80% of the planned distance. A session is missed when its day ends with no activity and no hand mark.
+The state of a session: planned, completed, partial, missed or skipped. Skipped means that a disruption, the first week of a recovery block or your own choice excused the session. A hand mark or a link completes a session. A run session is partial when its activity covers less than 80% of the planned distance. A session is missed when its day ends with no activity and no hand mark.
 
 ## Activity
 
@@ -144,9 +148,13 @@ A pace range for one type of run. Code calculates the pace zones from a recent r
 
 ## Result
 
-The distance, time and date of a race or time trial that you log, from a Garmin activity or by hand. The pace zones come from the most recent result.
+The distance, time and date of a race or time trial that you log, from a Garmin activity or by hand. The pace zones come from the most recent result. An event result is a result.
 
 _Avoid:_ time trial result, race (as the general term).
+
+## Event result
+
+The finish of the goal event: the run on its date of about its distance. It counts as a result at the event distance, so the pace zones come from it.
 
 ## Heart rate zone
 
@@ -178,7 +186,7 @@ The list of gear that a lifting session can use. The home gym profile holds the 
 
 ## Hand mark
 
-Your statement that you did a lifting session, with its duration. It completes the session until you undo it. An activity that links later does not count it twice.
+Your statement that you did a lifting session or a mobility session, with its duration. It completes the session until you undo it. An activity that links later does not count it twice.
 
 _Avoid:_ manual completion.
 

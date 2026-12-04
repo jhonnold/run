@@ -485,6 +485,12 @@ def _linked_plan(long_run_s_per_km: float) -> FakePlanStore:
     return FakePlanStore(FakePlanBuildStore(), plan)
 
 
+def _recovery(plans: FakePlanStore) -> FakePlanStore:
+    """The same active plan as a recovery block."""
+    plans.plans[0] = replace(plans.plans[0], kind=PlanKind.RECOVERY)
+    return plans
+
+
 THRESHOLD = _zone(PaceZoneName.THRESHOLD)
 IN_ZONE_REP = ReviewLap(
     "Rep 1", 1000, THRESHOLD.slow_s_per_km, score=RepScore(RepVerdict.IN_ZONE, 0)
@@ -509,6 +515,11 @@ EASY_MISSED = replace(
             lambda: Adjust(plans=_linked_plan(EASY_FAST + 1), reps=(IN_ZONE_REP,)),
             [],
             id="linked runs on target",
+        ),
+        pytest.param(
+            lambda: Adjust(plans=_recovery(_linked_plan(EASY_FAST - 16)), reps=(IN_ZONE_REP,)),
+            [],
+            id="recovery block, a run too fast",
         ),
         pytest.param(
             lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), EASY_MISSED)),
@@ -836,6 +847,12 @@ def _on_target_beside_a_missed_threshold_run() -> Adjust:
     [
         pytest.param(Adjust, 9, (NoCheck.STRENGTH, None, None), id="strength"),
         pytest.param(Adjust, 8, (NoCheck.UNLINKED, None, None), id="unlinked run"),
+        pytest.param(
+            lambda: Adjust(plans=_recovery(_linked_plan(EASY_FAST - 16))),
+            2,
+            (NoCheck.RECOVERY, None, None),
+            id="recovery block",
+        ),
         pytest.param(
             _on_target_beside_a_missed_threshold_run,
             2,
