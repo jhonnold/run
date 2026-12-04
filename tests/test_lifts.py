@@ -7,6 +7,7 @@ from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.errors import (
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    InvalidHandMarkError,
     InvalidProposalError,
     LiftNotChangeableError,
     LiftRebuildFailedError,
@@ -22,6 +23,7 @@ from run_app.models import (
     ExerciseKey,
     Guardrail,
     GuardrailFailure,
+    HandMark,
     HomeGym,
     LiftExercise,
     LiftingSession,
@@ -233,3 +235,44 @@ def test_only_a_planned_lift_from_today_on_in_the_active_or_new_plan_can_switch(
     assert isinstance(setup.proposer, FakeLiftProposer)
     assert setup.proposer.requests == []
     assert setup.plans.rebuilds == []
+
+
+def test_mark() -> None:
+    setup = Setup()
+
+    plans = setup.manager.mark(FRIDAY, 40)
+
+    old, marked = setup.before[0], setup.lift(FRIDAY)
+    assert (marked.state, marked.mark) == (SessionState.COMPLETED, HandMark(40, NOW))
+    assert marked == replace(old.lifts[1], state=SessionState.COMPLETED, mark=HandMark(40, NOW))
+    assert plans.active == replace(old, lifts=(old.lifts[0], marked))
+
+
+def test_unmark() -> None:
+    setup = Setup()
+    setup.manager.mark(FRIDAY, 40)
+
+    plans = setup.manager.unmark(FRIDAY)
+
+    assert setup.lift(FRIDAY) == setup.before[0].lifts[1]
+    assert setup.plans.plans == setup.before
+    assert plans.active == setup.before[0]
+
+
+def test_only_a_planned_lift_of_the_active_plan_can_be_marked() -> None:
+    setup = Setup()
+    for minutes in (0, 301):
+        with pytest.raises(InvalidHandMarkError, match="1 to 300 min"):
+            setup.manager.mark(FRIDAY, minutes)
+    with pytest.raises(LiftNotChangeableError, match="active plan"):
+        setup.manager.mark(251, 40)
+    with pytest.raises(LiftNotChangeableError, match="no hand mark"):
+        setup.manager.unmark(FRIDAY)
+    setup.manager.mark(FRIDAY, 300)
+    with pytest.raises(LiftNotChangeableError, match="already completed"):
+        setup.manager.mark(FRIDAY, 40)
+    for session_id in (999, TUESDAY_RUN):
+        with pytest.raises(SessionNotFoundError):
+            setup.manager.mark(session_id, 40)
+        with pytest.raises(SessionNotFoundError):
+            setup.manager.unmark(session_id)
