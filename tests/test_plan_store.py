@@ -33,6 +33,7 @@ from run_app.models import (
     BuildState,
     BuildTry,
     EquipmentProfile,
+    EventResult,
     Guardrail,
     GuardrailFailure,
     HandMark,
@@ -55,13 +56,16 @@ from run_app.models import (
     Weekday,
 )
 from run_app.plan import week_of
+from run_app.recovery import block_start, recovery_block
 from tests.fakes import FakeAdjustmentStore, FakePlanBuildStore, FakePlanStore, a_run, a_strength
 from tests.plans import (
     HALF,
+    MAINTENANCE_TEMPLATE,
     MILE_M,
     RACE_A,
     RACE_B,
     STARTS_ON,
+    ZONES,
     day,
     design_plan,
     maintenance_plan,
@@ -818,3 +822,105 @@ def test_an_adjustment_cannot_move_a_session_of_another_plan(migrated_engine: En
 
     assert (plans.get(plan.id), plans.get(copy.id)) == (plan, copy)
     assert adjustments.list()[0].status is AdjustmentStatus.RUNNING
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_recovery_block_replaces_the_active_event_plan_and_keeps_its_result(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    fakes = FakePlanBuildStore()
+    builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
+    plans = SqlPlanStore(migrated_engine) if sql else FakePlanStore(fakes)
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    event_plan = plans.approve(pending.id, AT)
+    starts_on = block_start(HALF.run_on)
+    block = recovery_block(starts_on, 2, MAINTENANCE_TEMPLATE, ZONES, 64_000, today=starts_on)
+    assert plans.event_result() is None
+
+    added = plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT)
+
+    assert added is not None
+    assert added == plans.active()
+    assert (added.kind, added.event, added.starts_on) == (PlanKind.RECOVERY, None, starts_on)
+    assert _without_ids(Proposal(added.weeks, added.sessions)) == Proposal(
+        block.weeks, block.sessions
+    )
+    assert [replace(m, id=None) for m in added.mobility] == list(block.mobility)
+    assert plans.get(event_plan.id) == replace(event_plan, state=PlanState.REPLACED)
+    # A second start finds the event plan replaced, and writes nothing.
+    assert plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT) is None
+    assert plans.active() == added
+    assert plans.event_result() == EventResult(added.id, HALF, None)
+    race = _ran(3001, HALF.run_on, 21_300)
+    SqlActivityStore(migrated_engine).upsert([race])
+    if isinstance(plans, FakePlanStore):
+        plans.activities[3001] = race
+    plans.save_event_activity(added.id, 3001)
+    assert plans.event_result() == EventResult(added.id, HALF, race)
+    # A maintenance plan replaces the block, which keeps its result. It starts no block.
+    maintenance = plans.add_pending(
+        _built(builds, PlanKind.MAINTENANCE), maintenance_plan(), STARTS_ON, BASELINE_M, AT
+    )
+    maintenance = plans.approve(maintenance.id, AT + timedelta(days=14))
+    assert plans.event_result() == EventResult(added.id, HALF, race)
+    assert plans.add_recovery(maintenance.id, block, starts_on, 64_000, AT) is None
+    assert plans.active() == maintenance
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_mobility_session_keeps_its_mark_and_its_state(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    fakes = FakePlanBuildStore()
+    builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
+    plans = SqlPlanStore(migrated_engine) if sql else FakePlanStore(fakes)
+    event_plan = plans.approve(
+        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id, AT
+    )
+    starts_on = block_start(HALF.run_on)
+    block = recovery_block(starts_on, 1, MAINTENANCE_TEMPLATE, ZONES, 64_000, today=starts_on)
+    plan = plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT)
+    assert plan is not None
+    tuesday, thursday = plan.mobility
+
+    marked = plans.save_mobility(replace(tuesday, state=SessionState.COMPLETED, mark=MARK))
+    # The marked session stays completed. The other one takes its new state.
+    plans.save_links(
+        plan.id,
+        [],
+        [],
+        mobility=[
+            replace(marked, state=SessionState.SKIPPED),
+            replace(thursday, state=SessionState.SKIPPED),
+            # The id of a run: it is no mobility session, so it is skipped.
+            replace(thursday, id=plan.sessions[0].id, state=SessionState.SKIPPED),
+        ],
+    )
+
+    assert _active(plans).mobility == (marked, replace(thursday, state=SessionState.SKIPPED))
+    assert marked.mark == MARK
+    assert _active(plans).sessions == plan.sessions
+    with pytest.raises(SessionNotFoundError):
+        plans.save_mobility(replace(tuesday, id=plan.sessions[0].id))
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_the_latest_build_on_a_plan(migrated_engine: Engine, *, sql: bool) -> None:
+    sql_builds = SqlPlanBuildStore(migrated_engine)
+    plan_id = (
+        SqlPlanStore(migrated_engine)
+        .add_pending(_built(sql_builds), maintenance_plan(), STARTS_ON, BASELINE_M, AT)
+        .id
+    )
+    builds = sql_builds if sql else FakePlanBuildStore()
+    assert builds.latest_on(plan_id) is None
+    ids: list[int] = []
+    for _ in range(2):
+        build = builds.start_maintenance(BASELINE_M, plan_id, AT)
+        builds.finish(build.id, BuildState.FAILED, AT)
+        ids.append(build.id)
+    builds.start_maintenance(BASELINE_M, None, AT)
+
+    latest = builds.latest_on(plan_id)
+    assert latest is not None
+    assert (latest.id, latest.state) == (ids[-1], BuildState.FAILED)

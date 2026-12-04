@@ -349,9 +349,11 @@ def test_a_downgrade_to_0018_drops_the_adjustments(database_path: Path) -> None:
     with engine.begin() as connection:
         config.attributes["connection"] = connection
         command.downgrade(config, "0018")
+        # Raw SQL: the plan table of 0018 has no column of later revisions.
+        states = connection.execute(text("SELECT state FROM plan")).scalars().all()
 
     assert "adjustment" not in inspect(engine).get_table_names()
-    assert SqlPlanStore(engine).active() is not None
+    assert states == ["active"]
     engine.dispose()
 
 
@@ -378,4 +380,44 @@ def test_a_downgrade_to_0019_drops_the_trigger_facts(database_path: Path) -> Non
     assert reasons == ["Moved."]
     columns = {c["name"] for c in inspect(engine).get_columns("adjustment")}
     assert "trigger_facts" not in columns
+    engine.dispose()
+
+
+def test_a_downgrade_deletes_the_recovery_blocks_and_mobility_and_keeps_the_event_plan(
+    database_path: Path,
+) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011 + _BUILD_0011)
+    _upgrade(
+        engine,
+        "0021",
+        """
+        UPDATE plan SET state = 'replaced' WHERE id = 1;
+        INSERT INTO plan (id, kind, state, event_id, starts_on, baseline_weekly_m, created_at,
+            approved_at, garmin_id) VALUES (2, 'recovery', 'active', 1, '2027-03-29', 64000,
+            '2027-03-29 05:00:00', '2027-03-29 05:00:00', 3001);
+        INSERT INTO plan_week VALUES (2, 2, 1, '2027-03-29', 'base', 38400, 0, 0);
+        INSERT INTO plan_session (id, plan_id, week_id, on_date, kind, description, state, minutes)
+            VALUES (2, 2, 2, '2027-03-30', 'mobility', 'Mobility', 'planned', 20);
+        INSERT INTO plan_build (id, state, tries, failures, started_at, kind, base_plan_id)
+            VALUES (2, 'failed', 1, '[]', '2027-04-12 05:00:00', 'maintenance', 2);
+        INSERT INTO recovery_length VALUES (1, 'one_week');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0020")
+        plans = connection.execute(text("SELECT id, kind FROM plan")).all()
+        sessions = connection.execute(text("SELECT id FROM plan_session")).all()
+        bases = connection.execute(text("SELECT id, base_plan_id FROM plan_build")).all()
+
+    assert (plans, sessions, bases) == ([(1, "event")], [(1,)], [(1, None), (2, None)])
+    tables = inspect(engine)
+    assert "recovery_length" not in tables.get_table_names()
+    assert "garmin_id" not in {column["name"] for column in tables.get_columns("plan")}
+    assert "minutes" not in {column["name"] for column in tables.get_columns("plan_session")}
+    # The adjustment log of 0019 and 0020 stays.
+    assert "trigger_facts" in {column["name"] for column in tables.get_columns("adjustment")}
     engine.dispose()

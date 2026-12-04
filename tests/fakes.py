@@ -33,6 +33,7 @@ from run_app.models import (
     BuildTry,
     ClaudeLogin,
     Event,
+    EventResult,
     ExerciseKey,
     GarminFetch,
     GarminResponse,
@@ -42,6 +43,7 @@ from run_app.models import (
     HomeGym,
     LiftingSession,
     LiftRequest,
+    MobilitySession,
     Plan,
     PlanBuild,
     PlanKind,
@@ -457,6 +459,11 @@ class FakePlanBuildStore:
     def latest(self) -> PlanBuild | None:
         return self.builds[max(self.builds)] if self.builds else None
 
+    def latest_on(self, base_plan_id: int) -> PlanBuild | None:
+        return next(
+            (b for b in reversed(self.builds.values()) if b.base_plan_id == base_plan_id), None
+        )
+
     def abandon_running(self, at: datetime, error: str) -> None:
         for build in list(self.builds.values()):
             if build.state is BuildState.RUNNING:
@@ -478,6 +485,11 @@ class FakePlanStore:
         self.rebuilds: list[tuple[int, int, datetime]] = []
         self.saved_links: list[tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]] = []
         self.unplanned: dict[int, datetime] = {}
+        self.events: dict[int, Event] = {}
+        """The goal event of each recovery block, by its plan id."""
+        self.event_activities: dict[int, int] = {}
+        self.activities: dict[int, Activity] = {}
+        """The stored activities that an event result can read, by Garmin id."""
 
     def add_pending(
         self,
@@ -554,7 +566,11 @@ class FakePlanStore:
         return saved
 
     def save_links(
-        self, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+        self,
+        plan_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        mobility: Sequence[MobilitySession] = (),
     ) -> None:
         """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
 
@@ -578,6 +594,7 @@ class FakePlanStore:
             plan,
             sessions=tuple(linked(s) for s in plan.sessions),
             lifts=tuple(linked(lift) for lift in plan.lifts),
+            mobility=tuple(_mobility_state(m, mobility) for m in plan.mobility),
         )
 
     def unplanned_by_hand(self) -> frozenset[int]:
@@ -635,6 +652,70 @@ class FakePlanStore:
 
     def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
         self.rebuilds.append((session_id, tries, at))
+
+    def add_recovery(
+        self,
+        event_plan_id: int,
+        proposal: Proposal,
+        starts_on: date,
+        baseline_weekly_m: float,
+        at: datetime,
+    ) -> Plan | None:
+        """Like the database: None unless the event plan is the active event plan. The sessions
+        get new ids."""
+        event_plan = self.get(event_plan_id)
+        if (
+            event_plan is None
+            or event_plan.state is not PlanState.ACTIVE
+            or event_plan.kind is not PlanKind.EVENT
+            or event_plan.event is None
+        ):
+            return None
+        self._set(event_plan_id, state=PlanState.REPLACED)
+        old = [s.id or 0 for p in self.plans for s in (*p.sessions, *p.lifts, *p.mobility)]
+        ids = count(max(old, default=0) + 1)
+        plan = Plan(
+            len(self.plans) + 1,
+            PlanKind.RECOVERY,
+            PlanState.ACTIVE,
+            None,
+            starts_on,
+            baseline_weekly_m,
+            proposal.weeks,
+            tuple(replace(s, id=next(ids)) for s in proposal.sessions),
+            at,
+            approved_at=at,
+            mobility=tuple(replace(m, id=next(ids)) for m in proposal.mobility),
+        )
+        self.plans.append(plan)
+        self.events[plan.id] = event_plan.event
+        return plan
+
+    def save_event_activity(self, plan_id: int, garmin_id: int) -> None:
+        self.event_activities[plan_id] = garmin_id
+
+    def event_result(self) -> EventResult | None:
+        """Like the database: the recovery block approved last, active or replaced."""
+        blocks = [
+            p
+            for p in self.plans
+            if p.kind is PlanKind.RECOVERY and p.state in {PlanState.ACTIVE, PlanState.REPLACED}
+        ]
+        if not blocks:
+            return None
+        block = max(blocks, key=lambda p: (p.approved_at or p.created_at, p.id))
+        garmin_id = self.event_activities.get(block.id)
+        activity = None if garmin_id is None else self.activities.get(garmin_id)
+        return EventResult(block.id, self.events[block.id], activity)
+
+    def save_mobility(self, mobility: MobilitySession) -> MobilitySession:
+        plan = next((p for p in self.plans if mobility.id in {m.id for m in p.mobility}), None)
+        if plan is None or mobility.id is None:
+            raise SessionNotFoundError
+        saved = replace(mobility, on=next(m.on for m in plan.mobility if m.id == mobility.id))
+        own = tuple(saved if m.id == mobility.id else m for m in plan.mobility)
+        self.plans[self.plans.index(plan)] = replace(plan, mobility=own)
+        return saved
 
     def _set(self, plan_id: int, **changes: PlanState | datetime) -> Plan:
         index = next(i for i, p in enumerate(self.plans) if p.id == plan_id)
@@ -783,6 +864,15 @@ def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:
         return None
     s = replace(s, id=None, state=SessionState.PLANNED, activity=None, manual_link=False)
     return replace(s, mark=None) if isinstance(s, LiftingSession) else s
+
+
+def _mobility_state(old: MobilitySession, new: Sequence[MobilitySession]) -> MobilitySession:
+    """The new state of the mobility session, as `save_links` stores it: a marked one stays
+    completed."""
+    s = next((m for m in new if m.id is not None and m.id == old.id), None)
+    if s is None or (old.mark is not None and s.state is not SessionState.COMPLETED):
+        return old
+    return replace(old, state=s.state)
 
 
 class FakeReplacedMeanwhilePlanStore(FakePlanStore):
