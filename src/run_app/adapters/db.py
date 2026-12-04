@@ -748,10 +748,39 @@ class SqlPlanStore:
                 session.add_all(_exercise_rows(row.id, lift))
                 session.flush()
                 exercises = _exercises(session, PlanExerciseRow.session_id == row.id)
-                saved = _lift(row, exercises.get(row.id, ()))
+                saved = _lift(row, exercises.get(row.id, ()), _linked(session, [row]))
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         return saved
+
+    def save_links(
+        self, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+    ) -> None:
+        """Store the linked activity and the state of each session, by its id, in one transaction.
+
+        Only the active plan changes: when an approve came first, nothing does. An unknown id is
+        skipped. A lift with a hand mark stays completed. Every link goes to NULL first, so that
+        an activity that moves from one session to another does not break the unique index.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                plan = session.get(PlanRow, plan_id)
+                if plan is None or plan.state != PlanState.ACTIVE.value:
+                    return
+                rows = [
+                    (row, s)
+                    for s in (*runs, *lifts)
+                    if s.id is not None and (row := session.get(PlanSessionRow, s.id)) is not None
+                ]
+                for row, _ in rows:
+                    row.garmin_id = None
+                session.flush()
+                for row, s in rows:
+                    row.garmin_id = None if s.activity is None else s.activity.garmin_id
+                    if row.marked_at is None or s.state is SessionState.COMPLETED:
+                        row.state = s.state.value
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
 
     def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
         """Count the calls to Claude of one rebuild of the lifting session."""
@@ -792,27 +821,25 @@ def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Propos
     session.add_all(weeks.values())
     session.flush()
 
-    def session_row(on: date, kind: str, description: str, state: SessionState) -> PlanSessionRow:
-        week = weeks[week_of(starts_on, on)]
+    def session_row(kind: str, s: RunSession | LiftingSession) -> PlanSessionRow:
+        week = weeks[week_of(starts_on, s.on)]
         return PlanSessionRow(
             plan_id=week.plan_id,
             week_id=week.id,
-            on_date=on,
+            on_date=s.on,
             kind=kind,
-            description=description,
-            state=state.value,
+            description=s.description,
+            state=s.state.value,
+            garmin_id=None if s.activity is None else s.activity.garmin_id,
         )
 
     for run in proposal.sessions:
-        row = session_row(run.on, "run", run.description, run.state)
+        row = session_row("run", run)
         row.run_type = run.run_type.value
         row.distance_m = run.distance_m
         row.pace_zone = run.pace_zone.value
         session.add(row)
-    lifts = [
-        (session_row(lift.on, "lift", lift.description, lift.state), lift)
-        for lift in proposal.lifts
-    ]
+    lifts = [(session_row("lift", lift), lift) for lift in proposal.lifts]
     for row, lift in lifts:
         _fill_lift_row(row, lift)
     session.add_all(row for row, _ in lifts)
@@ -857,7 +884,23 @@ def _exercises(session: Session, where: ColumnElement[bool]) -> dict[int, list[L
     return exercises
 
 
-def _lift(row: PlanSessionRow, exercises: Sequence[LiftExercise]) -> LiftingSession:
+def _linked(session: Session, rows: Sequence[PlanSessionRow]) -> dict[int, Activity]:
+    """The stored activities that the rows link to, by Garmin id."""
+    ids = [row.garmin_id for row in rows if row.garmin_id is not None]
+    if not ids:
+        return {}
+    found = session.scalars(select(ActivityRow).where(ActivityRow.garmin_id.in_(ids)))
+    return {row.garmin_id: _activity(row) for row in found}
+
+
+def _activity_of(row: PlanSessionRow, linked: dict[int, Activity]) -> Activity | None:
+    """The linked activity of the row. A link whose activity row is gone gives None."""
+    return None if row.garmin_id is None else linked.get(row.garmin_id)
+
+
+def _lift(
+    row: PlanSessionRow, exercises: Sequence[LiftExercise], linked: dict[int, Activity]
+) -> LiftingSession:
     if row.profile is None:
         raise DatabaseUnavailableError
     mark = (
@@ -873,10 +916,11 @@ def _lift(row: PlanSessionRow, exercises: Sequence[LiftExercise]) -> LiftingSess
         SessionState(row.state),
         EquipmentProfile(row.profile),
         mark,
+        _activity_of(row, linked),
     )
 
 
-def _run(row: PlanSessionRow) -> RunSession:
+def _run(row: PlanSessionRow, linked: dict[int, Activity]) -> RunSession:
     if row.run_type is None or row.distance_m is None or row.pace_zone is None:
         raise DatabaseUnavailableError
     return RunSession(
@@ -887,6 +931,7 @@ def _run(row: PlanSessionRow) -> RunSession:
         description=row.description,
         id=row.id,
         state=SessionState(row.state),
+        activity=_activity_of(row, linked),
     )
 
 
@@ -900,6 +945,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         .order_by(PlanSessionRow.on_date, PlanSessionRow.id)
     ).all()
     exercises = _exercises(session, PlanSessionRow.plan_id == row.id)
+    linked = _linked(session, sessions)
     event = None if row.event_id is None else session.get_one(EventRow, row.event_id)
     return Plan(
         id=row.id,
@@ -914,10 +960,12 @@ def _plan(session: Session, row: PlanRow) -> Plan:
             )
             for w in weeks
         ),
-        sessions=tuple(_run(s) for s in sessions if s.kind == "run"),
+        sessions=tuple(_run(s, linked) for s in sessions if s.kind == "run"),
         created_at=_from_db(row.created_at),
         approved_at=None if row.approved_at is None else _from_db(row.approved_at),
-        lifts=tuple(_lift(s, exercises.get(s.id, ())) for s in sessions if s.kind == "lift"),
+        lifts=tuple(
+            _lift(s, exercises.get(s.id, ()), linked) for s in sessions if s.kind == "lift"
+        ),
         weekly_target_m=row.weekly_target_m,
     )
 

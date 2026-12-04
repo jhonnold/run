@@ -118,9 +118,11 @@ def test_a_plan_stored_before_lifting_sessions_and_profiles_loads(database_path:
     squat = LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 11.34)
     assert plan.lifts == (LiftingSession(day(1, 0), (squat,), "Legs", 2),)
     assert plan.lifts[0].profile is EquipmentProfile.HOME
+    assert plan.sessions[0].activity is plan.lifts[0].activity is None
     tables = inspect(engine)
     assert [i["name"] for i in tables.get_indexes("plan_session")] == [
-        "ix_plan_session_plan_id_on_date"
+        "ix_plan_session_plan_id_on_date",
+        "uq_plan_session_plan_id_garmin_id",
     ]
     assert {fk["referred_table"] for fk in tables.get_foreign_keys("plan_session")} == {
         "plan",
@@ -238,4 +240,43 @@ def test_a_downgrade_drops_the_tune_up_races_and_keeps_the_event(database_path: 
 
     assert events == [(1, "Spring Half")]
     assert "tune_up_race" not in inspect(engine).get_table_names()
+    engine.dispose()
+
+
+def test_a_downgrade_to_0015_plans_the_new_states_and_drops_the_link(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(engine, "0012", _LIFT_0012)
+    _upgrade(engine, "0013", _MARK_0013)
+    _upgrade(
+        engine,
+        "0016",
+        """
+        UPDATE plan_session SET state = 'completed', garmin_id = 5 WHERE id = 1;
+        UPDATE plan_session SET garmin_id = 6 WHERE id = 2;
+        INSERT INTO plan_session (id, plan_id, week_id, on_date, kind, description, state,
+            profile, garmin_id)
+            VALUES (3, 1, 1, '2026-12-09', 'lift', '', 'completed', 'home', 7),
+            (4, 1, 1, '2026-12-10', 'lift', '', 'missed', 'home', NULL);
+        INSERT INTO plan_session (id, plan_id, week_id, on_date, kind, run_type, distance_m,
+            pace_zone, description, state)
+            VALUES (5, 1, 1, '2026-12-11', 'run', 'easy', 8047, 'easy', '', 'partial'),
+            (6, 1, 1, '2026-12-12', 'run', 'easy', 8047, 'easy', '', 'skipped');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0015")
+        states = connection.execute(text("SELECT id, state FROM plan_session")).all()
+
+    # Only the lift with a hand mark stays completed.
+    assert states == [(i, "completed" if i == 2 else "planned") for i in range(1, 7)]
+    tables = inspect(engine)
+    assert "garmin_id" not in {column["name"] for column in tables.get_columns("plan_session")}
+    assert [i["name"] for i in tables.get_indexes("plan_session")] == [
+        "ix_plan_session_plan_id_on_date"
+    ]
+    assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
     engine.dispose()

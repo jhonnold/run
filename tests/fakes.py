@@ -31,6 +31,8 @@ from run_app.models import (
     ProposalRequest,
     Recording,
     Result,
+    RunSession,
+    SessionState,
     StoredGarminKey,
     Units,
     WeeklyTemplate,
@@ -391,13 +393,15 @@ class FakePlanStore:
     """Keep plans in a list. A new plan takes the kind, event and target of its build from
     `builds`.
 
-    `rebuilds` holds the session id, tries and time of each lift rebuild.
+    `rebuilds` holds the session id, tries and time of each lift rebuild, and `saved_links` the
+    sessions of each `save_links` that changed a plan.
     """
 
     def __init__(self, builds: FakePlanBuildStore, *plans: Plan) -> None:
         self._builds = builds
         self.plans = list(plans)
         self.rebuilds: list[tuple[int, int, datetime]] = []
+        self.saved_links: list[tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]] = []
 
     def add_pending(
         self,
@@ -472,6 +476,33 @@ class FakePlanStore:
         lifts = tuple(saved if old.id == lift.id else old for old in plan.lifts)
         self.plans[self.plans.index(plan)] = replace(plan, lifts=lifts)
         return saved
+
+    def save_links(
+        self, plan_id: int, runs: Sequence[RunSession], lifts: Sequence[LiftingSession]
+    ) -> None:
+        """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
+
+        The plan is found by its id, not by session ids: a pending plan here keeps the ids of
+        the weeks that it copied."""
+        plan = self.get(plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            return
+        self.saved_links.append((tuple(runs), tuple(lifts)))
+        new = {s.id: s for s in (*runs, *lifts)}
+
+        def linked[S: RunSession | LiftingSession](old: S) -> S:
+            s = new.get(old.id)
+            if s is None:
+                return old
+            keep = isinstance(old, LiftingSession) and old.mark is not None
+            state = old.state if keep and s.state is not SessionState.COMPLETED else s.state
+            return replace(old, activity=s.activity, state=state)
+
+        self.plans[self.plans.index(plan)] = replace(
+            plan,
+            sessions=tuple(linked(s) for s in plan.sessions),
+            lifts=tuple(linked(lift) for lift in plan.lifts),
+        )
 
     def add_rebuild(self, session_id: int, tries: int, at: datetime) -> None:
         self.rebuilds.append((session_id, tries, at))

@@ -266,7 +266,10 @@ class PlanSessionRow(Base):
     """
 
     __tablename__ = "plan_session"
-    __table_args__ = (Index("ix_plan_session_plan_id_on_date", "plan_id", "on_date"),)
+    __table_args__ = (
+        Index("ix_plan_session_plan_id_on_date", "plan_id", "on_date"),
+        Index("uq_plan_session_plan_id_garmin_id", "plan_id", "garmin_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     plan_id: Mapped[int] = mapped_column(ForeignKey("plan.id"))
@@ -281,6 +284,8 @@ class PlanSessionRow(Base):
     profile: Mapped[str | None] = mapped_column(Text)
     marked_at: Mapped[datetime | None]
     marked_min: Mapped[int | None]
+    garmin_id: Mapped[int | None] = mapped_column(BigInteger)
+    """The activity linked to the session, if one. Within a plan, an activity links once."""
 
 
 class PlanExerciseRow(Base):
