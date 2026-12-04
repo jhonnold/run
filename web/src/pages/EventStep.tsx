@@ -7,9 +7,16 @@ import type {
   BuildsClient,
   PaceZonesClient,
   PlansClient,
+  PredictionsClient,
 } from "../api";
-import { EventFields, toGoalEvent } from "../fields/EventFields";
+import {
+  EventFields,
+  distanceOf,
+  goalTooFast,
+  toGoalEvent,
+} from "../fields/EventFields";
 import type { EventDraft } from "../fields/EventFields";
+import { usePrediction } from "../prediction";
 import { useBuild } from "./BuildStatus";
 import { LogResultDialog } from "./LogResultDialog";
 import { usePaceZones } from "./PaceZonesPanel";
@@ -21,6 +28,7 @@ export interface EventStepClients {
   activities: ActivitiesClient;
   plans: PlansClient;
   builds: BuildsClient;
+  predictions: PredictionsClient;
 }
 
 interface EventStepProps {
@@ -51,6 +59,12 @@ export function EventStep({
   const [error, setError] = useState<string | null>(null);
   const event = toGoalEvent(draft);
   const hasZones = zones.kind === "ready" && zones.zones !== null;
+  // A result logged in this step changes the prediction.
+  const prediction = usePrediction(
+    clients.predictions,
+    distanceOf(draft),
+    zones,
+  );
 
   function start(): void {
     if (event === null) return;
@@ -75,7 +89,13 @@ export function EventStep({
         Pick a race, date and goal time. You get an event plan with a skeleton
         and a 2-week detail window.
       </p>
-      <EventFields value={draft} onChange={onChange} />
+      <EventFields
+        value={draft}
+        onChange={onChange}
+        prediction={prediction}
+        onKeep={start}
+        busy={starting}
+      />
       {zones.kind === "ready" && zones.zones === null && (
         <section className="row row--warn" aria-label="Pace zones">
           <span className="row__text">
@@ -153,7 +173,12 @@ export function EventStep({
           <button
             type="button"
             className="button button--primary"
-            disabled={event === null || !hasZones || starting}
+            disabled={
+              event === null ||
+              !hasZones ||
+              starting ||
+              goalTooFast(event, prediction)
+            }
             onClick={start}
           >
             Build my plan

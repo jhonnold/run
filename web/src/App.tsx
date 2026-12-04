@@ -92,7 +92,15 @@ export function App({
             <Route
               path="/setup"
               element={
-                <Setup clients={{ paceZones, activities, plans, builds }} />
+                <Setup
+                  clients={{
+                    paceZones,
+                    activities,
+                    plans,
+                    builds,
+                    predictions,
+                  }}
+                />
               }
             />
             <Route element={<Shell />}>

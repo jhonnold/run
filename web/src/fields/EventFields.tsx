@@ -55,26 +55,24 @@ export function goalTooFast(
   );
 }
 
-const NOTHING = (): void => undefined;
-
 interface EventFieldsProps {
   value: EventDraft;
   onChange: (draft: EventDraft) => void;
   /** The predicted range for the distance of the draft, if any. */
-  prediction?: Prediction | null;
+  prediction: Prediction | null;
   /** Keep a goal faster than the predicted range and start the plan build. */
-  onKeep?: () => void;
+  onKeep: () => void;
   /** A plan build is starting. */
-  busy?: boolean;
+  busy: boolean;
 }
 
 /** The name, distance, date and goal time of a goal event. */
 export function EventFields({
   value,
   onChange,
-  prediction = null,
-  onKeep = NOTHING,
-  busy = false,
+  prediction,
+  onKeep,
+  busy,
 }: EventFieldsProps): ReactElement {
   const id = useId();
   const { units } = useSettings();
