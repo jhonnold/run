@@ -11,6 +11,7 @@ import {
   garminClient,
   paceZonesClient,
   plansClient,
+  predictionsClient,
   settingsClient,
   syncClient,
 } from "./api";
@@ -22,6 +23,7 @@ import type {
   HealthClient,
   PaceZonesClient,
   PlansClient,
+  PredictionsClient,
   RunReviewClient,
   SettingsClient,
   SyncClient,
@@ -55,6 +57,7 @@ interface AppProps {
   paceZones?: PaceZonesClient;
   plans?: PlansClient;
   builds?: BuildsClient;
+  predictions?: PredictionsClient;
   claude?: ClaudeClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
@@ -76,6 +79,7 @@ export function App({
   paceZones = paceZonesClient,
   plans = plansClient,
   builds = buildsClient,
+  predictions = predictionsClient,
   claude = claudeClient,
   mapView = MapView,
   clock = systemClock,
@@ -109,6 +113,7 @@ export function App({
                     activities={activities}
                     plans={plans}
                     builds={builds}
+                    predictions={predictions}
                   />
                 }
               />

@@ -43,6 +43,8 @@ import type {
   PlanBuild,
   Plans,
   PlansClient,
+  Prediction,
+  PredictionsClient,
   ResultEntry,
   RunReview,
   RunSession,
@@ -414,6 +416,22 @@ const LIMITS: GuardrailLimits = {
   reducedRunMaxMin: 30,
 };
 
+/** The predicted range of a half marathon from a 10K in 44:10 and a longest run of 10 km. */
+const PREDICTION: Prediction = {
+  method: "Daniels VDOT equivalent time",
+  distanceM: 21_097.5,
+  timeS: 6045,
+  fastS: 5924,
+  slowS: 6166,
+  goalS: 5940,
+  result: ZONES_10K.result,
+  longestRunM: 10_000,
+};
+
+function predictionsWith(prediction: Prediction | null): PredictionsClient {
+  return { get: () => Promise.resolve(prediction) };
+}
+
 /** Plans kept in memory: approve makes the pending plan active, reject drops it. */
 function plansWith(
   plans: Plans,
@@ -482,6 +500,7 @@ interface Clients {
   paceZones?: PaceZonesClient;
   plans?: PlansClient;
   builds?: BuildsClient;
+  predictions?: PredictionsClient;
   claude?: ClaudeClient;
   mapView?: MapViewComponent;
   now?: Date;
@@ -499,6 +518,7 @@ function renderAt(
     paceZones = paceZonesWith(null),
     plans = plansWith(NO_PLANS),
     builds = buildsWith([null]),
+    predictions = predictionsWith(null),
     claude = claudeWith(LOGGED_IN),
     mapView = FakeMapView,
     now = NOW,
@@ -516,6 +536,7 @@ function renderAt(
         paceZones={paceZones}
         plans={plans}
         builds={builds}
+        predictions={predictions}
         claude={claude}
         mapView={mapView}
         clock={() => now}
@@ -980,6 +1001,7 @@ describe("Plan", () => {
     expect(screen.getByText("1:39:00")).toBeInTheDocument();
     expect(screen.getByText("7:33 /mi")).toBeInTheDocument();
     expect(screen.getByText("Mar 20, 2027")).toBeInTheDocument();
+    expect(screen.queryByText("Predicted")).toBeNull();
     expect(screen.getByText("To go").parentElement).toHaveTextContent(
       "To go16 weeks",
     );
@@ -1048,6 +1070,36 @@ describe("Plan", () => {
     expect(
       screen.getByRole("region", { name: "Skeleton by week" }),
     ).toBeInTheDocument();
+  });
+
+  it("shows the predicted range next to the goal, or none with no prediction", async () => {
+    const plans = plansWith({ active: PLAN, pending: null });
+    renderAt("/plan", { plans, predictions: predictionsWith(PREDICTION) });
+
+    expect(
+      (await screen.findByText("Predicted")).parentElement,
+    ).toHaveTextContent("Predicted1:38:44–1:42:46 from your 10K");
+    cleanup();
+
+    const failed = vi.fn(() => Promise.reject(new Error("No database.")));
+    renderAt("/plan", { plans, predictions: { get: failed } });
+    await waitFor(() => {
+      expect(failed).toHaveBeenCalledWith(21_097.5);
+    });
+    await act(() => Promise.resolve());
+    expect(screen.getByText("Goal")).toBeInTheDocument();
+    expect(screen.queryByText("Predicted")).toBeNull();
+  });
+
+  it("shows why the plans cannot load", async () => {
+    const get = () => Promise.reject(new PlansError("Database unavailable"));
+    renderAt("/plan", { plans: plansWith(NO_PLANS, { get }) });
+
+    expect(await screen.findByText("Database unavailable")).toHaveAttribute(
+      "role",
+      "alert",
+    );
+    expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
   });
 
   it("counts the weeks to go from this week's Monday", async () => {

@@ -11,6 +11,7 @@ import {
   fetchSyncStatus,
   paceZonesClient,
   plansClient,
+  predictionsClient,
   settingsClient,
   syncNow,
 } from "./api";
@@ -791,6 +792,67 @@ describe("the pace zones client", () => {
 
     await expect(paceZonesClient.log({ garminId: 1 })).rejects.toThrow(
       /^Pick a run\.$/,
+    );
+  });
+});
+
+describe("the predictions client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const body = {
+    method: "Daniels VDOT equivalent time",
+    distance_m: 21097.5,
+    time_s: 6045.2,
+    fast_s: 5924,
+    slow_s: 6166,
+    goal_s: 5940,
+    result: {
+      name: "10K",
+      distance_m: 10000,
+      duration_s: 2650,
+      run_on: "2026-10-31",
+      garmin_id: null,
+    },
+    longest_run_m: 10000,
+  };
+
+  it("reads the range for a distance, or none with no result or baseline", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(body)));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(predictionsClient.get(21097.5)).resolves.toEqual({
+      method: "Daniels VDOT equivalent time",
+      distanceM: 21097.5,
+      timeS: 6045.2,
+      fastS: 5924,
+      slowS: 6166,
+      goalS: 5940,
+      result: {
+        name: "10K",
+        distanceM: 10000,
+        durationS: 2650,
+        runOn: "2026-10-31",
+        garminId: null,
+      },
+      longestRunM: 10000,
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/predictions?distance_m=21097.5",
+      undefined,
+    );
+
+    stubFetch(() => Promise.resolve(Response.json(null)));
+    await expect(predictionsClient.get(5000)).resolves.toBeNull();
+  });
+
+  it("fails on a range that is not in whole seconds", async () => {
+    stubFetch(() =>
+      Promise.resolve(Response.json({ ...body, fast_s: 5924.5 })),
+    );
+
+    await expect(predictionsClient.get(21097.5)).rejects.toThrow(
+      "invalid response",
     );
   });
 });

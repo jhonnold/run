@@ -624,9 +624,33 @@ a.activity-name:hover {
   line-height: 1.1;
 }
 
+.kpi__value--warn {
+  color: var(--warn);
+}
+
 .kpi__unit {
   color: var(--muted);
   font-size: 14px;
+}
+
+@media (width >= 1024px) {
+  .kpis--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (width < 1024px) {
+  .kpis--4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpis--4 .kpi:nth-child(3) {
+    border-left: 0;
+  }
+
+  .kpis--4 .kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--border);
+  }
 }
 
 .chart {
