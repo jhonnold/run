@@ -51,7 +51,10 @@ function planLabel(plan: PlanModel): string {
   return `${pending ? "New event plan" : "Event plan"} · ${String(plan.weeks.length)} weeks · starts ${formatDate(plan.startsOn)}`;
 }
 
-/** The plan: the new plan that waits for approval, else the active plan. */
+/**
+ * The plan: the new plan that waits for approval, else the active plan. While a new plan waits
+ * beside the active plan, the runner can switch between the two.
+ */
 export function Plan({
   paceZones,
   activities,
@@ -82,11 +85,16 @@ export function Plan({
   const [dismissed, setDismissed] = useState<number | null>(null);
   // The date of the lifting session on view; the first one until the runner picks another.
   const [liftOn, setLiftOn] = useState<string | null>(null);
+  // The active plan is on view in place of the new plan that waits.
+  const [showActive, setShowActive] = useState(false);
 
   useEffect(reload, [reload]);
 
+  const active = state.kind === "ready" ? state.plans.active : null;
   const shown =
-    state.kind === "ready" ? (state.plans.pending ?? state.plans.active) : null;
+    state.kind === "ready"
+      ? ((showActive ? active : state.plans.pending) ?? active)
+      : null;
   const lift =
     shown?.lifts.find((item) => item.on === liftOn) ?? shown?.lifts[0];
   const pending = state.kind === "ready" ? state.plans.pending : null;
@@ -131,7 +139,13 @@ export function Plan({
         <PendingBanner
           client={plans}
           plan={state.plans.pending}
+          active={active}
+          showActive={showActive}
+          onSwitch={() => {
+            setShowActive(!showActive);
+          }}
           onDecided={(next) => {
+            setShowActive(false);
             setState({ kind: "ready", plans: next });
           }}
         />
@@ -172,6 +186,7 @@ export function Plan({
             setOpen(false);
           }}
           onRejected={(next) => {
+            setShowActive(false);
             setState({ kind: "ready", plans: next });
             setOpen(false);
           }}
@@ -234,13 +249,23 @@ export function Plan({
 interface PendingBannerProps {
   client: PlansClient;
   plan: PlanModel;
+  /** The active plan, which stays active until the runner approves the new plan. */
+  active: PlanModel | null;
+  showActive: boolean;
+  onSwitch: () => void;
   onDecided: (plans: Plans) => void;
 }
 
-/** Approve or reject the new plan. A plan that breaks the guardrails now does not become active. */
+/**
+ * Approve or reject the new plan. A plan that breaks the guardrails now does not become active.
+ * Beside an active plan, the banner switches between the new plan and the active one.
+ */
 function PendingBanner({
   client,
   plan,
+  active,
+  showActive,
+  onSwitch,
   onDecided,
 }: PendingBannerProps): ReactElement {
   const [busy, setBusy] = useState(false);
@@ -265,13 +290,20 @@ function PendingBanner({
     <section className="row row--warn" aria-label="New plan">
       <div className="row__text">
         <span className="row__title">
-          {`New ${plan.kind === "maintenance" ? "maintenance plan" : "plan"} waiting for your approval`}
+          {`New ${plan.kind === "maintenance" ? "maintenance plan" : active === null ? "plan" : "event plan"} waiting for your approval`}
         </span>
         <span className="muted">
-          It passed the guardrails. Approve it to make it your active plan.
+          {active === null
+            ? "It passed the guardrails. Approve it to make it your active plan."
+            : `It passed the guardrails. Your ${active.kind === "maintenance" ? "maintenance plan" : "event plan"} stays active until you approve this one.`}
         </span>
       </div>
       <div className="row__actions">
+        {active !== null && (
+          <button type="button" className="button" onClick={onSwitch}>
+            {showActive ? "Show the new plan" : "Show the active plan"}
+          </button>
+        )}
         <button
           type="button"
           className="button"

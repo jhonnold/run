@@ -4,8 +4,26 @@ import type { Page } from "@playwright/test";
 const METERS_PER_MILE = 1609.344;
 
 interface PlanBody {
+  kind: "event" | "maintenance";
   starts_on: string;
   weekly_target_m: number | null;
+  baseline_weekly_m: number;
+  weeks: { number: number; volume_m: number }[];
+}
+
+interface FitnessBody {
+  weekly_distance_m: number;
+  threshold_s_per_km: number;
+  source: "runs" | "baseline";
+}
+
+/** The local date some days from today, as YYYY-MM-DD. */
+function daysAhead(days: number): string {
+  const day = new Date();
+  day.setDate(day.getDate() + days);
+  const month = String(day.getMonth() + 1).padStart(2, "0");
+  const date = String(day.getDate()).padStart(2, "0");
+  return `${String(day.getFullYear())}-${month}-${date}`;
 }
 
 interface PlansBody {
@@ -28,7 +46,7 @@ async function expectNoEventParts(page: Page): Promise<void> {
 
 // This server's proposer breaks the weekly volume target in week 4 on the first try of each
 // maintenance build. The seed runs 18 miles a week, so a target of 20 is near in every week.
-test("just keep training at 20 miles: the build tries twice, the Plan page shows 4 full weeks, and a new target in Settings makes a new plan to approve", async ({
+test("just keep training at 20 miles: the build tries twice, the Plan page shows 4 full weeks, a new target in Settings makes a new plan to approve, and a 10K added during maintenance replaces it on approval", async ({
   page,
   request,
 }) => {
@@ -135,4 +153,82 @@ test("just keep training at 20 miles: the build tries twice, the Plan page shows
     "22 mi/week",
   );
   await expect(detail.getByRole("region")).toHaveCount(4);
+
+  // Add a 10K in 10 weeks. The panel shows current fitness: the seed's last 4 full weeks hold
+  // 29 km (18 mi) a week with a long run of 16 km (10 mi).
+  const fitness = (await (
+    await request.get("/api/fitness")
+  ).json()) as FitnessBody;
+  expect(fitness.source).toBe("runs");
+  expect(fitness.weekly_distance_m).toBeCloseTo(29_000);
+  const perMile = Math.round(
+    (fitness.threshold_s_per_km * METERS_PER_MILE) / 1000,
+  );
+  const threshold = `${String(Math.floor(perMile / 60))}:${String(perMile % 60).padStart(2, "0")} /mi`;
+  const offer = page.getByRole("region", { name: "Add an event" });
+  await expect(offer).toContainText(
+    `Volume18 mi/wkLong run10 miT pace${threshold}From your last 4 full weeks of runs.`,
+  );
+  await offer.getByRole("button", { name: "Add an event" }).click();
+  const form = page.getByRole("dialog", { name: "Add an event" });
+  await expect(form).toContainText(
+    "The event plan starts from your current fitness (18 mi/week, long run 10 mi).",
+  );
+  await form.getByLabel("Name").fill("Fall 10K");
+  await form.getByLabel("Distance").selectOption("10K");
+  await form.getByLabel("Date").fill(daysAhead(10 * 7));
+  await form.getByLabel("Goal time").fill("55:00");
+  await form.getByRole("button", { name: "Build my plan" }).click();
+
+  // This server's proposer breaks the long run share on the first try of each event build.
+  await expect(build).toBeVisible();
+  await expect(
+    steps.filter({ hasText: "Try 1 failed" }).locator(".plan-error"),
+  ).toHaveText([/The long run of week \d+ is \d+% of the week \(max 33%\)/]);
+  await build.getByRole("button", { name: "Review and approve" }).click();
+
+  // While the event plan waits, the maintenance plan stays active.
+  await expect(banner).toContainText(
+    "New event plan waiting for your approval",
+  );
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Fall 10K" }),
+  ).toBeVisible();
+  const waiting = (await (await request.get("/api/plans")).json()) as PlansBody;
+  expect(waiting.active?.kind).toBe("maintenance");
+  expect(waiting.pending?.kind).toBe("event");
+  expect(waiting.pending?.baseline_weekly_m).toBeCloseTo(29_000);
+  await banner.getByRole("button", { name: "Show the active plan" }).click();
+  await expectNoEventParts(page);
+  await expect(page.getByText("Weekly target").locator("..")).toContainText(
+    "22 mi/week",
+  );
+  await page.goto("/");
+  await expectNoEventParts(page);
+  await expect(page.getByText(/ · Maintenance plan · /)).toBeVisible();
+  await page.getByRole("link", { name: "Review the plan" }).click();
+
+  // After approval only the event plan is active, and week 1 is near the recent weekly miles.
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Fall 10K" }),
+  ).toBeVisible();
+  await banner.getByRole("button", { name: "Approve" }).click();
+  await expect(banner).toBeHidden();
+  await expect(
+    page.getByText(/^Event plan · \d+ weeks · starts /),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Skeleton by week" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Maintenance plan" }),
+  ).toHaveCount(0);
+  const approved = (await (
+    await request.get("/api/plans")
+  ).json()) as PlansBody;
+  expect(approved.active?.kind).toBe("event");
+  expect(approved.pending).toBeNull();
+  const first = approved.active?.weeks.find((week) => week.number === 1);
+  expect(first?.volume_m).toBeGreaterThanOrEqual(0.75 * 29_000);
+  expect(first?.volume_m).toBeLessThanOrEqual(1.1 * 29_000);
 });

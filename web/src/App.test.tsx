@@ -2472,6 +2472,57 @@ describe("Maintenance plan", () => {
     },
   );
 
+  it("shows a new event plan beside the active maintenance plan, which Today keeps until approval", async () => {
+    const plans = plansWith({
+      active: MAINTENANCE,
+      pending: { ...PLAN, id: 4 },
+    });
+    renderAt("/", { plans, now: new Date(2026, 11, 2, 7) });
+    expect(
+      await screen.findByText(/Maintenance plan · week 1 of 4/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent("Strides");
+    expect(
+      screen.getByRole("link", { name: "Review the plan" }),
+    ).toBeInTheDocument();
+    cleanup();
+
+    renderAt("/plan", { plans });
+    const banner = await screen.findByRole("region", { name: "New plan" });
+    expect(banner).toHaveTextContent(
+      "New event plan waiting for your approvalIt passed the guardrails. Your maintenance plan stays active until you approve this one.",
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Spring Half" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "Show the active plan" }),
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Maintenance plan" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Add an event" })).toBeNull();
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "Show the new plan" }),
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Spring Half" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "Show the active plan" }),
+    );
+    fireEvent.click(within(banner).getByRole("button", { name: "Approve" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Spring Half" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
+    expect(screen.queryByText("Maintenance plan")).toBeNull();
+  });
+
   it("loads the plans again on Today when a build is ready, and points to the plan that waits", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let reads = 0;
