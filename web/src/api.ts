@@ -1252,6 +1252,17 @@ export interface GoalEvent {
   goalS: number;
 }
 
+/** A tune-up race of a goal event: a fixed session of the event plan on its date. */
+export interface TuneUpRace {
+  name: string;
+  distanceM: number;
+  /** The ISO date (YYYY-MM-DD) of the race. */
+  runOn: string;
+}
+
+/** The goal event of a plan or a build, with its tune-up races in date order. */
+export type PlanEvent = GoalEvent & { tuneUps: TuneUpRace[] };
+
 const PHASES = ["base", "build", "peak", "taper"] as const;
 
 export type Phase = (typeof PHASES)[number];
@@ -1341,7 +1352,7 @@ export interface Plan {
   kind: PlanKind;
   state: PlanState;
   /** The goal event of an event plan; null in a maintenance plan. */
-  event: GoalEvent | null;
+  event: PlanEvent | null;
   /** The weekly volume target of a maintenance plan, in meters; null in an event plan. */
   weeklyTargetM: number | null;
   /** The ISO date (YYYY-MM-DD) of the plan's first Monday. */
@@ -1460,7 +1471,7 @@ function isOneOf<T extends string>(
   return values.some((item) => item === value);
 }
 
-function parseGoalEvent(item: unknown): GoalEvent {
+function parseTuneUpRace(item: unknown): TuneUpRace {
   if (
     typeof item === "object" &&
     item !== null &&
@@ -1469,15 +1480,26 @@ function parseGoalEvent(item: unknown): GoalEvent {
     "distance_m" in item &&
     typeof item.distance_m === "number" &&
     "run_on" in item &&
-    typeof item.run_on === "string" &&
+    typeof item.run_on === "string"
+  ) {
+    return { name: item.name, distanceM: item.distance_m, runOn: item.run_on };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parsePlanEvent(item: unknown): PlanEvent {
+  if (
+    typeof item === "object" &&
+    item !== null &&
     "goal_s" in item &&
-    typeof item.goal_s === "number"
+    typeof item.goal_s === "number" &&
+    "tune_ups" in item &&
+    Array.isArray(item.tune_ups)
   ) {
     return {
-      name: item.name,
-      distanceM: item.distance_m,
-      runOn: item.run_on,
+      ...parseTuneUpRace(item),
       goalS: item.goal_s,
+      tuneUps: item.tune_ups.map(parseTuneUpRace),
     };
   }
   throw new PlansError(INVALID);
@@ -1653,7 +1675,7 @@ function parsePlan(item: unknown): Plan | null {
       id: item.id,
       kind: item.kind,
       state: item.state,
-      event: item.event === null ? null : parseGoalEvent(item.event),
+      event: item.event === null ? null : parsePlanEvent(item.event),
       weeklyTargetM: item.weekly_target_m,
       startsOn: item.starts_on,
       baselineWeeklyM: item.baseline_weekly_m,
@@ -1881,7 +1903,7 @@ export interface PlanBuild {
   id: number;
   kind: PlanKind;
   /** The goal event of an event build; null in a maintenance build. */
-  event: GoalEvent | null;
+  event: PlanEvent | null;
   /** The weekly volume target of a maintenance build, in meters; null in an event build. */
   weeklyTargetM: number | null;
   state: BuildState;
@@ -1898,6 +1920,8 @@ export interface PlanBuild {
 export interface BuildsClient {
   /** Start a plan build for the event. Rejects with the reason, e.g. a build already runs. */
   start: (event: GoalEvent) => Promise<PlanBuild>;
+  /** Save the full list of tune-up races of the active event plan and start its rebuild. */
+  saveTuneUps: (races: TuneUpRace[]) => Promise<PlanBuild>;
   /** Save the weekly volume target in meters and start a maintenance plan build. */
   startMaintenance: (weeklyTargetM: number) => Promise<PlanBuild>;
   /** The latest plan build, or null before the first one. */
@@ -1961,7 +1985,7 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
     return {
       id: body.id,
       kind: body.kind,
-      event: body.event === null ? null : parseGoalEvent(body.event),
+      event: body.event === null ? null : parsePlanEvent(body.event),
       weeklyTargetM: body.weekly_target_m,
       state: body.state,
       tries: body.tries.map(parseBuildTry),
@@ -1989,6 +2013,14 @@ export const buildsClient: BuildsClient = {
       distance_m: event.distanceM,
       run_on: event.runOn,
       goal_s: event.goalS,
+    }),
+  saveTuneUps: (races) =>
+    startBuild("/api/plan-builds/tune-ups", {
+      tune_ups: races.map((race) => ({
+        name: race.name,
+        distance_m: race.distanceM,
+        run_on: race.runOn,
+      })),
     }),
   startMaintenance: (weeklyTargetM) =>
     startBuild("/api/plan-builds/maintenance", {
