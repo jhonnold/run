@@ -1,22 +1,15 @@
 import type { ReactElement } from "react";
 
-import { formatClock } from "../format";
+import { formatClock, formatDateClock } from "../format";
 import { useHevy } from "../hevy";
 import type { RoutineStatus } from "../hevyApi";
-
-const SENT_AT = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
 
 function lineText(routine: RoutineStatus): string {
   switch (routine.state) {
     case "sent":
       return routine.sentAt === null
         ? "In Hevy as a routine"
-        : `In Hevy as a routine · sent ${SENT_AT.format(new Date(routine.sentAt))}`;
+        : `In Hevy as a routine · sent ${formatDateClock(routine.sentAt)}`;
     case "waiting":
       return "Sending to Hevy…";
     case "failed": {
