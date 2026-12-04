@@ -4,24 +4,35 @@ from datetime import date, datetime
 from typing import Protocol
 
 from run_app.baseline import effective_values
-from run_app.errors import InvalidEventError, MissingPlanInputError
+from run_app.errors import (
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidEventError,
+    InvalidProposalError,
+    MissingPlanInputError,
+)
+from run_app.guardrails import check
 from run_app.models import (
     Baseline,
     BuildState,
     Event,
+    Guardrail,
+    GuardrailContext,
     GuardrailFailure,
     PaceZones,
+    Plan,
     PlanBuild,
     Proposal,
     ProposalRequest,
     Units,
     WeeklyTemplate,
 )
-from run_app.plan import MAX_PLAN_WEEKS, MIN_PLAN_WEEKS, plan_start, week_count
+from run_app.plan import MAX_PLAN_WEEKS, MAX_TRIES, MIN_PLAN_WEEKS, plan_start, week_count
 
 MAX_EVENT_NAME = 60
 MIN_EVENT_M = 5000
 MAX_EVENT_M = 42_195
+NOT_LOGGED_IN = "Claude is not logged in on the host. Run `claude auth login` there."
 RESTARTED = "The app restarted during the build."
 
 
@@ -29,8 +40,23 @@ class Proposer(Protocol):
     def propose(self, request: ProposalRequest) -> Proposal:
         """Ask Claude for a proposal.
 
-        Raise `InvalidProposalError` when the answer does not fit the proposal schema.
+        Raise `InvalidProposalError` when the answer does not fit the proposal schema,
+        `ClaudeNotLoggedInError` when the CLI has no login, and `ClaudeUnavailableError` when
+        Claude cannot answer.
         """
+        ...
+
+
+class PlanStore(Protocol):
+    def add_pending(
+        self,
+        build_id: int,
+        proposal: Proposal,
+        starts_on: date,
+        baseline_weekly_m: float,
+        at: datetime,
+    ) -> Plan:
+        """Store the proposal as the build's pending plan. Reject an older pending plan."""
         ...
 
 
@@ -74,10 +100,16 @@ class SettingsSource(Protocol):
 
 
 class PlanManager:
-    """Build an event plan. A build starts when its event and the runner's inputs are valid."""
+    """Build an event plan: Claude proposes, the guardrails check, 3 tries at most.
+
+    A proposal that passes becomes the pending plan. Nothing else changes until the runner
+    approves it, and a build that fails changes nothing.
+    """
 
     def __init__(  # noqa: PLR0913 - the plan build reads from each of them
         self,
+        proposer: Proposer,
+        plans: PlanStore,
         builds: PlanBuildStore,
         *,
         baseline: BaselineSource,
@@ -86,6 +118,8 @@ class PlanManager:
         today: Callable[[], date],
         now: Callable[[], datetime],
     ) -> None:
+        self._proposer = proposer
+        self._plans = plans
         self._builds = builds
         self._baseline = baseline
         self._zones = zones
@@ -94,10 +128,54 @@ class PlanManager:
         self._now = now
 
     def start(self, event: Event) -> PlanBuild:
-        """Store the event and a running build."""
+        """Store the event and a running build. `run` does the build."""
         event = replace(event, name=event.name.strip())
         self._request(event)
         return self._builds.start(event, self._now())
+
+    def run(self, build_id: int) -> None:
+        build = self._builds.get(build_id)
+        if build is None:
+            return
+        try:
+            request = self._request(build.event)
+        except (InvalidEventError, MissingPlanInputError) as error:
+            self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
+            return
+        context = GuardrailContext(
+            build.event,
+            request.starts_on,
+            request.template,
+            request.baseline.weekly_distance_m,
+            request.zones,
+        )
+        for _ in range(MAX_TRIES):
+            try:
+                proposal = self._proposer.propose(request)
+            except InvalidProposalError as error:
+                failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
+            except (ClaudeNotLoggedInError, ClaudeUnavailableError) as error:
+                self._builds.add_try(build_id, ())
+                message = NOT_LOGGED_IN if isinstance(error, ClaudeNotLoggedInError) else str(error)
+                self._builds.finish(build_id, BuildState.FAILED, self._now(), error=message)
+                return
+            else:
+                failures = tuple(check(proposal, context))
+                if not failures:
+                    self._store(build_id, request, proposal)
+                    return
+                request = replace(request, previous=proposal)
+            self._builds.add_try(build_id, failures)
+            request = replace(request, failures=failures)
+        message = f"No valid plan after {MAX_TRIES} tries."
+        self._builds.finish(build_id, BuildState.FAILED, self._now(), error=message)
+
+    def _store(self, build_id: int, request: ProposalRequest, proposal: Proposal) -> None:
+        self._builds.add_try(build_id, ())
+        at = self._now()
+        baseline_m = request.baseline.weekly_distance_m
+        plan = self._plans.add_pending(build_id, proposal, request.starts_on, baseline_m, at)
+        self._builds.finish(build_id, BuildState.READY, at, plan_id=plan.id)
 
     def latest_build(self) -> PlanBuild | None:
         return self._builds.latest()

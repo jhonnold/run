@@ -19,7 +19,10 @@ from run_app.models import (
     HeartRateZoneFetch,
     HeartRateZones,
     HomeGym,
+    Plan,
     PlanBuild,
+    PlanKind,
+    PlanState,
     Proposal,
     ProposalRequest,
     Recording,
@@ -322,3 +325,38 @@ class FakePlanBuildStore:
         for build in list(self.builds.values()):
             if build.state is BuildState.RUNNING:
                 self.finish(build.id, BuildState.FAILED, at, error=error)
+
+
+class FakePlanStore:
+    """Keep plans in a list. A new plan takes the event of its build from `builds`."""
+
+    def __init__(self, builds: FakePlanBuildStore, *plans: Plan) -> None:
+        self._builds = builds
+        self.plans = list(plans)
+
+    def add_pending(
+        self,
+        build_id: int,
+        proposal: Proposal,
+        starts_on: date,
+        baseline_weekly_m: float,
+        at: datetime,
+    ) -> Plan:
+        self.plans = [
+            replace(p, state=PlanState.REJECTED) if p.state is PlanState.PENDING else p
+            for p in self.plans
+        ]
+        event = self._builds.builds[build_id].event
+        plan = Plan(
+            len(self.plans) + 1,
+            PlanKind.EVENT,
+            PlanState.PENDING,
+            event,
+            starts_on,
+            baseline_weekly_m,
+            proposal.weeks,
+            proposal.sessions,
+            at,
+        )
+        self.plans.append(plan)
+        return plan

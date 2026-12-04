@@ -1,26 +1,75 @@
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 
-from run_app.errors import BuildInProgressError, InvalidEventError, MissingPlanInputError
+from run_app.adapters.claude_prompt import parse_proposal
+from run_app.errors import (
+    BuildInProgressError,
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidEventError,
+    InvalidProposalError,
+    MissingPlanInputError,
+)
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import RESTARTED, PlanManager
+from run_app.managers.plans import NOT_LOGGED_IN, RESTARTED, PlanManager
 from run_app.managers.settings import SettingsManager
-from run_app.models import BaselineCorrections, BuildState, Event, Result
-from tests.fakes import FakeActivityLookup, FakePlanBuildStore, FakeResultStore, FakeSettingsStore
-from tests.plans import HALF, MILE_M, TEMPLATE
+from run_app.models import (
+    BaselineCorrections,
+    BaselineValues,
+    BuildState,
+    BuildTry,
+    DistanceUnit,
+    Event,
+    Guardrail,
+    GuardrailFailure,
+    Plan,
+    PlanKind,
+    PlanState,
+    Proposal,
+    Result,
+)
+from tests.fakes import (
+    FakeActivityLookup,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeProposer,
+    FakeResultStore,
+    FakeSettingsStore,
+)
+from tests.plans import HALF, MILE_M, STARTS_ON, TEMPLATE, ZONES, design_plan
 
 TODAY = date(2026, 12, 4)
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
+BASELINE = BaselineValues(24 * MILE_M, 5, 10 * MILE_M, 372.8)
+INVALID = parse_proposal(
+    json.loads((Path(__file__).parent / "fixtures" / "proposal-invalid.json").read_text()),
+    STARTS_ON,
+    DistanceUnit.MILES,
+)
+SHAPE = InvalidProposalError("weeks: Field required")
+
+
+def _plan(plan_id: int, state: PlanState) -> Plan:
+    weeks, sessions = design_plan().weeks, design_plan().sessions
+    return Plan(plan_id, PlanKind.EVENT, state, HALF, STARTS_ON, 0, weeks, sessions, NOW)
 
 
 class Setup:
-    """A runner with a result, a baseline and a weekly template."""
+    """A runner with a result, a baseline and a weekly template, and the given answers."""
 
-    def __init__(self, *, result: bool = True, baseline: bool = True) -> None:
+    def __init__(
+        self, *answers: Proposal | Exception, result: bool = True, baseline: bool = True
+    ) -> None:
+        self.proposer = FakeProposer(*answers)
         self.builds = FakePlanBuildStore()
+        self.plans = FakePlanStore(
+            self.builds, _plan(1, PlanState.ACTIVE), _plan(2, PlanState.PENDING)
+        )
         settings = FakeSettingsStore()
         settings.template = TEMPLATE
         settings.baseline = (
@@ -28,6 +77,8 @@ class Setup:
         )
         results = [Result(21_097.5, 6300, date(2026, 11, 1), "Half")] if result else []
         self.manager = PlanManager(
+            self.proposer,
+            self.plans,
             self.builds,
             baseline=BaselineManager(FakeActivityLookup(), settings, lambda: TODAY),
             zones=PaceZoneManager(
@@ -37,6 +88,98 @@ class Setup:
             today=lambda: TODAY,
             now=lambda: NOW,
         )
+
+    def build(self, event: Event = HALF) -> int:
+        build_id = self.manager.start(event).id
+        self.manager.run(build_id)
+        return build_id
+
+
+def test_a_valid_proposal_waits_for_approval() -> None:
+    setup = Setup(design_plan())
+    old = list(setup.plans.plans)
+
+    build_id = setup.build()
+
+    [request] = setup.proposer.requests
+    assert (request.starts_on, request.weeks, request.unit) == (STARTS_ON, 16, DistanceUnit.MILES)
+    assert (request.baseline, request.zones, request.template) == (BASELINE, ZONES, TEMPLATE)
+    assert (request.previous, request.failures) == (None, ())
+    active, rejected, pending = setup.plans.plans
+    assert active == old[0]
+    assert rejected == replace(old[1], state=PlanState.REJECTED)
+    assert (pending.state, pending.weeks, pending.sessions) == (
+        PlanState.PENDING,
+        design_plan().weeks,
+        design_plan().sessions,
+    )
+    assert pending.baseline_weekly_m == BASELINE.weekly_distance_m
+    build = setup.manager.latest_build()
+    assert build is not None
+    assert (build.id, build.state, build.plan_id, build.tries) == (
+        build_id,
+        BuildState.READY,
+        pending.id,
+        (),
+    )
+
+
+def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:
+    setup = Setup(INVALID, SHAPE, design_plan())
+
+    setup.build()
+
+    first, second, third = setup.proposer.requests
+    assert first.failures == ()
+    assert second.previous == INVALID
+    assert {f.guardrail for f in second.failures} == {Guardrail.LONG_RUN_SHARE}
+    assert third.previous == INVALID
+    assert third.failures == (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(SHAPE)),)
+    assert setup.plans.plans[-1].weeks == design_plan().weeks
+    build = setup.manager.latest_build()
+    assert build is not None
+    assert build.state is BuildState.READY
+    assert [t.number for t in build.tries] == [1, 2]
+    assert setup.builds.calls[build.id] == 3
+
+
+def test_after_3_failed_tries_nothing_changes() -> None:
+    setup = Setup(INVALID, SHAPE, INVALID)
+    old = list(setup.plans.plans)
+
+    setup.build()
+
+    assert setup.plans.plans == old
+    build = setup.manager.latest_build()
+    assert build is not None
+    assert (build.state, build.plan_id, build.error) == (
+        BuildState.FAILED,
+        None,
+        "No valid plan after 3 tries.",
+    )
+    shape = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(SHAPE)),)
+    assert build.tries[1] == BuildTry(2, shape)
+    assert [t.number for t in build.tries] == [1, 2, 3]
+    assert all(t.failures for t in build.tries)
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (ClaudeNotLoggedInError(), NOT_LOGGED_IN),
+        (ClaudeUnavailableError("The Claude CLI was not found."), "The Claude CLI was not found."),
+    ],
+)
+def test_a_claude_error_ends_the_build_at_once(error: Exception, message: str) -> None:
+    setup = Setup(error)
+    old = list(setup.plans.plans)
+
+    build_id = setup.build()
+
+    assert len(setup.proposer.requests) == 1
+    assert setup.plans.plans == old
+    build = setup.builds.builds[build_id]
+    assert (build.state, build.error, build.tries) == (BuildState.FAILED, message, ())
 
 
 def test_one_build_at_a_time_and_a_restart_ends_it() -> None:
