@@ -13,7 +13,13 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { GarminError, PaceZonesError, PlansError, SettingsError } from "./api";
+import {
+  ActivitiesError,
+  GarminError,
+  PaceZonesError,
+  PlansError,
+  SettingsError,
+} from "./api";
 import type {
   ActivitiesClient,
   Activity,
@@ -806,6 +812,131 @@ describe("Today", () => {
     renderAt("/", { plans: plansWith(PLAN_PLANS) });
     card = await screen.findByRole("region", { name: "Today's session" });
     expect(card).toHaveTextContent("TodayRest dayYour plan starts Mon, Nov 30");
+    let week = screen.getByRole("region", { name: "This week" });
+    expect(await within(week).findByText("0.0")).toBeInTheDocument();
+    expect(week).toHaveTextContent(
+      "This week · Nov 23–290.0 / 0.0 miYour plan starts Mon, Nov 30.",
+    );
+    expect(within(week).getAllByText("Rest")).toHaveLength(7);
+    cleanup();
+
+    // Week 3 is past the detail window: its sessions come later, so no day is a rest day.
+    card = await sessionOn(16);
+    expect(card).toHaveTextContent(
+      /^TodayThis week's sessions are not planned yet\.$/,
+    );
+    week = screen.getByRole("region", { name: "This week" });
+    expect(await within(week).findByText("0.0")).toBeInTheDocument();
+    expect(week).toHaveTextContent(
+      "This week · Dec 14–200.0 / 30.0 miThis week's sessions are not planned yet.",
+    );
+    expect(within(week).queryByText("Rest")).toBeNull();
+    expect(within(week).getAllByRole("listitem")[2]).toHaveTextContent(
+      /^Wed16Today$/,
+    );
+  });
+
+  /** A run of some miles, or a strength activity with no distance, at a local time. */
+  function activity(startedAt: string, miles: number | null): ListedActivity {
+    return {
+      garminId: Date.parse(`${startedAt}Z`),
+      type: miles === null ? "strength" : "run",
+      name: miles === null ? "Strength" : "Run",
+      startedAt,
+      durationS: 2400,
+      distanceM: miles === null ? null : miles * METERS_PER_MILE,
+      averageHr: 140,
+      thumbnail: null,
+    };
+  }
+
+  // Sunday 23:59 counts in the week before and Monday 00:00 in this week. Strength adds no miles.
+  const WEEK_ACTIVITIES = [
+    activity("2026-11-29T23:59:00", 4),
+    activity("2026-11-30T00:00:00", 5),
+    activity("2026-12-01T06:30:00", 3.1),
+    activity("2026-12-01T18:00:00", null),
+  ];
+
+  /** This week at a local day and hour of December 2026. */
+  async function weekOn(date: number, hour: number, clients: Clients = {}) {
+    renderAt("/", {
+      plans: plansWith(PLAN_PLANS),
+      activities: () => Promise.resolve(WEEK_ACTIVITIES),
+      now: new Date(2026, 11, date, hour),
+      ...clients,
+    });
+    return screen.findByRole("region", { name: "This week" });
+  }
+
+  it("shows each day of this week from Monday, with rest days and the miles done against planned", async () => {
+    let week = await weekOn(1, 7);
+
+    expect(await within(week).findByText("8.1")).toBeInTheDocument();
+    expect(week).toHaveTextContent("This week · Nov 30–Dec 68.1 / 19.0 mi");
+    const days = within(week).getAllByRole("listitem");
+    expect(days.map((day) => day.textContent)).toEqual([
+      "Mon30Rest",
+      "Tue1TodayEASY 5.0Easy run5.0 mi · E" +
+        "LIFTLift Blegs + core · 10 min · light · home gym",
+      "Wed2T 6.02 x 2 mi6.0 mi · T",
+      "Thu3LIFTLift Alegs + upper · 20 min · heavy legs · home gym",
+      "Fri4Rest",
+      "Sat5LONG 8.0Long run8.0 mi · E",
+      "Sun6Rest",
+    ]);
+    expect(days[1]).toHaveAttribute("aria-current", "date");
+    expect(days.filter((day) => day.hasAttribute("aria-current"))).toHaveLength(
+      1,
+    );
+    cleanup();
+
+    week = await weekOn(1, 7, {
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+    expect(await within(week).findByText("13.0")).toBeInTheDocument();
+    expect(week).toHaveTextContent("13.0 / 30.6 km");
+  });
+
+  it("starts the week on Monday in local time, on a Sunday evening and a Monday morning", async () => {
+    let week = await weekOn(6, 21);
+    expect(await within(week).findByText("8.1")).toBeInTheDocument();
+    expect(within(week).getAllByRole("listitem")[6]).toHaveAttribute(
+      "aria-current",
+      "date",
+    );
+    cleanup();
+
+    week = await weekOn(7, 6);
+    expect(await within(week).findByText("0.0")).toBeInTheDocument();
+    expect(week).toHaveTextContent("This week · Dec 7–130.0 / 15.0 mi");
+    expect(within(week).getAllByRole("listitem")[0]).toHaveAttribute(
+      "aria-current",
+      "date",
+    );
+  });
+
+  it("shows this week's sessions and the planned miles when the activities cannot load", async () => {
+    const week = await weekOn(1, 7, {
+      activities: () => Promise.reject(new ActivitiesError("Garmin is down.")),
+    });
+
+    expect(await within(week).findByRole("alert")).toHaveTextContent(
+      "The activities cannot load. Garmin is down.",
+    );
+    expect(week).toHaveTextContent("19.0 mi planned");
+    expect(within(week).getAllByText("Rest")).toHaveLength(3);
+    cleanup();
+
+    // While the activities load, the week shows the planned miles alone, with no alert.
+    const loading = await weekOn(1, 7, {
+      activities: () => new Promise<ListedActivity[]>(() => undefined),
+    });
+    expect(loading).toHaveTextContent("19.0 mi planned");
+    expect(within(loading).queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toHaveTextContent("Easy run");
   });
 
   it("shows today's run when the pace zones cannot load", async () => {

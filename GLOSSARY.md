@@ -52,6 +52,10 @@ One planned unit of training on one date. A session is a run session or a liftin
 
 _Avoid:_ workout (Garmin and Hevy use that word for their own records).
 
+## Rest day
+
+A day of a plan with no session.
+
 ## Hard session
 
 A threshold, interval or repetition run. A long run is not a hard session.

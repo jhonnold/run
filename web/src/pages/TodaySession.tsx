@@ -3,10 +3,13 @@ import type { ReactElement } from "react";
 import type { DistanceUnit, Plan } from "../api";
 import { formatDay } from "../format";
 import { useSync } from "../sync";
-import { isoDate } from "../weeks";
+import { isoDate, sessionsPending } from "../weeks";
 import { RUN_TYPES, inUnit, liftDetail, paceRange } from "./DetailWindow";
 import { ZONE_LABELS } from "./PaceZone";
 import type { ZonesState } from "./PaceZonesPanel";
+
+/** What a week of the plan with no sessions yet says, in place of rest days. */
+export const NOT_PLANNED = "This week's sessions are not planned yet.";
 
 interface TodaySessionProps {
   plan: Plan;
@@ -25,6 +28,8 @@ export function TodaySession({
   const runs = plan.sessions.filter((session) => session.on === today);
   const lifts = plan.lifts.filter((lift) => lift.on === today);
   const current = zones.kind === "ready" ? zones.zones : null;
+  const empty = runs.length === 0 && lifts.length === 0;
+  const pending = sessionsPending(plan, now);
   return (
     <section className="card today-session" aria-label="Today's session">
       {runs.map((session, index) => {
@@ -57,7 +62,13 @@ export function TodaySession({
           {lift.state === "completed" && <span className="chip">Done</span>}
         </div>
       ))}
-      {runs.length === 0 && lifts.length === 0 && (
+      {empty && pending && (
+        <div className="today-session__item">
+          <span className="label">Today</span>
+          <span>{NOT_PLANNED}</span>
+        </div>
+      )}
+      {empty && !pending && (
         <div className="today-session__item">
           <span className="label">Today</span>
           <span className="today-session__big">Rest day</span>

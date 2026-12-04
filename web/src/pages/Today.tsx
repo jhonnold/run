@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { Link, useNavigate } from "react-router";
 
 import type {
+  ActivitiesClient,
   BuildsClient,
   PaceZonesClient,
   Plan,
@@ -13,12 +14,14 @@ import type {
 import { formatDay, formatFullDay } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
-import { isoDate, planWeek } from "../weeks";
+import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
 import { EventDialog } from "./EventDialog";
 import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
 import { PHASES } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
+import { WeekStrip } from "./WeekStrip";
+import type { ActivitiesState } from "./WeekStrip";
 
 type PlansState =
   | { kind: "loading" }
@@ -30,6 +33,7 @@ interface TodayProps {
   builds: BuildsClient;
   predictions: PredictionsClient;
   paceZones: PaceZonesClient;
+  activities: ActivitiesClient;
 }
 
 /** The line above the event: today, then the phase and week of the plan, or when it starts. */
@@ -51,12 +55,14 @@ export function Today({
   builds,
   predictions,
   paceZones,
+  activities,
 }: TodayProps): ReactElement {
-  const { now } = useSync();
+  const { now, state: sync } = useSync();
   const { units } = useSettings();
   const [zones] = usePaceZones(paceZones);
   const navigate = useNavigate();
   const [state, setState] = useState<PlansState>({ kind: "loading" });
+  const [acts, setActs] = useState<ActivitiesState>({ kind: "loading" });
   const [adding, setAdding] = useState(false);
   const closeDialog = useCallback(() => {
     setAdding(false);
@@ -81,6 +87,28 @@ export function Today({
     };
   }, [plans]);
 
+  // The last 12 weeks, as the Activities page reads them, again after each sync.
+  const since = isoDate(weekStart(now, RANGE_WEEKS - 1));
+  const lastSyncedAt = sync.kind === "ready" ? sync.status.lastSyncedAt : null;
+  useEffect(() => {
+    let active = true;
+    activities(since).then(
+      (loaded) => {
+        if (active) setActs({ kind: "ready", activities: loaded });
+      },
+      (error: unknown) => {
+        if (active) {
+          const message =
+            error instanceof Error ? error.message : "Unknown error.";
+          setActs({ kind: "error", message });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [activities, since, lastSyncedAt]);
+
   const plan = state.kind === "ready" ? state.plans.active : null;
   return (
     <div className="today">
@@ -98,6 +126,14 @@ export function Today({
         <TodaySession plan={plan} zones={zones} unit={units.distance} />
       )}
       {/* The adjustment that waits for approval (#26) and the sick state (#32) go here. */}
+      {plan !== null && (
+        <WeekStrip
+          plan={plan}
+          activities={acts}
+          zones={zones.kind === "ready" ? zones.zones : null}
+          unit={units.distance}
+        />
+      )}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
       {state.kind === "ready" &&
         plan === null &&
