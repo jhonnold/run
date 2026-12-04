@@ -2633,3 +2633,52 @@ a.activity-name:hover {
 .hevy-line--warn {
   color: var(--warn);
 }
+
+/* Adjustments: the log as a table on desktop and as cards on a phone. */
+.adjustment-toolbar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 14px 16px;
+}
+
+.adjustment-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+
+@media (width >= 1024px) {
+  .adjustment-cards {
+    display: none;
+  }
+}
+
+.adjustment-kind {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.adjustment-card {
+  align-items: flex-start;
+}
+
+.adjustment-chip {
+  white-space: nowrap;
+}
+
+.adjustment-chip--applied {
+  border: 1px solid #4a525e;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.adjustment-chip--failed {
+  background: rgb(255 122 147 / 14%);
+  color: var(--error);
+}
+
+.adjustment-chip--skipped {
+  background: var(--line);
+  color: var(--muted);
+}

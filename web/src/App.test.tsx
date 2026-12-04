@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import {
   ActivitiesError,
+  AdjustmentsError,
   GarminError,
   PaceZonesError,
   PlansError,
@@ -23,6 +24,8 @@ import {
 import type {
   ActivitiesClient,
   Activity,
+  Adjustment,
+  AdjustmentsClient,
   BuildsClient,
   Baseline,
   BaselineCorrections,
@@ -63,6 +66,7 @@ import type {
   SettingsClient,
   SyncClient,
   SyncStatus,
+  TriggerLimits,
   TuneUpRace,
   Units,
   WeeklyTemplate,
@@ -722,6 +726,7 @@ interface Clients {
   mapView?: MapViewComponent;
   now?: Date;
   hevy?: HevyClient;
+  adjustments?: AdjustmentsClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -742,6 +747,20 @@ function linksWith(calls: Partial<LinkClient> = {}): LinkClient & {
   };
 }
 
+const TRIGGER_LIMITS: TriggerLimits = {
+  lateUploadHour: 6,
+  lookbackDays: 7,
+  partialShare: 0.8,
+  easyFastLimitSPerKm: 15,
+  repLimitSPerKm: 10,
+  hrLimitBpm: 5,
+};
+
+function logWith(...adjustments: Adjustment[]): AdjustmentsClient {
+  return () =>
+    Promise.resolve({ adjustments, calls7Days: 3, limits: TRIGGER_LIMITS });
+}
+
 function renderAt(
   path: string,
   {
@@ -760,6 +779,7 @@ function renderAt(
     mapView = FakeMapView,
     now = NOW,
     hevy = hevyWith(HEVY_NOT_CONNECTED),
+    adjustments = logWith(),
   }: Clients = {},
 ): void {
   render(
@@ -780,6 +800,7 @@ function renderAt(
         mapView={mapView}
         clock={() => now}
         hevy={hevy}
+        adjustments={adjustments}
       />
     </MemoryRouter>,
   );
@@ -3542,6 +3563,150 @@ describe("Settings", () => {
     expect(await within(empty).findByRole("alert")).toHaveTextContent(
       "A plan build is already running.",
     );
+  });
+});
+
+describe("Adjustments", () => {
+  const easy: ActivitySession = {
+    id: null,
+    on: "2026-12-03",
+    kind: "run",
+    runType: "easy",
+    description: "",
+    distanceM: 8046.72,
+    state: "planned",
+    manualLink: false,
+  };
+  const APPLIED: Adjustment = {
+    id: 3,
+    at: "2026-12-03T07:02:00Z",
+    kind: "minor",
+    trigger: "missed",
+    triggerOn: "2026-12-02",
+    triggerRunType: "threshold",
+    facts: { plannedM: 8046.72, doneM: null, pace: null, heartRate: null },
+    status: "applied",
+    reason:
+      "Moved Thursday's easy run to Friday after the missed threshold run.",
+    tries: 1,
+    sessionsChanged: 1,
+    changes: [{ before: easy, after: { ...easy, on: "2026-12-04" } }],
+    failures: [],
+  };
+  const FAILED: Adjustment = {
+    ...APPLIED,
+    id: 2,
+    at: "2026-12-01T18:30:00Z",
+    kind: null,
+    trigger: "heart_rate",
+    triggerOn: "2026-11-30",
+    triggerRunType: "easy",
+    status: "failed",
+    reason: "No valid adjustment after 3 tries.",
+    tries: 3,
+    sessionsChanged: 0,
+    changes: [],
+  };
+  const RUNNING: Adjustment = {
+    ...FAILED,
+    id: 4,
+    at: "2026-12-04T06:00:00Z",
+    trigger: "pace",
+    status: "running",
+    reason: "",
+    tries: 0,
+    failures: [],
+  };
+
+  async function table(): Promise<HTMLElement> {
+    const log = screen.getByRole("region", { name: "Adjustment log" });
+    return within(log).findByRole("table");
+  }
+
+  function row(table: HTMLElement, name: RegExp): HTMLElement {
+    return within(table).getByRole("row", { name });
+  }
+
+  it("shows each adjustment with its trigger, change, reason and sessions", async () => {
+    renderAt("/adjustments", {
+      adjustments: logWith(RUNNING, APPLIED, FAILED),
+    });
+
+    const applied = row(await table(), /Missed threshold run/);
+    expect(
+      within(applied)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual([
+      "Dec 3 · 7:02 AM",
+      "MINOR",
+      "Missed threshold run · Wed Dec 2",
+      "Thu Dec 3 Easy run → Fri Dec 4" + APPLIED.reason,
+      "1",
+      "Applied",
+    ]);
+    expect(screen.getByText(/Claude calls this week/)).toHaveTextContent(
+      "Claude calls this week: 3",
+    );
+    // A running adjustment has no result yet.
+    const running = row(await table(), /Pace off target/);
+    expect(within(running).getByText("Running")).toBeInTheDocument();
+    expect(within(running).getByText("No change")).toBeInTheDocument();
+  });
+
+  it("shows a failed adjustment with its reason and no change", async () => {
+    renderAt("/adjustments", { adjustments: logWith(FAILED) });
+
+    const failed = row(await table(), /Heart rate off target/);
+    expect(
+      within(failed)
+        .getAllByRole("cell")
+        .slice(1)
+        .map((cell) => cell.textContent),
+    ).toEqual([
+      "—",
+      "Heart rate off target · Mon Nov 30",
+      "No change" + FAILED.reason,
+      "0",
+      "Failed",
+    ]);
+  });
+
+  it("shows a card for each adjustment on a phone", async () => {
+    renderAt("/adjustments", { adjustments: logWith(APPLIED) });
+
+    await table();
+    const card = screen.getByRole("article");
+    expect(card).toHaveTextContent("MINOR · Dec 3 · 7:02 AM");
+    expect(card).toHaveTextContent(
+      `Missed threshold run · Wed Dec 2 · ${APPLIED.reason}`,
+    );
+    expect(within(card).getByText("Applied")).toBeInTheDocument();
+  });
+
+  it("says when no trigger has fired yet", async () => {
+    renderAt("/adjustments", { adjustments: logWith() });
+
+    expect(
+      await screen.findByText(
+        "No adjustments yet: no trigger has fired. Code checks the triggers after each sync and each morning.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This page comes in a later ticket."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the navigation when the log cannot load", async () => {
+    renderAt("/adjustments", {
+      adjustments: () => Promise.reject(new AdjustmentsError("Down.")),
+    });
+
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The adjustment log could not load.",
+    );
+    expect(nav("Main")).toBeInTheDocument();
   });
 });
 
