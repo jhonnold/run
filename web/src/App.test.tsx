@@ -10453,8 +10453,14 @@ describe("Disruptions", () => {
       skipped: 2,
       proposal: { id: 31, status: "waiting" as const, kind: "major" as const },
     };
+    const older = {
+      ...ENDED,
+      id: 2,
+      startsOn: "2026-09-07",
+      endsOn: "2026-09-08",
+    };
     renderAt("/disruptions", {
-      disruptions: disruptionsWith([ENDED, ACTIVE, waiting]),
+      disruptions: disruptionsWith([older, ENDED, ACTIVE, waiting]),
     });
 
     const active = await screen.findByRole("region", {
@@ -10483,10 +10489,15 @@ describe("Disruptions", () => {
       "Timeline of 12 weeks from Mon Nov 23. Holiday, off, Fri Nov 27 to Tue Dec 1. Travel, reduced, Mon Dec 14 to Fri Dec 18.",
     );
     const history = screen.getByRole("region", { name: "History" });
-    expect(within(history).getAllByRole("listitem")).toHaveLength(1);
-    expect(history).toHaveTextContent(
+    // Newest first.
+    expect(
+      within(history)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
       "Reduced Mon Oct 12 to Wed Oct 14 · Work trip · 2 runs made short and easy, 1 session skipped",
-    );
+      "Reduced Mon Sep 7 to Tue Sep 8 · Work trip · 2 runs made short and easy, 1 session skipped",
+    ]);
     expect(
       screen.getByText(/A disruption lasts 28 days at most. From 4 days on/),
     ).toBeVisible();
