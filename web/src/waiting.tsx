@@ -9,7 +9,12 @@ import {
 } from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { Adjustment, RejectOutcome, WaitingClient } from "./api";
+import type {
+  Adjustment,
+  AdjustmentStatus,
+  RejectOutcome,
+  WaitingClient,
+} from "./api";
 import { useSync } from "./sync";
 
 interface WaitingContextValue {
@@ -21,12 +26,14 @@ interface WaitingContextValue {
   approve: (id: number) => Promise<Adjustment>;
   /** Reject a proposal, with a note for a new one or null. It throws as `approve`. */
   reject: (id: number, note: string | null) => Promise<RejectOutcome>;
+  /** The status of one adjustment in the log, for example the new proposal of a note. */
+  status: (id: number) => Promise<AdjustmentStatus | null>;
 }
 
 const WaitingContext = createContext<WaitingContextValue | null>(null);
 
 /** How often the proposals refresh, so that one from a check in the background shows. */
-const REFRESH_MS = 60_000;
+export const REFRESH_MS = 60_000;
 
 interface WaitingProviderProps {
   client: WaitingClient;
@@ -98,9 +105,10 @@ export function WaitingProvider({
     [client, decide],
   );
 
+  const status = useCallback((id: number) => client.status(id), [client]);
   const value = useMemo(
-    () => ({ waiting, revision, approve, reject }),
-    [waiting, revision, approve, reject],
+    () => ({ waiting, revision, approve, reject, status }),
+    [waiting, revision, approve, reject, status],
   );
   return <WaitingContext value={value}>{children}</WaitingContext>;
 }

@@ -1962,6 +1962,8 @@ export interface WaitingClient {
   list: () => Promise<Adjustment[]>;
   approve: (id: number) => Promise<Adjustment>;
   reject: (id: number, note: string | null) => Promise<RejectOutcome>;
+  /** The status of one adjustment in the log, or null when the log has none with the id. */
+  status: (id: number) => Promise<AdjustmentStatus | null>;
 }
 
 /** A refused approve or reject. The message is the backend's sentence. */
@@ -2024,6 +2026,9 @@ export const waitingClient: WaitingClient = {
         sendJson("POST", { note }),
       ),
     ),
+  status: async (id) =>
+    (await fetchAdjustments()).adjustments.find((a) => a.id === id)?.status ??
+    null,
 };
 
 const NO_CHECKS = [
