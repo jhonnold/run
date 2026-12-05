@@ -5029,8 +5029,13 @@ describe("Adjustments", () => {
     });
 
     it("keeps reviews under their own trigger option only", async () => {
+      const major: Adjustment = {
+        ...WAITING,
+        status: "approved",
+        expiresOn: null,
+      };
       renderAt("/adjustments", {
-        adjustments: logWith(REVIEW, RUNNING, APPLIED),
+        adjustments: logWith(REVIEW, RUNNING, APPLIED, major),
       });
       const names = async (): Promise<(string | undefined)[]> =>
         within(await table())
@@ -5049,6 +5054,17 @@ describe("Adjustments", () => {
         target: { value: "target" },
       });
       expect(await names()).toEqual(["Pace off target"]);
+      // A review is never major, and never waits for approval.
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "any" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Major" }));
+      expect(await names()).toEqual(["Partial long run"]);
+      expect(
+        screen.queryByRole("region", {
+          name: "Adjustment waiting for approval",
+        }),
+      ).not.toBeInTheDocument();
     });
   });
 });
