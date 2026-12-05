@@ -1357,10 +1357,23 @@ def test_an_undo_puts_back_each_session_and_the_stored_weeks_exactly(
     assert replay(adjusted, undo.changes, undo.weeks) == _proposal(plan)
 
 
+def test_an_undo_puts_back_a_stored_week_that_its_sessions_would_not_give() -> None:
+    """The week before was set apart from its sessions, so only the stored values give it."""
+    _, adjusted, row = _undo_case(*UNDO_EDITS)
+    week = replace(row.weeks[0], volume_before_m=50_000, long_run_before_m=15_000)
+
+    undo = undo_of(adjusted, replace(row, weeks=(week,)), TODAY)
+
+    assert undo.weeks == (
+        WeekChange(1, week.volume_after_m, 50_000, week.long_run_after_m, 15_000),
+    )
+
+
 @pytest.mark.parametrize(
     "meanwhile",
     [
         pytest.param({"activity": LINK, "state": SessionState.COMPLETED}, id="linked"),
+        pytest.param({"activity": LINK}, id="linked, still planned"),
         pytest.param({"state": SessionState.PARTIAL}, id="partial"),
         pytest.param({"state": SessionState.SKIPPED}, id="skipped"),
     ],
