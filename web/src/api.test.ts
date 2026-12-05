@@ -1641,6 +1641,19 @@ describe("the adjustments client", () => {
     await expect(waitingClient.list()).rejects.toThrow(AdjustmentsError);
   });
 
+  it("reads the status of one adjustment from the log", async () => {
+    serve({
+      adjustments: [applied, { ...failed, id: 9 }],
+      calls_7_days: 0,
+      limits,
+      job_on: true,
+    });
+
+    expect(await waitingClient.status(9)).toBe("failed");
+    expect(await waitingClient.status(77)).toBeNull();
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments", undefined);
+  });
+
   it("approves a proposal and reads the approved row", async () => {
     serve({ ...waiting, status: "approved", expires_on: null });
 

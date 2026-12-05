@@ -878,6 +878,7 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
         followUpId: note === null ? null : 9,
       });
     },
+    status: () => Promise.resolve("running"),
     approved,
     rejected,
   };
@@ -4424,8 +4425,56 @@ describe("Adjustments", () => {
     // The note is text, never markup.
     expect(card).toHaveTextContent(`Your note: “${typed}”`);
     expect(card.querySelector("b")).toBeNull();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The new proposal waits for you.",
+    );
+    // A dialog that opens clears the line.
+    await openDecision("Approve");
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
+
+  it.each([
+    ["failed", "The new proposal failed. See the adjustment log."],
+    ["applied", "The new proposal applied at once. See the adjustment log."],
+  ] as const)(
+    "says when the new proposal of a note %s, and points to the log",
+    async (ended, text) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const status = vi
+        .fn<WaitingClient["status"]>()
+        .mockResolvedValueOnce("running")
+        .mockResolvedValue(ended);
+      const lists = [[WAITING]];
+      const waiting = {
+        ...waitingWith(),
+        // Each load gives a new list, as the backend does.
+        list: () => Promise.resolve([...(lists.shift() ?? [])]),
+        status,
+      };
+      renderAt("/adjustments", { waiting });
+
+      const dialog = await openDecision("Reject");
+      fireEvent.change(within(dialog).getByRole("textbox", { name: /Why\?/ }), {
+        target: { value: "Less" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Claude is making a new proposal with your note.",
+      );
+
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+      await waitFor(() => {
+        expect(screen.getByRole("status")).toHaveTextContent(text);
+      });
+      expect(status).toHaveBeenCalledWith(9);
+      expect(
+        within(screen.getByRole("status")).getByRole("link", {
+          name: "adjustment log",
+        }),
+      ).toHaveAttribute("href", "/adjustments");
+    },
+  );
 
   it("keeps the reject dialog open while it saves, and shows the backend's refusal", async () => {
     const sentence = "A note may hold 300 characters at most.";
@@ -4452,7 +4501,7 @@ describe("Adjustments", () => {
       await Promise.resolve();
     });
     expect(within(dialog).getByRole("alert")).toHaveTextContent(sentence);
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
     expect(reject).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

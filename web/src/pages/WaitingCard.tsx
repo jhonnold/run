@@ -1,10 +1,12 @@
-import { useState } from "react";
-import type { ReactElement } from "react";
+import { useEffect, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
+import { Link } from "react-router";
 
 import type {
   ActivitySession,
   Adjustment,
   AdjustmentChange,
+  AdjustmentStatus,
   DistanceUnit,
   MajorRule,
 } from "../api";
@@ -169,10 +171,11 @@ export function WaitingCard({
 
 type Open = { decision: "approve" | "reject"; adjustment: Adjustment } | null;
 
-/** What the runner asked for, until it shows. */
+/** What the runner asked for, and then what came of a note's new proposal. */
 type Asked =
   | { kind: "approved" | "rejected" }
-  | { kind: "proposal"; rejectedId: number }
+  | { kind: "proposal"; rejectedId: number; followUpId: number }
+  | { kind: "ended"; status: AdjustmentStatus }
   | null;
 
 const ASKED_TEXT = {
@@ -182,6 +185,24 @@ const ASKED_TEXT = {
     "Claude is making a new proposal with your note. This can take a few minutes. The page checks every minute: a proposal that waits for you shows here, and one that applies at once or fails shows in the adjustment log.",
 };
 
+/** What came of the new proposal of a note. */
+function endedText(status: AdjustmentStatus): ReactNode {
+  if (status === "waiting") return "The new proposal waits for you.";
+  const what =
+    status === "applied"
+      ? "The new proposal applied at once"
+      : status === "failed"
+        ? "The new proposal failed"
+        : status === "skipped"
+          ? "Claude made no new proposal"
+          : "The new proposal ended";
+  return (
+    <>
+      {what}. See the <Link to="/adjustments">adjustment log</Link>.
+    </>
+  );
+}
+
 /** The waiting proposals as cards, and the dialogs to approve or reject them. A dialog keeps its
  * proposal, so a refusal still shows after the card goes. */
 export function WaitingCards({
@@ -189,33 +210,57 @@ export function WaitingCards({
 }: {
   titleOf: (adjustment: Adjustment) => string;
 }): ReactElement {
-  const { waiting } = useWaiting();
+  const { waiting, status } = useWaiting();
   const [open, setOpen] = useState<Open>(null);
   const [asked, setAsked] = useState<Asked>(null);
   const close = (): void => {
     setOpen(null);
   };
-  // The new proposal shows as a card once it waits.
-  const answered =
-    asked?.kind === "proposal" &&
-    waiting.some((a) => a.followsId === asked.rejectedId);
+  const decide = (decision: Open): void => {
+    setAsked(null);
+    setOpen(decision);
+  };
+  // At each refresh of the proposals, look for the end of the new proposal of a note.
+  useEffect(() => {
+    if (asked?.kind !== "proposal") return;
+    let active = true;
+    const waits = waiting.some((a) => a.followsId === asked.rejectedId);
+    (waits ? Promise.resolve("waiting" as const) : status(asked.followUpId))
+      .then((now) => {
+        if (active && now !== null && now !== "running") {
+          setAsked({ kind: "ended", status: now });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [asked, waiting, status]);
+  const text =
+    asked === null
+      ? null
+      : asked.kind === "ended"
+        ? endedText(asked.status)
+        : ASKED_TEXT[asked.kind];
   return (
     <>
-      {asked !== null && !answered && (
-        <p role="status" className="card waiting-asked">
-          {ASKED_TEXT[asked.kind]}
-        </p>
-      )}
+      {/* Always there, so that a new text is announced. */}
+      <p
+        role="status"
+        className={text === null ? "visually-hidden" : "card waiting-asked"}
+      >
+        {text}
+      </p>
       {waiting.map((adjustment) => (
         <WaitingCard
           key={adjustment.id}
           adjustment={adjustment}
           title={titleOf(adjustment)}
           onApprove={() => {
-            setOpen({ decision: "approve", adjustment });
+            decide({ decision: "approve", adjustment });
           }}
           onReject={() => {
-            setOpen({ decision: "reject", adjustment });
+            decide({ decision: "reject", adjustment });
           }}
         />
       ))}
@@ -240,7 +285,11 @@ export function WaitingCards({
             setAsked(
               followUpId === null
                 ? { kind: "rejected" }
-                : { kind: "proposal", rejectedId: open.adjustment.id },
+                : {
+                    kind: "proposal",
+                    rejectedId: open.adjustment.id,
+                    followUpId,
+                  },
             );
             close();
           }}
