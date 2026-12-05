@@ -74,7 +74,7 @@ export function LiftRoutine({
           </button>
         </div>
       )}
-      {sent && (
+      {sent && routine?.state !== "failed" && (
         <p className="muted" role="status">
           Hevy gets the routine again now.
         </p>

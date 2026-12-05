@@ -9524,6 +9524,37 @@ describe("lifting session page", () => {
     ).toBeEnabled();
   });
 
+  it("shows only the failed routine line after a send that failed in the background", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const failed: RoutineStatus = {
+      sessionId: 12,
+      state: "failed",
+      sentAt: null,
+      error: "Hevy is not reachable.",
+      retryAt: null,
+    };
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      routines: [failed],
+      review: () =>
+        Promise.resolve({ ...REVIEW, state: "planned", workout: null }),
+    });
+    renderAt("/lifts/12", { plans: plansWith(activeWith()), hevy });
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+
+    fireEvent.click(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(SEND_POLL_MS));
+
+    expect(
+      await within(routine).findByRole("button", { name: "Send again now" }),
+    ).toBeEnabled();
+    expect(routine).toHaveTextContent("Not in Hevy · Hevy is not reachable.");
+    expect(within(routine).queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("shows a busy Hevy as an alert, and the button works again", async () => {
     const hevy = hevyWith(HEVY_CONNECTED, {
       review: () =>
