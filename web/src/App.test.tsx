@@ -4551,7 +4551,7 @@ describe("Adjustments", () => {
         .map((item) => item.textContent),
     ).toEqual(["Sat Dec 19 Long run 9.9 → 8.9 mi"]);
     expect(dialog).toHaveTextContent(
-      "Adds no guardrail failure · goal chance unchanged",
+      "Adds no guardrail failure · goal chance unchanged · you can undo from the adjustment log.",
     );
     const apply = within(dialog).getByRole("button", {
       name: "Approve and apply",
@@ -4949,6 +4949,155 @@ describe("Adjustments", () => {
     ).not.toBeInTheDocument();
   });
 
+  const UNDOABLE: Adjustment = {
+    ...WAITING,
+    status: "approved",
+    expiresOn: null,
+    undoable: true,
+  };
+  const UNDO_ROW: Adjustment = {
+    ...UNDOABLE,
+    id: 10,
+    at: "2026-12-04T09:00:00Z",
+    status: "applied",
+    reason: "Put back 1 session(s) as they were before the adjustment.",
+    tries: 0,
+    changes: [{ before: { ...LONG_RUN, distanceM: 14_400 }, after: LONG_RUN }],
+    weeks: [],
+    rules: [],
+    undoesId: 6,
+    undoable: false,
+  };
+
+  it("undoes an approved adjustment from the log after showing what goes back", async () => {
+    const log = vi
+      .fn<AdjustmentsClient>(
+        logWith(UNDO_ROW, { ...UNDOABLE, status: "undone", undoable: false }),
+      )
+      .mockImplementationOnce(logWith(UNDOABLE, APPLIED));
+    const waiting = waitingWith([]);
+    renderAt("/adjustments", { adjustments: log, waiting });
+
+    // Only a row that the runner can undo has the button, on the desk and on the phone.
+    const undo = "Undo Partial long run · Wed Dec 2";
+    await table();
+    expect(screen.getAllByRole("button", { name: /^Undo/ })).toHaveLength(2);
+    const card = screen
+      .getAllByRole("article")
+      .find((article) => article.textContent.includes("MAJOR"));
+    expect(
+      within(card ?? document.body).getByRole("button", { name: undo }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(await table()).getByRole("button", { name: undo }));
+    let dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName("Undo this adjustment?");
+    expect(dialog).toHaveTextContent("Major adjustment");
+    expect(dialog).toHaveTextContent("Trigger: Partial long run · Wed Dec 2.");
+    for (const tile of ["Week 3 · 17.0 → 18.0 mi", "Long run · 8.9 → 9.9 mi"]) {
+      expect(within(dialog).getByText(tile)).toBeInTheDocument();
+    }
+    // The undo does not work out the chance of the goal: no tile for it.
+    expect(dialog).not.toHaveTextContent("Goal chance");
+    expect(
+      within(within(dialog).getByRole("list", { name: "Changed sessions" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sat Dec 19 Long run 8.9 → 9.9 mi"]);
+    expect(dialog).toHaveTextContent(
+      "The sessions go back as they were before. A session done since stays as it is. The guardrails check the result.",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(waiting.undone).toEqual([]);
+
+    fireEvent.click(within(await table()).getByRole("button", { name: undo }));
+    dialog = screen.getByRole("dialog");
+    // A double click sends one undo.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+
+    expect(
+      await screen.findByText("Undone: the sessions are back as they were."),
+    ).toBeInTheDocument();
+    expect(waiting.undone).toEqual([6]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // The undo is its own row on top, and the adjustment shows undone, with no button.
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("table"))
+          .getAllByRole("row")
+          .slice(1)
+          .map((tr) => [
+            tr.querySelectorAll("td")[2]?.textContent,
+            tr.querySelectorAll("td")[5]?.textContent,
+          ]),
+      ).toEqual([
+        ["Undo · Partial long run · Wed Dec 2" + "9.3 of 12.4 mi", "Applied"],
+        ["Partial long run · Wed Dec 2" + "9.3 of 12.4 mi", "Undone"],
+      ]);
+    });
+    expect(screen.getAllByText("Undone")[0]).toHaveClass(
+      "adjustment-chip--undone",
+    );
+    expect(
+      screen.queryByRole("button", { name: /^Undo/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("names a minor adjustment in its undo dialog", async () => {
+    const minor: Adjustment = { ...UNDOABLE, kind: "minor", weeks: [] };
+    renderAt("/adjustments", {
+      adjustments: logWith(minor),
+      waiting: waitingWith([]),
+    });
+
+    fireEvent.click(
+      within(await table()).getByRole("button", { name: /^Undo/ }),
+    );
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Minor adjustment");
+    // No week changes and no goal chance: no tiles, only the changed session.
+    expect(within(dialog).getAllByRole("list")).toHaveLength(1);
+  });
+
+  // Each sentence that the API can send with a refused undo.
+  it.each([
+    "No such adjustment.",
+    "This adjustment cannot be undone.",
+    "Another plan is active since this adjustment. Nothing changed.",
+    "A later adjustment of Dec 5 changed the same sessions. Undo it first.",
+    "A waiting proposal holds these sessions. Approve or reject it first.",
+    "The plan changed since the adjustment. Nothing changed.",
+    "A session would go back to a day that has passed. Nothing changed.",
+    "Each session of this adjustment is done or its day has passed. Nothing changed.",
+    "No pace zones. Nothing changed.",
+    "The undo would break hard days in week 3. Nothing changed.",
+  ])(
+    "shows the refusal of an undo, %s, and the dialog stays open",
+    async (sentence) => {
+      const waiting = {
+        ...waitingWith([]),
+        undo: () => Promise.reject(new DecisionError(sentence)),
+      };
+      renderAt("/adjustments", { adjustments: logWith(UNDOABLE), waiting });
+
+      fireEvent.click(
+        within(await table()).getByRole("button", { name: /^Undo/ }),
+      );
+      const dialog = screen.getByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        sentence,
+      );
+      expect(dialog).toBeInTheDocument();
+      expect(screen.queryByText(/^Undone:/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    },
+  );
+
   it("shows the trigger limits in the runner's unit", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
 
@@ -5122,6 +5271,55 @@ describe("Adjustments", () => {
           name: "Adjustment waiting for approval",
         }),
       ).not.toBeInTheDocument();
+    });
+
+    it("offers no undo of a review, and keeps an undo under the trigger of its adjustment", async () => {
+      const next = { nextAt: "2026-12-13T20:00:00Z", waitingForPlan: false };
+      renderAt("/adjustments", {
+        adjustments: logWith(
+          { ...REVIEW, id: 20 },
+          UNDO_ROW,
+          { ...UNDOABLE, status: "undone", undoable: false },
+          { ...APPLIED, undoable: true },
+        ),
+        weeklyReview: () => Promise.resolve(next),
+      });
+      const shown = async (): Promise<(string | null)[]> =>
+        within(await table())
+          .getAllByRole("row")
+          .slice(1)
+          .map((tr) => tr.querySelectorAll("td")[2]?.textContent ?? null);
+
+      expect(
+        await screen.findByText("Next weekly review: Sun, Dec 13 · 8:00 PM"),
+      ).toBeInTheDocument();
+      const log = await table();
+      expect(
+        within(log)
+          .getAllByRole("button", { name: /^Undo/ })
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Undo Missed threshold run · Wed Dec 2"]);
+      expect(
+        within(row(log, /Weekly review/)).queryByRole("button"),
+      ).toBeNull();
+      expect(row(log, /MAJOR Undo · Partial long run/)).toHaveTextContent(
+        "Applied",
+      );
+      expect(row(log, /MAJOR Partial long run/)).toHaveTextContent("Undone");
+
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "session" },
+      });
+      expect((await shown()).map((text) => text?.split(" · Wed")[0])).toEqual([
+        "Undo · Partial long run",
+        "Partial long run",
+        "Missed threshold run",
+      ]);
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "review" },
+      });
+      expect(await shown()).toHaveLength(1);
+      expect(row(await table(), /Weekly review/)).toBeInTheDocument();
     });
 
     it("shows the time of the next weekly review, or why it waits", async () => {

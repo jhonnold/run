@@ -2947,3 +2947,21 @@ a.activity-name:hover {
   border: 1.5px dashed var(--warn);
   border-radius: 3px;
 }
+
+/* An adjustment that the runner undid, and the Undo button of a row of the log. */
+
+.adjustment-chip--undone {
+  border: 1px solid #4a525e;
+  background: transparent;
+  color: var(--muted);
+}
+
+.adjustment-card__status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.adjustment-undo {
+  display: block;
+}

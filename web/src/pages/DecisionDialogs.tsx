@@ -31,10 +31,17 @@ interface FrameProps {
   title: string;
   close: () => void;
   children: ReactNode;
+  /** The line above the title. */
+  label?: string;
 }
 
 /** A dialog over the page, and a sheet from the bottom on a phone. */
-function Frame({ title, close, children }: FrameProps): ReactElement {
+function Frame({
+  title,
+  close,
+  children,
+  label = "Major adjustment",
+}: FrameProps): ReactElement {
   const id = useId();
   return (
     <div className="dialog-backdrop">
@@ -46,7 +53,7 @@ function Frame({ title, close, children }: FrameProps): ReactElement {
       >
         <div className="dialog__head">
           <div>
-            <p className="label">Major adjustment</p>
+            <p className="label">{label}</p>
             <h2 id={`${id}-title`} className="dialog__title">
               {title}
             </h2>
@@ -108,8 +115,8 @@ export function ApproveDialog({
       <p className="muted">Trigger: {title}. Proposed by Claude.</p>
       {children}
       <p className="muted">
-        Adds no guardrail failure · goal chance {goal}. If the plan changed
-        since, nothing changes.
+        Adds no guardrail failure · goal chance {goal} · you can undo from the
+        adjustment log. If the plan changed since, nothing changes.
       </p>
       {error !== null && (
         <p role="alert" className="form-error">
@@ -218,6 +225,74 @@ export function RejectDialog({
           onClick={save}
         >
           Reject
+        </button>
+      </div>
+    </Frame>
+  );
+}
+
+interface UndoDialogProps {
+  adjustment: Adjustment;
+  /** What fired, for example "Partial long run · Wed Dec 2". */
+  title: string;
+  /** The changes that the undo makes, as the card shows them. */
+  children: ReactNode;
+  onClose: () => void;
+  onUndone: () => void;
+}
+
+/** Undo an applied or approved adjustment: the backend puts the sessions back, or nothing. */
+export function UndoDialog({
+  adjustment,
+  title,
+  children,
+  onClose,
+  onUndone,
+}: UndoDialogProps): ReactElement {
+  const { undo } = useWaiting();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // While the undo is saved, the dialog stays open to show a refusal.
+  const close = saving ? NOTHING : onClose;
+  useEscape(close);
+
+  function save(): void {
+    setSaving(true);
+    setError(null);
+    undo(adjustment.id).then(onUndone, (failure: unknown) => {
+      setSaving(false);
+      setError(messageOf(failure));
+    });
+  }
+
+  return (
+    <Frame
+      title="Undo this adjustment?"
+      close={close}
+      label={`${adjustment.kind === "major" ? "Major" : "Minor"} adjustment`}
+    >
+      <p className="muted">Trigger: {title}.</p>
+      {children}
+      <p className="muted">
+        The sessions go back as they were before. A session done since stays as
+        it is. The guardrails check the result.
+      </p>
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+      <div className="dialog__actions">
+        <button type="button" className="button" onClick={close}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="button button--primary"
+          disabled={saving}
+          onClick={save}
+        >
+          Undo
         </button>
       </div>
     </Frame>
