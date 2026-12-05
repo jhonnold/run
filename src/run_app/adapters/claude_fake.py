@@ -1,4 +1,4 @@
-"""A proposer that builds a plan, rebuilds a lifting session or moves an easy run in code and calls
+"""A proposer that builds a plan, rebuilds a lifting session or adjusts the plan in code and calls
 no one.
 
 Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fake-retry`), with
@@ -36,6 +36,7 @@ from run_app.models import (
     ProposalRequest,
     RunSession,
     RunType,
+    SessionEdit,
     SessionMove,
     SkeletonWeek,
     Trigger,
@@ -61,6 +62,8 @@ LIGHT_LEG_SETS = 2
 OTHER_SETS = 2
 REPS = 10
 TIMED_S = 30
+HOLD_SHARE = 0.1
+"""The share of its distance that the next long run loses after a partial long run."""
 
 
 class GeneratedProposer:
@@ -153,8 +156,13 @@ class GeneratedProposer:
         With `retry`, the first try moves it to the first day after today in its week that is
         not a run day and has no run, which breaks only `run_days`. With no such day, the first
         try is the valid one.
+
+        After a partial long run it holds the long run progression instead: see `_hold`.
         """
         first = self._retry and request.previous is None and not request.failures
+        trigger = request.trigger
+        if trigger.kind is TriggerKind.PARTIAL and trigger.session.run_type is RunType.LONG:
+            return _hold(request, first=first)
         run_dates = {s.on for s in request.plan.sessions}
         for number, session in enumerate(request.movable, start=1):
             if not isinstance(session, RunSession) or session.run_type is not RunType.EASY:
@@ -178,6 +186,29 @@ class GeneratedProposer:
             return AdjustmentProposal((SessionMove(number, day),), reason)
         msg = "No easy run can move inside its week."
         raise InvalidProposalError(msg)
+
+
+def _hold(request: AdjustmentRequest, *, first: bool) -> AdjustmentProposal:
+    """Shorten the first long run after today, other than the partial one, by a tenth: a major
+    adjustment that waits for approval. With `retry`, the first try makes it a tenth longer,
+    which code refuses."""
+    for number, session in enumerate(request.movable, start=1):
+        if (
+            isinstance(session, RunSession)
+            and session.run_type is RunType.LONG
+            and session.on > request.today
+            and session.id != request.trigger.session.id
+        ):
+            share = 1 + HOLD_SHARE if first else 1 - HOLD_SHARE
+            reason = (
+                f"Shortened {session.on:%A %b} {session.on.day}'s long run by a tenth after the "
+                "partial long run, to hold the long run progression."
+            )
+            return AdjustmentProposal(
+                (), reason, (SessionEdit(number, session.distance_m * share),)
+            )
+    msg = "No long run after today can get shorter."
+    raise InvalidProposalError(msg)
 
 
 def _trigger_name(trigger: Trigger) -> str:
