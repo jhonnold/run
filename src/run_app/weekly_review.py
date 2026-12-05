@@ -210,17 +210,25 @@ def rolled(plan: Plan, by: int, template: WeeklyTemplate, zones: PaceZones) -> R
 
 
 def roll_failures(roll: RolledPlan, context: GuardrailContext) -> tuple[GuardrailFailure, ...]:
-    """The guardrail failures that the added weeks bring, from the last kept week on, so that a
-    hard day across the boundary counts. `context` holds the template, the exercises, the zones
-    and the weekly volume target; the start and the baseline come from the roll. An empty result
-    means that the roll passes."""
+    """The guardrail failures that the added weeks bring, each added week checked from its own
+    number, as `next_week` aims: the weeks before it count by their volume only, so that a plan
+    at the most its template holds keeps rolling. `_hard_days` records a hard day across the
+    boundary in the later week. `context` holds the template, the exercises, the zones and the
+    weekly volume target; the start and the baseline come from the roll. An empty result means
+    that the roll passes."""
     context = replace(
         context,
         event=None,
         starts_on=roll.starts_on,
         baseline_weekly_m=roll.baseline_m,
-        first_week=len(roll.kept.weeks),
         recovery_weeks=None,
         detail_through=None,
     )
-    return added_failures(roll.kept, merged(roll.kept, roll.added), context)
+    whole = merged(roll.kept, roll.added)
+    first = len(roll.kept.weeks) + 1
+    return tuple(
+        failure
+        for number in range(first, len(whole.weeks) + 1)
+        for failure in added_failures(roll.kept, whole, replace(context, first_week=number))
+        if failure.week == number or (failure.week is None and number == first)
+    )

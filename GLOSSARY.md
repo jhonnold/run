@@ -48,7 +48,7 @@ The weeks of a plan that have full sessions. In an event plan, they are weeks 1 
 
 ## Weekly volume target
 
-The weekly volume that a maintenance plan holds. Each week aims at the target, or at 10% over the highest earlier week or aim when that is lower, so that a target far above the baseline ramps up over the 4 weeks. Each week is at least 90% of its aim and at most 110% of the target.
+The weekly volume that a maintenance plan holds. Each week aims at the target, or at 10% over the highest earlier week or aim when that is lower, so that a target far above the baseline ramps up over the 4 weeks. A week that the weekly review adds aims at 10% over the highest earlier week only, not its aim, so that a plan at the most its weekly template holds keeps rolling. Each week is at least 90% of its aim and at most 110% of the target.
 
 ## Light quality session
 

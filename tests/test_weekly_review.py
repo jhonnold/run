@@ -28,7 +28,7 @@ from run_app.models import (
     WeeklyTemplate,
 )
 from run_app.pace_zones import pace_zones
-from run_app.plan import MAINTENANCE_WEEKS, maintenance_weeks, week_of
+from run_app.plan import MAINTENANCE_WEEKS, maintenance_weeks, merged, week_of
 from run_app.weekly_review import (
     WeekScore,
     entering_weeks,
@@ -381,18 +381,28 @@ def test_every_roll_of_a_plan_that_passes_adds_no_failure(
         for by in (1, 2, 3):
             roll = rolled(plan, by, template, zones)
             assert roll is not None
-            failures = roll_failures(roll, context)
-            if not failures:
-                rolls += 1
-                continue
-            # A week at the most that the template holds cannot grow toward a higher aim: it
-            # fails its aim only, and Claude must give it.
-            assert {f.guardrail for f in failures} == {Guardrail.WEEKLY_TARGET}, (
-                baseline_mi,
-                share,
-            )
-            assert roll.added.weeks[0].volume_m == pytest.approx(roll.kept.weeks[-1].volume_m)
+            assert roll_failures(roll, context) == (), (baseline_mi, share, by)
+            rolls += 1
     assert rolls >= 39
+
+
+def test_a_plan_at_the_template_s_capacity_rolls_every_week() -> None:
+    """A 62.5 mi target that the template cannot hold: the weeks stop at what it holds, and the
+    aim of a new week comes from the volumes, so each roll passes with no call."""
+    plan, context = _built(MAINTENANCE_TEMPLATE, ZONES, 25, 62.5)
+    for _ in range(6):
+        roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES)
+        assert roll is not None
+        assert roll_failures(roll, context) == ()
+        whole = merged(roll.kept, roll.added)
+        plan = replace(
+            plan,
+            starts_on=roll.starts_on,
+            baseline_weekly_m=roll.baseline_m,
+            weeks=whole.weeks,
+            sessions=whole.sessions,
+            lifts=whole.lifts,
+        )
 
 
 def test_the_e2e_seed_s_plan_rolls_with_no_call() -> None:
