@@ -5698,7 +5698,10 @@ describe("Adjustments", () => {
         "Approved. The plan has the changes.",
       );
       expect(waiting.approved).toEqual([12]);
-      expect(read.mock.calls.length).toBeGreaterThan(calls);
+      // The log is read again after the decision ends, which may come after the dialog's line.
+      await waitFor(() => {
+        expect(read.mock.calls.length).toBeGreaterThan(calls);
+      });
     });
 
     it("shows a refusal of an approval, and the result stays to decide", async () => {
