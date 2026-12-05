@@ -10519,6 +10519,38 @@ describe("Disruptions", () => {
     );
   });
 
+  it("adds a disruption with none yet, and not before the list loads", async () => {
+    renderAt("/disruptions", { disruptions: disruptionsWith([]) });
+
+    const add = screen.getByRole("button", { name: "Add disruption" });
+    expect(add).toBeDisabled();
+    expect(add).toHaveAccessibleDescription("Loading the disruptions.");
+    expect(
+      await screen.findByText("No disruption is active or upcoming."),
+    ).toBeVisible();
+    fireEvent.click(add);
+    expect(
+      screen.getByRole("dialog", { name: "Add a disruption" }),
+    ).toBeVisible();
+  });
+
+  it("does not add a disruption when the list does not load", async () => {
+    renderAt("/disruptions", {
+      disruptions: disruptionsWith([], {
+        list: () => Promise.reject(new DisruptionError("Database unavailable")),
+      }),
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Database unavailable",
+    );
+    const add = screen.getByRole("button", { name: "Add disruption" });
+    expect(add).toBeDisabled();
+    expect(add).toHaveAccessibleDescription(
+      "The list did not load. Reload the page to add a disruption.",
+    );
+  });
+
   it("says 1 day for a disruption of one day", async () => {
     const today = {
       ...ACTIVE,

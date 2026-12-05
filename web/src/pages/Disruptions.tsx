@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
@@ -270,6 +270,7 @@ export function Disruptions({
   const [version, setVersion] = useState(0);
   const [params, setParams] = useSearchParams();
   const [clicked, setClicked] = useState(false);
+  const waitId = useId();
   const adding = clicked || params.get("add") === "1";
   const [changing, setChanging] = useState<{
     kind: "edit" | "delete";
@@ -332,12 +333,21 @@ export function Disruptions({
           <button
             type="button"
             className="button button--primary"
+            disabled={state.kind !== "ready"}
+            aria-describedby={state.kind === "ready" ? undefined : waitId}
             onClick={() => {
               setClicked(true);
             }}
           >
             Add disruption
           </button>
+          {state.kind !== "ready" && (
+            <span id={waitId} className="hint">
+              {state.kind === "loading"
+                ? "Loading the disruptions."
+                : "The list did not load. Reload the page to add a disruption."}
+            </span>
+          )}
         </div>
       </header>
       {state.kind === "error" && (
