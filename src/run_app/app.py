@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
@@ -71,6 +72,7 @@ from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.health_signals import HealthSignalsManager
 from run_app.managers.hevy import HevyManager
+from run_app.managers.hevy_workouts import HevyWorkoutManager
 from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -318,8 +320,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
     )
     app.state.review_manager = review_manager
+    hevy_api, hevy_lock = _hevy_api(), threading.Lock()
     app.state.hevy_manager = hevy_manager = HevyManager(
-        _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
+        hevy_api,
+        SqlHevyStore(engine),
+        SqlPlanStore(engine),
+        today=date.today,
+        now=now,
+        lock=hevy_lock,
+    )
+    app.state.hevy_workout_manager = hevy_workouts = HevyWorkoutManager(
+        hevy_api,
+        SqlHevyStore(engine),
+        SqlPlanStore(engine),
+        link_manager,
+        lock=hevy_lock,
+        today=date.today,
+        now=now,
     )
     health_signals_manager = HealthSignalsManager(
         GarminHealthSignalSource(token_cache, now),
@@ -351,6 +368,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     hevy_sender = (
         asyncio.create_task(poll_hevy(hevy_manager.send, seconds=config.hevy_send_seconds()))
         if config.hevy_send()
+        else None
+    )
+    # The first read runs at startup, so that downtime is caught up.
+    hevy_reader = (
+        asyncio.create_task(
+            poll_hevy(hevy_workouts.read, seconds=config.hevy_read_seconds(), name="read")
+        )
+        if config.hevy_read()
         else None
     )
     # After the first link, so that the states are fresh. The first check runs in the background.
@@ -386,6 +411,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         hevy_sender.cancel()
         with suppress(asyncio.CancelledError):
             await hevy_sender
+    await _cancel(hevy_reader)
     await _cancel(advancer)
     engine.dispose()
 

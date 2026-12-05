@@ -34,6 +34,12 @@ def no_hevy_send(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_hevy_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the Hevy workout read off, so that no test calls Hevy."""
+    monkeypatch.setenv("RUN_HEVY_READ", "off")
+
+
+@pytest.fixture(autouse=True)
 def no_adjust_job(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the adjustment job off, so that no fixture plan is adjusted against the real date."""
     monkeypatch.setenv("RUN_ADJUST_JOB", "0")

@@ -71,6 +71,21 @@ def hevy_send_seconds() -> float:
     return seconds
 
 
+def hevy_read() -> bool:
+    """Whether the app reads the completed Hevy workouts about every 30 minutes. `off` turns it
+    off."""
+    return os.environ.get("RUN_HEVY_READ", "on") != "off"
+
+
+def hevy_read_seconds() -> float:
+    """Seconds between two reads of the Hevy workouts, at least 1."""
+    seconds = float(os.environ.get("RUN_HEVY_READ_SECONDS", "1800"))
+    if not seconds >= 1:
+        msg = "RUN_HEVY_READ_SECONDS must be at least 1."
+        raise ValueError(msg)
+    return seconds
+
+
 def adjust_job() -> bool:
     """Whether the app checks the triggers after each sync and each morning. Tests turn it off
     with `0`."""

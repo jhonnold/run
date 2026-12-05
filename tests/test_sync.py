@@ -413,16 +413,26 @@ def test_each_link_tick_skips_the_sick_days_first_and_links_after_any_error(
 
 
 @pytest.mark.parametrize("value", ["0", "0.5", "-1", "nan"])
-def test_a_hevy_send_interval_below_one_second_is_refused(
-    monkeypatch: pytest.MonkeyPatch, value: str
+@pytest.mark.parametrize(
+    ("name", "seconds"),
+    [
+        ("RUN_HEVY_SEND_SECONDS", config.hevy_send_seconds),
+        ("RUN_HEVY_READ_SECONDS", config.hevy_read_seconds),
+    ],
+)
+def test_a_hevy_send_or_read_interval_below_one_second_is_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str, name: str, seconds: Callable[[], float]
 ) -> None:
-    monkeypatch.setenv("RUN_HEVY_SEND_SECONDS", value)
+    monkeypatch.setenv(name, value)
 
-    with pytest.raises(ValueError, match="RUN_HEVY_SEND_SECONDS must be at least 1"):
-        config.hevy_send_seconds()
+    with pytest.raises(ValueError, match=f"{name} must be at least 1"):
+        seconds()
 
 
-def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("name", ["send", "read"])
+def test_the_hevy_send_and_read_keep_running_after_any_error(
+    caplog: pytest.LogCaptureFixture, name: str
+) -> None:
     calls: list[str] = []
     waits: list[float] = []
 
@@ -437,11 +447,11 @@ def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFi
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(poll_hevy(send, sleep, seconds=5))
+        asyncio.run(poll_hevy(send, sleep, seconds=5, name=name))
 
     assert calls == ["send", "send"]
     assert waits == [5, 5]
-    assert "The Hevy send failed" in caplog.text
+    assert f"The Hevy {name} failed" in caplog.text
 
 
 @pytest.mark.parametrize(
