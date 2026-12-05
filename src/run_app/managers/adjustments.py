@@ -337,6 +337,10 @@ class AdjustmentManager:
         self._synced: datetime | None = None
         self._day_checked: date | None = None
 
+    def disruptions(self) -> tuple[Disruption, ...]:
+        """The disruptions, to name the disruption of a row in the log and on its card."""
+        return self._disruptions.disruptions()
+
     def log(self) -> AdjustmentLog:
         """The adjustments, newest first, and the calls to Claude in the last 7 days."""
         calls = self._calls.calls_since(self._now() - CALLS_WINDOW)

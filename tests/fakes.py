@@ -1333,6 +1333,18 @@ class FakeDisruptionStore:
             if log.key_of(row.id) is None and row.follows_id is None and row.undoes_id is None
         )
 
+    def proposal_of(self, disruption_id: int) -> Adjustment | None:
+        log = self._adjustments
+        return next(
+            (
+                row
+                for row in sorted(log.rows.values(), key=lambda a: a.id, reverse=True)
+                if row.disruption_id == disruption_id
+                if log.key_of(row.id) is not None or row.follows_id is not None
+            ),
+            None,
+        )
+
     def _end(self, disruption_id: int | None, reason: str) -> None:
         """Undo the rule rows of the disruption, and fail its waiting proposals."""
         log = self._adjustments

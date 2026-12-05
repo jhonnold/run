@@ -1,10 +1,11 @@
+from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from run_app import links, trigger_limits
+from run_app import guardrail_limits, links, trigger_limits
 from run_app.adjustments import undoable
 from run_app.api.activities import ActivitySessionBody, session_body
 from run_app.api.plans import BuildTryBody, FailureBody, PlanManagerDep, PlansBody, plans_body
@@ -36,6 +37,7 @@ from run_app.models import (
     Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
+    DisruptionMode,
     HeartRateCheck,
     MajorRule,
     NoCheck,
@@ -98,6 +100,15 @@ class WeekChangeBody(BaseModel):
     long_run_after_m: float
 
 
+class DisruptionSummaryBody(BaseModel):
+    """A disruption as a log row or a card names it. A range with no end has a null `ends_on`."""
+
+    starts_on: date
+    ends_on: date | None
+    mode: DisruptionMode
+    reason: str
+
+
 class AdjustmentBody(BaseModel):
     """One row of the log. `kind` is null with no result; `tries` counts the calls to Claude, and
     `failures` lists the failed tries with the guardrails that each broke. A major adjustment has
@@ -128,6 +139,8 @@ class AdjustmentBody(BaseModel):
     expires_on: date | None
     undoes_id: int | None
     undoable: bool
+    disruption: DisruptionSummaryBody | None = None
+    """The disruption of a disruption row, while it exists: the card's title."""
 
 
 class TriggerLimitsBody(BaseModel):
@@ -139,6 +152,8 @@ class TriggerLimitsBody(BaseModel):
     easy_fast_limit_s_per_km: float
     rep_limit_s_per_km: float
     hr_limit_bpm: int
+    disruption_proposal_min_days: int
+    disruption_nearby_weeks: int
 
 
 class AdjustmentsResponse(BaseModel):
@@ -182,6 +197,8 @@ LIMITS = TriggerLimitsBody(
     easy_fast_limit_s_per_km=trigger_limits.EASY_FAST_LIMIT_S_PER_KM,
     rep_limit_s_per_km=trigger_limits.REP_LIMIT_S_PER_KM,
     hr_limit_bpm=trigger_limits.HR_LIMIT_BPM,
+    disruption_proposal_min_days=guardrail_limits.DISRUPTION_PROPOSAL_MIN_DAYS,
+    disruption_nearby_weeks=guardrail_limits.DISRUPTION_NEARBY_WEEKS,
 )
 
 
@@ -205,14 +222,14 @@ def get_adjustments(
     """The adjustment log, the calls to Claude this week and the trigger limits. It never calls
     Claude."""
     try:
-        log = manager.log()
+        log, named = manager.log(), _named(manager)
     except DatabaseUnavailableError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
         ) from error
     return AdjustmentsResponse(
         adjustments=[
-            _adjustment(a, undoable=undoable(a) and a.plan_id == log.plan_id)
+            _adjustment(a, undoable=undoable(a) and a.plan_id == log.plan_id, named=named)
             for a in log.adjustments
         ],
         calls_7_days=log.calls_7_days,
@@ -259,7 +276,24 @@ def _activity_check(found: ActivityCheck, *, job_on: bool) -> ActivityCheckBody:
     )
 
 
-def _adjustment(adjustment: Adjustment, *, undoable: bool = False) -> AdjustmentBody:
+def _named(manager: AdjustmentManager) -> dict[int, DisruptionSummaryBody]:
+    """The summary of each disruption, by id."""
+    return {
+        d.id: DisruptionSummaryBody(
+            starts_on=d.starts_on, ends_on=d.ends_on, mode=d.mode, reason=d.reason
+        )
+        for d in manager.disruptions()
+        if d.id is not None
+    }
+
+
+def _adjustment(
+    adjustment: Adjustment,
+    *,
+    undoable: bool = False,
+    named: Mapping[int, DisruptionSummaryBody] | None = None,
+) -> AdjustmentBody:
+    disruption_id = adjustment.disruption_id
     return AdjustmentBody(
         id=adjustment.id,
         at=adjustment.at,
@@ -272,7 +306,7 @@ def _adjustment(adjustment: Adjustment, *, undoable: bool = False) -> Adjustment
         reason=adjustment.reason,
         tries=adjustment.tries,
         sessions_changed=len(adjustment.changes),
-        changes=[_change(c) for c in adjustment.changes],
+        changes=[change_body(c) for c in adjustment.changes],
         failures=[
             BuildTryBody(
                 number=t.number,
@@ -291,6 +325,7 @@ def _adjustment(adjustment: Adjustment, *, undoable: bool = False) -> Adjustment
         expires_on=_expires_on(adjustment),
         undoes_id=adjustment.undoes_id,
         undoable=undoable,
+        disruption=None if named is None or disruption_id is None else named.get(disruption_id),
     )
 
 
@@ -335,7 +370,7 @@ def _heart_rate(heart_rate: HeartRateCheck | None) -> HeartRateFactsBody | None:
     )
 
 
-def _change(change: AdjustedSession) -> AdjustmentChangeBody:
+def change_body(change: AdjustedSession) -> AdjustmentChangeBody:
     before, after = change.before, change.after
     return AdjustmentChangeBody(
         before=None if before is None else session_body(before),
@@ -455,10 +490,10 @@ def get_waiting(
     """The proposals that wait for approval: the cards and the count of the badge. It never
     calls Claude."""
     try:
-        waiting = manager.waiting()
+        waiting, named = manager.waiting(), _named(manager)
     except DatabaseUnavailableError as error:
         raise _refused(error) from error
-    return WaitingResponse(adjustments=[_adjustment(a) for a in waiting])
+    return WaitingResponse(adjustments=[_adjustment(a, named=named) for a in waiting])
 
 
 @router.post("/adjustments/requests", status_code=status.HTTP_202_ACCEPTED)
@@ -486,7 +521,7 @@ def get_adjustment(
 ) -> AdjustmentBody:
     """One adjustment: the web polls a running request with it. It never calls Claude."""
     try:
-        return _adjustment(manager.get(adjustment_id))
+        return _adjustment(manager.get(adjustment_id), named=_named(manager))
     except DECISION_ERRORS as error:
         raise _refused(error) from error
 

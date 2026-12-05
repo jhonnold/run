@@ -1579,6 +1579,24 @@ class SqlDisruptionStore:
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
+    def proposal_of(self, disruption_id: int) -> Adjustment | None:
+        """The newest proposal row of the disruption: a row with its key, or a reject's
+        follow-up. None with none."""
+        query = (
+            select(AdjustmentRow)
+            .where(
+                AdjustmentRow.disruption_id == disruption_id,
+                or_(AdjustmentRow.trigger_key.is_not(None), AdjustmentRow.follows_id.is_not(None)),
+            )
+            .order_by(AdjustmentRow.id.desc())
+        )
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+                return None if row is None else _adjustment(row)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
         self,
         disruption: Disruption,

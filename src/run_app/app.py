@@ -43,6 +43,7 @@ from run_app.api import (
     activities,
     adjustments,
     claude,
+    disruptions,
     garmin,
     health,
     hevy,
@@ -60,6 +61,7 @@ from run_app.api.web import SinglePageAppFiles
 from run_app.managers.adjustments import AdjustmentManager
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.claude import ClaudeManager, LoginProbe
+from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.hevy import HevyManager
@@ -231,6 +233,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         disruptions=SqlDisruptionStore(engine),
     )
     app.state.recovery_manager = recovery_manager
+    app.state.disruption_manager = DisruptionManager(
+        SqlDisruptionStore(engine),
+        SqlPlanStore(engine),
+        builds=builds,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        today=date.today,
+        now=now,
+    )
     app.state.lift_manager = LiftManager(
         proposer,
         SqlPlanStore(engine),
@@ -361,6 +372,7 @@ def build_app() -> FastAPI:
     app.include_router(links.router, prefix="/api")
     app.include_router(hevy.router, prefix="/api")
     app.include_router(recovery.router, prefix="/api")
+    app.include_router(disruptions.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")

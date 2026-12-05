@@ -1321,6 +1321,27 @@ class SavedDisruption:
     proposal_row_id: int | None
 
 
+class DisruptionState(StrEnum):
+    """Where today is: before the range, in it, or after it. A range with no end is current."""
+
+    UPCOMING = "upcoming"
+    CURRENT = "current"
+    ENDED = "ended"
+
+
+@dataclass(frozen=True)
+class DisruptionSummary:
+    """A disruption for the page: its days (to today with no end), its state, the runs that its
+    rules made short and the sessions that they skipped, and its newest proposal, if any."""
+
+    disruption: Disruption
+    days: int
+    state: DisruptionState
+    shortened: int
+    skipped: int
+    proposal: Adjustment | None
+
+
 @dataclass(frozen=True)
 class DeletedDisruption:
     """What deleting a disruption did: the sessions that came back as they were, and those that
