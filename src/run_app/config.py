@@ -62,6 +62,12 @@ def hevy_fake_file() -> Path | None:
     return Path(value) if value else None
 
 
+def hevy_fake_workouts() -> bool:
+    """Whether the fake Hevy gives a finished Hevy workout for today's first routine. Only
+    `today` turns it on, for the end-to-end run of the Hevy workouts."""
+    return os.environ.get("RUN_HEVY_FAKE_WORKOUTS") == "today"
+
+
 def hevy_send_seconds() -> float:
     """Seconds between two Hevy sends, at least 1."""
     seconds = float(os.environ.get("RUN_HEVY_SEND_SECONDS", "60"))
