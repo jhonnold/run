@@ -240,3 +240,8 @@ class InvalidDisruptionError(Exception):
 
 class DisruptionNotFoundError(Exception):
     """No disruption has the id."""
+
+
+class DisruptionRefusedError(Exception):
+    """The app refuses to save the disruption now, and nothing changed. The message is the plain
+    sentence for the runner."""

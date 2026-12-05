@@ -1317,6 +1317,18 @@ class SavedDisruption:
 
 
 @dataclass(frozen=True)
+class DisruptionPreview:
+    """What saving a draft disruption would do: each rule change, and the sessions in the range
+    that stay. `proposes` says whether Claude would then propose changes to the weeks near it, and
+    `empty` that the range holds no session yet."""
+
+    changes: tuple[AdjustedSession, ...]
+    kept: tuple[PlanSession, ...]
+    proposes: bool
+    empty: bool
+
+
+@dataclass(frozen=True)
 class RejectOutcome:
     """The rejected adjustment, and the one that its note starts, None with no note."""
 
