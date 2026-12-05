@@ -122,11 +122,14 @@ def test_the_runner_adds_previews_edits_and_deletes_a_disruption(
     off = {**DRAFT, "mode": "off"}
     edit_preview = client.post("/api/disruptions/preview", json={**off, "editing_id": 1}).json()
     edited = client.put("/api/disruptions/1", json=off).json()
+    # A new reason starts no proposal.
+    renamed = client.put("/api/disruptions/1", json={**off, "reason": "Work"}).json()
     deleted = client.delete("/api/disruptions/1")
 
     # The reduced runs are skipped; the lifts already were.
     assert len(edit_preview["changes"]) == 5
     assert (edited["revision"], edited["proposal_id"], proposals.started) == (2, 4, [2, 4])
+    assert (renamed["revision"], renamed["proposal_id"]) == (2, None)
     assert (deleted.status_code, deleted.json()) == (200, {"restored": 7, "kept": 0})
     assert disrupt.plans.plans == [active(design_plan())]
     assert client.delete("/api/disruptions/1").status_code == 404
