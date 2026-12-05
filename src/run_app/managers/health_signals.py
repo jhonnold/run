@@ -85,8 +85,9 @@ class HealthSignalsManager:
         self._now = now
 
     def sync(self) -> HealthSyncStatus:
-        """Read the health signals from Garmin. A failed read stores nothing but the attempt and
-        its error, so the stored values stay."""
+        """Read the health signals from Garmin. A failed Garmin read stores nothing but the attempt
+        and its error, so the stored values stay. When storing fails, the new values may already
+        be stored without their raw responses."""
         key = self._keys.load()
         if key is None:
             raise GarminNotConnectedError
