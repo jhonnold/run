@@ -23,9 +23,11 @@ from run_app.adjustments import (
     apply_proposal,
     changed_sessions,
     changed_weeks,
+    hand_move,
     major_rules,
     movable_sessions,
     undo_of,
+    undoable,
 )
 from run_app.errors import (
     AdjustmentNotFoundError,
@@ -927,6 +929,109 @@ def test_an_adjustment_cannot_move_a_session_of_another_plan(migrated_engine: En
 
     assert (plans.get(plan.id), plans.get(copy.id)) == (plan, copy)
     assert adjustments.list()[0].status is AdjustmentStatus.RUNNING
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_move_by_hand_changes_one_session_and_logs_its_own_applied_row(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    plan, copy = _linked_and_marked(migrated_engine, stores)
+    thursday, lift = plan.sessions[2], plan.lifts[1]
+    run_move = hand_move(plan, thursday.id or 0, day(1, 4), TODAY)
+    lift_move = hand_move(plan, lift.id or 0, day(1, 5), TODAY)
+
+    first = adjustments.move(plan.id, run_move, "Thursday to Friday.", AT)
+    second = adjustments.move(plan.id, lift_move, "Friday to Saturday.", AT)
+
+    # Only the dates change: the ids, links, marks and every other session stay.
+    friday, saturday = replace(thursday, on=day(1, 4)), replace(lift, on=day(1, 5))
+    sessions = (*plan.sessions[:2], friday, *plan.sessions[3:])
+    assert _active(plans) == replace(plan, sessions=sessions, lifts=(plan.lifts[0], saturday))
+    assert plans.get(copy.id) == copy
+    # Two rows with no key: each move is its own row, with no call to Claude.
+    rows = {row.id: row for row in adjustments.list()}
+    assert [
+        (r.trigger, r.status, r.kind, r.trigger_on, r.trigger_run_type, r.tries, r.facts)
+        for r in (rows[first], rows[second])
+    ] == [
+        (
+            TriggerKind.HAND_MOVE,
+            AdjustmentStatus.APPLIED,
+            AdjustmentKind.MINOR,
+            day(1, 3),
+            RunType.EASY,
+            0,
+            None,
+        ),
+        (
+            TriggerKind.HAND_MOVE,
+            AdjustmentStatus.APPLIED,
+            AdjustmentKind.MINOR,
+            day(1, 4),
+            None,
+            0,
+            None,
+        ),
+    ]
+    assert (rows[first].changes, rows[second].changes) == ((run_move,), (lift_move,))
+    assert (rows[first].reason, undoable(rows[first]), undoable(rows[second])) == (
+        "Thursday to Friday.",
+        True,
+        True,
+    )
+
+
+def _held_since(stores: Stores, plan: Plan, _: Plan) -> None:
+    adjustments = stores[2]
+    held = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT)
+    assert held is not None
+    thursday = plan.sessions[2]
+    adjustments.wait(held, [AdjustedSession(thursday, thursday)], (), (), "")
+
+
+def _run_on_friday_since(stores: Stores, plan: Plan, _: Plan) -> None:
+    adjustments = stores[2]
+    other = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT)
+    assert other is not None
+    friday = _moves(plan, {plan.sessions[3].id or 0: Weekday.FRIDAY})
+    adjustments.apply(other, plan.id, friday, AdjustmentKind.MINOR, "")
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize(
+    ("meanwhile", "lift"),
+    [
+        (_linked_since, False),
+        (_marked_since, True),
+        (_missed_since, False),
+        (_moved_since, False),
+        (_replaced_since, False),
+        (_held_since, False),
+        (_run_on_friday_since, False),
+    ],
+    ids=["linked", "marked", "missed", "moved", "replaced", "held", "run on the day"],
+)
+def test_a_move_by_hand_of_a_plan_that_changed_meanwhile_writes_nothing(
+    migrated_engine: Engine,
+    meanwhile: Callable[[Stores, Plan, Plan], None],
+    *,
+    lift: bool,
+    sql: bool,
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    adjustments = stores[2]
+    plan, copy = _linked_and_marked(migrated_engine, stores)
+    session = plan.lifts[1] if lift else plan.sessions[2]
+    change = hand_move(plan, session.id or 0, day(1, 5 if lift else 4), TODAY)
+    meanwhile(stores, plan, copy)
+    before, log = _rows(migrated_engine, stores), adjustments.list()
+
+    with pytest.raises(PlanChangedError):
+        adjustments.move(plan.id, change, REASON, AT)
+
+    assert (_rows(migrated_engine, stores), adjustments.list()) == (before, log)
 
 
 @pytest.mark.parametrize("rebuild", [True, False], ids=["rebuild", "removal"])
