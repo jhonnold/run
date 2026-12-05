@@ -412,6 +412,7 @@ _NAIVE = _WORKOUT | {"start_time": "2026-12-08T18:00:00"}
         ((500, ""), HevyUnavailableError),
         (requests.ConnectionError("no route"), HevyUnavailableError),
         ((200, '{"workouts": []}'), HevyUnavailableError),
+        ((200, '{"page_count": 1, "workouts": []}'), HevyUnavailableError),
         ((200, _page({"type": "updated"})), HevyUnavailableError),
         ((200, _page({"type": "deleted"})), HevyUnavailableError),
         ((200, _page({"type": "updated", "workout": {"id": "w1"}})), HevyUnavailableError),
