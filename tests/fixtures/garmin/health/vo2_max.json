@@ -1,0 +1,5 @@
+[
+{"cycling": null, "generic": {"calendarDate": "2026-12-01", "sport": "RUNNING", "subSport": "GENERIC", "vo2MaxPreciseValue": 52.4, "vo2MaxValue": 52.0}},
+{"cycling": null, "generic": null},
+{"cycling": null, "generic": {"calendarDate": "2026-12-03", "sport": "RUNNING", "subSport": "GENERIC", "vo2MaxPreciseValue": null, "vo2MaxValue": null}}
+]

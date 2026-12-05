@@ -1,10 +1,11 @@
 import base64
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -26,6 +27,7 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
+from run_app.adapters.garmin_health import GarminHealthSignalSource
 from run_app.adapters.health_signals_db import SqlHealthSignalStore
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
 from run_app.health_signals import HealthSignal, HealthSyncAttempt, HealthSyncHistory, HealthValue
@@ -507,3 +509,197 @@ def test_the_health_history_has_the_last_attempt_and_the_last_success(
     store.record(failed)
 
     assert store.history() == HealthSyncHistory(last_attempt=failed, last_success=ok)
+
+
+HEALTH_FIXTURES = Path(__file__).parent / "fixtures" / "garmin" / "health"
+API_URL = "https://personal.connectapi.garmin.com"
+HEALTH_PATHS = {
+    "/usersummary-service/v2/dailysummaries": "daily_summaries.json",
+    "/hrv-service/hrv/daily/": "hrv_summaries.json",
+    "/sleep-service/sleep/dailySleepSummariesByDate": "sleep_summaries.json",
+    "/metrics-service/metrics/maxmet/daily/": "vo2_max.json",
+    "/weight-service/weight/range/": "weight.json",
+}
+"""The modeled health paths, by prefix, and the fixture that answers each."""
+HEALTH_PATHS_BY_NAME = {name.removesuffix(".json"): prefix for prefix, name in HEALTH_PATHS.items()}
+
+
+class PathTransport(BaseAdapter):
+    """Answer the key exchange with a token, and each other request by the prefix of its path.
+
+    A path with no reply fails the test.
+    """
+
+    def __init__(self, replies: Mapping[str, Reply]) -> None:
+        super().__init__()
+        self._replies = replies
+        self.requests: list[requests.PreparedRequest] = []
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        *_args: object,
+        **_kwargs: object,
+    ) -> requests.Response:
+        self.requests.append(request)
+        path = urlsplit(str(request.url)).path
+        if KEY_EXCHANGE_URL.endswith(path):
+            return ReplayTransport(*TOKEN).send(request)
+        replies = [reply for prefix, reply in self._replies.items() if path.startswith(prefix)]
+        assert replies, f"no reply for {path}"
+        if isinstance(replies[0], Exception):
+            return ReplayTransport(error=replies[0]).send(request)
+        return ReplayTransport(*replies[0]).send(request)
+
+    def close(self) -> None:
+        pass
+
+    def calls(self) -> list[str]:
+        """The path and query of each request after the key exchange."""
+        return [str(r.url).removeprefix(API_URL) for r in self.requests[1:]]
+
+
+def health_with(transport: PathTransport, tmp_path: Path) -> GarminHealthSignalSource:
+    session = requests.Session()
+    session.mount("https://", transport)
+    return GarminHealthSignalSource(tmp_path / "token.json", lambda: FETCHED_AT, session=session)
+
+
+def recorded_health(**changes: Reply) -> dict[str, Reply]:
+    replies: dict[str, Reply] = {
+        prefix: (200, (HEALTH_FIXTURES / name).read_text()) for prefix, name in HEALTH_PATHS.items()
+    }
+    return replies | {HEALTH_PATHS_BY_NAME[name]: reply for name, reply in changes.items()}
+
+
+def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: Path) -> None:
+    transport = PathTransport(recorded_health())
+
+    fetched = health_with(transport, tmp_path).fetch("key", date(2026, 12, 1), date(2026, 12, 3))
+
+    def on(day: int, signal: HealthSignal, value: float) -> HealthValue:
+        return HealthValue(date(2026, 12, day), signal, value)
+
+    assert set(fetched.values) == {
+        on(1, HealthSignal.RESTING_HR, 44),
+        on(1, HealthSignal.BODY_BATTERY, 86),  # The day's highest, not its latest or lowest.
+        on(1, HealthSignal.STRESS, 22),
+        on(1, HealthSignal.STEPS, 6210),
+        on(3, HealthSignal.RESTING_HR, 43),
+        on(3, HealthSignal.BODY_BATTERY, 91),
+        on(3, HealthSignal.STRESS, 25),
+        on(3, HealthSignal.STEPS, 11050),
+        on(1, HealthSignal.HRV, 51),
+        on(3, HealthSignal.HRV, 55),
+        on(1, HealthSignal.SLEEP, 25920),  # Deep, light and REM sleep, without the nap.
+        on(3, HealthSignal.SLEEP, 27000),
+        on(1, HealthSignal.VO2_MAX, 52),  # Not the precise value.
+        on(1, HealthSignal.WEIGHT, 78.2),  # From grams.
+        on(1, HealthSignal.BMI, 24.1),
+        on(3, HealthSignal.WEIGHT, 78.0),
+    }
+    assert [r.endpoint for r in fetched.responses] == transport.calls()
+    assert (
+        transport.calls()[-1]
+        == "/weight-service/weight/range/2026-12-01/2026-12-03?includeAll=true"
+    )
+    assert [json.loads(r.body) for r in fetched.responses] == [
+        json.loads((HEALTH_FIXTURES / name).read_text()) for name in HEALTH_PATHS.values()
+    ]
+    assert {r.fetched_at for r in fetched.responses} == {FETCHED_AT}
+
+
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        {
+            "daily_summaries": '{"data": [{"calendarDate": "2026-12-01", "heartRate": null, '
+            '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}]}',
+            "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
+            "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
+            "vo2_max": '[{"cycling": null}]',
+            "weight": '{"dailyWeightSummaries": [{"summaryDate": "2026-12-01", '
+            '"latestWeight": null}, {"summaryDate": "2026-12-02"}]}',
+        },
+        {
+            "daily_summaries": '{"data": []}',
+            "hrv_summaries": '{"hrvSummaries": []}',
+            "sleep_summaries": "[]",
+            "vo2_max": "[]",
+            "weight": '{"dailyWeightSummaries": []}',
+        },
+    ],
+    ids=["no measurement", "no days"],
+)
+def test_a_day_with_no_measurement_gives_no_value(tmp_path: Path, bodies: dict[str, str]) -> None:
+    replies = {name: (200, body) for name, body in bodies.items()}
+    transport = PathTransport(recorded_health(**replies))
+
+    fetched = health_with(transport, tmp_path).fetch("key", date(2026, 12, 1), date(2026, 12, 3))
+
+    assert fetched.values == ()
+    assert [json.loads(r.body) for r in fetched.responses[:5]] == [
+        json.loads(body) for body in bodies.values()
+    ]
+
+
+def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) -> None:
+    transport = PathTransport(recorded_health())
+
+    health_with(transport, tmp_path).fetch("key", date(2026, 10, 5), date(2026, 12, 3))
+
+    windows = ["2026-10-05/2026-11-01", "2026-11-02/2026-11-29", "2026-11-30/2026-12-03"]
+    assert [c for c in transport.calls() if c.startswith("/hrv-service")] == [
+        f"/hrv-service/hrv/daily/{window}" for window in windows
+    ]
+    assert [c for c in transport.calls() if c.startswith("/usersummary-service")] == [
+        "/usersummary-service/v2/dailysummaries?startDate={}&endDate={}".format(*w.split("/"))
+        for w in windows
+    ]
+    assert len(transport.calls()) == 5 * 3
+
+
+DATE_KEYS = {
+    "daily_summaries": "calendarDate",
+    "hrv_summaries": "calendarDate",
+    "sleep_summaries": "calendarDate",
+    "vo2_max": "calendarDate",
+    "weight": "summaryDate",
+}
+"""The date key of each fixture. A value key may be missing on a day with no measurement, but a
+date key may not."""
+
+
+def renamed(name: str, key: str) -> Reply:
+    body = (HEALTH_FIXTURES / f"{name}.json").read_text()
+    return (200, body.replace(f'"{key}"', f'"{key}Renamed"'))
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"hrv_summaries": (401, "Unauthorized")}, GarminKeyRejectedError),
+        ({"weight": (503, "Unavailable")}, GarminUnavailableError),
+        ({"sleep_summaries": requests.ConnectionError("no route")}, GarminUnavailableError),
+        *(({name: renamed(name, key)}, GarminUnavailableError) for name, key in DATE_KEYS.items()),
+        ({"vo2_max": (200, '{"not": "a list"}')}, GarminUnavailableError),
+        ({"hrv_summaries": (200, "")}, GarminUnavailableError),
+    ],
+    ids=[
+        "rejected",
+        "unavailable",
+        "connection error",
+        *(f"renamed date in {name}" for name in DATE_KEYS),
+        "other shape",
+        "empty",
+    ],
+)
+def test_a_failed_health_read_raises_a_domain_error(
+    tmp_path: Path,
+    changes: dict[str, Reply],
+    expected: type[Exception],
+) -> None:
+    transport = PathTransport(recorded_health(**changes))
+
+    with pytest.raises(expected):
+        health_with(transport, tmp_path).fetch("key", date(2026, 12, 1), date(2026, 12, 3))

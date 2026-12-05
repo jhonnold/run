@@ -1,0 +1,5 @@
+{"hrvSummaries": [
+{"baseline": {"balancedLow": 48, "balancedUpper": 62, "lowUpper": 44, "markerValue": 0.4}, "calendarDate": "2026-12-01", "createTimeStamp": "2026-12-01T06:30:00.0", "feedbackPhrase": "SYNTHETIC", "lastNight5MinHigh": 90, "lastNightAvg": 51, "status": "BALANCED", "weeklyAvg": 54},
+{"calendarDate": "2026-12-02", "lastNightAvg": null, "status": "NONE"},
+{"baseline": {"balancedLow": 48, "balancedUpper": 62, "lowUpper": 44, "markerValue": 0.4}, "calendarDate": "2026-12-03", "createTimeStamp": "2026-12-03T06:30:00.0", "feedbackPhrase": "SYNTHETIC", "lastNight5MinHigh": 90, "lastNightAvg": 55, "status": "BALANCED", "weeklyAvg": 54}
+], "userProfilePk": 1}
