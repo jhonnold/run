@@ -57,16 +57,19 @@ class SkipsBody(BaseModel):
 class RampBody(BaseModel):
     """What well again writes besides the end of the entry today: each change of the ramp of
     the next days. `level_m` is the volume of the week before the entry; `ramp_m` what the runs
-    of the ramp days add up to after the changes."""
+    of the ramp days add up to after the changes. `refused` is the sentence when the ramp would
+    break a guardrail, and then there is no change."""
 
     level_m: float
     ramp_m: float
     changes: list[AdjustmentChangeBody]
+    refused: str | None
 
 
 class WellBody(BaseModel):
     sick: SickBody
     changed: int
+    refused: str | None
 
 
 LIMITS = SickLimitsBody(
@@ -161,6 +164,7 @@ def get_ramp(manager: SickManagerDep) -> RampBody:
         level_m=ramp.level_m,
         ramp_m=ramp.ramp_m,
         changes=[change_body(c) for c in ramp.changes],
+        refused=ramp.refused or None,
     )
 
 
@@ -171,4 +175,8 @@ def well_again(manager: SickManagerDep) -> WellBody:
         well = manager.well()
     except ERRORS as error:
         raise _refused(error) from error
-    return WellBody(sick=_body(manager, well.entry), changed=len(well.ramp.changes))
+    return WellBody(
+        sick=_body(manager, well.entry),
+        changed=len(well.ramp.changes),
+        refused=well.ramp.refused or None,
+    )

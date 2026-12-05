@@ -1064,11 +1064,12 @@ function sickWith(
       entry.open = { id: 9, startsOn, endsOn: null, days: 1 };
       return Promise.resolve(entry.open);
     },
-    ramp: () => Promise.resolve({ levelM: 0, rampM: 0, changes: [] }),
+    ramp: () =>
+      Promise.resolve({ levelM: 0, rampM: 0, changes: [], refused: null }),
     well: () => {
       const sick = { ...(entry.open ?? SICK), endsOn: isoDate(NOW) };
       entry.open = null;
-      return Promise.resolve({ sick, changed: 0 });
+      return Promise.resolve({ sick, changed: 0, refused: null });
     },
     ...calls,
   };
@@ -11399,6 +11400,7 @@ describe("Sick entry dialog", () => {
           Promise.resolve({
             levelM: 24 * METERS_PER_MILE,
             rampM: 16.5 * METERS_PER_MILE,
+            refused: null,
             changes: [
               {
                 before: threshold,
@@ -11431,6 +11433,7 @@ describe("Sick entry dialog", () => {
       Promise.resolve({
         sick: { ...SICK, endsOn: "2026-11-29" },
         changed: 1,
+        refused: null,
       });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => {
@@ -11438,15 +11441,30 @@ describe("Sick entry dialog", () => {
     });
   });
 
-  it("says when no run eases, and Cancel closes the dialog", async () => {
-    const { onClose } = renderEntry("well", sickWith(SICK));
+  it.each([
+    null,
+    "The ramp would break session length, so well again eases no run.",
+  ])(
+    "says why no run eases (refused: %s), and Cancel closes the dialog",
+    async (refused) => {
+      const { onClose } = renderEntry(
+        "well",
+        sickWith(SICK, {
+          ramp: () =>
+            Promise.resolve({ levelM: 0, rampM: 0, changes: [], refused }),
+        }),
+      );
 
-    expect(
-      await screen.findByText("No run to ease in the next 7 days."),
-    ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
+      const dialog = screen.getByRole("dialog", { name: "I'm well again" });
+      const none = "No run to ease in the next 7 days.";
+      expect(await within(dialog).findByText(refused ?? none)).toBeVisible();
+      // A refused ramp promises no easy run.
+      expect(dialog.textContent.includes(none)).toBe(refused === null);
+      expect(dialog.textContent.includes("easy run")).toBe(refused === null);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("Sick pages", () => {

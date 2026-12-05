@@ -209,6 +209,7 @@ function WellView({
     };
   }, [client]);
   const days = `the next ${String(limits.rampDays)} days`;
+  const refused = ramp?.refused ?? null;
 
   function save(): void {
     setSaving(true);
@@ -222,15 +223,22 @@ function WellView({
   return (
     <Frame title="I'm well again" close={close} label="Sick entry">
       <p className="muted">
-        Your sick entry ends today. To ramp back, each hard session of {days}{" "}
-        becomes an easy run, and the runs add up to at most{" "}
-        {Math.round(limits.rampShare * 100)}% of the week before you got sick.
+        Your sick entry ends today.{" "}
+        {refused === null && (
+          <>
+            To ramp back, each hard session of {days} becomes an easy run, and
+            the runs add up to at most {Math.round(limits.rampShare * 100)}% of
+            the week before you got sick.{" "}
+          </>
+        )}
         Then the plan continues as it was.
       </p>
       <section className="disruption-preview" role="status" aria-label="Ramp">
         <span className="label">Ramp</span>
         {ramp === null ? (
           error === null && <p className="muted">Loading the ramp…</p>
+        ) : refused !== null ? (
+          <p className="muted">{refused}</p>
         ) : ramp.changes.length === 0 ? (
           <p className="muted">No run to ease in {days}.</p>
         ) : (
