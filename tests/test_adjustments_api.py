@@ -62,8 +62,9 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     for _ in range(3):
         store.add_try(failed, [days])
     store.finish(failed, AdjustmentStatus.FAILED, "No valid adjustment after 3 tries.")
-    ski = Disruption(day(3, 0), day(3, 4), DisruptionMode.OFF, None, "Ski")
-    ski = SqlDisruptionStore(migrated_engine).save_row(ski, now)
+    ski = SqlDisruptionStore(migrated_engine).save_row(
+        Disruption(day(3, 0), day(3, 4), DisruptionMode.OFF, None, "Ski"), now
+    )
     # A missed threshold run: Thursday's easy run moves to Friday.
     later = now + timedelta(minutes=1)
     applied = store.start(Trigger(TriggerKind.MISSED, "missed:t", plan.sessions[1]), plan.id, later)
@@ -93,17 +94,13 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
             ),
             {"id": hand},
         )
-        connection.execute(
-            text("UPDATE adjustment SET disruption_id = :d WHERE id = :id"),
-            {"d": ski.id, "id": failed},
-        )
-        # The failed row's facts were stored before the counts existed.
+        # The failed row's facts were stored before the counts existed. It names the disruption.
         connection.execute(
             text(
-                "UPDATE adjustment SET trigger_facts = "
+                "UPDATE adjustment SET disruption_id = :d, trigger_facts = "
                 "json_remove(trigger_facts, '$.sessions', '$.completed') WHERE id = :id"
             ),
-            {"id": failed},
+            {"d": ski.id, "id": failed},
         )
 
     with TestClient(build_app()) as client:
