@@ -43,6 +43,7 @@ from run_app.managers.disruptions import (
 )
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.settings import SettingsManager
+from run_app.managers.sick import SickManager
 from run_app.models import (
     AdjustedSession,
     Adjustment,
@@ -90,6 +91,7 @@ from tests.fakes import (
     FakePlanStore,
     FakeResultStore,
     FakeSettingsStore,
+    FakeSickStore,
     a_run,
 )
 from tests.plans import (
@@ -1034,3 +1036,122 @@ def test_with_no_open_run_or_no_week_before_the_ramp_is_plain() -> None:
         none, _d(day(1, 0), day(1, 1), SICK_MODE), (), DistanceUnit.MILES, day(1, 1)
     )
     assert (ramp.level_m, round(ramp.ramp_m / MILE_M, 1)) == (0, 18.2)
+
+
+class Sick:
+    """The given plans, and the runner's settings in miles, on Wednesday of week 1 (`today`)."""
+
+    def __init__(self, *plans: Plan) -> None:
+        self.today = SICK_DAY
+        self.plans = FakePlanStore(FakePlanBuildStore(), *plans)
+        self.log = FakeAdjustmentStore(self.plans)
+        self.store = FakeSickStore(self.plans, self.log)
+        settings = FakeSettingsStore()
+        settings.template = TEMPLATE
+        settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
+        zones = PaceZoneManager(
+            FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: TODAY, lambda: AT
+        )
+        self.manager = SickManager(
+            self.store,
+            self.plans,
+            zones=zones,
+            settings=SettingsManager(settings),
+            today=lambda: self.today,
+            now=lambda: AT,
+        )
+
+    def states(self) -> dict[date, set[SessionState]]:
+        plan = self.plans.plans[0]
+        states: dict[date, set[SessionState]] = {}
+        for s in (*plan.sessions, *plan.lifts):
+            states.setdefault(s.on, set()).add(s.state)
+        return states
+
+
+def test_logging_sick_skips_the_days_so_far_and_each_later_day_when_it_comes() -> None:
+    plan = _plan()
+    # Tuesday's run was missed while the app was down.
+    sick = Sick(
+        replace(
+            plan,
+            sessions=(replace(plan.sessions[0], state=SessionState.MISSED), *plan.sessions[1:]),
+        )
+    )
+
+    saved = sick.manager.start(day(1, 0))
+
+    skipped, planned = {SessionState.SKIPPED}, {SessionState.PLANNED}
+    # AC1 and AC3: Monday's lift, Tuesday's missed run and today's run are skipped; AC2: Thursday
+    # stays planned.
+    states = sick.states()
+    assert [states[day(1, n)] for n in range(4)] == [skipped, skipped, skipped, planned]
+    assert (saved.disruption, sick.manager.current()) == (
+        replace(OPEN, id=1, revision=1),
+        saved.disruption,
+    )
+    (row,) = sick.log.list()
+    assert (row.id, row.status, row.disruption_id) == (
+        saved.rule_row_id,
+        AdjustmentStatus.APPLIED,
+        1,
+    )
+    assert row.reason == (
+        "Sick disruption Dec 7 on: 2 run(s) skipped, 1 lifting session(s) skipped, by rule with "
+        "no approval."
+    )
+    # AC5: one sick entry is open at most.
+    with pytest.raises(InvalidDisruptionError, match="You are sick since Dec 7"):
+        sick.manager.start(SICK_DAY)
+    # The job writes nothing more today. After two days down, it skips both in one row, once.
+    sick.manager.skip_days()
+    sick.today = day(1, 4)
+    sick.manager.skip_days()
+    sick.manager.skip_days()
+    states = sick.states()
+    assert [states[day(1, n)] for n in (3, 4, 5)] == [skipped, skipped, planned]
+    assert len(sick.log.list()) == 2
+
+
+def test_well_again_ends_the_entry_today_and_ramps_back_as_the_preview_showed() -> None:
+    sick = Sick(_plan())
+    sick.manager.start(day(1, 0))
+    before = (list(sick.plans.plans), sick.log.list(), dict(sick.store.rows))
+
+    preview = sick.manager.ramp()
+    assert (list(sick.plans.plans), sick.log.list(), dict(sick.store.rows)) == before
+    well = sick.manager.well()
+
+    assert (well.ramp, well.entry.ends_on, sick.manager.current()) == (preview, SICK_DAY, None)
+    # AC4: the 7 days after hold easy runs only, less than the 24 mi week before.
+    runs = [s for s in sick.plans.plans[0].sessions if SICK_DAY < s.on <= day(2, 2)]
+    planned = [s for s in runs if s.state is SessionState.PLANNED]
+    assert sum(s.distance_m for s in planned) == pytest.approx(well.ramp.ramp_m)
+    assert well.ramp.ramp_m < well.ramp.level_m == pytest.approx(24 * MILE_M)
+    assert not [s for s in runs if s.run_type in HARD_RUNS]
+    row = sick.log.list()[0]
+    assert row.changes == preview.changes
+    assert row.reason == (
+        "Well again after 3 day(s) sick: 5 run(s) easier and shorter for the next 7 days, at "
+        "most 70% of the week before, by rule with no approval."
+    )
+    # An ended entry skips nothing more, and cannot end again.
+    sick.today = day(1, 3)
+    sick.manager.skip_days()
+    assert len(sick.log.list()) == 2
+    with pytest.raises(DisruptionNotFoundError):
+        sick.manager.well()
+
+
+@pytest.mark.parametrize(
+    "plans", [(replace(_plan(), kind=PlanKind.RECOVERY),), ()], ids=["recovery block", "no plan"]
+)
+def test_a_recovery_block_or_no_plan_has_no_ramp(plans: tuple[Plan, ...]) -> None:
+    sick = Sick(*plans)
+    sick.manager.start(day(1, 0))
+
+    well = sick.manager.well()
+
+    # A recovery block's sick days are skipped too; with no plan only the entry is stored.
+    assert (well.ramp.changes, well.entry.ends_on) == ((), SICK_DAY)
+    assert len(sick.log.list()) == len(plans)

@@ -95,6 +95,7 @@ from run_app.managers.adjustments import (
     UNDO_HELD,
     UNDO_PROBLEMS,
     UNDO_REPLACED,
+    UNDO_SICK,
     UNDO_STALE,
     UNEXPECTED,
     WAITS,
@@ -2139,6 +2140,12 @@ def _ruled_since(adjust: Adjust) -> None:
     )
 
 
+def _sick_since(adjust: Adjust) -> None:
+    _ruled_since(adjust)
+    saturday = adjust.plans.plans[0].sessions[6]
+    adjust.disruptions.rows[1] = Disruption(saturday.on, None, DisruptionMode.SICK, 1)
+
+
 SWAP = "Swap Thursday and Friday"
 LESS = "Less load this week"
 
@@ -2330,6 +2337,7 @@ def _on(when: date) -> Callable[[Adjust], None]:
         pytest.param(_replaced, UNDO_REPLACED, id="another plan"),
         pytest.param(_waiting_on_it, UNDO_HELD, id="waiting proposal"),
         pytest.param(_ruled_since, UNDO_DISRUPTION, id="disruption"),
+        pytest.param(_sick_since, UNDO_SICK, id="sick days"),
         pytest.param(_moved_meanwhile, UNDO_STALE, id="moved since"),
         pytest.param(_stale_in_the_store, UNDO_STALE, id="changed before the write"),
         pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
