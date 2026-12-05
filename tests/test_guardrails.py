@@ -1038,6 +1038,24 @@ def _niggled(
     return apply_niggles(ruled, niggles, ZONES, _MILES), limited
 
 
+@pytest.mark.parametrize("week", [1, 2])
+@pytest.mark.parametrize("severity", [1, 3, 6, 7, 10])
+@pytest.mark.parametrize("part", list(BodyPart))
+@pytest.mark.parametrize("kind", ["event", "races", "maintenance"])
+def test_the_rules_of_each_niggle_pass_every_guardrail(
+    kind: str, part: BodyPart, severity: int, week: int
+) -> None:
+    plans = {
+        "event": (design_plan, context),
+        "races": (tune_up_plan, tune_up_context),
+        "maintenance": (maintenance_plan, maintenance_context),
+    }
+    proposal, guardrail_context = (make() for make in plans[kind])
+    niggle = Niggle(day(week, 0), part, Side.LEFT, severity)
+
+    assert check(*_niggled(proposal, guardrail_context, niggle)) == []
+
+
 @pytest.mark.parametrize(
     ("proposal", "guardrail_context", "niggle"),
     [
@@ -1181,7 +1199,14 @@ def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> 
     assert check(emptied, limited) == []
     # At 7 the threshold run becomes easy and the week may hold no hard session.
     severe = replace(knee, severity=7)
-    assert check(*_niggled(maintenance_plan(), maintenance_context(), severe)) == []
+    capped, limited = _niggled(maintenance_plan(), maintenance_context(), severe)
+    assert check(capped, limited) == []
+    # A capped run is no licence to drop the others: Tuesday's run and the long run alone fail.
+    kept = {day(2, 1), day(2, 6)}
+    dropped = tuple(s for s in capped.sessions if s.on in kept or week_of(STARTS_ON, s.on) != 2)
+    assert {f.guardrail for f in check(replace(capped, sessions=dropped), limited)} == {
+        Guardrail.VOLUME_MATCH
+    }
 
 
 def test_a_lift_that_a_disruption_skipped_is_never_one_that_the_niggle_emptied() -> None:

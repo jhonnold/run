@@ -3,7 +3,6 @@
 It never raises on a malformed proposal. It reports what it can check and skips the rest.
 """
 
-import math
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -886,12 +885,17 @@ def _capped(sessions: list[RunSession], context: GuardrailContext) -> bool:
 
 def _cut_m(sessions: list[RunSession], week: SkeletonWeek, context: GuardrailContext) -> float:
     """The most that the caps of open niggles took from the runs of the week: a capped long run
-    from its skeleton long run at most, and, at `NIGGLE_HARD_SEVERITY` or more, any capped run
-    without a bound."""
+    from its skeleton long run at most, and, at `NIGGLE_HARD_SEVERITY` or more, any other capped
+    run from the longest run that `_session_length` allows: `max_session_min` at the slow end of
+    the fastest pace zone. A run that is missing takes nothing away."""
+    fastest = min(z.slow_s_per_km for z in context.zones.zones)
+    longest = context.template.max_session_min * 60 / fastest * 1000
     return sum(
-        max(0.0, week.long_run_m * (1 + LONG_RUN_MATCH) - s.distance_m)
-        if s.run_type is RunType.LONG
-        else math.inf
+        max(
+            0.0,
+            (week.long_run_m * (1 + LONG_RUN_MATCH) if s.run_type is RunType.LONG else longest)
+            - s.distance_m,
+        )
         for s in sessions
         if capped(s, context.niggles, context.zones)
     )
