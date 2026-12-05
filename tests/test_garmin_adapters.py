@@ -616,7 +616,9 @@ def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: P
     [
         {
             "daily_summaries": '{"data": [{"calendarDate": "2026-12-01", "heartRate": null, '
-            '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}]}',
+            '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}, '
+            '{"calendarDate": "2026-12-02", "stress": {"avgLevel": -1}, '
+            '"movement": {"steps": {"value": 0}}}]}',
             "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
             "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
             "vo2_max": '[{"cycling": null}]',
@@ -661,15 +663,18 @@ def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) ->
     assert len(transport.calls()) == 5 * 3 + len(RAW_ENDPOINTS)
 
 
-DATE_KEYS = {
-    "daily_summaries": "calendarDate",
-    "hrv_summaries": "calendarDate",
-    "sleep_summaries": "calendarDate",
-    "vo2_max": "calendarDate",
-    "weight": "summaryDate",
-}
-"""The date key of each fixture. A value key may be missing on a day with no measurement, but a
-date key may not."""
+REQUIRED_KEYS = [
+    ("daily_summaries", "data"),
+    ("daily_summaries", "calendarDate"),
+    ("hrv_summaries", "hrvSummaries"),
+    ("hrv_summaries", "calendarDate"),
+    ("sleep_summaries", "calendarDate"),
+    ("vo2_max", "calendarDate"),
+    ("weight", "dailyWeightSummaries"),
+    ("weight", "summaryDate"),
+]
+"""The list key and the date key of each fixture. A value key may be missing on a day with no
+measurement, but a renamed list or date key must fail the read, not give no values."""
 
 
 def renamed(name: str, key: str) -> Reply:
@@ -683,7 +688,7 @@ def renamed(name: str, key: str) -> Reply:
         ({"hrv_summaries": (401, "Unauthorized")}, GarminKeyRejectedError),
         ({"weight": (503, "Unavailable")}, GarminUnavailableError),
         ({"sleep_summaries": requests.ConnectionError("no route")}, GarminUnavailableError),
-        *(({name: renamed(name, key)}, GarminUnavailableError) for name, key in DATE_KEYS.items()),
+        *(({name: renamed(name, key)}, GarminUnavailableError) for name, key in REQUIRED_KEYS),
         ({"vo2_max": (200, '{"not": "a list"}')}, GarminUnavailableError),
         ({"hrv_summaries": (200, "")}, GarminUnavailableError),
     ],
@@ -691,7 +696,7 @@ def renamed(name: str, key: str) -> Reply:
         "rejected",
         "unavailable",
         "connection error",
-        *(f"renamed date in {name}" for name in DATE_KEYS),
+        *(f"renamed {key} in {name}" for name, key in REQUIRED_KEYS),
         "other shape",
         "empty",
     ],
