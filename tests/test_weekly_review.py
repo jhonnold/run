@@ -1274,6 +1274,41 @@ def test_a_plan_that_ran_out_while_the_app_was_off_is_built_again_and_approved()
     assert weekly.plans.get(plan.id) == replace(plan, state=PlanState.REPLACED)
 
 
+def test_a_plan_that_ran_out_with_no_build_that_can_start_fails_the_review() -> None:
+    two_days = replace(SEED_TEMPLATE, run_days=frozenset({Weekday.MONDAY, Weekday.SATURDAY}))
+    weekly, plan = _maintenance_weekly(None, two_days, local_now=_at(day(5, 6), 20))
+    build = weekly.builds.latest()
+
+    weekly.manager.review()
+
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason) == (
+        AdjustmentStatus.FAILED,
+        "A maintenance plan needs at least 3 run days.",
+    )
+    assert (weekly.plans.active(), weekly.builds.latest()) == (plan, build)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ClaudeUnavailableError("Claude is busy."), "Claude is busy."),
+        (ClaudeNotLoggedInError(), NOT_LOGGED_IN),
+    ],
+    ids=["unavailable", "not logged in"],
+)
+def test_a_roll_that_claude_cannot_answer_keeps_the_plan(error: Exception, reason: str) -> None:
+    weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
+    weekly.proposer = FakeProposer(error)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    assert weekly.plans.active() == plan
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, reason, 1)
+
+
 def test_a_roll_of_a_plan_that_changed_while_claude_answered_writes_nothing() -> None:
     weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
     changed: list[Plan] = []

@@ -8,9 +8,12 @@ from typing import Protocol
 from run_app.adjustments import added_failures
 from run_app.baseline import effective_values
 from run_app.errors import (
+    BuildInProgressError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
     InvalidProposalError,
+    InvalidTargetError,
+    MissingPlanInputError,
     PlanChangedError,
 )
 from run_app.managers.plans import (
@@ -252,8 +255,7 @@ class WeeklyReviewManager:
         template = self._settings.weekly_template()
         roll = rolled(plan, by, template, zones) if by < MAINTENANCE_WEEKS else None
         if roll is None:
-            self._store.finish(review_id, AdjustmentStatus.SKIPPED, RAN_OUT)
-            self._start_maintenance(plan)
+            self._ran_out(review_id, plan)
             return
         target = plan.weekly_target_m
         context = guardrail_context(
@@ -311,11 +313,18 @@ class WeeklyReviewManager:
         except PlanChangedError:
             self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
 
-    def _start_maintenance(self, plan: Plan) -> None:
+    def _ran_out(self, review_id: int, plan: Plan) -> None:
         """Build a new maintenance plan at the plan's target, and approve it, with no runner. A
-        build that fails shows on the Plan page, where the runner can try again."""
+        build that cannot start, for example with too few run days, fails the review, so the
+        runner sees why no plan follows. A build that fails shows on the Plan page, where the
+        runner can try again."""
         try:
             build = self._restart.start_maintenance(plan.weekly_target_m or 0)
+        except (MissingPlanInputError, InvalidTargetError, BuildInProgressError) as error:
+            self._store.finish(review_id, AdjustmentStatus.FAILED, str(error))
+            return
+        self._store.finish(review_id, AdjustmentStatus.SKIPPED, RAN_OUT)
+        try:
             self._restart.run(build.id)
             built = self._builds.latest()
             ready = built is not None and built.id == build.id and built.state is BuildState.READY
