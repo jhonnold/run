@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { ReactElement } from "react";
 
 import type { LiftingSession, Plans } from "../api";
 import { formatShortDate } from "../format";
 import { Icon } from "../shell/Icon";
+import { useEscape } from "./DecisionDialogs";
 
 const MAX_MINUTES = 300;
 
@@ -33,15 +34,7 @@ export function MarkLiftDialog({
   // While the mark is saved, the dialog stays open to show a failure.
   const close = saving ? NOTHING : onClose;
 
-  useEffect(() => {
-    function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") close();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [close]);
+  useEscape(close);
 
   function save(): void {
     setSaving(true);

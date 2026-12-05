@@ -9337,13 +9337,8 @@ describe("Edit the event", () => {
 
     expect(within(dialog).getByRole("button", { name: "Keep" })).toBeDisabled();
     expect(calls).toBe(1);
-    // The refusal settles inside act, so that the Escape listener with the dialog's close is
-    // in place before the key below: a found alert alone comes before React's effects.
-    await act(async () => {
-      fail(new PlansError("There is no event to remove."));
-      await Promise.resolve();
-    });
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+    fail(new PlansError("There is no event to remove."));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "There is no event to remove.",
     );
     expect(removeAndRebuild).toBeEnabled();

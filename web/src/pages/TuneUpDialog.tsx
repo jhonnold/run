@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { ReactElement } from "react";
 
 import type { BuildsClient, PlanBuild, TuneUpRace } from "../api";
 import { EMPTY_EVENT, EventFields, toTuneUpRace } from "../fields/EventFields";
 import { Icon } from "../shell/Icon";
+import { useEscape } from "./DecisionDialogs";
 
 interface TuneUpDialogProps {
   builds: BuildsClient;
@@ -30,15 +31,7 @@ export function TuneUpDialog({
   // While the save runs, the dialog stays open to show a failure.
   const close = saving ? NOTHING : onClose;
 
-  useEffect(() => {
-    function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") close();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [close]);
+  useEscape(close);
 
   function save(): void {
     if (race === null) return;

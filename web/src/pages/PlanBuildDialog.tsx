@@ -14,6 +14,7 @@ import { metersPer } from "../format";
 import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import { MAX_TRIES } from "./BuildStatus";
+import { useEscape } from "./DecisionDialogs";
 
 type Mark = "done" | "active" | "fail" | "wait";
 
@@ -216,15 +217,7 @@ export function PlanBuildDialog({
     };
   }, [plans, build.state]);
 
-  useEffect(() => {
-    function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [onClose]);
+  useEscape(onClose);
 
   function act<T>(work: () => Promise<T>, done: (value: T) => void): void {
     setBusy(true);

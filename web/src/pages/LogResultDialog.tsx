@@ -20,6 +20,7 @@ import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
 import { RANGE_WEEKS, isoDate, weekStart } from "../weeks";
 import { ZoneCode, formatZone } from "./PaceZone";
+import { useEscape } from "./DecisionDialogs";
 
 type Preview =
   | { entry: ResultEntry; zones: PaceZones }
@@ -107,15 +108,7 @@ export function LogResultDialog({
     };
   }, [client, entry]);
 
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent): void {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [onClose]);
+  useEscape(onClose);
 
   // A preview of an earlier entry does not count.
   const shown = preview !== null && preview.entry === entry ? preview : null;

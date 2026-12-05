@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { ReactElement } from "react";
 
 import type {
@@ -22,6 +22,7 @@ import { usePrediction } from "../prediction";
 import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import { RemoveEvent } from "./RemoveEvent";
+import { useEscape } from "./DecisionDialogs";
 
 interface EventDialogProps {
   builds: BuildsClient;
@@ -73,15 +74,7 @@ export function EventDialog({
   // While the start request runs, the dialog stays open to show a failure.
   const close = starting ? NOTHING : onClose;
 
-  useEffect(() => {
-    function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") close();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [close]);
+  useEscape(close);
 
   function run(request: Promise<PlanBuild>): void {
     setStarting(true);
