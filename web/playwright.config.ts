@@ -78,6 +78,10 @@ const ADJUST_PORT = 8128;
 // The major spec has its own server and database, with the adjustment job on: a partial long
 // run in its plan gives a proposal that waits for approval at startup.
 const MAJOR_PORT = 8132;
+// The ask spec has its own server and database, with a proposer that answers after 3 s, so that
+// a request can be cancelled while it runs. Its background jobs are off: only requests change
+// its plan.
+const ASK_PORT = 8134;
 
 // The recovery spec has its own server and database: an event plan whose goal event was
 // yesterday. Its recovery job is on, and off in the other servers.
@@ -122,6 +126,7 @@ export default defineConfig({
         "major.spec.ts",
         "weekly.spec.ts",
         "weekly-maint.spec.ts",
+        "ask.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -170,6 +175,11 @@ export default defineConfig({
       testMatch: "weekly-maint.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(WEEKLY_MAINT_PORT)}` },
     },
+    {
+      name: "ask",
+      testMatch: "ask.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(ASK_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -187,5 +197,10 @@ export default defineConfig({
     }),
     weeklyServer(WEEKLY_PORT, "event"),
     weeklyServer(WEEKLY_MAINT_PORT, "maintenance"),
+    server(ASK_PORT, "fake-slow", "seed_ask.py", {
+      ...NO_ADJUST,
+      RUN_LINK_JOB: "0",
+      RUN_HEVY_SEND: "off",
+    }),
   ],
 });
