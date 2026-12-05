@@ -64,6 +64,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import MAX_TARGET_M, maintenance_weeks, week_of
+from run_app.sick import RAMP_RUN
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
@@ -222,6 +223,15 @@ def test_a_build_over_a_disruption_applies_its_rules_and_approve_checks_them() -
     built = sick.plans.plans[-1]
     assert {s.state for s in (*built.sessions, *built.lifts)} == {SessionState.PLANNED}
     assert sick.manager.approve(built.id).state is PlanState.ACTIVE
+    # Well again before the approve: the approve eases the ramp days, as well again did.
+    ramp = Setup(design_plan())
+    ramp.disruptions.rows[2] = Disruption(date(2026, 12, 2), TODAY, DisruptionMode.SICK, 2)
+    ramp.build()
+    approved = ramp.manager.approve(ramp.plans.plans[-1].id)
+    eased = [s for s in approved.sessions if TODAY < s.on <= TODAY + timedelta(days=7)]
+    assert [s.run_type for s in eased] == [RunType.EASY] * len(eased)
+    # The threshold run of Wednesday is an easy run now.
+    assert [s.description for s in eased if s.on == date(2026, 12, 9)] == [RAMP_RUN]
     # A plan built before the disruption was saved is refused on approve.
     late = Setup(design_plan())
     late.build()

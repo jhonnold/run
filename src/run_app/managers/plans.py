@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from run_app.baseline import effective_values
-from run_app.disruptions import apply_rules, as_of
+from run_app.disruptions import apply_rules, as_of, eased_until
 from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
@@ -28,6 +28,8 @@ from run_app.models import (
     BuildState,
     CurrentFitness,
     Disruption,
+    DisruptionMode,
+    DistanceUnit,
     Event,
     Exercise,
     ExerciseChoice,
@@ -45,6 +47,7 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
     RebuildOutcome,
+    RunSession,
     TargetChange,
     TuneUpRace,
     Units,
@@ -69,6 +72,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
+from run_app.sick import ramp_changes
 
 MAX_EVENT_NAME = 60
 NOT_LOGGED_IN = "Claude is not logged in on the host. Run `claude auth login` there."
@@ -502,10 +506,19 @@ class PlanManager:
                 "the event again."
             )
             raise MissingPlanInputError(msg)
-        failures = check(whole if rebuild is None else rebuild, context)
+        candidate = whole if rebuild is None else rebuild
+        ramped = _ramped(
+            plan,
+            candidate,
+            context.disruptions,
+            kept_until=plan.starts_on + timedelta(weeks=first_week - 1),
+            unit=self._settings.units().distance,
+            today=self._today(),
+        )
+        failures = check(ramped, context)
         if failures:
             raise GuardrailsFailedError(failures)
-        return self._plans.approve(plan_id, self._now(), rebuild)
+        return self._plans.approve(plan_id, self._now(), rebuild if ramped == candidate else ramped)
 
     def _first_week_to_check(self, plan: Plan, active: Plan | None) -> int:
         """The first week that approval checks. A plan with no base plan keeps no week, so all
@@ -808,3 +821,31 @@ def _after_recovery(today: date) -> date:
     """The first day of the maintenance plan after a recovery block: today on a Monday, the day
     after the block, else next Monday."""
     return today if today.weekday() == 0 else plan_start(today)
+
+
+def _ramped(  # noqa: PLR0913 - the ramp reads each of them
+    plan: Plan,
+    proposal: Proposal,
+    disruptions: Sequence[Disruption],
+    *,
+    kept_until: date,
+    unit: DistanceUnit,
+    today: date,
+) -> Proposal:
+    """The proposal with the ramp of each ended sick entry whose ramp days are not over, as well
+    again wrote it on the active plan: a plan built before well again is eased on approve. The
+    sessions before `kept_until` come from the active plan, eased already."""
+    if plan.kind is PlanKind.RECOVERY:
+        return proposal
+    for ended in disruptions:
+        last = eased_until(ended)
+        if ended.mode is not DisruptionMode.SICK or ended.still_open or ended.ends_on is None:
+            continue
+        if last is None or last <= today:
+            continue
+        others = [d for d in disruptions if d is not ended]
+        view = replace(plan, weeks=proposal.weeks, sessions=proposal.sessions, lifts=proposal.lifts)
+        ramp = ramp_changes(view, ended, others, unit, ended.ends_on, keep_until=kept_until)
+        after = {c.before: c.after for c in ramp.changes if isinstance(c.after, RunSession)}
+        proposal = replace(proposal, sessions=tuple(after.get(s, s) for s in proposal.sessions))
+    return proposal
