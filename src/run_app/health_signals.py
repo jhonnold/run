@@ -86,6 +86,8 @@ class HealthFetch:
 
     responses: tuple[GarminResponse, ...]
     values: tuple[HealthValue, ...]
+    unread: tuple[tuple[HealthSignal, str], ...] = ()
+    """Each signal that the responses had entries for but no value, with its first endpoint."""
 
 
 @dataclass(frozen=True)

@@ -609,33 +609,51 @@ def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: P
         json.loads((HEALTH_FIXTURES / name).read_text()) for name in HEALTH_PATHS.values()
     ]
     assert {r.fetched_at for r in fetched.responses} == {FETCHED_AT}
+    assert fetched.unread == ()
 
 
 @pytest.mark.parametrize(
-    "bodies",
+    ("bodies", "unread"),
     [
-        {
-            "daily_summaries": '{"data": [{"calendarDate": "2026-12-01", "heartRate": null, '
-            '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}, '
-            '{"calendarDate": "2026-12-02", "stress": {"avgLevel": -1}, '
-            '"movement": {"steps": {"value": 0}}}]}',
-            "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
-            "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
-            "vo2_max": '[{"cycling": null}]',
-            "weight": '{"dailyWeightSummaries": [{"summaryDate": "2026-12-01", '
-            '"latestWeight": null}, {"summaryDate": "2026-12-02"}]}',
-        },
-        {
-            "daily_summaries": '{"data": []}',
-            "hrv_summaries": '{"hrvSummaries": []}',
-            "sleep_summaries": "[]",
-            "vo2_max": "[]",
-            "weight": '{"dailyWeightSummaries": []}',
-        },
+        (
+            {
+                "daily_summaries": '{"data": [{"calendarDate": "2026-12-01", "heartRate": null, '
+                '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}, '
+                '{"calendarDate": "2026-12-02", "stress": {"avgLevel": -1}, '
+                '"movement": {"steps": {"value": 0}}}]}',
+                "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
+                "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
+                "vo2_max": '[{"cycling": null}]',
+                "weight": '{"dailyWeightSummaries": [{"summaryDate": "2026-12-01", '
+                '"latestWeight": null}, {"summaryDate": "2026-12-02"}]}',
+            },
+            {
+                HealthSignal.RESTING_HR: "daily_summaries",
+                HealthSignal.BODY_BATTERY: "daily_summaries",
+                HealthSignal.STRESS: "daily_summaries",
+                HealthSignal.STEPS: "daily_summaries",
+                HealthSignal.HRV: "hrv_summaries",
+                HealthSignal.SLEEP: "sleep_summaries",
+            },
+        ),
+        (
+            {
+                "daily_summaries": '{"data": []}',
+                "hrv_summaries": '{"hrvSummaries": []}',
+                "sleep_summaries": "[]",
+                "vo2_max": "[]",
+                "weight": '{"dailyWeightSummaries": []}',
+            },
+            {},
+        ),
     ],
     ids=["no measurement", "no days"],
 )
-def test_a_day_with_no_measurement_gives_no_value(tmp_path: Path, bodies: dict[str, str]) -> None:
+def test_a_day_with_no_measurement_gives_no_value(
+    tmp_path: Path,
+    bodies: dict[str, str],
+    unread: dict[HealthSignal, str],
+) -> None:
     replies = {name: (200, body) for name, body in bodies.items()}
     transport = PathTransport(recorded_health(**replies))
 
@@ -645,6 +663,8 @@ def test_a_day_with_no_measurement_gives_no_value(tmp_path: Path, bodies: dict[s
     assert [json.loads(r.body) for r in fetched.responses[:5]] == [
         json.loads(body) for body in bodies.values()
     ]
+    assert {signal for signal, _ in fetched.unread} == unread.keys()
+    assert all(e.startswith(HEALTH_PATHS_BY_NAME[unread[s]]) for s, e in fetched.unread)
 
 
 def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) -> None:

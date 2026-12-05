@@ -266,16 +266,20 @@ class GarminHealthSignalSource:
     def _read(self, client: GarminPersonalApiClient, start: date, end: date) -> HealthFetch:
         responses: list[GarminResponse] = []
         values: list[HealthValue] = []
+        read: dict[HealthSignal, str] = {}
         for call_for, parse in _MODELED:
             for first, last in _chunks(start, end):
                 call = call_for(first, last)
                 body = client.get(call.path, params=call.params or None)
                 responses.append(GarminResponse(call.endpoint, self._now(), json.dumps(body)))
                 try:
-                    values.extend(_values(parse(body)))
+                    readings = list(parse(body))
                 except ValidationError as error:
                     _LOG.warning("Garmin sent health data of another shape: %s", call.endpoint)
                     raise GarminUnavailableError from error
+                for _, signal, _ in readings:
+                    read.setdefault(signal, call.endpoint)
+                values.extend(_values(readings))
         for call in _raw_calls(start, end):
             try:
                 body = client.get(call.path, params=call.params or None)
@@ -292,4 +296,5 @@ class GarminHealthSignalSource:
                 _LOG.warning("Stopped the raw Garmin health reads at %s", call.endpoint)
                 break
             responses.append(GarminResponse(call.endpoint, self._now(), json.dumps(body)))
-        return HealthFetch(responses=tuple(responses), values=tuple(values))
+        unread = tuple((s, e) for s, e in read.items() if s not in {v.signal for v in values})
+        return HealthFetch(tuple(responses), tuple(values), unread)
