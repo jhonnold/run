@@ -58,15 +58,19 @@ from run_app.models import (
     Result,
     ReviewLap,
     RunSession,
+    RunType,
     SessionState,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
     Trigger,
+    TriggerFacts,
+    TriggerKind,
     Units,
     WeekChange,
     WeeklyTemplate,
 )
+from run_app.plan import DETAIL_WEEKS, week_of
 from run_app.weekly_review import WindowProposal, WindowRequest
 
 
@@ -1019,6 +1023,81 @@ class FakeStaleAdjustmentStore(FakeAdjustmentStore):
     def approve(self, adjustment_id: int) -> None:
         del adjustment_id
         raise PlanChangedError
+
+
+class FakeWeeklyReviewStore(FakeAdjustmentStore):
+    """The adjustment log of the weekly review, with the same checks as the database."""
+
+    def open(  # noqa: PLR0913 - as the database store
+        self,
+        kind: TriggerKind,
+        key: str,
+        plan_id: int,
+        at: datetime,
+        *,
+        on: date | None = None,
+        facts: TriggerFacts | None = None,
+    ) -> int | None:
+        if key in self._keys.values():
+            return None
+        adjustment_id = len(self.rows) + 1
+        running = AdjustmentStatus.RUNNING
+        self.rows[adjustment_id] = Adjustment(
+            adjustment_id, at, plan_id, kind, on, None, None, running, "", 0, (), (), facts
+        )
+        self._keys[adjustment_id] = key
+        return adjustment_id
+
+    def extend(  # noqa: PLR0913 - as the database store
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        detail_through_before: int | None,
+        detail_through: int,
+        *,
+        added: Proposal,
+        reason: str,
+    ) -> None:
+        plan = self._plans.get(plan_id)
+        row = self.rows.get(adjustment_id)
+        if (
+            plan is None
+            or plan.state is not PlanState.ACTIVE
+            or plan.kind is not PlanKind.EVENT
+            or (plan.detail_through or DETAIL_WEEKS) != (detail_through_before or DETAIL_WEEKS)
+            or row is None
+            or row.status is not AdjustmentStatus.RUNNING
+        ):
+            raise PlanChangedError
+        entering = range((plan.detail_through or DETAIL_WEEKS) + 1, detail_through + 1)
+
+        def entered(s: RunSession | LiftingSession) -> bool:
+            return week_of(plan.starts_on, s.on) in entering
+
+        held = [s for s in plan.sessions if s.run_type is not RunType.RACE] + list(plan.lifts)
+        if (
+            any(map(entered, held))
+            or any(s.run_type is RunType.RACE for s in added.sessions)
+            or not all(map(entered, (*added.sessions, *added.lifts)))
+        ):
+            raise PlanChangedError
+        ids = count(max((s.id or 0 for s in (*plan.sessions, *plan.lifts)), default=0) + 1)
+        runs = tuple(replace(s, id=next(ids)) for s in added.sessions)
+        lifts = tuple(replace(s, id=next(ids)) for s in added.lifts)
+        self._plans.plans[self._plans.plans.index(plan)] = replace(
+            plan,
+            sessions=tuple(sorted((*plan.sessions, *runs), key=lambda s: s.on)),
+            lifts=tuple(sorted((*plan.lifts, *lifts), key=lambda s: s.on)),
+            detail_through=detail_through,
+        )
+        changes = tuple(AdjustedSession(None, _content(s)) for s in (*added.sessions, *added.lifts))
+        self.rows[adjustment_id] = replace(
+            row,
+            status=AdjustmentStatus.APPLIED,
+            kind=AdjustmentKind.MINOR,
+            reason=reason,
+            changes=changes,
+        )
 
 
 class FakeRacingAdjustmentStore(FakeAdjustmentStore):

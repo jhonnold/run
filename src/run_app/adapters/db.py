@@ -114,7 +114,7 @@ from run_app.models import (
     WeeklyTemplate,
     WeightUnit,
 )
-from run_app.plan import week_of
+from run_app.plan import DETAIL_WEEKS, week_of
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
@@ -1108,6 +1108,17 @@ def _add_weeks(session: Session, plan_id: int, starts_on: date, proposal: Propos
     }
     session.add_all(weeks.values())
     session.flush()
+    _add_sessions(session, plan_id, starts_on, weeks, proposal)
+
+
+def _add_sessions(
+    session: Session,
+    plan_id: int,
+    starts_on: date,
+    weeks: dict[int, PlanWeekRow],
+    proposal: Proposal,
+) -> None:
+    """Add the sessions, lifts and mobility of the proposal to their stored week rows."""
 
     def session_row(kind: str, s: RunSession | LiftingSession) -> PlanSessionRow:
         week = weeks[week_of(starts_on, s.on)]
@@ -1850,6 +1861,124 @@ def _stored(session: Session, row: PlanSessionRow) -> PlanSession:
         return replace(_run(row, {}), manual_link=False)
     exercises = _exercises(session, PlanSessionRow.id == row.id).get(row.id, [])
     return replace(_lift(row, exercises, {}), manual_link=False)
+
+
+class SqlWeeklyReviewStore(SqlAdjustmentStore):
+    """The adjustment log of the weekly review, and the writes of a review to the active plan."""
+
+    def open(  # noqa: PLR0913 - the row's trigger, key, plan and time, and its facts by keyword
+        self,
+        kind: TriggerKind,
+        key: str,
+        plan_id: int,
+        at: datetime,
+        *,
+        on: date | None = None,
+        facts: TriggerFacts | None = None,
+    ) -> int | None:
+        """Store a running adjustment with no trigger session, before any call to Claude, and
+        give its id. None when an adjustment with the same key exists, in any status."""
+        row = AdjustmentRow(
+            at=_to_db(at),
+            plan_id=plan_id,
+            trigger=kind.value,
+            trigger_key=key,
+            trigger_on=on,
+            trigger_run_type=None,
+            status=AdjustmentStatus.RUNNING.value,
+            reason="",
+            tries=0,
+            failures=[],
+            changes=[],
+            trigger_facts=None if facts is None else _FACTS.dump_python(facts, mode="json"),
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.add(row)
+                session.flush()
+                return row.id
+        except IntegrityError as error:
+            # Only the unique key means that the week was reviewed; any other refusal is a fault.
+            if "trigger_key" in str(error.orig):
+                return None
+            raise DatabaseUnavailableError from error
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def extend(  # noqa: PLR0913 - the row, the plan, its window before and after, and the result
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        detail_through_before: int | None,
+        detail_through: int,
+        *,
+        added: Proposal,
+        reason: str,
+    ) -> None:
+        """Add the sessions of the weeks that enter the detail window to the active event plan in
+        place, move its window to `detail_through`, and log the review as applied and minor, in
+        one transaction. The sessions of the other weeks stay as they are, with their ids.
+
+        Raise `PlanChangedError`, and write nothing, when the plan is not the active event plan,
+        its window is not `detail_through_before` any more, a build runs, the review is not
+        running, a session is not in an entering week or is a race, or an entering week has a
+        session that code did not place.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                # A write first takes the write lock, as in `apply`.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                plan = session.get(PlanRow, plan_id)
+                review = session.get(AdjustmentRow, adjustment_id)
+                build = session.scalars(
+                    select(PlanBuildRow.state).order_by(PlanBuildRow.id.desc()).limit(1)
+                ).first()
+                if (
+                    plan is None
+                    or plan.state != PlanState.ACTIVE.value
+                    or plan.kind != PlanKind.EVENT.value
+                    or build == BuildState.RUNNING.value
+                    or (plan.detail_through or DETAIL_WEEKS)
+                    != (detail_through_before or DETAIL_WEEKS)
+                    or review is None
+                    or review.status != AdjustmentStatus.RUNNING.value
+                ):
+                    raise PlanChangedError
+                entering = range((plan.detail_through or DETAIL_WEEKS) + 1, detail_through + 1)
+                weeks = {
+                    w.number: w
+                    for w in session.scalars(
+                        select(PlanWeekRow).where(PlanWeekRow.plan_id == plan_id)
+                    )
+                    if w.number in entering
+                }
+                held = select(PlanSessionRow.id).where(
+                    PlanSessionRow.plan_id == plan_id,
+                    PlanSessionRow.week_id.in_([w.id for w in weeks.values()]),
+                    (PlanSessionRow.kind != "run") | (PlanSessionRow.run_type != RunType.RACE),
+                )
+                if (
+                    len(weeks) != len(entering)
+                    or session.scalars(held).first() is not None
+                    or any(s.run_type is RunType.RACE for s in added.sessions)
+                    or any(
+                        week_of(plan.starts_on, s.on) not in entering
+                        for s in (*added.sessions, *added.lifts)
+                    )
+                ):
+                    raise PlanChangedError
+                _add_sessions(session, plan_id, plan.starts_on, weeks, added)
+                plan.detail_through = detail_through
+                review.status = AdjustmentStatus.APPLIED.value
+                review.kind = AdjustmentKind.MINOR.value
+                review.reason = reason
+                review.changes = [
+                    _change_json(AdjustedSession(None, s)) for s in (*added.sessions, *added.lifts)
+                ]
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
 
 
 _FACTS = TypeAdapter(TriggerFacts)
