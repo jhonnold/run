@@ -5677,8 +5677,11 @@ describe("Adjustments", () => {
     });
 
     it("opens on a running request, and Escape closes it without a cancel", async () => {
-      const waiting = waitingWith([]);
-      renderAt("/adjustments", { adjustments: logWith(ASKED), waiting });
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.fn(() => Promise.resolve(ASKED));
+      const waiting = { ...waitingWith([]), get };
+      const read = vi.fn<AdjustmentsClient>(logWith(ASKED));
+      renderAt("/adjustments", { adjustments: read, waiting });
       await table();
 
       fireEvent.click(
@@ -5693,6 +5696,15 @@ describe("Adjustments", () => {
       expect(screen.getByRole("status")).toHaveTextContent(
         "Claude is still drafting your request. The result shows in the log.",
       );
+
+      // The page reads the request every 2 s, and refreshes once it ends.
+      get.mockResolvedValue({ ...ASKED, status: "applied" });
+      read.mockImplementation(logWith({ ...ASKED, status: "applied" }));
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(get).toHaveBeenCalledWith(12);
+      await waitFor(() => {
+        expect(screen.queryByText(/still drafting/)).toBeNull();
+      });
     });
 
     it("opens from the phone menu on the Adjustments page, on a running request", async () => {

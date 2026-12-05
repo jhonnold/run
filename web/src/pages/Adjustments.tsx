@@ -26,7 +26,7 @@ import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
 import { REFRESH_MS, useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
-import { AskDialog } from "./AskDialog";
+import { ASK_POLL_MS, AskDialog } from "./AskDialog";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
 import { UndoDialog } from "./DecisionDialogs";
 import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
@@ -424,7 +424,7 @@ export function Adjustments({
 }): ReactElement {
   const id = useId();
   const sync = useSync();
-  const { revision } = useWaiting();
+  const { revision, get, refresh } = useWaiting();
   const [state, setState] = useState<LogState>({ kind: "loading" });
   const [filter, setFilter] = useState<Filter>("all");
   const [trigger, setTrigger] = useState<TriggerFilter>("any");
@@ -488,6 +488,22 @@ export function Adjustments({
   const [drafting, setDrafting] = useState(false);
   const request =
     all.find((a) => a.trigger === "request" && a.status === "running") ?? null;
+  // With the dialog closed, read the request still drafting, and refresh the pages at its end.
+  const watched = drafting && !asking ? (request?.id ?? null) : null;
+  useEffect(() => {
+    if (watched === null) return;
+    const timer = setInterval(() => {
+      get(watched).then(
+        (a) => {
+          if (a.status !== "running") refresh();
+        },
+        () => undefined,
+      );
+    }, ASK_POLL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [watched, get, refresh]);
 
   return (
     <>
