@@ -141,6 +141,19 @@ def _hard_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailF
                 )
             )
         previous = day
+    event = context.event
+    if event is not None and _event_week(context) in _window(context):
+        # The goal event, as a tune-up race, has no hard session in the days before it.
+        failures.extend(
+            GuardrailFailure(
+                Guardrail.HARD_DAYS,
+                f"A hard session on {s.on.strftime('%A')} {s.on}, before the event {event.name} "
+                f"on {event.run_on}.",
+                week_of(context.starts_on, s.on),
+            )
+            for s in proposal.sessions
+            if s.run_type in HARD_RUNS and 0 < (event.run_on - s.on).days <= TUNE_UP_EASY_DAYS
+        )
     return failures
 
 
@@ -340,8 +353,12 @@ def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int
 
 
 def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """Tune-up races are fixed sessions: they may fall in any week, and do not fill a week."""
+    """Tune-up races are fixed sessions: they may fall in any week, and do not fill a week.
+
+    The event week in the window has sessions only before the event day, and may have none.
+    """
     window = _window(context)
+    event_week = _event_week(context)
     proposal = replace(
         proposal, sessions=tuple(s for s in proposal.sessions if s.run_type != RunType.RACE)
     )
@@ -354,7 +371,7 @@ def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[Guardr
             number,
         )
         for number, sessions in sorted(_sessions_by_week(proposal, context).items())
-        if (number in window) != bool(sessions)
+        if (number in window) != bool(sessions) and not (number == event_week and number in window)
     ]
     failures.extend(
         GuardrailFailure(
@@ -365,6 +382,22 @@ def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[Guardr
         for lift in proposal.lifts
         if (number := week_of(context.starts_on, lift.on)) not in window
     )
+    event = context.event
+    if (
+        event is not None
+        and event_week in window
+        and any(
+            week_of(context.starts_on, s.on) == event_week and s.on >= event.run_on
+            for s in (*proposal.sessions, *proposal.lifts)
+        )
+    ):
+        failures.append(
+            GuardrailFailure(
+                Guardrail.DETAIL_WINDOW,
+                f"Week {event_week} is the event week: no session on or after the event day.",
+                event_week,
+            )
+        )
     return failures
 
 
@@ -408,16 +441,32 @@ def _lifting_days(proposal: Proposal, context: GuardrailContext) -> list[Guardra
 
 
 def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """A week with a tune-up race may have no long run."""
+    """A week with a tune-up race may have no long run. The event is the long run of its week,
+    which has no long run session."""
     day = context.template.long_run_day
-    return [
+    event_week = _event_week(context)
+    weeks = _sessions_by_week(proposal, context)
+    failures: list[GuardrailFailure] = []
+    if event_week in _window(context) and any(
+        s.run_type == RunType.LONG for s in weeks.get(event_week or 0, [])
+    ):
+        failures.append(
+            GuardrailFailure(
+                Guardrail.LONG_RUN_DAY,
+                f"Week {event_week} is the event week: the event is its long run, so it has no "
+                "long run session.",
+                event_week,
+            )
+        )
+    return failures + [
         GuardrailFailure(
             Guardrail.LONG_RUN_DAY,
             f"Week {number} must have one long run, on {day.capitalize()}.",
             number,
         )
-        for number, sessions in sorted(_sessions_by_week(proposal, context).items())
+        for number, sessions in sorted(weeks.items())
         if number in _window(context)
+        and number != event_week
         and (longs := [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG]) != [day]
         and not (longs == [] and any(s.run_type == RunType.RACE for s in sessions))
     ]
@@ -482,12 +531,36 @@ def _lift_sets(proposal: Proposal, context: GuardrailContext, number: int) -> in
     )
 
 
+def _event_week_volume(
+    week: SkeletonWeek, sessions: list[RunSession], event: Event
+) -> list[GuardrailFailure]:
+    """The runs of the event week and the event are at most its volume, +`VOLUME_MATCH`. There
+    is no lower bound: the days before the event may hold less."""
+    if within(
+        sum(s.distance_m for s in sessions) + event.distance_m, week.volume_m * (1 + VOLUME_MATCH)
+    ):
+        return []
+    return [
+        GuardrailFailure(
+            Guardrail.VOLUME_MATCH,
+            f"The runs of event week {week.number} and the event must add up to at most its "
+            f"volume, +{_percent(VOLUME_MATCH)}.",
+            week.number,
+        )
+    ]
+
+
 def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """The sessions of each week of the detail window against its skeleton week. The event week
+    has an upper bound only, as `_event_week_volume` says."""
     skeleton: dict[int, SkeletonWeek] = {week.number: week for week in proposal.weeks}
     failures: list[GuardrailFailure] = []
     for number, sessions in sorted(_sessions_by_week(proposal, context).items()):
         week = skeleton.get(number)
         if number not in _window(context) or week is None or not sessions:
+            continue
+        if context.event is not None and number == _event_week(context):
+            failures.extend(_event_week_volume(week, sessions, context.event))
             continue
         if _off_by(sum(s.distance_m for s in sessions), week.volume_m, VOLUME_MATCH):
             failures.append(

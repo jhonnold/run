@@ -491,6 +491,56 @@ RECOVERY_BREAKERS: dict[Guardrail, list[Breaker]] = {
 }
 """Each changes one session or week of a recovery block of 2 weeks."""
 
+
+def _event_week_plan() -> Proposal:
+    """The design plan with no lifting load in event week 16, which has no session yet."""
+    return _lift_sets(design_plan(), 16, 0)
+
+
+def _event_week_context() -> GuardrailContext:
+    """The detail window runs to the event week, and only the event week counts."""
+    return replace(context(), detail_through=16, first_week=16)
+
+
+def _easy_runs(*runs: tuple[int, float]) -> Callable[[Proposal], Proposal]:
+    """Easy runs in event week 16, each on its day after Monday with its miles."""
+
+    def change(proposal: Proposal) -> Proposal:
+        for weekday, miles in runs:
+            proposal = _with(proposal, run(day(16, weekday), RunType.EASY, miles))
+        return proposal
+
+    return change
+
+
+def _hard_thursday(proposal: Proposal) -> Proposal:
+    """An easy run on Tuesday and intervals on Thursday, 3 days before the event."""
+    return _with(_easy_runs((1, 2))(proposal), run(day(16, 3), RunType.INTERVAL, 2))
+
+
+def _saturday_event(context: GuardrailContext) -> GuardrailContext:
+    return replace(context, event=replace(HALF, run_on=day(16, 5)))
+
+
+EVENT_WEEK_BREAKERS: dict[Guardrail, list[Breaker]] = {
+    Guardrail.DETAIL_WINDOW: [
+        # An easy run on Sunday, the event day.
+        _plan(lambda p: _with(p, run(HALF.run_on, RunType.EASY, 2))),
+        # The event on Saturday, and a lift on Sunday, a lifting day, after it.
+        lambda p, c: (
+            _with_lift(p, replace(p.lifts[1], on=day(16, 6))),
+            _lifting_days(Weekday.MONDAY, Weekday.FRIDAY, Weekday.SUNDAY)(_saturday_event(c)),
+        ),
+    ],
+    # Runs of 6.9 mi and the 13.1 mi event are 111% of the 18 mi of week 16.
+    Guardrail.VOLUME_MATCH: [_plan(_easy_runs((1, 3.45), (3, 3.45)))],
+    # A 3 mi long run on Thursday: the event is the long run of its week.
+    Guardrail.LONG_RUN_DAY: [_plan(lambda p: _with(p, run(day(16, 3), RunType.LONG, 3)))],
+    # 1.5 mi of intervals on Saturday, the day before the event.
+    Guardrail.HARD_DAYS: [_plan(lambda p: _with(p, run(day(16, 5), RunType.INTERVAL, 1.5)))],
+}
+"""Each adds a session to the event week of the design plan, in its detail window."""
+
 CASES = (
     [
         pytest.param(design_plan, context, guardrail, breaker, id=f"{guardrail}-{index}")
@@ -511,6 +561,17 @@ CASES = (
     + [
         pytest.param(tune_up_plan, tune_up_context, guardrail, breaker, id=f"{guardrail}-{index}")
         for guardrail, breakers in TUNE_UP_BREAKERS.items()
+        for index, breaker in enumerate(breakers)
+    ]
+    + [
+        pytest.param(
+            _event_week_plan,
+            _event_week_context,
+            guardrail,
+            breaker,
+            id=f"event-week-{guardrail}-{index}",
+        )
+        for guardrail, breakers in EVENT_WEEK_BREAKERS.items()
         for index, breaker in enumerate(breakers)
     ]
     + [
@@ -590,6 +651,32 @@ def test_the_detail_window_ends_at_the_week_that_the_plan_stores() -> None:
     assert failed(week_5) == {3, 4, 5}
     # With no stored window, weeks 1 to 2 have sessions, as for a new plan.
     assert failed(replace(design_plan(), sessions=design_plan().sessions[:5]), context()) == {2}
+
+
+@pytest.mark.parametrize(
+    ("change", "volume_mi"),
+    [
+        # The event week may have no session.
+        pytest.param(_easy_runs(), 18, id="empty"),
+        # Easy runs on Tuesday and Thursday, no long run: 18.1 of 18 mi with the event.
+        pytest.param(_easy_runs((1, 3), (3, 2)), 18, id="runs before the event"),
+        # 14.1 of 18 mi with the event, 22% under: there is no lower bound.
+        pytest.param(_easy_runs((2, 1)), 18, id="under"),
+        # Intervals on Thursday, 3 days before the event.
+        pytest.param(_hard_thursday, 18, id="a hard run 3 days before"),
+        # A light event week of 11 mi that the event alone passes.
+        pytest.param(_easy_runs(), 11, id="the event over the volume"),
+    ],
+)
+def test_the_event_week_in_the_detail_window_holds_sessions_before_the_event_only(
+    change: Callable[[Proposal], Proposal], volume_mi: float
+) -> None:
+    plan = change(with_week(_event_week_plan(), 16, volume_mi=volume_mi))
+
+    assert check(plan, _event_week_context()) == []
+    # A lift on the Friday before the event fits too, with its sets in the lifting load.
+    friday = _with_lift(plan, replace(plan.lifts[1], on=day(16, 4)))
+    assert check(friday, _event_week_context()) == []
 
 
 def test_a_maintenance_plan_has_sessions_in_all_4_weeks() -> None:
