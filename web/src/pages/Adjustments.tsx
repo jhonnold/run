@@ -371,6 +371,10 @@ function TriggerLimitsCard({
       `more than ${String(limits.hrLimitBpm)} bpm over the top of zone 2`,
     ],
     ["Sessions that count", `the last ${String(limits.lookbackDays)} days`],
+    [
+      `Disruption of ${String(limits.disruptionProposalMinDays)} days or more`,
+      `Claude proposes the weeks near it (${String(limits.disruptionNearbyWeeks)} week each side)`,
+    ],
   ];
   return (
     <section className="card zones" aria-label="Trigger limits">

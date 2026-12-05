@@ -1402,6 +1402,7 @@ describe("the adjustments client", () => {
     expires_on: null,
     undoes_id: null,
     undoable: true,
+    disruption: null,
   };
   const hardDays = { guardrail: "hard_days", detail: "Hard days.", week: 1 };
   const failed = {
@@ -1427,6 +1428,8 @@ describe("the adjustments client", () => {
     easy_fast_limit_s_per_km: 15,
     rep_limit_s_per_km: 10,
     hr_limit_bpm: 5,
+    disruption_proposal_min_days: 4,
+    disruption_nearby_weeks: 1,
   };
 
   function serve(body: unknown): void {
@@ -1464,6 +1467,7 @@ describe("the adjustments client", () => {
       expiresOn: null,
       undoesId: null,
       undoable: true,
+      disruption: null,
     });
     expect(changes).toMatchObject([
       {
@@ -1499,6 +1503,8 @@ describe("the adjustments client", () => {
       easyFastLimitSPerKm: 15,
       repLimitSPerKm: 10,
       hrLimitBpm: 5,
+      disruptionProposalMinDays: 4,
+      disruptionNearbyWeeks: 1,
     });
   });
 
@@ -1759,10 +1765,50 @@ describe("the adjustments client", () => {
     ["no undone id", { undoes_id: undefined }],
     ["an undoable flag that is not true or false", { undoable: 1 }],
     ["no undoable flag", { undoable: undefined }],
+    ["no disruption", { disruption: undefined }],
+    [
+      "a disruption of an unknown mode",
+      {
+        disruption: {
+          starts_on: "2026-12-07",
+          ends_on: null,
+          mode: "ill",
+          reason: "x",
+        },
+      },
+    ],
   ])("fails on a waiting proposal with %s", async (_, change) => {
     serve({ adjustments: [{ ...waiting, ...change }] });
 
     await expect(waitingClient.list()).rejects.toThrow(AdjustmentsError);
+  });
+
+  it("reads the disruption of a disruption row, with or without an end", async () => {
+    const travel = {
+      starts_on: "2026-12-07",
+      ends_on: "2026-12-11",
+      mode: "reduced",
+      reason: "Travel",
+    };
+    serve({
+      adjustments: [
+        { ...waiting, trigger: "disruption", disruption: travel },
+        { ...waiting, disruption: { ...travel, ends_on: null, mode: "sick" } },
+      ],
+    });
+
+    const [first, second] = await waitingClient.list();
+
+    expect(first?.disruption).toEqual({
+      startsOn: "2026-12-07",
+      endsOn: "2026-12-11",
+      mode: "reduced",
+      reason: "Travel",
+    });
+    expect([second?.disruption?.endsOn, second?.disruption?.mode]).toEqual([
+      null,
+      "sick",
+    ]);
   });
 
   it("reads the status of one adjustment from the log", async () => {
