@@ -1,23 +1,29 @@
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Protocol
 
 from run_app.adjustments import added_failures, change_possible, movable_sessions
 from run_app.disruptions import (
+    ENDED,
+    SICK,
     check_draft,
     kept_in_range,
     nearby,
     proposes,
+    restore_changes,
     rule_changes,
     rule_reason,
 )
-from run_app.errors import DisruptionRefusedError, PlanChangedError
+from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
 from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_context
 from run_app.models import (
     AdjustedSession,
+    Adjustment,
     BuildState,
+    DeletedDisruption,
     Disruption,
+    DisruptionMode,
     DisruptionPreview,
     PaceZones,
     Plan,
@@ -33,6 +39,23 @@ BUILDING = "A plan build is running. Try again when it ends."
 NO_ZONES = "Log a race or time trial first. Your pace zones come from it."
 CHANGED = "The plan changed while you edited. Nothing changed. Try again."
 BREAKS = "The disruption would break {rule}{week}. Nothing changed."
+RESTORE_BREAKS = "Putting the sessions back would break {rule}{week}. Nothing changed."
+HAS_STARTED = "This disruption has started. Move its end date to end it early."
+
+
+@dataclass(frozen=True)
+class _Ruled:
+    """What a save writes: `writes` from the sessions as they are to `final`, and `logged` from
+    before any rule to the rules, with the sessions in the range that stay. `moved` is false for
+    an edit of the reason alone, which changes no session."""
+
+    plan: Plan | None
+    cleaned: Disruption
+    moved: bool
+    final: Plan | None = None
+    writes: tuple[AdjustedSession, ...] = ()
+    logged: tuple[AdjustedSession, ...] = ()
+    kept: tuple[PlanSession, ...] = ()
 
 
 class DisruptionStore(Protocol):
@@ -47,6 +70,10 @@ class DisruptionStore(Protocol):
         when it overlaps another one."""
         ...
 
+    def rule_rows(self, disruption_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of its rule changes."""
+        ...
+
     def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
         self,
         disruption: Disruption,
@@ -54,12 +81,22 @@ class DisruptionStore(Protocol):
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
+        logged: Sequence[AdjustedSession] | None = None,
         propose: bool,
         at: datetime,
     ) -> SavedDisruption:
-        """Store the disruption, its rule changes and their log row in one transaction, and with
-        `propose` its running proposal row, unless one has its key. Raise
-        `PlanChangedError`, and write nothing, when the plan or a session changed."""
+        """Store the disruption, its rule changes and their log row (`logged`, by default
+        `writes`) in one transaction, and with `propose` its running proposal row, unless one has
+        its key. An edit of the dates or the mode undoes its old rule rows and ends its waiting
+        proposal. Raise `PlanChangedError`, and write nothing, when the plan or a session
+        changed."""
+        ...
+
+    def delete(
+        self, disruption_id: int, plan_id: int | None, writes: Sequence[AdjustedSession]
+    ) -> None:
+        """Delete the disruption, write `writes`, undo its rule rows and end its waiting
+        proposal, in one transaction. Raise `DisruptionNotFoundError`, or `PlanChangedError`."""
         ...
 
 
@@ -100,12 +137,15 @@ class DisruptionManager:
     def list(self) -> tuple[Disruption, ...]:
         return self._store.disruptions()
 
-    def preview(self, draft: Disruption) -> DisruptionPreview:
-        """Each change that `add` would make, and the sessions in the range that stay. It never
-        writes and never calls Claude. Raise as `add`."""
-        plan, cleaned, changes, kept = self._ruled(draft)
-        proposes = plan is not None and self._proposes(plan, cleaned)
-        return DisruptionPreview(changes, kept, proposes, empty=not changes and not kept)
+    def preview(self, draft: Disruption, editing_id: int | None = None) -> DisruptionPreview:
+        """Each change that `add`, or `edit` of `editing_id`, would make, and the sessions in the
+        range that stay. An edit shows each session from as it is now to as the new rules leave
+        it, the sessions that come back included. It never writes and never calls Claude. Raise
+        as `add` and `edit`."""
+        r = self._ruled(draft, None if editing_id is None else self._stored(editing_id))
+        proposes = r.moved and self._proposes(r.final, r.cleaned)
+        empty = r.moved and not r.logged and not r.kept
+        return DisruptionPreview(r.writes, r.kept, proposes, empty=empty)
 
     def add(self, draft: Disruption) -> SavedDisruption:
         """Save a new disruption and its rule changes, in one transaction.
@@ -114,49 +154,126 @@ class DisruptionManager:
         `DisruptionRefusedError` while a new plan waits or a build runs, with no pace zones, when
         the changes would break a guardrail, or when the plan changed meanwhile. Then nothing
         is stored."""
-        plan, cleaned, changes, kept = self._ruled(draft)
-        at = self._now()
-        if plan is None:
-            return SavedDisruption(self._store.save_row(cleaned, at), None, None)
-        reason = rule_reason(cleaned, changes, len(kept))
-        propose = self._proposes(plan, cleaned)
+        return self._save(self._ruled(draft, None))
+
+    def edit(self, disruption_id: int, draft: Disruption) -> SavedDisruption:
+        """Change a disruption, in one transaction. A new reason changes nothing else. New dates
+        or a new mode put back the sessions that its rules changed, from today on, as `delete`
+        does, then apply the new rules, take the next revision, end its waiting proposal and
+        may start a new one. The past days of a started disruption stay as they are.
+
+        Raise `DisruptionNotFoundError`, and as `add`."""
+        return self._save(self._ruled(draft, self._stored(disruption_id)))
+
+    def delete(self, disruption_id: int) -> DeletedDisruption:
+        """Delete a disruption that has not started, in one transaction: each session that its
+        rules changed and that is still as they left it comes back as it was, and its waiting
+        proposal ends. Claude's approved changes near it stay. It never calls Claude.
+
+        Raise `DisruptionNotFoundError`, and `DisruptionRefusedError` for a started one, as
+        `add` does, or when putting the sessions back would break a guardrail."""
+        stored, today = self._stored(disruption_id), self._today()
+        if stored.ends_on is not None and stored.ends_on < today:
+            raise DisruptionRefusedError(ENDED)
+        if stored.starts_on <= today:
+            raise DisruptionRefusedError(HAS_STARTED)
+        plan, zones = self._ready()
+        if plan is None or zones is None:
+            self._store.delete(disruption_id, None, ())
+            return DeletedDisruption(0, 0)
+        rows = self._store.rule_rows(disruption_id)
+        restored, kept = restore_changes(plan, rows, stored, today)
+        others = [d for d in self._store.disruptions() if d.id != disruption_id]
+        self._check(plan, zones, restored, others, RESTORE_BREAKS)
         try:
-            return self._store.save(cleaned, plan.id, changes, reason, propose=propose, at=at)
+            self._store.delete(disruption_id, plan.id, restored)
+        except PlanChangedError:
+            raise DisruptionRefusedError(CHANGED) from None
+        return DeletedDisruption(len(restored), kept)
+
+    def _stored(self, disruption_id: int) -> Disruption:
+        """The stored disruption that the runner edits or deletes here. Raise
+        `DisruptionNotFoundError`, and `DisruptionRefusedError` for one of another entry."""
+        stored = self._store.get(disruption_id)
+        if stored is None:
+            raise DisruptionNotFoundError
+        if not by_hand(stored):
+            raise DisruptionRefusedError(SICK)
+        return stored
+
+    def _save(self, r: _Ruled) -> SavedDisruption:
+        at = self._now()
+        if r.plan is None or not r.moved:
+            return SavedDisruption(self._store.save_row(r.cleaned, at), None, None)
+        reason = rule_reason(r.cleaned, r.logged, len(r.kept))
+        propose = self._proposes(r.final, r.cleaned)
+        try:
+            return self._store.save(
+                r.cleaned, r.plan.id, r.writes, reason, logged=r.logged, propose=propose, at=at
+            )
         except PlanChangedError:
             raise DisruptionRefusedError(CHANGED) from None
 
-    def _proposes(self, plan: Plan, disruption: Disruption) -> bool:
+    def _proposes(self, plan: Plan | None, disruption: Disruption) -> bool:
         """Whether Claude proposes the weeks near the disruption after the save: it lasts long
         enough, the plan is not a recovery block, and a session near it can move or change.
         Then `AdjustmentManager.propose_near_disruption` runs the saved proposal row."""
-        if not proposes(disruption) or plan.kind is PlanKind.RECOVERY:
+        if plan is None or not proposes(disruption) or plan.kind is PlanKind.RECOVERY:
             return False
-        today, ranges = self._today(), (*self._store.disruptions(), disruption)
+        today = self._today()
+        ranges = (*(d for d in self._store.disruptions() if d.id != disruption.id), disruption)
         movable = nearby(movable_sessions(plan, today, None), disruption, ranges)
         return change_possible(movable, today)
 
-    def _ruled(
-        self, draft: Disruption
-    ) -> tuple[Plan | None, Disruption, tuple[AdjustedSession, ...], tuple[PlanSession, ...]]:
-        """The active plan, the cleaned draft, its rule changes from today on and the sessions
-        in the range that stay, after every check."""
-        today, plan = self._today(), self._plans.active()
-        others = self._store.disruptions()
-        cleaned = check_draft(draft, others, None if plan is None else plan.event, today)
+    def _ready(self) -> tuple[Plan | None, PaceZones | None]:
+        """The active plan and the pace zones. Refuse a change while a new plan waits or a build
+        runs, or with an active plan and no pace zones."""
         if self._plans.pending() is not None:
             raise DisruptionRefusedError(PENDING)
         build = self._builds.latest()
         if build is not None and build.state is BuildState.RUNNING:
             raise DisruptionRefusedError(BUILDING)
+        plan = self._plans.active()
         if plan is None:
-            return None, cleaned, (), ()
+            return None, None
         zones = self._zones.current()
         if zones is None:
             raise DisruptionRefusedError(NO_ZONES)
+        return plan, zones
+
+    def _ruled(self, draft: Disruption, editing: Disruption | None) -> _Ruled:
+        """What saving the draft writes, after every check. An edit first puts back the sessions
+        that the stored disruption's rules changed, from today or its start on."""
+        today, active = self._today(), self._plans.active()
+        others = [d for d in self._store.disruptions() if editing is None or d.id != editing.id]
+        event = None if active is None else active.event
+        cleaned = check_draft(draft, others, event, today, editing=editing)
+        if editing is not None:
+            cleaned = replace(cleaned, id=editing.id, revision=editing.revision)
+        moved = editing is None or _moved(editing, cleaned)
+        plan, zones = self._ready()
+        if plan is None or zones is None:
+            return _Ruled(None, cleaned, moved)
+        if not moved:
+            kept = kept_in_range(plan, cleaned, today)
+            return _Ruled(plan, cleaned, moved, final=plan, kept=kept)
+        restored: tuple[AdjustedSession, ...] = ()
+        if editing is not None:
+            rows = self._store.rule_rows(editing.id or 0)
+            restored, _ = restore_changes(plan, rows, editing, max(today, editing.starts_on))
+        base = _written(plan, restored)
         unit = self._settings.units().distance
-        changes = rule_changes(plan, cleaned, zones, unit, today)
-        self._check(plan, zones, changes, (*others, cleaned))
-        return plan, cleaned, changes, kept_in_range(plan, cleaned, today)
+        logged = rule_changes(base, cleaned, zones, unit, today)
+        final = _written(base, logged)
+        now = {s.id: s for s in (*plan.sessions, *plan.lifts)}
+        writes = tuple(
+            AdjustedSession(now[s.id], s)
+            for s in sorted((*final.sessions, *final.lifts), key=lambda s: s.on)
+            if s != now[s.id]
+        )
+        self._check(plan, zones, writes, (*others, cleaned), BREAKS)
+        kept = kept_in_range(base, cleaned, today)
+        return _Ruled(plan, cleaned, moved, final, writes, logged, kept)
 
     def _check(
         self,
@@ -164,6 +281,7 @@ class DisruptionManager:
         zones: PaceZones,
         changes: Sequence[AdjustedSession],
         disruptions: Sequence[Disruption],
+        sentence: str,
     ) -> None:
         """Refuse changes that add a guardrail failure (ADR 3). The rules only take load away,
         so this guards against a bug, not against the runner."""
@@ -184,10 +302,24 @@ class DisruptionManager:
             failure = failures[0]
             week = "" if failure.week is None else f" in week {failure.week}"
             rule = failure.guardrail.replace("_", " ")
-            raise DisruptionRefusedError(BREAKS.format(rule=rule, week=week))
+            raise DisruptionRefusedError(sentence.format(rule=rule, week=week))
 
 
-def _written(plan: Proposal, changes: Sequence[AdjustedSession]) -> Proposal:
+BY_HAND = frozenset({DisruptionMode.REDUCED, DisruptionMode.OFF})
+"""The modes that the runner adds, edits and deletes on the Disruptions page."""
+
+
+def by_hand(disruption: Disruption) -> bool:
+    """Whether the runner edits and deletes the disruption here, not from its own entry."""
+    return disruption.mode in BY_HAND
+
+
+def _moved(old: Disruption, new: Disruption) -> bool:
+    """Whether the dates or the mode changed."""
+    return (old.starts_on, old.ends_on, old.mode) != (new.starts_on, new.ends_on, new.mode)
+
+
+def _written[P: (Plan, Proposal)](plan: P, changes: Sequence[AdjustedSession]) -> P:
     """The plan with each session of `changes` in its after, by id."""
     after = {c.after.id: c.after for c in changes if c.after is not None}
 

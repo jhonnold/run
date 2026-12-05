@@ -1322,6 +1322,15 @@ class SavedDisruption:
 
 
 @dataclass(frozen=True)
+class DeletedDisruption:
+    """What deleting a disruption did: the sessions that came back as they were, and those that
+    changed since its rules and stay as they are."""
+
+    restored: int
+    kept: int
+
+
+@dataclass(frozen=True)
 class DisruptionPreview:
     """What saving a draft disruption would do: each rule change, and the sessions in the range
     that stay. `proposes` says whether Claude would then propose changes to the weeks near it, and
