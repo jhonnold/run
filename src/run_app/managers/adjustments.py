@@ -64,6 +64,7 @@ from run_app.triggers import (
 )
 
 NOTHING_MOVES = "No session can move or change after today."
+HELD = "A waiting proposal holds the sessions that could change."
 NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not change."
 PLAN_CHANGED = "The plan changed while Claude answered. Nothing changed."
 REPLACED = "Another plan became active. Nothing changed."
@@ -370,7 +371,9 @@ class AdjustmentManager:
         """False when Claude could not answer."""
         movable = movable_sessions(plan, today, trigger, self._held(plan))
         if not change_possible(movable, today):
-            self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, NOTHING_MOVES)
+            free = change_possible(movable_sessions(plan, today, trigger), today)
+            reason = HELD if free else NOTHING_MOVES
+            self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, reason)
             return True
         settings = self._settings
         context = guardrail_context(

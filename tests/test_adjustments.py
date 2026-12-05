@@ -38,6 +38,7 @@ from run_app.errors import (
 from run_app.guardrails import check
 from run_app.managers.adjustments import (
     EXPIRED,
+    HELD,
     NO_VALID,
     NOTHING_MOVES,
     PLAN_CHANGED,
@@ -900,13 +901,13 @@ EASY_MISSED = replace(
         ),
         pytest.param(
             lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), WEEK_1_ONLY)),
-            [AdjustmentStatus.SKIPPED],
+            [(AdjustmentStatus.SKIPPED, NOTHING_MOVES)],
             id="nothing can move",
         ),
     ],
 )
 def test_with_no_trigger_or_no_room_the_app_makes_no_claude_call(
-    setup: Callable[[], Adjust], statuses: list[AdjustmentStatus]
+    setup: Callable[[], Adjust], statuses: list[tuple[AdjustmentStatus, str]]
 ) -> None:
     adjust = setup()
 
@@ -915,7 +916,7 @@ def test_with_no_trigger_or_no_room_the_app_makes_no_claude_call(
 
     assert adjust.proposer.requests == []
     assert adjust.store.calls == 0
-    assert [row.status for row in adjust.store.list()] == statuses
+    assert [(row.status, row.reason) for row in adjust.store.list()] == statuses
     assert adjust.plans.plans == adjust.before
 
 
@@ -1169,7 +1170,7 @@ def test_a_trigger_with_only_held_sessions_to_change_makes_no_call() -> None:
 
     assert adjust.proposer.requests == []
     row = next(r for r in adjust.store.list() if r.id != held)
-    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.SKIPPED, NOTHING_MOVES, 0)
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.SKIPPED, HELD, 0)
     assert adjust.plans.plans == adjust.before
 
 
