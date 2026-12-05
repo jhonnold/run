@@ -9233,6 +9233,10 @@ describe("Hevy on the lifting card", () => {
 });
 
 describe("lifting session page", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const WORKOUT = {
     id: "w-1",
     title: "RUN · Lift A · Dec 3",
@@ -9457,7 +9461,8 @@ describe("lifting session page", () => {
     expect(screen.queryByText("Completed")).not.toBeInTheDocument();
   });
 
-  it("sends the routine again now, then reads the routines again (AC5)", async () => {
+  it("sends the routine again now, once, and is Sending… until the routine changed (AC5)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     let answer: () => void = () => undefined;
     const hevy = hevyWith(HEVY_CONNECTED, {
       routines: [
@@ -9494,14 +9499,18 @@ describe("lifting session page", () => {
     expect(
       within(routine).getByRole("button", { name: "Sending…" }),
     ).toBeDisabled();
-    act(answer);
+    await act(async () => {
+      answer();
+      await Promise.resolve();
+    });
+    // The 202 came back, but the send runs in the background: a second click sends nothing.
+    fireEvent.click(within(routine).getByRole("button", { name: "Sending…" }));
+    await act(() => vi.advanceTimersByTimeAsync(SEND_POLL_MS));
     expect(await within(routine).findByRole("status")).toHaveTextContent(
       "Hevy gets the routine again now.",
     );
     expect(hevy.sent).toEqual([12]);
-    await waitFor(() => {
-      expect(hevy.routineCalls()).toBe(reads + 1);
-    });
+    expect(hevy.routineCalls()).toBe(reads + 1);
     expect(
       within(routine).getByRole("button", { name: "Send again now" }),
     ).toBeEnabled();
