@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import Engine, text
@@ -7,6 +7,7 @@ from sqlalchemy import Engine, text
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.errors import DatabaseUnavailableError
 from run_app.hevy import (
+    DeletedWorkout,
     HevyConnection,
     HevyTemplate,
     RoutineDraft,
@@ -18,6 +19,7 @@ from run_app.hevy import (
     StoredHevyKey,
 )
 from run_app.models import ExerciseKey
+from tests.fakes import a_workout
 
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
 TUESDAY = RoutineSlot(date(2026, 12, 8), 0)
@@ -144,3 +146,77 @@ def test_moving_a_routine_keeps_its_id_and_replaces_a_row_without_one(
     store.move_routine(TUESDAY, moved)
 
     assert store.routines() == {FRIDAY: moved}
+
+
+START = datetime(2026, 12, 9, 0, 30, tzinfo=UTC)
+READ = START + timedelta(hours=3)
+LATER = READ + timedelta(hours=1)
+
+
+def _workout_rows(engine: Engine) -> list[tuple[str, str | None, str | None]]:
+    with engine.connect() as connection:
+        query = "SELECT workout_id, routine_id, deleted_at FROM hevy_workout ORDER BY workout_id"
+        return [tuple(row) for row in connection.execute(text(query))]
+
+
+def test_a_workout_saved_twice_keeps_one_row_and_its_newer_edit(migrated_engine: Engine) -> None:
+    store = _connected(migrated_engine)
+    first = a_workout("w1", START, 40, routine_id="r1")
+    edited = a_workout("w1", START, 45, routine_id="r1", updated_at=START + timedelta(hours=2))
+
+    store.save_workouts([first], READ)
+    store.save_workouts([edited], LATER)
+    store.save_workouts([first], LATER)  # An older edit that a read gives again changes nothing.
+
+    assert store.workouts(date(2026, 12, 8)) == [edited]
+    assert _workout_rows(migrated_engine) == [("w1", "r1", None)]
+
+
+def test_the_newest_event_of_a_workout_wins_and_a_deleted_one_is_not_listed(
+    migrated_engine: Engine,
+) -> None:
+    """Hevy lists the events newest first."""
+    store = _connected(migrated_engine)
+    gone = DeletedWorkout("w1", START + timedelta(days=1))
+    store.save_workouts([gone, a_workout("w1", START, 40), a_workout("w2", START, 30)], READ)
+    store.save_workouts([DeletedWorkout("w9", None)], READ)  # Unknown: nothing to delete.
+
+    assert store.workouts(date(2026, 12, 8)) == [a_workout("w2", START, 30)]
+    assert _workout_rows(migrated_engine) == [("w2", None, None)]
+
+    store.save_workouts([DeletedWorkout("w2", None)], LATER)
+    store.save_workouts([a_workout("w2", START, 30)], LATER)  # An edit from before the delete.
+    assert store.workouts(date(2026, 12, 8)) == []
+    restored = a_workout("w2", START, 30, updated_at=LATER + timedelta(minutes=1))
+    store.save_workouts([restored], LATER)
+    assert store.workouts(date(2026, 12, 8)) == [restored]
+
+
+def test_the_workouts_start_from_a_day_and_a_body_that_no_longer_reads_is_skipped(
+    migrated_engine: Engine,
+) -> None:
+    store = _connected(migrated_engine)
+    early = a_workout("w0", START - timedelta(days=2), 40)
+    store.save_workouts([a_workout("w1", START, 40), a_workout("w2", START, 30), early], READ)
+    with migrated_engine.begin() as connection:
+        connection.execute(text("UPDATE hevy_workout SET body = '{}' WHERE workout_id = 'w2'"))
+
+    assert [w.id for w in store.workouts(date(2026, 12, 8))] == ["w1"]
+    assert [w.id for w in store.workouts(date(2026, 12, 6))] == ["w0", "w1"]
+
+
+def test_the_unplanned_workouts_and_the_slot_of_every_routine_with_an_id(
+    migrated_engine: Engine,
+) -> None:
+    store = _connected(migrated_engine)
+    store.save_workouts([a_workout("w1", START, 40), a_workout("w2", START, 30)], READ)
+    past = replace(SENT, slot=RoutineSlot(date(2026, 11, 3), 1), routine_id="r0")
+    for record in (SENT, past, RoutineRecord(FRIDAY, None, "x", RoutineState.SENDING, None)):
+        store.save_routine(record)
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE hevy_workout SET unplanned_at = '2026-12-09 05:00:00' WHERE id = 2")
+        )
+
+    assert store.unplanned_workouts() == frozenset({"w2"})
+    assert store.routine_slots() == {"r1": TUESDAY, "r0": past.slot}

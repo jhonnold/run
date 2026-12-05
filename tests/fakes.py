@@ -1,8 +1,10 @@
+import json
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
+from run_app.adapters.hevy import parse_workout
 from run_app.adjustments import run_clash, undo_blocker, undoable
 from run_app.disruptions import (
     PROPOSAL_ENDED,
@@ -395,6 +397,27 @@ def a_strength(garmin_id: int, on: date, minutes: int) -> Activity:
         started_at_utc=datetime.combine(on, time(23), tzinfo=UTC),
         duration_s=minutes * 60.0,
     )
+
+
+def a_workout(
+    workout_id: str,
+    start: datetime,
+    minutes: int,
+    routine_id: str | None = None,
+    updated_at: datetime | None = None,
+) -> HevyWorkout:
+    """A Hevy workout with no exercises, read as the Hevy adapter reads one (ASSUMED names)."""
+    end = start + timedelta(minutes=minutes)
+    body: dict[str, str | list[str] | None] = {
+        "id": workout_id,
+        "title": "Lift",
+        "routine_id": routine_id,
+        "start_time": start.isoformat(),
+        "end_time": end.isoformat(),
+        "updated_at": (updated_at or end).isoformat(),
+        "exercises": [],
+    }
+    return parse_workout(json.dumps(body))
 
 
 class FakeProposer:

@@ -123,6 +123,7 @@ def test_a_plan_stored_before_lifting_sessions_and_profiles_loads(database_path:
     assert [i["name"] for i in tables.get_indexes("plan_session")] == [
         "ix_plan_session_plan_id_on_date",
         "uq_plan_session_plan_id_garmin_id",
+        "uq_plan_session_plan_id_hevy_workout_id",
     ]
     assert {fk["referred_table"] for fk in tables.get_foreign_keys("plan_session")} == {
         "plan",
@@ -563,4 +564,39 @@ def test_a_downgrade_drops_the_health_signal_tables(database_path: Path) -> None
     assert "health_signal_value" not in tables
     assert "health_signal_sync" not in tables
     assert "disruption" in tables
+    engine.dispose()
+
+
+def test_a_downgrade_to_0027_drops_the_hevy_workouts_and_links(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0028",
+        """
+        UPDATE plan_session SET state = 'completed', hevy_workout_id = 'w1' WHERE id = 1;
+        INSERT INTO hevy_workout (workout_id, title, started_at, ended_at, updated_at, body,
+            read_at) VALUES ('w1', 'Lift', '2026-12-08 18:00:00', '2026-12-08 18:40:00',
+            '2026-12-08 18:40:00', '{}', '2026-12-08 19:00:00');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0027")
+        states = connection.execute(text("SELECT id, state FROM plan_session")).all()
+
+    assert states == [(1, "completed")]
+    tables = inspect(engine)
+    assert "hevy_workout" not in tables.get_table_names()
+    assert {"hevy_workout_id", "hevy_manual_link"}.isdisjoint(
+        column["name"] for column in tables.get_columns("plan_session")
+    )
+    assert "workouts_since" not in {c["name"] for c in tables.get_columns("hevy_connection")}
+    assert {i["name"] for i in tables.get_indexes("plan_session")} == {
+        "ix_plan_session_plan_id_on_date",
+        "uq_plan_session_plan_id_garmin_id",
+    }
+    assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
     engine.dispose()
