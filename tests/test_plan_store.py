@@ -1,6 +1,9 @@
+import sqlite3
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
+from time import sleep
 from typing import TYPE_CHECKING
 
 import pytest
@@ -1379,6 +1382,34 @@ def test_a_refused_undo_writes_nothing(
     assert (_rows(migrated_engine, stores), adjustments.list()) == (rows, log)
     with pytest.raises(AdjustmentNotFoundError):
         adjustments.undo(999, undo, "-", AT, TODAY)
+
+
+def test_two_undos_at_once_log_one_undo_and_refuse_the_other(migrated_engine: Engine) -> None:
+    """The write lock comes before the read of the row, so the undo that waited reads the
+    adjustment as undone, and no undo checks a row that the other one is about to change."""
+    stores, _, _, row, undo = _approved(migrated_engine, sql=True)
+    outcomes: list[object] = []
+
+    def attempt() -> None:
+        try:
+            outcomes.append(stores[2].undo(row.id, undo, "-", AT, TODAY))
+        except (AdjustmentNotUndoableError, PlanChangedError, DatabaseUnavailableError) as error:
+            outcomes.append(type(error))
+
+    writer = sqlite3.connect(str(migrated_engine.url.database), isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    sleep(0.5)  # Both undos read what they can, then wait for the write lock.
+    writer.execute("ROLLBACK")
+    writer.close()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    undos = [r.id for r in stores[2].list() if r.undoes_id == row.id]
+    assert len(undos) == 1
+    assert sorted(outcomes, key=str) == sorted([undos[0], AdjustmentNotUndoableError], key=str)
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
