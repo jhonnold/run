@@ -2163,10 +2163,12 @@ def test_a_disruption_round_trips_and_a_date_change_takes_the_next_revision(
     assert store.save_row(replace(first, reason="Skiing"), AT).revision == 1
     moved = store.save_row(replace(first, ends_on=day(1, 6), reason="Skiing"), AT)
     assert (moved.revision, store.get(2)) == (2, moved)
+    reduced = store.save_row(replace(moved, mode=DisruptionMode.REDUCED), AT)
+    assert reduced.revision == 3
     # An overlap is refused and writes nothing; so is an unknown id.
     with pytest.raises(InvalidDisruptionError, match="Dec 21 to Dec 25"):
         store.save_row(Disruption(day(2, 6), day(3, 0), reason="Overlap"), AT)
     with pytest.raises(DisruptionNotFoundError):
         store.save_row(Disruption(day(5, 0), day(5, 1), id=9, reason="Gone"), AT)
-    assert store.disruptions() == (moved, later)
+    assert store.disruptions() == (reduced, later)
     assert store.get(9) is None
