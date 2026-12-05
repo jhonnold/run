@@ -280,13 +280,15 @@ class DisruptionManager:
             from_day = max(today, editing.starts_on)
             rolled_from = self._rolled_from(plan)
             restored, _ = restore_changes(plan, rows, editing, from_day, rolled_from=rolled_from)
-            # The changes of the past days still hold: the new rule row logs them again.
+            # The changes of the past days still hold: the new rule row logs them again, and
+            # nothing writes them, so a session linked or missed since stays as it is.
             changes = (c for row in rows for c in row.changes)
             past = tuple(c for c in changes if c.after is not None and c.after.on < from_day)
         base = _written(plan, restored)
         unit = self._settings.units().distance
-        logged = (*past, *rule_changes(base, cleaned, zones, unit, today))
-        final = _written(base, logged)
+        new = rule_changes(base, cleaned, zones, unit, today)
+        logged = (*past, *new)
+        final = _written(base, new)
         now = {s.id: s for s in (*plan.sessions, *plan.lifts)}
         writes = tuple(
             AdjustedSession(now[s.id], s)
