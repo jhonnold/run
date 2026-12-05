@@ -908,7 +908,12 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
     },
     reject: (id, note) => {
       rejected.push([id, note]);
-      const row: Adjustment = { ...WAITING, id, status: "rejected" };
+      const row: Adjustment = {
+        ...WAITING,
+        id,
+        status: "rejected",
+        rejectNote: note,
+      };
       // A note starts a new proposal, as on the backend.
       return Promise.resolve({
         rejected: row,
@@ -5600,13 +5605,16 @@ describe("Adjustments", () => {
       expect(within(again).getByRole("textbox")).toHaveValue(SWAP);
     });
 
-    async function ended(row: Adjustment, title: string): Promise<HTMLElement> {
+    async function ended(
+      row: Adjustment,
+      title: string,
+      client: WaitingClient = waitingWith([], [row]),
+      adjustments: AdjustmentsClient = logWith(),
+    ): Promise<HTMLElement> {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      const waiting = {
-        ...waitingWith([], [row]),
-        get: () => Promise.resolve(row),
-      };
-      renderAt("/adjustments", { waiting });
+      const get = vi.fn<WaitingClient["get"]>().mockResolvedValueOnce(row);
+      const waiting = { ...client, get: get.mockImplementation(client.get) };
+      renderAt("/adjustments", { waiting, adjustments });
       const dialog = await openAsk();
       type(dialog, SWAP);
       fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
@@ -5659,6 +5667,85 @@ describe("Adjustments", () => {
       expect(
         within(card).getByRole("button", { name: "Approve" }),
       ).toBeInTheDocument();
+    });
+
+    const MAJOR: Adjustment = {
+      ...WAITING,
+      id: 12,
+      trigger: "request",
+      note: SWAP,
+    };
+
+    it("approves a major result in the dialog, and the pages read again", async () => {
+      const waiting = waitingWith([], [MAJOR], []);
+      const read = vi.fn(logWith());
+      const dialog = await ended(MAJOR, "Proposal ready", waiting, read);
+      const calls = read.mock.calls.length;
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Approve and apply" }),
+      );
+      const approve = screen.getByRole("dialog", {
+        name: "Approve and apply this change?",
+      });
+      expect(approve).toHaveTextContent("Long run · 9.9 → 8.9 mi");
+      fireEvent.click(
+        within(approve).getByRole("button", { name: "Approve and apply" }),
+      );
+
+      const approved = await screen.findByRole("dialog", { name: "Approved" });
+      expect(within(approved).getByRole("status")).toHaveTextContent(
+        "Approved. The plan has the changes.",
+      );
+      expect(waiting.approved).toEqual([12]);
+      expect(read.mock.calls.length).toBeGreaterThan(calls);
+    });
+
+    it("shows a refusal of an approval, and the result stays to decide", async () => {
+      const sentence = "The plan changed since the proposal. Nothing changed.";
+      const waiting = {
+        ...waitingWith([], [MAJOR]),
+        approve: () => Promise.reject(new DecisionError(sentence)),
+      };
+      const dialog = await ended(MAJOR, "Proposal ready", waiting);
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Approve and apply" }),
+      );
+      const approve = screen.getByRole("dialog", {
+        name: "Approve and apply this change?",
+      });
+      fireEvent.click(
+        within(approve).getByRole("button", { name: "Approve and apply" }),
+      );
+
+      expect(await within(approve).findByRole("alert")).toHaveTextContent(
+        sentence,
+      );
+      fireEvent.click(within(approve).getByRole("button", { name: "Cancel" }));
+      expect(
+        screen.getByRole("dialog", { name: "Proposal ready" }),
+      ).toBeInTheDocument();
+    });
+
+    it("rejects a major result in the dialog, and follows the new proposal of the note", async () => {
+      const waiting = waitingWith([], [MAJOR]);
+      const dialog = await ended(MAJOR, "Proposal ready", waiting);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+      const reject = screen.getByRole("dialog", {
+        name: "Reject this change?",
+      });
+      fireEvent.change(within(reject).getByRole("textbox"), {
+        target: { value: "Not Saturday" },
+      });
+      fireEvent.click(within(reject).getByRole("button", { name: "Reject" }));
+
+      const drafting = await screen.findByRole("dialog", {
+        name: "Working on it",
+      });
+      expect(waiting.rejected).toEqual([[12, "Not Saturday"]]);
+      expect(drafting).toHaveTextContent("Read: “Not Saturday”");
     });
 
     it("says when no allowed change answers a request", async () => {

@@ -4,7 +4,12 @@ import type { ReactElement } from "react";
 import type { Adjustment, AdjustmentStatus } from "../api";
 import { useSettings } from "../settings";
 import { useWaiting } from "../waiting";
-import { Frame, useEscape } from "./DecisionDialogs";
+import {
+  ApproveDialog,
+  Frame,
+  RejectDialog,
+  useEscape,
+} from "./DecisionDialogs";
 import { WaitingChanges, changeLine, waitingCardId } from "./WaitingCard";
 
 /** The longest request that the backend takes. */
@@ -28,6 +33,8 @@ const ENDS: Partial<Record<AdjustmentStatus, [string, string]>> = {
   skipped: ["No change", "No allowed change answers this."],
   failed: ["No proposal", "Claude made no proposal. Nothing changed."],
   cancelled: ["Cancelled", "Cancelled. Nothing changed."],
+  approved: ["Approved", "Approved. The plan has the changes."],
+  rejected: ["Rejected", "Rejected. The plan stays as it was."],
 };
 
 type Phase =
@@ -55,12 +62,15 @@ export function AskDialog({ running, onClose }: AskDialogProps): ReactElement {
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Approve or reject a major result here, with #26's dialogs in place of this one.
+  const [deciding, setDeciding] = useState<"approve" | "reject" | null>(null);
   // While a request or a cancel is sent, the dialog stays open to show a refusal.
-  const close = saving
-    ? NOTHING
-    : () => {
-        onClose(phase.kind === "drafting");
-      };
+  const close =
+    saving || deciding !== null
+      ? NOTHING
+      : () => {
+          onClose(phase.kind === "drafting");
+        };
   useEscape(close);
 
   // Read the running request every 2 s until it ends. A failed read reads again.
@@ -152,6 +162,47 @@ export function AskDialog({ running, onClose }: AskDialogProps): ReactElement {
     );
   }
 
+  if (phase.kind === "ended" && deciding !== null) {
+    const { adjustment } = phase;
+    const back = (): void => {
+      setDeciding(null);
+    };
+    return deciding === "approve" ? (
+      <ApproveDialog
+        adjustment={adjustment}
+        title="Your request"
+        onClose={back}
+        onApproved={() => {
+          back();
+          setPhase({
+            kind: "ended",
+            adjustment: { ...adjustment, status: "approved" },
+          });
+        }}
+      >
+        <WaitingChanges adjustment={adjustment} />
+      </ApproveDialog>
+    ) : (
+      <RejectDialog
+        adjustment={adjustment}
+        onClose={back}
+        onRejected={({ rejected, followUpId }) => {
+          back();
+          // A note asks Claude again: the dialog follows the new proposal.
+          setPhase(
+            followUpId === null
+              ? { kind: "ended", adjustment: rejected }
+              : {
+                  kind: "drafting",
+                  id: followUpId,
+                  text: rejected.rejectNote ?? "",
+                },
+          );
+        }}
+      />
+    );
+  }
+
   if (phase.kind === "ended") {
     const { adjustment } = phase;
     const [title, line] = ENDS[adjustment.status] ?? [
@@ -183,16 +234,36 @@ export function AskDialog({ running, onClose }: AskDialogProps): ReactElement {
             </button>
           )}
           {adjustment.status === "waiting" ? (
-            // The card of the proposal, on this page, has its Approve and Reject.
-            <a
-              className="button button--primary"
-              href={`#${waitingCardId(adjustment.id)}`}
-              onClick={() => {
-                onClose(false);
-              }}
-            >
-              Go to the proposal
-            </a>
+            <>
+              {/* The card of the proposal, on this page, has the same decisions. */}
+              <a
+                className="button"
+                href={`#${waitingCardId(adjustment.id)}`}
+                onClick={() => {
+                  onClose(false);
+                }}
+              >
+                Go to the proposal
+              </a>
+              <button
+                type="button"
+                className="button button--danger"
+                onClick={() => {
+                  setDeciding("reject");
+                }}
+              >
+                Reject
+              </button>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => {
+                  setDeciding("approve");
+                }}
+              >
+                Approve and apply
+              </button>
+            </>
           ) : (
             <button type="button" className="button" onClick={close}>
               Done
