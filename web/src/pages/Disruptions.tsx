@@ -360,8 +360,9 @@ export function Disruptions({
           <p className="muted">
             A disruption lasts {state.list.limits.maxDays} days at most. From{" "}
             {state.list.limits.proposalMinDays} days on, Claude proposes changes
-            to the weeks near it ({state.list.limits.nearbyWeeks} week each
-            side), and they wait for your approval.
+            to the weeks near it ({state.list.limits.nearbyWeeks} week
+            {state.list.limits.nearbyWeeks === 1 ? "" : "s"} each side), and
+            they wait for your approval.
           </p>
           {/* Other hard inputs (a sick entry, a niggle) put their cards first in this row. */}
           <div className="disruption-cards">

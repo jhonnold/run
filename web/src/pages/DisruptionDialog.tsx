@@ -215,14 +215,17 @@ export function DisruptionDialog({
         aria-label="Preview"
       >
         <span className="label">Preview</span>
-        {preview === null ? (
+        {preview !== null ? (
+          <PreviewLines preview={preview} />
+        ) : !ready ? (
           <p className="muted">
-            {ready
-              ? "Loading each session change…"
-              : "Enter the dates and a reason to see each session change."}
+            Enter the dates and a reason to see each session change.
           </p>
         ) : (
-          <PreviewLines preview={preview} />
+          // A refused preview loads no more: the alert says why.
+          error === null && (
+            <p className="muted">Loading each session change…</p>
+          )
         )}
       </section>
       {alert !== null && (

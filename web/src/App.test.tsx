@@ -10247,6 +10247,7 @@ describe("Disruption dialog", () => {
       screen.getByRole("button", { name: "Add disruption" }),
     ).toBeDisabled();
     expect(screen.getByRole("status", { name: "Preview" })).toBeVisible();
+    expect(screen.queryByText("Loading each session change…")).toBeNull();
   });
 
   it("edits a started disruption: its start date stays, and the mode and end change", async () => {
