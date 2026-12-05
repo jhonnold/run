@@ -26,7 +26,8 @@ import { useSync } from "../sync";
 import { REFRESH_MS, useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
-import { WaitingCards, changeLine } from "./WaitingCard";
+import { UndoDialog } from "./DecisionDialogs";
+import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
 
 type Filter = "all" | "major" | "minor" | "failed";
 type TriggerFilter = "any" | "session" | "target" | "review";
@@ -75,8 +76,14 @@ function when(at: string): string {
   return `${formatMonthDay(isoDate(new Date(at)))} · ${formatClock(at)}`;
 }
 
-/** "Missed threshold run · Wed Dec 9", "Pace off target · Tue Dec 8". */
+/** "Missed threshold run · Wed Dec 9", "Pace off target · Tue Dec 8", and "Undo · …" on the
+ * row of an undo, which keeps the trigger of the adjustment that it puts back. */
 export function triggerText(adjustment: Adjustment): string {
+  const text = firedText(adjustment);
+  return adjustment.undoesId === null ? text : `Undo · ${text}`;
+}
+
+function firedText(adjustment: Adjustment): string {
   const { trigger, triggerOn, triggerRunType } = adjustment;
   const run =
     triggerRunType === null
@@ -187,7 +194,29 @@ function Details({ adjustment }: { adjustment: Adjustment }): ReactElement {
   );
 }
 
-function Row({ adjustment }: { adjustment: Adjustment }): ReactElement {
+interface RowProps {
+  adjustment: Adjustment;
+  onUndo: (adjustment: Adjustment) => void;
+}
+
+/** The Undo button of a row that the runner can undo, or nothing. */
+function UndoButton({ adjustment, onUndo }: RowProps): ReactElement | null {
+  if (!adjustment.undoable) return null;
+  return (
+    <button
+      type="button"
+      className="link-button adjustment-undo"
+      aria-label={`Undo ${triggerText(adjustment)}`}
+      onClick={() => {
+        onUndo(adjustment);
+      }}
+    >
+      Undo
+    </button>
+  );
+}
+
+function Row({ adjustment, onUndo }: RowProps): ReactElement {
   const { distance } = useSettings().units;
   const facts = factsText(adjustment, distance);
   return (
@@ -210,12 +239,13 @@ function Row({ adjustment }: { adjustment: Adjustment }): ReactElement {
       <td className="num">{adjustment.sessionsChanged}</td>
       <td>
         <StatusChip status={adjustment.status} />
+        <UndoButton adjustment={adjustment} onUndo={onUndo} />
       </td>
     </tr>
   );
 }
 
-function Card({ adjustment }: { adjustment: Adjustment }): ReactElement {
+function Card({ adjustment, onUndo }: RowProps): ReactElement {
   const { distance } = useSettings().units;
   const facts = factsText(adjustment, distance);
   return (
@@ -234,15 +264,20 @@ function Card({ adjustment }: { adjustment: Adjustment }): ReactElement {
         </span>
         {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </div>
-      <StatusChip status={adjustment.status} />
+      <div className="adjustment-card__status">
+        <StatusChip status={adjustment.status} />
+        <UndoButton adjustment={adjustment} onUndo={onUndo} />
+      </div>
     </article>
   );
 }
 
 function AdjustmentList({
   adjustments,
+  onUndo,
 }: {
   adjustments: Adjustment[];
+  onUndo: (adjustment: Adjustment) => void;
 }): ReactElement {
   return (
     <>
@@ -262,14 +297,18 @@ function AdjustmentList({
           </thead>
           <tbody>
             {adjustments.map((adjustment) => (
-              <Row key={adjustment.id} adjustment={adjustment} />
+              <Row
+                key={adjustment.id}
+                adjustment={adjustment}
+                onUndo={onUndo}
+              />
             ))}
           </tbody>
         </table>
       </div>
       <div className="adjustment-cards">
         {adjustments.map((adjustment) => (
-          <Card key={adjustment.id} adjustment={adjustment} />
+          <Card key={adjustment.id} adjustment={adjustment} onUndo={onUndo} />
         ))}
       </div>
     </>
@@ -332,6 +371,24 @@ function reviewText({ nextAt, waitingForPlan }: WeeklyReview): string | null {
   return `Next weekly review: ${formatDay(isoDate(new Date(nextAt)))} · ${formatClock(nextAt)}`;
 }
 
+/** The changes that an undo makes: each change and week of the adjustment, the other way. */
+function reversed(adjustment: Adjustment): Adjustment {
+  return {
+    ...adjustment,
+    changes: adjustment.changes.map(({ before, after }) => ({
+      before: after,
+      after: before,
+    })),
+    weeks: adjustment.weeks.map((w) => ({
+      number: w.number,
+      volumeBeforeM: w.volumeAfterM,
+      volumeAfterM: w.volumeBeforeM,
+      longRunBeforeM: w.longRunAfterM,
+      longRunAfterM: w.longRunBeforeM,
+    })),
+  };
+}
+
 type LogState =
   | { kind: "loading" }
   | { kind: "ready"; log: AdjustmentLog }
@@ -353,6 +410,8 @@ export function Adjustments({
   const [trigger, setTrigger] = useState<TriggerFilter>("any");
   // With no answer, the line is left out and the log still shows.
   const [review, setReview] = useState<WeeklyReview | null>(null);
+  const [undoing, setUndoing] = useState<Adjustment | null>(null);
+  const [undone, setUndone] = useState<boolean | null>(null);
   const lastSyncedAt =
     sync.state.kind === "ready" ? sync.state.status.lastSyncedAt : null;
 
@@ -473,8 +532,20 @@ export function Adjustments({
             The adjustment log could not load.
           </p>
         )}
+        {/* There from the first undo on, so that the text is announced. */}
+        {undone !== null && (
+          <p role="status" className={undone ? "list-note" : "visually-hidden"}>
+            {undone ? "Undone: the sessions are back as they were." : ""}
+          </p>
+        )}
         {state.kind === "ready" && shown.length > 0 && (
-          <AdjustmentList adjustments={shown} />
+          <AdjustmentList
+            adjustments={shown}
+            onUndo={(adjustment) => {
+              setUndone(false);
+              setUndoing(adjustment);
+            }}
+          />
         )}
         {state.kind === "ready" && shown.length === 0 && (
           <p className="list-note">
@@ -488,6 +559,21 @@ export function Adjustments({
       </section>
       {state.kind === "ready" && (
         <TriggerLimitsCard limits={state.log.limits} />
+      )}
+      {undoing !== null && (
+        <UndoDialog
+          adjustment={undoing}
+          title={triggerText(undoing)}
+          onClose={() => {
+            setUndoing(null);
+          }}
+          onUndone={() => {
+            setUndone(true);
+            setUndoing(null);
+          }}
+        >
+          <WaitingChanges adjustment={reversed(undoing)} />
+        </UndoDialog>
       )}
     </>
   );

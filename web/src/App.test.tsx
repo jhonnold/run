@@ -4551,7 +4551,7 @@ describe("Adjustments", () => {
         .map((item) => item.textContent),
     ).toEqual(["Sat Dec 19 Long run 9.9 → 8.9 mi"]);
     expect(dialog).toHaveTextContent(
-      "Adds no guardrail failure · goal chance unchanged",
+      "Adds no guardrail failure · goal chance unchanged · you can undo from the adjustment log.",
     );
     const apply = within(dialog).getByRole("button", {
       name: "Approve and apply",
@@ -4947,6 +4947,121 @@ describe("Adjustments", () => {
     expect(
       screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
     ).not.toBeInTheDocument();
+  });
+
+  const UNDOABLE: Adjustment = {
+    ...WAITING,
+    status: "approved",
+    expiresOn: null,
+    undoable: true,
+  };
+  const UNDO_ROW: Adjustment = {
+    ...UNDOABLE,
+    id: 10,
+    at: "2026-12-04T09:00:00Z",
+    status: "applied",
+    reason: "Put back 1 session(s) as they were before the adjustment.",
+    tries: 0,
+    changes: [{ before: { ...LONG_RUN, distanceM: 14_400 }, after: LONG_RUN }],
+    weeks: [],
+    rules: [],
+    undoesId: 6,
+    undoable: false,
+  };
+
+  it("undoes an approved adjustment from the log after showing what goes back", async () => {
+    const log = vi
+      .fn<AdjustmentsClient>(
+        logWith(UNDO_ROW, { ...UNDOABLE, status: "undone", undoable: false }),
+      )
+      .mockImplementationOnce(logWith(UNDOABLE, APPLIED));
+    const waiting = waitingWith([]);
+    renderAt("/adjustments", { adjustments: log, waiting });
+
+    // Only a row that the runner can undo has the button, on the desk and on the phone.
+    const undo = "Undo Partial long run · Wed Dec 2";
+    await table();
+    expect(screen.getAllByRole("button", { name: /^Undo/ })).toHaveLength(2);
+    const card = screen
+      .getAllByRole("article")
+      .find((article) => article.textContent.includes("MAJOR"));
+    expect(
+      within(card ?? document.body).getByRole("button", { name: undo }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(await table()).getByRole("button", { name: undo }));
+    let dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName("Undo this adjustment?");
+    expect(dialog).toHaveTextContent("Major adjustment");
+    expect(dialog).toHaveTextContent("Trigger: Partial long run · Wed Dec 2.");
+    for (const tile of ["Week 3 · 17.0 → 18.0 mi", "Long run · 8.9 → 9.9 mi"]) {
+      expect(within(dialog).getByText(tile)).toBeInTheDocument();
+    }
+    expect(
+      within(within(dialog).getByRole("list", { name: "Changed sessions" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sat Dec 19 Long run 8.9 → 9.9 mi"]);
+    expect(dialog).toHaveTextContent(
+      "The sessions go back as they were before. A session done since stays as it is. The guardrails check the result.",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(waiting.undone).toEqual([]);
+
+    fireEvent.click(within(await table()).getByRole("button", { name: undo }));
+    dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+
+    expect(
+      await screen.findByText("Undone: the sessions are back as they were."),
+    ).toBeInTheDocument();
+    expect(waiting.undone).toEqual([6]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // The undo is its own row on top, and the adjustment shows undone, with no button.
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("table"))
+          .getAllByRole("row")
+          .slice(1)
+          .map((tr) => [
+            tr.querySelectorAll("td")[2]?.textContent,
+            tr.querySelectorAll("td")[5]?.textContent,
+          ]),
+      ).toEqual([
+        ["Undo · Partial long run · Wed Dec 2" + "9.3 of 12.4 mi", "Applied"],
+        ["Partial long run · Wed Dec 2" + "9.3 of 12.4 mi", "Undone"],
+      ]);
+    });
+    expect(screen.getAllByText("Undone")[0]).toHaveClass(
+      "adjustment-chip--undone",
+    );
+    expect(
+      screen.queryByRole("button", { name: /^Undo/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the backend's refusal of an undo, and the dialog stays open", async () => {
+    const sentence =
+      "A later adjustment of Dec 5 changed the same sessions. Undo it first.";
+    const waiting = {
+      ...waitingWith([]),
+      undo: () => Promise.reject(new DecisionError(sentence)),
+    };
+    renderAt("/adjustments", { adjustments: logWith(UNDOABLE), waiting });
+
+    fireEvent.click(
+      within(await table()).getByRole("button", { name: /^Undo/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByText(/^Undone:/)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows the trigger limits in the runner's unit", async () => {

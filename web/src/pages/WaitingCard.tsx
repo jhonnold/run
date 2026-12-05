@@ -93,7 +93,7 @@ function tiles(adjustment: Adjustment, unit: DistanceUnit): string[] {
 
 /** The totals that change and each changed session day by day (the backend sends them by
  * date): the card and the approve dialog show the same. */
-function WaitingChanges({
+export function WaitingChanges({
   adjustment,
 }: {
   adjustment: Adjustment;
