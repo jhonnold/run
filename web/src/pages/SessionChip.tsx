@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 
 import type { ListedActivity, SessionState } from "../api";
+import { useSickDay } from "../sick";
 
 /**
  * The chip text of each session state: "plan" on the Plan and Today pages, "activity" on the
@@ -26,6 +27,10 @@ const LABELS = {
 interface SessionChipProps {
   state: SessionState;
   labels: keyof typeof LABELS;
+  /** The day of a plan session: on a sick day a skipped one reads "Sick", and on a day of the
+   * ramp after sick a planned run reads "Ramp". */
+  on?: string;
+  run?: boolean;
 }
 
 /**
@@ -48,7 +53,16 @@ export function ActivityChip({
 export function SessionChip({
   state,
   labels,
+  on,
+  run = false,
 }: SessionChipProps): ReactElement | null {
+  const day = useSickDay(on);
+  if (state === "skipped" && day === "sick") {
+    return <span className="chip chip--skipped">Sick</span>;
+  }
+  if (state === "planned" && run && day === "ramp") {
+    return <span className="chip chip--ramp">Ramp</span>;
+  }
   const label = LABELS[labels][state];
   return label === null ? null : (
     <span className={`chip chip--${state}`}>{label}</span>

@@ -10741,7 +10741,7 @@ describe("Disruptions", () => {
     expect(refresh).toHaveBeenCalledTimes(reads + 1);
   });
 
-  it("edits an active disruption but deletes only one that has not started, and leaves a sick entry alone", async () => {
+  it("edits an active disruption but deletes only one that has not started, and shows the sick entry as its own card", async () => {
     let listed = [
       ACTIVE,
       TRAVEL,
@@ -10749,8 +10749,10 @@ describe("Disruptions", () => {
         ...TRAVEL,
         id: 9,
         mode: "sick" as const,
-        startsOn: "2027-01-04",
+        reason: "",
+        startsOn: "2026-11-27",
         endsOn: null,
+        state: "current" as const,
       },
     ];
     const remove = vi.fn(() => {
@@ -10762,16 +10764,15 @@ describe("Disruptions", () => {
     );
     renderAt("/disruptions", {
       disruptions: disruptionsWith([], { list, remove }),
+      sick: sickWith(SICK),
     });
 
     const active = await screen.findByRole("region", {
       name: "Active disruption",
     });
-    const cards = screen.getAllByRole("region", {
+    const upcoming = screen.getByRole("region", {
       name: "Upcoming disruption",
     });
-    expect(cards).toHaveLength(2);
-    const [upcoming, sick] = cards as [HTMLElement, HTMLElement];
     expect(
       within(active)
         .getAllByRole("button")
@@ -10782,8 +10783,15 @@ describe("Disruptions", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["Edit", "Delete"]);
-    expect(within(sick).queryAllByRole("button")).toEqual([]);
-    expect(sick).toHaveTextContent("since Mon Jan 4");
+    // The sick entry has no Edit or Delete: well again ends it.
+    const sick = await screen.findByRole("region", { name: "Sick entry" });
+    expect(sick).toHaveTextContent("Sick · Day 3Since Fri Nov 27");
+    expect(
+      within(sick)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["I'm well again"]);
+    expect(screen.queryByRole("button", { name: "Log sick" })).toBeNull();
 
     fireEvent.click(within(active).getByRole("button", { name: "Edit" }));
     const edit = screen.getByRole("dialog", { name: "Edit the disruption" });
@@ -11496,5 +11504,70 @@ describe("Sick pages", () => {
       expect(screen.queryByRole("region", { name: "Sick entry" })).toBeNull();
     });
     expect(get.mock.calls.length).toBeGreaterThan(gets);
+  });
+
+  it("marks the sessions that sick days skipped, and the runs of the ramp while it lasts", async () => {
+    const plans = changeRuns(PLAN_PLANS, {
+      "2026-12-01": { state: "skipped" },
+    });
+    // Sick Monday and Tuesday, well again Tuesday: the ramp runs to Tue Dec 8.
+    const last = { ...SICK, startsOn: "2026-11-30", endsOn: "2026-12-01" };
+    renderAt("/plan", {
+      plans: plansWith(plans),
+      sick: {
+        ...sickWith(),
+        current: () =>
+          Promise.resolve({ open: null, last, limits: SICK_LIMITS }),
+      },
+      now: WEDNESDAY,
+    });
+
+    const week1 = await screen.findByRole("region", { name: "Week 1" });
+    await waitFor(() => {
+      expect(within(week1).getAllByText("Ramp")).toHaveLength(2);
+    });
+    expect(
+      within(week1).getByText("Sick", { selector: ".chip" }),
+    ).toBeVisible();
+    expect(within(week1).queryByText("Skipped")).toBeNull();
+    const week2 = screen.getByRole("region", { name: "Week 2" });
+    expect(within(week2).queryByText("Ramp")).toBeNull();
+  });
+
+  it("logs sick from the phone menu, and names a sick row in the log", async () => {
+    renderAt("/", { now: WEDNESDAY });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    const menu = screen.getByRole("navigation", { name: "Menu" });
+    fireEvent.click(
+      await within(menu.parentElement ?? menu).findByRole("button", {
+        name: "Log sick",
+      }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "I'm sick" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("navigation", { name: "Menu" })).toBeNull();
+    cleanup();
+
+    const skips: Adjustment = {
+      ...WAITING,
+      id: 41,
+      status: "applied",
+      trigger: "disruption",
+      triggerOn: "2026-11-27",
+      disruption: {
+        startsOn: "2026-11-27",
+        endsOn: null,
+        mode: "sick",
+        reason: "",
+      },
+    };
+    renderAt("/adjustments", { adjustments: logWith(skips) });
+    const log = screen.getByRole("region", { name: "Adjustment log" });
+    expect(
+      await within(log).findByRole("row", { name: /Sick · Fri Nov 27/ }),
+    ).toBeVisible();
   });
 });

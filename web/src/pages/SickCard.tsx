@@ -8,7 +8,7 @@ import { fromIsoDate, isoDate } from "../weeks";
 const DAY_MS = 86_400_000;
 
 /** The open sick entry as a card: its day, since when, and "I'm well again". Nothing while no
- * sick entry is open. Today and the Plan page show it. */
+ * sick entry is open. Today, the Plan page and the Disruptions page show it. */
 export function SickCard(): ReactElement | null {
   const { sick, open } = useSick();
   const today = isoDate(useSync().now);

@@ -3307,7 +3307,7 @@ a.activity-name:hover {
   }
 }
 
-/* The sick entry: its card on Today and the Plan page. */
+/* The sick entry: its card on Today, the Plan page and the Disruptions page, and the ramp days. */
 .sick-card {
   flex: 1 1 320px;
   border-left: 3px solid #ff7a93;
@@ -3316,6 +3316,12 @@ a.activity-name:hover {
 .sick-card__title {
   margin: 0;
   font-size: 18px;
+}
+
+.chip--ramp {
+  border: 1px solid #ff7a93;
+  background: transparent;
+  color: var(--text-2);
 }
 
 .today__sick {
