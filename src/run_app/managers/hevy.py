@@ -18,11 +18,13 @@ from run_app.hevy import (
     HEVY_TITLES,
     REMOVED_NOTE,
     CustomTemplate,
+    DeletedWorkout,
     HevyConnection,
     HevyFolder,
     HevyRoutine,
     HevyTemplate,
     HevyUser,
+    HevyWorkout,
     RoutineDraft,
     RoutineRecord,
     RoutineSlot,
@@ -86,6 +88,12 @@ class HevyClient(Protocol):
 
     def update_routine(self, api_key: str, routine_id: str, draft: RoutineDraft) -> None:
         """Replace the routine. Raise HevyNotFoundError when it is gone from the account."""
+        ...
+
+    def workout_events(
+        self, api_key: str, since: datetime, page: int
+    ) -> tuple[list[HevyWorkout | DeletedWorkout], int]:
+        """One page of the workouts changed or deleted since the time, and the number of pages."""
         ...
 
 

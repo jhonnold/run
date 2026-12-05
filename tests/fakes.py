@@ -31,10 +31,12 @@ from run_app.errors import (
 from run_app.health_signals import HealthFetch, HealthSignal, HealthValue
 from run_app.hevy import (
     CustomTemplate,
+    DeletedWorkout,
     HevyFolder,
     HevyRoutine,
     HevyTemplate,
     HevyUser,
+    HevyWorkout,
     RoutineDraft,
 )
 from run_app.models import (
@@ -1826,6 +1828,9 @@ class FakeHevyClient:
         self.known_routines: list[HevyRoutine] = []
         self.routines_per_page = 0
         """0 lists every routine on one page."""
+        self.known_events: list[HevyWorkout | DeletedWorkout] = []
+        self.events_per_page = 0
+        """0 lists every workout event on one page."""
         self.fail: dict[str, Exception] = {}
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self._ids = count(1)
@@ -1878,6 +1883,14 @@ class FakeHevyClient:
             HevyRoutine(r.id, draft.title, draft.folder_id) if r.id == routine_id else r
             for r in self.known_routines
         ]
+
+    def workout_events(
+        self, api_key: str, since: datetime, page: int
+    ) -> tuple[list[HevyWorkout | DeletedWorkout], int]:
+        self._call("workout_events", api_key, since, page)
+        size = self.events_per_page or max(len(self.known_events), 1)
+        pages = max(-(-len(self.known_events) // size), 1)
+        return self.known_events[(page - 1) * size : page * size], pages
 
 
 class FakeStoredActivities:

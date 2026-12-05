@@ -3,14 +3,15 @@ import json
 import logging
 import traceback
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
 from requests.adapters import BaseAdapter
 
-from run_app.adapters.hevy import HevyApi
+from run_app.adapters.hevy import HevyApi, parse_workout
 from run_app.adapters.hevy_fake import FakeHevyApi
 from run_app.errors import (
     HevyKeyRejectedError,
@@ -22,10 +23,14 @@ from run_app.errors import (
 )
 from run_app.hevy import (
     CustomTemplate,
+    DeletedWorkout,
+    DoneExercise,
+    DoneSet,
     HevyFolder,
     HevyRoutine,
     HevyTemplate,
     HevyUser,
+    HevyWorkout,
     RoutineDraft,
     RoutineExercise,
     RoutineSet,
@@ -327,3 +332,97 @@ def test_the_fake_hevy_takes_only_e2e_keys_and_writes_its_routines(tmp_path: Pat
     }
     with pytest.raises(HevyNotFoundError):
         fake.update_routine("e2e-key", "gone", DRAFT)
+    assert fake.workout_events("e2e-key", datetime(2026, 12, 1, tzinfo=UTC), 1) == ([], 1)
+
+
+SINCE = datetime(2026, 12, 7, 6, tzinfo=timezone(timedelta(hours=-6)))
+EVENTS = ("GET", "/v1/workouts/events")
+
+
+def test_the_workout_events_are_read_with_the_key_in_the_header_since_a_utc_time() -> None:
+    """The page is synthetic, from the OpenAPI document: its names are ASSUMED."""
+    transport = RouteTransport({EVENTS: (200, fixture("workout_events_page1"))})
+
+    items, page_count = api_with(transport).workout_events(KEY, SINCE, 2)
+
+    (request,) = transport.requests
+    assert request.headers["api-key"] == KEY
+    assert KEY not in str(request.url)
+    assert parse_qs(urlsplit(str(request.url)).query) == {
+        "page": ["2"],
+        "pageSize": ["10"],
+        "since": ["2026-12-07T12:00:00Z"],
+    }
+    assert page_count == 2
+    workout, deleted = items  # The event of an unknown type is skipped.
+    assert isinstance(workout, HevyWorkout)
+    assert workout == HevyWorkout(
+        "b459cba5-cd6d-463c-abd6-54f8eafcadcb",
+        "RUN · Lift A · Tue Dec 8",
+        "0c8b2d4e-1111-4a2b-9c3d-123456789abc",
+        datetime(2026, 12, 9, 0, 30, tzinfo=UTC),
+        datetime(2026, 12, 9, 1, 12, tzinfo=UTC),
+        datetime(2026, 12, 9, 1, 13, 5, tzinfo=UTC),
+        (
+            DoneExercise(
+                "D04AC939",
+                "Goblet Squat",
+                (
+                    DoneSet("warmup", 10, None, 9.07),
+                    DoneSet("normal", 8, None, 22.68),
+                    DoneSet("failure", 7, None, 22.68),
+                ),
+            ),
+            DoneExercise("99", "Side Plank", (DoneSet("normal", None, 30, None),)),
+        ),
+        body=workout.body,
+    )
+    assert deleted == DeletedWorkout(
+        "efe6801c-4aee-4959-bcdd-fca3f272821b", datetime(2026, 12, 8, 12, tzinfo=UTC)
+    )
+
+
+def test_a_kept_workout_body_reads_back_and_another_body_is_unavailable() -> None:
+    transport = RouteTransport({EVENTS: (200, fixture("workout_events_page1"))})
+    workout = api_with(transport).workout_events(KEY, SINCE, 1)[0][0]
+    assert isinstance(workout, HevyWorkout)
+
+    assert parse_workout(workout.body) == workout
+    with pytest.raises(HevyUnavailableError):
+        parse_workout('{"id": "w1"}')
+
+
+def _page(*events: object) -> str:
+    return json.dumps({"page": 1, "page_count": 1, "events": list(events)})
+
+
+_WORKOUT = json.loads(fixture("workout_events_page1"))["events"][0]["workout"]
+_NAIVE = _WORKOUT | {"start_time": "2026-12-08T18:00:00"}
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        ((401, '{"error": "Unauthorized"}'), HevyKeyRejectedError),
+        ((429, ""), HevyRateLimitedError),
+        ((500, ""), HevyUnavailableError),
+        (requests.ConnectionError("no route"), HevyUnavailableError),
+        ((200, '{"workouts": []}'), HevyUnavailableError),
+        ((200, _page({"type": "updated"})), HevyUnavailableError),
+        ((200, _page({"type": "deleted"})), HevyUnavailableError),
+        ((200, _page({"type": "updated", "workout": {"id": "w1"}})), HevyUnavailableError),
+        ((200, _page({"type": "updated", "workout": _NAIVE})), HevyUnavailableError),
+    ],
+)
+def test_a_workout_read_that_fails_raises_a_domain_error_and_never_gives_no_workouts(
+    reply: Reply, error: type[Exception], caplog: pytest.LogCaptureFixture
+) -> None:
+    """An outage, a rejected key, a rate limit or a body of another shape is an error, never an
+    empty page. A time with no offset is another shape."""
+    transport = RouteTransport({EVENTS: reply})
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(error) as raised:
+        api_with(transport).workout_events(KEY, SINCE, 1)
+
+    assert KEY not in str(raised.value)
+    assert KEY not in caplog.text

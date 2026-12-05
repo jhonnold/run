@@ -171,6 +171,49 @@ class RoutineStatus:
     retry_at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class DoneSet:
+    """One set as the runner logged it in Hevy. `kind` is Hevy's set type: normal, warmup,
+    dropset or failure."""
+
+    kind: str
+    reps: int | None
+    duration_s: int | None
+    weight_kg: float | None
+
+
+@dataclass(frozen=True)
+class DoneExercise:
+    template_id: str
+    title: str
+    sets: tuple[DoneSet, ...]
+
+
+@dataclass(frozen=True)
+class HevyWorkout:
+    """A Hevy workout: what the runner did in Hevy, from a routine or not. Times are UTC.
+
+    `body` is the workout as the app keeps it, so that it can be read again later.
+    """
+
+    id: str
+    title: str
+    routine_id: str | None
+    started_at: datetime
+    ended_at: datetime
+    updated_at: datetime
+    exercises: tuple[DoneExercise, ...]
+    body: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class DeletedWorkout:
+    """A Hevy workout that the runner deleted in Hevy."""
+
+    id: str
+    deleted_at: datetime | None
+
+
 _K = ExerciseKey
 HEVY_TITLES: dict[ExerciseKey, str] = {
     _K.GOBLET_SQUAT: "Goblet Squat",

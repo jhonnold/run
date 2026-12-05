@@ -7,15 +7,18 @@ there after each change, so that a test can read what the app sent.
 
 import json
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from run_app.errors import HevyKeyRejectedError, HevyNotFoundError
 from run_app.hevy import (
     CustomTemplate,
+    DeletedWorkout,
     HevyFolder,
     HevyRoutine,
     HevyTemplate,
     HevyUser,
+    HevyWorkout,
     RoutineDraft,
 )
 
@@ -82,6 +85,14 @@ class FakeHevyApi:
         )
         self._exercises[routine_id] = len(draft.exercises)
         self._write()
+
+    def workout_events(
+        self, api_key: str, since: datetime, page: int
+    ) -> tuple[list[HevyWorkout | DeletedWorkout], int]:
+        """No workouts yet."""
+        self._check(api_key)
+        del since, page
+        return [], 1
 
     def _check(self, api_key: str) -> None:
         if not api_key.startswith(PRO_KEY_PREFIX):
