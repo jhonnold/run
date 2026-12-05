@@ -2432,6 +2432,25 @@ def test_an_edit_of_the_mode_writes_from_now_logs_from_before_and_ends_the_old_r
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_refused_edit_writes_nothing(migrated_engine: Engine, *, sql: bool) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    saved = _ruled_week_1(stores, store, plan)
+    off = replace(saved.disruption, mode=DisruptionMode.OFF)
+    reduced = rule_changes(plan, WEEK_1, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    logged = rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    writes = [AdjustedSession(r.after, o.after) for r, o in zip(reduced, logged, strict=True)]
+    # Tuesday's threshold run is linked since the rules: the revision, the rows and the
+    # proposals all stay.
+    _linked(migrated_engine, stores, plan, store)
+    before = _all_rows(migrated_engine, stores, store)
+
+    with pytest.raises(PlanChangedError):
+        store.save(off, plan.id, writes, "Off.", logged=logged, propose=True, at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_completes_it(
     migrated_engine: Engine, *, sql: bool
 ) -> None:
