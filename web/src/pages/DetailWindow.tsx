@@ -20,7 +20,7 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
-import { MoveDialog, moveDays, moveSession } from "./MoveDialog";
+import { MoveDialog, moveSession } from "./MoveDialog";
 import type { MoveSession } from "./MoveDialog";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
@@ -218,16 +218,43 @@ export function DetailWindow({
   today = "",
   held = NO_IDS,
 }: DetailWindowProps): ReactElement {
-  const [moving, setMoving] = useState<MoveSession | null>(null);
+  // The id of the session in the Move dialog: the dialog follows it when the plan is read again.
+  const [movingId, setMovingId] = useState<number | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
-  // The session that the runner drags, and why a drop did not move it.
+  // The session that the runner drags, and why a move did not apply.
   const [dragging, setDragging] = useState<MoveSession | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
+  // While a move is sent, no other starts.
+  const [pending, setPending] = useState(false);
+  const runDays = new Set(plan.sessions.map((s) => s.on));
   const movable = (session: RunSession | LiftingSession, name: string) =>
-    onMove === undefined ? null : moveSession(session, name, today, held);
+    onMove === undefined
+      ? null
+      : moveSession(session, name, today, held, runDays);
+  const movingRun = plan.sessions.find(
+    (s) => movingId !== null && s.id === movingId,
+  );
+  const movingLift = plan.lifts.find(
+    (l) => movingId !== null && l.id === movingId,
+  );
+  const moving =
+    movingRun !== undefined
+      ? movable(movingRun, runName(movingRun))
+      : movingLift !== undefined
+        ? movable(movingLift, movingLift.description || "Lifting")
+        : null;
+  const send = (move: MoveSession, on: string): Promise<void> => {
+    if (onMove === undefined) return Promise.resolve();
+    setPending(true);
+    return onMove(move.id, move.on, on).finally(() => {
+      setPending(false);
+    });
+  };
+  const refusal = (failure: unknown): string =>
+    failure instanceof Error ? failure.message : "Unknown error.";
   /** A session that can move by hand drags on the desktop; any other has no drag. */
   const dragOf = (move: MoveSession | null) =>
-    move === null
+    move === null || pending
       ? {}
       : {
           draggable: true,
@@ -242,22 +269,21 @@ export function DetailWindow({
             setDragging(null);
           },
         };
-  /** Whether the dragged session can drop on the day: its own week, from today on. */
+  /** Whether the dragged session can drop on the day: its own week, from today on, and no
+   * other run's day for a run. */
   const dropsOn = (day: string): boolean =>
-    dragging !== null && moveDays(dragging.on, today).includes(day);
+    dragging?.days.includes(day) ?? false;
   const drop = (day: string): void => {
     const move = dragging;
     setDragging(null);
     // The day is checked again: a drop event can come from any drag.
-    if (move === null || onMove === undefined || !dropsOn(day)) return;
-    onMove(move.id, move.on, day).then(
+    if (move === null || pending || !dropsOn(day)) return;
+    send(move, day).then(
       () => {
         setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
       },
       (failure: unknown) => {
-        setRefused(
-          failure instanceof Error ? failure.message : "Unknown error.",
-        );
+        setRefused(refusal(failure));
       },
     );
   };
@@ -268,8 +294,10 @@ export function DetailWindow({
         type="button"
         className="button session__move"
         aria-label={`Move ${move.name} ${formatShortDate(move.on)}`}
+        disabled={pending}
         onClick={() => {
-          setMoving(move);
+          setMovingId(move.id);
+          setRefused(null);
         }}
       >
         Move
@@ -315,7 +343,7 @@ export function DetailWindow({
           {moved}
         </p>
       )}
-      {refused !== null && (
+      {refused !== null && moving === null && (
         <p role="alert" className="form-error plan-error">
           {refused}
         </p>
@@ -421,20 +449,26 @@ export function DetailWindow({
           </section>
         );
       })}
-      {moving !== null && onMove !== undefined && (
+      {moving !== null && (
         <MoveDialog
+          key={moving.id}
           session={moving}
-          options={moveDays(moving.on, today).map((day) => ({
-            day,
-            text: dayText(day),
-          }))}
-          move={(on) => onMove(moving.id, moving.on, on)}
+          options={moving.days.map((day) => ({ day, text: dayText(day) }))}
+          move={(on) =>
+            // A refusal reads the plan again: the dialog follows the session, or closes when
+            // it cannot move any more, and the window keeps the sentence.
+            send(moving, on).catch((failure: unknown) => {
+              setRefused(refusal(failure));
+              throw failure;
+            })
+          }
           onClose={() => {
-            setMoving(null);
+            setMovingId(null);
+            setRefused(null);
           }}
           onMoved={(on) => {
             setMoved(`Moved ${moving.name} to ${formatShortDate(on)}.`);
-            setMoving(null);
+            setMovingId(null);
           }}
         />
       )}

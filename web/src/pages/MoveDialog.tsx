@@ -8,11 +8,12 @@ import { Frame, useEscape } from "./DecisionDialogs";
 
 const NOTHING = (): void => undefined;
 
-/** A session that the runner can move by hand: its id, its day and its name. */
+/** A session that the runner can move by hand: its id, its day, its name and its target days. */
 export interface MoveSession {
   id: number;
   on: string;
   name: string;
+  days: string[];
 }
 
 /** A day that a session can move to, and what is on it, for example "Fri 12/11 · Rest". */
@@ -21,21 +22,30 @@ export interface MoveOption {
   text: string;
 }
 
-/** The days of the session's own week, from today on, apart from its own day. */
-export function moveDays(on: string, today: string): string[] {
+/**
+ * The days of the session's own week, from today on, apart from its own day and the days in
+ * `taken`: the days of the other runs, for a run.
+ */
+export function moveDays(
+  on: string,
+  today: string,
+  taken: ReadonlySet<string> = new Set(),
+): string[] {
   const days = weekDays(isoDate(weekStart(fromIsoDate(on))));
-  return days.filter((day) => day >= today && day !== on);
+  return days.filter((day) => day >= today && day !== on && !taken.has(day));
 }
 
 /**
  * The session as it can move by hand, or null. Only a planned session from today on moves: not a
- * tune-up race, a done, linked or marked one, or one that a waiting proposal holds.
+ * tune-up race, a done, linked or marked one, or one that a waiting proposal holds. A run does
+ * not move onto a day of `runDays`, the days that hold a run.
  */
 export function moveSession(
   session: RunSession | LiftingSession,
   name: string,
   today: string,
   held: ReadonlySet<number>,
+  runDays: ReadonlySet<string> = new Set(),
 ): MoveSession | null {
   const { id } = session;
   if (id === null || held.has(id)) return null;
@@ -45,8 +55,13 @@ export function moveSession(
       ? session.runType === "race"
       : session.markedAt !== null;
   if (fixed || session.on < today) return null;
-  if (moveDays(session.on, today).length === 0) return null;
-  return { id, on: session.on, name };
+  const days = moveDays(
+    session.on,
+    today,
+    "runType" in session ? runDays : undefined,
+  );
+  if (days.length === 0) return null;
+  return { id, on: session.on, name, days };
 }
 
 interface MoveDialogProps {
@@ -125,7 +140,9 @@ export function MoveDialog({
         <button
           type="button"
           className="button button--primary"
-          disabled={day === null || saving}
+          disabled={
+            day === null || saving || !options.some((o) => o.day === day)
+          }
           onClick={() => {
             if (day !== null) save(day);
           }}
