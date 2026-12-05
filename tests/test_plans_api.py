@@ -835,9 +835,9 @@ def test_the_app_reviews_the_latest_week_at_startup_one_time_when_the_job_is_on(
         rows = [a for a in store.list() if a.trigger is TriggerKind.WEEKLY_REVIEW]
         return [a.trigger_on for a in rows if a.status is not AdjustmentStatus.RUNNING]
 
-    # Tests turn the weekly review job off.
-    with TestClient(build_app()):
-        pass
+    # Tests turn the weekly review job off, so the page names no next review.
+    with TestClient(build_app()) as client:
+        assert client.get("/api/weekly-review").json()["next_at"] is None
     assert reviews() == []
     monkeypatch.setenv("RUN_WEEKLY_REVIEW_JOB", "1")
     for _ in range(2):

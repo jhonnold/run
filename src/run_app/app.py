@@ -305,9 +305,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     # After the adjustment manager failed any review that a restart stopped. The first review
     # runs at startup, so that a Sunday evening that the app missed is caught up.
+    app.state.weekly_review_job_on = review_on = config.weekly_review_job()
     reviewer = (
         asyncio.create_task(review_weekly(weekly_review_manager.review, ready=polled))
-        if config.weekly_review_job()
+        if review_on
         else None
     )
     yield

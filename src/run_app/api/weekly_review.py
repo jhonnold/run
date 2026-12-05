@@ -27,11 +27,16 @@ def weekly_review_manager(request: Request) -> WeeklyReviewManager:
     return manager
 
 
+def weekly_review_job_on(request: Request) -> bool:
+    return request.app.state.weekly_review_job_on is True
+
+
 @router.get("/weekly-review")
 def get_weekly_review(
     manager: Annotated[WeeklyReviewManager, Depends(weekly_review_manager)],
+    job_on: Annotated[bool, Depends(weekly_review_job_on)],
 ) -> WeeklyReviewBody:
-    """When the weekly review runs next. It never calls Claude."""
+    """When the weekly review runs next: never with the job off. It never calls Claude."""
     try:
         waiting, next_at = manager.waiting_for_plan(), manager.next_review_at()
     except DatabaseUnavailableError as error:
@@ -40,5 +45,6 @@ def get_weekly_review(
         ) from error
     # The manager's time is naive local time, which `astimezone` reads as local.
     return WeeklyReviewBody(
-        next_at=None if next_at is None else next_at.astimezone(UTC), waiting_for_plan=waiting
+        next_at=None if next_at is None or not job_on else next_at.astimezone(UTC),
+        waiting_for_plan=waiting,
     )

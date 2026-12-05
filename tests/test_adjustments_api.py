@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from run_app.adapters.db import SqlAdjustmentStore, SqlPlanBuildStore, SqlPlanStore
+from run_app.api.weekly_review import weekly_review_job_on
 from run_app.app import build_app
 from run_app.models import (
     AdjustedSession,
@@ -201,7 +202,10 @@ def test_the_next_weekly_review_is_on_sunday_at_8_pm_and_waits_for_a_new_plan(
     and a new plan waits for approval."""
     now = datetime.now(UTC)
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
-    with TestClient(build_app()) as client:
+    app = build_app()
+    # The job is off in tests; with it on, the review runs.
+    app.dependency_overrides[weekly_review_job_on] = lambda: True
+    with TestClient(app) as client:
         alone = client.get("/api/weekly-review").json()
         for approve in (True, False):
             build = builds.start(HALF, now)
