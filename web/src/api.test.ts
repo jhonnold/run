@@ -33,7 +33,7 @@ import {
   WeeklyReviewError,
 } from "./api";
 import type { WeeklyTemplate } from "./api";
-import { hevyClient } from "./hevyApi";
+import { HevyError, hevyClient } from "./hevyApi";
 
 function stubFetch(result: () => Promise<Response>): void {
   vi.stubGlobal("fetch", vi.fn(result));
@@ -2054,6 +2054,7 @@ describe("the plans client", () => {
       },
     ],
     activity: null,
+    hevy_workout_id: null,
   };
   const plan = {
     id: 3,
@@ -2157,6 +2158,7 @@ describe("the plans client", () => {
               },
             ],
             activity: null,
+            hevyWorkoutId: null,
           },
         ],
         createdAt: "2026-12-04T18:00:00",
@@ -2246,6 +2248,7 @@ describe("the plans client", () => {
     ["an equipment profile", { profile: "garage" }],
     ["a hand mark with no minutes", { marked_min: "38" }],
     ["a linked activity with no id", { activity: { name: "Strength" } }],
+    ["a Hevy workout id that is not a string", { hevy_workout_id: 5 }],
   ])("fails on %s it does not know", async (_, change) => {
     const odd = { ...plan, lifts: [{ ...lift, ...change }] };
     stubFetch(() =>
@@ -2929,6 +2932,8 @@ describe("the Hevy client", () => {
         Response.json({
           connected: true,
           connected_at: "2026-11-30T20:00:00Z",
+          workouts_read_at: "2026-11-30T20:30:00Z",
+          workouts_error: null,
         }),
       ),
     );
@@ -2936,6 +2941,8 @@ describe("the Hevy client", () => {
     await expect(hevyClient.get()).resolves.toEqual({
       connected: true,
       connectedAt: "2026-11-30T20:00:00Z",
+      workoutsReadAt: "2026-11-30T20:30:00Z",
+      workoutsError: null,
     });
   });
 
@@ -2945,6 +2952,8 @@ describe("the Hevy client", () => {
         Response.json({
           connected: true,
           connected_at: "2026-11-30T20:00:00Z",
+          workouts_read_at: "2026-11-30T20:30:00Z",
+          workouts_error: null,
         }),
       ),
     );
@@ -2953,6 +2962,8 @@ describe("the Hevy client", () => {
     await expect(hevyClient.connect("my-key")).resolves.toEqual({
       connected: true,
       connectedAt: "2026-11-30T20:00:00Z",
+      workoutsReadAt: "2026-11-30T20:30:00Z",
+      workoutsError: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/hevy/connection", {
       method: "PUT",
@@ -3028,6 +3039,10 @@ describe("the Hevy client", () => {
       "a connected_at that is not a string",
       { connected: true, connected_at: 5 },
     ],
+    [
+      "no workouts_error",
+      { connected: true, connected_at: null, workouts_read_at: null },
+    ],
   ])("rejects a connection with %s", async (_, body) => {
     stubFetch(() => Promise.resolve(Response.json(body)));
 
@@ -3065,6 +3080,141 @@ describe("the Hevy client", () => {
     stubFetch(() => Promise.resolve(Response.json(body)));
 
     await expect(hevyClient.routines()).rejects.toThrow("invalid response");
+  });
+
+  const WORKOUT = {
+    id: "w1",
+    title: "RUN · Lift A · Tue Dec 8",
+    started_at: "2026-12-09T00:30:00Z",
+    ended_at: "2026-12-09T01:12:00Z",
+  };
+  const GOBLET = {
+    title: "Goblet squat",
+    exercise: "goblet_squat",
+    timed: false,
+    planned: { sets: 3, reps: 8, load_kg: 22.68 },
+    done: [{ kind: "normal", reps: 8, duration_s: null, weight_kg: 22.68 }],
+    outcome: "partial",
+  };
+  const REVIEW = {
+    session_id: 11,
+    on: "2026-12-08",
+    description: "Lift A",
+    state: "completed",
+    profile: "home",
+    workout: WORKOUT,
+    garmin_id: 31,
+    garmin_duration_s: 2400,
+    marked_at: null,
+    exercises: [
+      GOBLET,
+      {
+        ...GOBLET,
+        title: "Bicep Curl",
+        exercise: null,
+        planned: null,
+        outcome: "not_planned",
+      },
+    ],
+    unlinked: [{ ...WORKOUT, id: "w2" }],
+  };
+
+  it("reads the planned and the done sets of a lifting session", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(REVIEW)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const review = await hevyClient.review(11);
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/hevy/lifts/11", undefined);
+    const workout = {
+      id: "w1",
+      title: "RUN · Lift A · Tue Dec 8",
+      startedAt: "2026-12-09T00:30:00Z",
+      endedAt: "2026-12-09T01:12:00Z",
+    };
+    const goblet = {
+      title: "Goblet squat",
+      exercise: "goblet_squat",
+      timed: false,
+      planned: { sets: 3, reps: 8, loadKg: 22.68 },
+      done: [{ kind: "normal", reps: 8, durationS: null, weightKg: 22.68 }],
+      outcome: "partial",
+    };
+    expect(review).toEqual({
+      sessionId: 11,
+      on: "2026-12-08",
+      description: "Lift A",
+      state: "completed",
+      profile: "home",
+      workout,
+      garminId: 31,
+      garminDurationS: 2400,
+      markedAt: null,
+      exercises: [
+        goblet,
+        {
+          ...goblet,
+          title: "Bicep Curl",
+          exercise: null,
+          planned: null,
+          outcome: "not_planned",
+        },
+      ],
+      unlinked: [{ ...workout, id: "w2" }],
+    });
+  });
+
+  it.each([
+    ["an unknown outcome", { exercises: [{ ...GOBLET, outcome: "done" }] }],
+    [
+      "a planned load that is not a number",
+      {
+        exercises: [
+          { ...GOBLET, planned: { sets: 3, reps: 8, load_kg: "50" } },
+        ],
+      },
+    ],
+    [
+      "a done set with no weight",
+      {
+        exercises: [
+          { ...GOBLET, done: [{ kind: "normal", reps: 8, duration_s: null }] },
+        ],
+      },
+    ],
+    ["a workout with no start", { workout: { ...WORKOUT, started_at: null } }],
+    ["unlinked workouts that are not a list", { unlinked: {} }],
+    ["an unknown state", { state: "done" }],
+  ])("rejects a lifting session with %s", async (_, change) => {
+    stubFetch(() => Promise.resolve(Response.json({ ...REVIEW, ...change })));
+
+    await expect(hevyClient.review(11)).rejects.toThrow("invalid response");
+  });
+
+  it("sends a routine again and gives the routines", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({ connected: true, routines: [SENT] }, { status: 202 }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const routines = await hevyClient.sendAgain(11);
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/hevy/routines/11/send", {
+      method: "POST",
+    });
+    expect(routines.routines.map((r) => r.sessionId)).toEqual([11]);
+  });
+
+  it.each([
+    [409, "Only a planned lifting session is sent to Hevy."],
+    [503, "Hevy is busy sending. Try again in a minute."],
+  ])("fails a send again with the detail of a %i", async (status, detail) => {
+    stubFetch(() => Promise.resolve(Response.json({ detail }, { status })));
+
+    await expect(hevyClient.sendAgain(11)).rejects.toThrow(detail);
+    await expect(hevyClient.sendAgain(11)).rejects.toBeInstanceOf(HevyError);
   });
 });
 

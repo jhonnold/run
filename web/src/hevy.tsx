@@ -28,6 +28,9 @@ interface HevyContextValue {
   retry: () => void;
   /** Read the routines again now, after a change to the plan or the key. */
   refresh: () => void;
+  /** Send the routine of a lifting session now, then read the routines again. A refusal is
+   * thrown. */
+  sendAgain: (sessionId: number) => Promise<void>;
 }
 
 const HevyContext = createContext<HevyContextValue | null>(null);
@@ -110,13 +113,20 @@ export function HevyProvider({
     },
     [client, refresh],
   );
+  const sendAgain = useCallback(
+    async (sessionId: number) => {
+      await client.sendAgain(sessionId);
+      refresh();
+    },
+    [client, refresh],
+  );
   const retry = useCallback(() => {
     setState({ kind: "loading" });
     setAttempt((count) => count + 1);
   }, []);
   const value = useMemo(
-    () => ({ state, routines, connect, retry, refresh }),
-    [state, routines, connect, retry, refresh],
+    () => ({ state, routines, connect, retry, refresh, sendAgain }),
+    [state, routines, connect, retry, refresh, sendAgain],
   );
 
   return <HevyContext value={value}>{children}</HevyContext>;

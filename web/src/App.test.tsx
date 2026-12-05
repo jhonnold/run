@@ -455,6 +455,7 @@ const LIFTS: LiftingSession[] = [
       exercise("Side plank", "core", 2, 30, 0, true),
     ],
     activity: null,
+    hevyWorkoutId: null,
   },
   {
     id: 12,
@@ -473,6 +474,7 @@ const LIFTS: LiftingSession[] = [
       exercise("Push-up", "upper", 2, 12),
     ],
     activity: null,
+    hevyWorkoutId: null,
   },
 ];
 
@@ -8749,10 +8751,14 @@ describe("Run review", () => {
 const HEVY_NOT_CONNECTED: HevyConnection = {
   connected: false,
   connectedAt: null,
+  workoutsReadAt: null,
+  workoutsError: null,
 };
 const HEVY_CONNECTED: HevyConnection = {
   connected: true,
   connectedAt: "2026-11-30T20:00:00Z",
+  workoutsReadAt: null,
+  workoutsError: null,
 };
 
 /** A fake Hevy client that counts its calls. */
@@ -8783,6 +8789,9 @@ function hevyWith(
         routines: typeof routines === "function" ? routines() : routines,
       });
     },
+    review: () => Promise.reject(new Error("No lifting session page here.")),
+    sendAgain: () =>
+      Promise.resolve({ connected: connection.connected, routines: [] }),
     routineCalls: () => calls,
     keys,
   };
