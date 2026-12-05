@@ -2826,7 +2826,8 @@ def test_the_api_takes_a_request_and_claude_answers_it_in_the_background() -> No
 
 def test_the_api_refuses_a_blank_or_long_request_and_never_echoes_it() -> None:
     adjust = Adjust(VALID)
-    texts = (" \n\t ", "x" * (REQUEST_MAX + 1), "y" * (4 * REQUEST_MAX + 1))
+    # The last is short once cleaned: only the check of the raw length refuses it.
+    texts = (" \n\t ", "x" * (REQUEST_MAX + 1), "y" * (4 * REQUEST_MAX + 1), "Swap" + " " * 1300)
 
     with _client(adjust) as client:
         answers = [client.post("/api/adjustments/requests", json={"text": t}) for t in texts]
