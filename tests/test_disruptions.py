@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
@@ -19,6 +19,7 @@ from run_app.disruptions import (
     check_draft,
     disrupted_week,
     kept_in_range,
+    restore_changes,
     rule_changes,
 )
 from run_app.errors import DisruptionRefusedError, InvalidDisruptionError
@@ -33,6 +34,8 @@ from run_app.managers.disruptions import (
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    AdjustedSession,
+    Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
     Disruption,
@@ -250,6 +253,83 @@ def test_the_rules_of_a_build_output_match_those_of_the_stored_plan() -> None:
     assert [*ruled.sessions, *ruled.lifts] == expected
     # The skeleton never changes.
     assert ruled.weeks == plan.weeks
+
+
+def _rule_row(*changes: AdjustedSession) -> Adjustment:
+    applied, major = AdjustmentStatus.APPLIED, AdjustmentKind.MAJOR
+    at, trigger = datetime(2026, 12, 4, tzinfo=UTC), TriggerKind.DISRUPTION
+    return Adjustment(1, at, 1, trigger, day(1, 0), None, major, applied, "", 0, (), changes)
+
+
+def _applied(plan: Plan, changes: Sequence[AdjustedSession]) -> Plan:
+    after = {c.after.id: c.after for c in changes if c.after is not None}
+    runs = tuple(a if isinstance(a := after.get(s.id), RunSession) else s for s in plan.sessions)
+    lifts = tuple(a if isinstance(a := after.get(s.id), LiftingSession) else s for s in plan.lifts)
+    return replace(plan, sessions=runs, lifts=lifts)
+
+
+@pytest.mark.parametrize("mode", [REDUCED, OFF])
+def test_restore_puts_each_ruled_session_back_as_it_was(mode: DisruptionMode) -> None:
+    plan, d = _plan(), replace(WEEK_1, mode=mode)
+    rules = rule_changes(plan, d, ZONES, DistanceUnit.MILES, TODAY)
+    ruled = _applied(plan, rules)
+
+    pairs, kept = restore_changes(ruled, [_rule_row(*rules)], d, TODAY)
+
+    assert (_applied(ruled, pairs), kept, len(pairs)) == (plan, 0, 7)
+    # From Thursday on, Monday to Wednesday stay as the rules left them.
+    later, _ = restore_changes(ruled, [_rule_row(*rules)], d, day(1, 3))
+    assert [c.before.id for c in later if c.before] == [3, 12, 4, 5]
+
+
+def test_a_session_changed_since_the_rules_stays_and_counts() -> None:
+    plan, d = _plan(), replace(WEEK_1, mode=OFF)
+    rules = rule_changes(plan, d, ZONES, DistanceUnit.MILES, TODAY)
+    ruled = _applied(plan, rules)
+    linked = replace(ruled.sessions[0], state=SessionState.COMPLETED, activity=a_run(1, 8))
+    moved = replace(ruled.sessions[1], on=day(2, 1), state=SessionState.PLANNED)
+    planned = replace(ruled.lifts[0], state=SessionState.PLANNED)
+    changed = replace(
+        ruled, sessions=(linked, moved, *ruled.sessions[2:]), lifts=(planned, ruled.lifts[1])
+    )
+
+    pairs, kept = restore_changes(changed, [_rule_row(*rules)], d, TODAY)
+
+    assert kept == 3
+    assert [c.before.id for c in pairs if c.before] == [3, 12, 4, 5]
+    assert _applied(changed, pairs).sessions[2:] == plan.sessions[2:]
+
+
+def test_after_a_roll_restore_finds_a_session_by_date_and_content() -> None:
+    plan, d = _plan(), _d(day(1, 1), day(1, 6), OFF)
+    rules = rule_changes(plan, d, ZONES, DistanceUnit.MILES, TODAY)
+
+    def rolled(p: Plan) -> Plan:
+        return replace(
+            p,
+            sessions=tuple(replace(s, id=(s.id or 0) + 100) for s in p.sessions),
+            lifts=tuple(replace(s, id=(s.id or 0) + 100) for s in p.lifts),
+        )
+
+    # The roll gave new ids. Monday's lift is outside the range: skipped by a recovery block, it
+    # stays skipped. The rule row holds only the runs: Friday's lift was skipped with no change.
+    ruled = rolled(_applied(plan, rules))
+    ruled = replace(
+        ruled, lifts=(replace(ruled.lifts[0], state=SessionState.SKIPPED), ruled.lifts[1])
+    )
+    runs = [c for c in rules if isinstance(c.after, RunSession)]
+
+    pairs, kept = restore_changes(ruled, [_rule_row(*runs)], d, TODAY)
+
+    expected = rolled(plan)
+    skipped = replace(expected.lifts[0], state=SessionState.SKIPPED)
+    assert (_applied(ruled, pairs), kept) == (
+        replace(expected, lifts=(skipped, expected.lifts[1])),
+        0,
+    )
+    # Before `from_day`, a skipped session stays skipped too.
+    later, _ = restore_changes(ruled, [_rule_row(*runs)], d, day(1, 5))
+    assert [c.before.id for c in later if c.before] == [104, 105]
 
 
 def test_a_week_is_disrupted_when_one_of_its_days_is_in_a_range() -> None:

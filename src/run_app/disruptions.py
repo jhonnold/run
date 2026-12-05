@@ -18,6 +18,7 @@ from run_app.guardrail_limits import (
 )
 from run_app.models import (
     AdjustedSession,
+    Adjustment,
     Disruption,
     DisruptionMode,
     DistanceUnit,
@@ -304,3 +305,71 @@ def apply_rules(
         sessions=tuple(at(s) for s in proposal.sessions),
         lifts=tuple(at(s) for s in proposal.lifts),
     )
+
+
+def _logged[S: RunSession | LiftingSession](session: S) -> S:
+    """The session as the log keeps it: no link and no hand mark."""
+    session = replace(session, activity=None, manual_link=False)
+    return replace(session, mark=None) if isinstance(session, LiftingSession) else session
+
+
+def _found(
+    sessions: Sequence[PlanSession], after: PlanSession, taken: set[int | None]
+) -> PlanSession | None:
+    """The session that a rule change left as `after`: by id, else, after a rebuild or a roll
+    gave it a new id, by its date, kind and ruled content."""
+    by_id = next((s for s in sessions if s.id == after.id and type(s) is type(after)), None)
+    if by_id is not None:
+        return by_id
+    return next(
+        (
+            s
+            for s in sessions
+            if s.id not in taken
+            and type(s) is type(after)
+            and _logged(s) == replace(after, id=s.id)
+        ),
+        None,
+    )
+
+
+def restore_changes(
+    plan: Plan, rule_rows: Sequence[Adjustment], disruption: Disruption, from_day: date
+) -> tuple[tuple[AdjustedSession, ...], int]:
+    """The sessions in the range of the disruption, from `from_day` on, that its rule changes
+    (`rule_rows`) left, each back to its before and planned, by date, and the count of those
+    that changed since or cannot be found: they stay as they are. A session stays when it is
+    linked, marked, moved, done or changed by a later adjustment. A skipped session in the range
+    with no rule change, which the rules of a build or a weekly review skipped, is planned
+    again: its content never changed."""
+    sessions: list[PlanSession] = [*plan.sessions, *plan.lifts]
+    taken: set[int | None] = set()
+    pairs: list[AdjustedSession] = []
+    kept = 0
+    for change in (c for row in rule_rows for c in row.changes):
+        before, after = change.before, change.after
+        if before is None or after is None or after.on < from_day:
+            continue
+        if not inside(disruption, after.on):
+            continue
+        found = _found(sessions, after, taken)
+        taken.add(None if found is None else found.id)
+        if found is None or not _open(found) or _logged(found) != replace(after, id=found.id):
+            kept += 1
+            continue
+        pairs.append(
+            AdjustedSession(found, replace(before, id=found.id, state=SessionState.PLANNED))
+        )
+    pairs.extend(
+        AdjustedSession(s, replace(s, state=SessionState.PLANNED))
+        for s in sessions
+        if s.id not in taken and s.state is SessionState.SKIPPED and _open(s)
+        if inside(disruption, s.on) and s.on >= from_day
+    )
+    return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max)), kept
+
+
+def _open(session: PlanSession) -> bool:
+    """No link and no hand mark."""
+    marked = isinstance(session, LiftingSession) and session.mark is not None
+    return session.activity is None and not marked
