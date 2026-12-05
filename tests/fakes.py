@@ -1985,7 +1985,7 @@ class FakeHevyWorkouts:
     def __init__(self, *workouts: HevyWorkout) -> None:
         self.known = list(workouts)
         self.slots: dict[str, RoutineSlot] = {}
-        self.unplanned: set[str] = set()
+        self.unplanned: Collection[str] = set()
         self.known_templates: dict[ExerciseKey, HevyTemplate] = {}
         self.reads = 0
 

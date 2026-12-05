@@ -533,6 +533,7 @@ def _hevy_manager(plans: FakePlanStore, *starts: date) -> tuple[LinkManager, Fak
             for i, on in enumerate(starts)
         )
     )
+    hevy.unplanned = plans.unplanned_workouts.keys()  # the removals that the plan store holds
     manager = LinkManager(
         plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
     )
@@ -585,12 +586,11 @@ def test_a_hevy_workout_linked_by_hand_stays_through_later_links() -> None:
 
 def test_a_removed_hevy_link_stays_removed_until_the_runner_links_it_again() -> None:
     plans = _store()
-    manager, hevy = _hevy_manager(plans, MON)
+    manager, _ = _hevy_manager(plans, MON)
     manager.link()
 
     preview = manager.change_workout("w0", None)
-    hevy.unplanned = set(plans.unplanned_workouts)
-    manager.link()
+    manager.link()  # the fake Hevy store reads the removal from the plan store
 
     assert [(m.workout.id, m.session) for m in preview.workouts] == [("w0", None)]
     assert plans.unplanned_workouts == {"w0": MARK.at}
