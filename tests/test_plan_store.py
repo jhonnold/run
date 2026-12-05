@@ -654,10 +654,11 @@ def test_a_hevy_link_by_hand_stores_its_links_and_removal_together_or_nothing(
     hevy.save_workouts([a_workout("w1", start, 45, updated_at=start + timedelta(hours=3))], AT)
     assert hevy.unplanned_workouts() == frozenset()
     assert _active(plans).lifts[1] == relink[0]
-    # A deleted workout takes no link by hand.
+    # A deleted workout takes no link by hand, and a removal read before its delete writes nothing.
     hevy.save_workouts([DeletedWorkout("w1", None)], AT)
     assert not plans.save_workout_change(plan.id, "w1", [], [linked], removed_at=None)
-    assert _active(plans).lifts[:2] == (a, relink[0])
+    assert not plans.save_workout_change(plan.id, "w1", [], [b], removed_at=AT)
+    assert (_active(plans).lifts[:2], hevy.unplanned_workouts()) == ((a, relink[0]), frozenset())
 
 
 def test_save_links_raises_only_the_loads_of_planned_lifts_of_the_active_plan_never_lower(
