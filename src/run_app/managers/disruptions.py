@@ -105,6 +105,8 @@ class PlanSource(Protocol):
 
     def pending(self) -> Plan | None: ...
 
+    def get(self, plan_id: int) -> Plan | None: ...
+
 
 class BuildSource(Protocol):
     def latest(self) -> PlanBuild | None: ...
@@ -182,7 +184,9 @@ class DisruptionManager:
             self._store.delete(disruption_id, None, ())
             return DeletedDisruption(0, 0)
         rows = self._store.rule_rows(disruption_id)
-        restored, kept = restore_changes(plan, rows, stored, today)
+        restored, kept = restore_changes(
+            plan, rows, stored, today, rolled_from=self._rolled_from(plan)
+        )
         others = [d for d in self._store.disruptions() if d.id != disruption_id]
         self._check(plan, zones, restored, others, RESTORE_BREAKS)
         try:
@@ -213,6 +217,17 @@ class DisruptionManager:
             )
         except PlanChangedError:
             raise DisruptionRefusedError(CHANGED) from None
+
+    def _rolled_from(self, plan: Plan) -> frozenset[int]:
+        """The plans that the plan rolled from, one weekly roll after another. A rebuild or a
+        recovery block ends the chain: its sessions are new."""
+        ids: set[int] = set()
+        at = plan.rolled_from_id
+        while at is not None and at not in ids:
+            ids.add(at)
+            older = self._plans.get(at)
+            at = None if older is None else older.rolled_from_id
+        return frozenset(ids)
 
     def _proposes(self, plan: Plan | None, disruption: Disruption) -> bool:
         """Whether Claude proposes the weeks near the disruption after the save: it lasts long
@@ -260,7 +275,9 @@ class DisruptionManager:
         restored: tuple[AdjustedSession, ...] = ()
         if editing is not None:
             rows = self._store.rule_rows(editing.id or 0)
-            restored, _ = restore_changes(plan, rows, editing, max(today, editing.starts_on))
+            from_day = max(today, editing.starts_on)
+            rolled_from = self._rolled_from(plan)
+            restored, _ = restore_changes(plan, rows, editing, from_day, rolled_from=rolled_from)
         base = _written(plan, restored)
         unit = self._settings.units().distance
         logged = rule_changes(base, cleaned, zones, unit, today)

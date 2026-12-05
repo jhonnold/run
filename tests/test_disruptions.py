@@ -608,6 +608,40 @@ def test_a_session_linked_since_the_rules_stays_when_the_disruption_goes() -> No
     assert plan.sessions == (linked, *_plan().sessions[1:])
 
 
+def _new_ids(plan: Plan) -> Plan:
+    """The plan as a roll copies it: id 2, new session ids."""
+    return replace(
+        plan,
+        id=2,
+        sessions=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.sessions),
+        lifts=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.lifts),
+        rolled_from_id=1,
+    )
+
+
+@pytest.mark.parametrize("rolled", [False, True], ids=["a rebuild", "a roll"])
+def test_after_a_rebuild_a_delete_writes_nothing_of_the_old_plan_and_after_a_roll_it_does(
+    *, rolled: bool
+) -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(WEEK_1)
+    [old] = disrupt.plans.plans
+    new = _new_ids(old) if rolled else _rebuilt(_long_runs(design_plan()), WEEK_1, 101)
+    disrupt.plans.plans = [replace(old, state=PlanState.REPLACED), new]
+
+    deleted = disrupt.manager.delete(saved.disruption.id or 0)
+
+    active = disrupt.plans.active()
+    if rolled:
+        assert (deleted, active) == (DeletedDisruption(7, 0), _new_ids(_plan()))
+        return
+    # Only the rebuilt plan's own skipped lifts come back; its 5 reduced runs stay.
+    assert deleted == DeletedDisruption(2, 5)
+    assert active is not None
+    assert active.sessions == new.sessions
+    assert all(s.state is SessionState.PLANNED for s in active.lifts)
+
+
 def test_an_edit_from_reduced_to_off_puts_the_runs_back_then_skips_them() -> None:
     disrupt = Disrupt(_plan())
     saved = disrupt.manager.add(WEEK_1)
