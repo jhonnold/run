@@ -647,19 +647,33 @@ def test_a_plan_that_broke_a_rule_before_can_switch_its_disruption_to_off_or_del
     assert (deleted, gone.plans.plans) == (DeletedDisruption(4, 0), [_seed()])
 
 
-def test_a_delete_that_puts_a_hard_session_next_to_one_moved_since_is_refused() -> None:
+@pytest.mark.parametrize(
+    ("mode", "on", "run_type", "sentence"),
+    [
+        (REDUCED, day(3, 3), RunType.INTERVAL, "break hard days in week 3"),
+        (OFF, day(3, 2), RunType.EASY, "A run would go back to Wed Dec 23, which has another run"),
+    ],
+    ids=["hard days", "run on run"],
+)
+def test_a_delete_or_edit_that_meets_a_session_moved_since_is_refused(
+    mode: DisruptionMode, on: date, run_type: RunType, sentence: str
+) -> None:
     disrupt = Disrupt(_seed())
-    disrupt.manager.add(_d(day(3, 2), day(3, 2)))
-    # Since the rules, Monday's easy run became an interval run on Thursday, next to Wednesday.
+    disrupt.manager.add(_d(day(3, 2), day(3, 2), mode))
+    # Since the rules, Monday's easy run became an interval run on Thursday, next to Wednesday,
+    # or an easy run on Wednesday itself, beside the skipped threshold run.
     [plan] = disrupt.plans.plans
-    moved = replace(plan.sessions[3], on=day(3, 3), run_type=RunType.INTERVAL)
+    moved = replace(plan.sessions[3], on=on, run_type=run_type)
     disrupt.plans.plans[0] = replace(plan, sessions=(*plan.sessions[:3], moved, *plan.sessions[4:]))
-    before = list(disrupt.plans.plans)
+    before = (list(disrupt.plans.plans), dict(disrupt.store.rows), disrupt.log.list())
 
-    with pytest.raises(DisruptionRefusedError, match="break hard days in week 3"):
+    with pytest.raises(DisruptionRefusedError, match=sentence):
         disrupt.manager.delete(1)
+    if mode is OFF:
+        with pytest.raises(DisruptionRefusedError, match=sentence):
+            disrupt.manager.edit(1, _d(day(3, 2), day(3, 2)))
 
-    assert disrupt.plans.plans == before
+    assert (disrupt.plans.plans, disrupt.store.rows, disrupt.log.list()) == before
 
 
 def _new_ids(plan: Plan) -> Plan:

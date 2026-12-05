@@ -3,13 +3,14 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Protocol
 
-from run_app.adjustments import added_failures, change_possible, movable_sessions
+from run_app.adjustments import added_failures, change_possible, movable_sessions, run_clash
 from run_app.disruptions import (
     ENDED,
     SICK,
     check_draft,
     kept_in_range,
     nearby,
+    planned_again,
     proposes,
     restore_changes,
     rule_changes,
@@ -42,6 +43,7 @@ PENDING = "A new plan waits for your approval. Approve or reject it first."
 BUILDING = "A plan build is running. Try again when it ends."
 NO_ZONES = "Log a race or time trial first. Your pace zones come from it."
 CHANGED = "The plan changed while you edited. Nothing changed. Try again."
+RESTORE_RUN_ON_RUN = "A run would go back to {day}, which has another run now. Nothing changed."
 BREAKS = "The disruption would break {rule}{week}. Nothing changed."
 RESTORE_BREAKS = "Putting the sessions back would break {rule}{week}. Nothing changed."
 HAS_STARTED = "This disruption has started. Move its end date to end it early."
@@ -202,6 +204,7 @@ class DisruptionManager:
             plan, rows, stored, today, rolled_from=self._rolled_from(plan)
         )
         others = [d for d in self._store.disruptions() if d.id != disruption_id]
+        _no_run_on_run(plan, restored)
         self._check(plan, zones, restored, others, RESTORE_BREAKS, own=None)
         try:
             self._store.delete(disruption_id, plan.id, restored)
@@ -308,6 +311,7 @@ class DisruptionManager:
             for s in sorted((*final.sessions, *final.lifts), key=lambda s: s.on)
             if s != now[s.id]
         )
+        _no_run_on_run(plan, writes)
         self._check(plan, zones, writes, others, BREAKS, own=cleaned)
         kept = kept_in_range(base, cleaned, today)
         return _Ruled(plan, cleaned, moved, final, writes, logged, kept)
@@ -397,3 +401,11 @@ def _written[P: (Plan, Proposal)](plan: P, changes: Sequence[AdjustedSession]) -
         sessions=tuple(at(s) for s in plan.sessions),
         lifts=tuple(at(s) for s in plan.lifts),
     )
+
+
+def _no_run_on_run(plan: Plan, writes: Sequence[AdjustedSession]) -> None:
+    """Refuse a restore that puts a skipped run back on a day with another run now."""
+    for change in planned_again(writes):
+        if change.after is not None and run_clash(plan, (change,)):
+            on = change.after.on
+            raise DisruptionRefusedError(RESTORE_RUN_ON_RUN.format(day=f"{on:%a %b} {on.day}"))
