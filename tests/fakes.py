@@ -70,6 +70,7 @@ from run_app.models import (
     HeartRateZoneFetch,
     HeartRateZones,
     HomeGym,
+    LiftExercise,
     LiftingSession,
     LiftRequest,
     MajorRule,
@@ -592,6 +593,12 @@ class FakePlanBuildStore:
                 self.finish(build.id, BuildState.FAILED, at, error=error)
 
 
+def _raised(old: LiftExercise, new: LiftExercise) -> LiftExercise:
+    if old.exercise is not new.exercise:
+        return old
+    return replace(old, load_kg=max(old.load_kg, new.load_kg))
+
+
 class FakePlanStore:
     """Keep plans in a list. A new plan takes the kind, event and target of its build from
     `builds`.
@@ -734,10 +741,14 @@ class FakePlanStore:
         raised = {lift.id: lift.exercises for lift in loads}
 
         def loaded(old: LiftingSession) -> LiftingSession:
-            exercises = raised.get(old.id)
-            if exercises is None or old.state is not SessionState.PLANNED:
+            """Like the database: each load at its position, same exercise only, never lower."""
+            new = raised.get(old.id) or ()
+            if old.state is not SessionState.PLANNED:
                 return old
-            return replace(old, exercises=exercises)
+            return replace(
+                old,
+                exercises=tuple(map(_raised, old.exercises, (*new, *old.exercises[len(new) :]))),
+            )
 
         self.plans[self.plans.index(plan)] = replace(
             plan,

@@ -638,6 +638,8 @@ def test_save_links_raises_only_the_loads_of_planned_lifts_of_the_active_plan_ne
     plans.save_links(base.id, [], [], loads=[raised, replace(b, exercises=())])
     lunge = replace(b.exercises[0], load_kg=10)
     plans.save_links(base.id, [], [], loads=[replace(done.lifts[1], exercises=(lunge,))])
+    # A load read for another exercise at the same position (a profile switch) is not raised.
+    plans.save_links(base.id, [], [], loads=[replace(a, exercises=(replace(rdl, load_kg=99),))])
 
     assert _active(plans) == replace(
         done, lifts=(replace(a, exercises=(heavier, *a.exercises[1:])), *done.lifts[1:])
