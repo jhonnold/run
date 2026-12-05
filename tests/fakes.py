@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 from run_app.errors import (
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
     BuildInProgressError,
     GarminKeyRejectedError,
     PlanChangedError,
@@ -835,6 +837,72 @@ class FakeAdjustmentStore:
 
     def get(self, adjustment_id: int) -> Adjustment | None:
         return self.rows.get(adjustment_id)
+
+    def approve(self, adjustment_id: int) -> None:
+        """Like the database: the stored after, or `PlanChangedError` and nothing written."""
+        row = self._waiting(adjustment_id)
+        plan = self._plans.get(row.plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            raise PlanChangedError
+        after: dict[int, RunSession | LiftingSession] = {}
+        for change in row.changes:
+            before = change.before
+            now = next(
+                (s for s in (*plan.sessions, *plan.lifts) if before and s.id == before.id), None
+            )
+            if (
+                now is None
+                or change.after is None
+                or now.activity is not None
+                or (isinstance(now, LiftingSession) and now.mark is not None)
+                or now.state not in {SessionState.PLANNED, SessionState.MISSED}
+                or _content(now) != before
+            ):
+                raise PlanChangedError
+            after[now.id or 0] = change.after
+        weeks = {w.number: w for w in plan.weeks}
+        for week in row.weeks:
+            now_week = weeks.get(week.number)
+            if now_week is None or (now_week.volume_m, now_week.long_run_m) != (
+                week.volume_before_m,
+                week.long_run_before_m,
+            ):
+                raise PlanChangedError
+            weeks[week.number] = replace(
+                now_week, volume_m=week.volume_after_m, long_run_m=week.long_run_after_m
+            )
+
+        def written[S: RunSession | LiftingSession](s: S) -> S:
+            new = after.get(s.id or 0)
+            if new is None:
+                return s
+            if isinstance(s, RunSession) and isinstance(new, RunSession):
+                return replace(
+                    s,
+                    on=new.on,
+                    state=SessionState.PLANNED,
+                    run_type=new.run_type,
+                    distance_m=new.distance_m,
+                    pace_zone=new.pace_zone,
+                    description=new.description,
+                )
+            return replace(s, on=new.on, state=SessionState.PLANNED)
+
+        self._plans.plans[self._plans.plans.index(plan)] = replace(
+            plan,
+            weeks=tuple(weeks[w.number] for w in plan.weeks),
+            sessions=tuple(written(s) for s in plan.sessions),
+            lifts=tuple(written(s) for s in plan.lifts),
+        )
+        self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.APPROVED)
+
+    def _waiting(self, adjustment_id: int) -> Adjustment:
+        row = self.rows.get(adjustment_id)
+        if row is None:
+            raise AdjustmentNotFoundError
+        if row.status is not AdjustmentStatus.WAITING:
+            raise AdjustmentNotWaitingError
+        return row
 
     def abandon_running(self, error: str) -> None:
         for row in list(self.rows.values()):

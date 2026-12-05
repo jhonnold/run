@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from run_app.adapters.db import (
@@ -23,6 +23,8 @@ from run_app.adjustments import (
     movable_sessions,
 )
 from run_app.errors import (
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
     PlanChangedError,
@@ -66,7 +68,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
-from run_app.plan import week_of
+from run_app.plan import ZONE_OF, week_of
 from run_app.recovery import block_start, recovery_block
 from tests.fakes import FakeAdjustmentStore, FakePlanBuildStore, FakePlanStore, a_run, a_strength
 from tests.plans import (
@@ -672,12 +674,13 @@ def _moves(
 
 
 def _shorter_long_run(
-    plan: Plan,
+    plan: Plan, *moves: SessionMove, edits: tuple[SessionEdit, ...] = ()
 ) -> tuple[tuple[AdjustedSession, ...], tuple[WeekChange, ...], frozenset[MajorRule]]:
-    """The changes of Sunday's long run of week 1 cut from 8 to 7 mi, as Claude would number it,
-    with the week that follows and the rules."""
+    """The changes of Sunday's long run of week 1 cut from 8 to 7 mi, and the moves and edits,
+    as Claude would number them, with the week that follows and the rules. Number 2 is
+    Thursday's run, 3 Friday's lift and 7 the interval run of week 2."""
     movable = movable_sessions(plan, TODAY, MISSED)
-    edit = AdjustmentProposal((), "", (SessionEdit(5, 7 * MILE_M),))
+    edit = AdjustmentProposal(moves, "", (SessionEdit(5, 7 * MILE_M), *edits))
     after = apply_proposal(plan, movable, edit, TODAY, DistanceUnit.MILES)
     return changed_sessions(plan, after), changed_weeks(plan, after), major_rules(plan, after)
 
@@ -1008,3 +1011,192 @@ def test_the_latest_build_on_a_plan(migrated_engine: Engine, *, sql: bool) -> No
     latest = builds.latest_on(plan_id)
     assert latest is not None
     assert (latest.id, latest.state) == (ids[-1], BuildState.FAILED)
+
+
+def _waiting(engine: Engine, *, sql: bool) -> tuple[Stores, Plan, Plan, int]:
+    """The linked and marked plan, its pending copy, and a waiting adjustment that moves
+    Thursday's easy run to Friday and Friday's lift to Saturday, cuts Sunday's long run to 7 mi
+    and makes week 2's interval run easy."""
+    stores = _stores(engine, sql=sql)
+    plan, copy = _linked_and_marked(engine, stores)
+    adjustments = stores[2]
+    adjustment = adjustments.start(MISSED, plan.id, AT)
+    assert adjustment is not None
+    changes, weeks, rules = _shorter_long_run(
+        plan,
+        SessionMove(2, Weekday.FRIDAY),
+        SessionMove(3, Weekday.SATURDAY),
+        edits=(SessionEdit(7, 6 * MILE_M, easy=True),),
+    )
+    adjustments.wait(adjustment, changes, weeks, rules, REASON)
+    return stores, plan, copy, adjustment
+
+
+def _rows(engine: Engine, stores: Stores) -> object:
+    """Every stored row of the plans, or the fake's plans."""
+    if isinstance(stores[1], FakePlanStore):
+        return stores[1].plans
+    with engine.connect() as connection:
+        return [
+            connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
+            for table in ("plan", "plan_week", "plan_session", "plan_exercise")
+        ]
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_approved_adjustment_writes_exactly_its_stored_change_in_place(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    (_, plans, adjustments), plan, copy, adjustment = _waiting(migrated_engine, sql=sql)
+    (waiting,) = adjustments.waiting()
+
+    adjustments.approve(adjustment)
+
+    # Only the stored after changes: the ids, the link and the mark stay.
+    thursday, sunday, week = plan.sessions[2], plan.sessions[4], plan.weeks[0]
+    friday = replace(thursday, on=day(1, 4))
+    saturday = replace(plan.lifts[1], on=day(1, 5))
+    shorter = replace(sunday, distance_m=7 * MILE_M)
+    interval = plan.sessions[6]
+    assert interval.run_type is RunType.INTERVAL
+    assert interval.description
+    easy = replace(interval, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description="")
+    assert tuple(change.after for change in waiting.changes) == (friday, saturday, shorter, easy)
+    assert _active(plans) == replace(
+        plan,
+        weeks=(
+            replace(week, volume_m=waiting.weeks[0].volume_after_m, long_run_m=7 * MILE_M),
+            *plan.weeks[1:],
+        ),
+        sessions=(
+            *plan.sessions[:2],
+            friday,
+            plan.sessions[3],
+            shorter,
+            plan.sessions[5],
+            easy,
+            *plan.sessions[7:],
+        ),
+        lifts=(plan.lifts[0], saturday, *plan.lifts[2:]),
+    )
+    assert plans.get(copy.id) == copy
+    assert adjustments.get(adjustment) == replace(waiting, status=AdjustmentStatus.APPROVED)
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjustments.approve(adjustment)
+    with pytest.raises(AdjustmentNotFoundError):
+        adjustments.approve(999)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_approval_leaves_the_mobility_sessions_of_the_plan(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    builds, plans, adjustments = _stores(migrated_engine, sql=sql)
+    event_plan = plans.approve(
+        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id, AT
+    )
+    starts_on = block_start(HALF.run_on)
+    block = recovery_block(starts_on, 1, MAINTENANCE_TEMPLATE, ZONES, 64_000, today=starts_on)
+    plan = plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT)
+    assert plan is not None
+    assert plan.mobility
+    run = plan.sessions[-1]
+    adjustment = adjustments.start(replace(MISSED, session=run), plan.id, AT)
+    assert adjustment is not None
+    shorter = replace(run, distance_m=run.distance_m - 1000)
+    adjustments.wait(adjustment, [AdjustedSession(run, shorter)], (), frozenset(), REASON)
+
+    adjustments.approve(adjustment)
+
+    active = _active(plans)
+    assert active.mobility == plan.mobility
+    assert active == replace(plan, sessions=(*plan.sessions[:-1], shorter))
+
+
+def _week_changed_since(engine: Engine, stores: Stores, plan: Plan, _: Plan) -> None:
+    if isinstance(plans := stores[1], FakePlanStore):
+        week = replace(plan.weeks[0], volume_m=plan.weeks[0].volume_m - 1000)
+        plans.plans[plans.plans.index(plan)] = replace(plan, weeks=(week, *plan.weeks[1:]))
+        return
+    with Session(engine) as session, session.begin():
+        row = session.get_one(PlanWeekRow, plan.weeks[0].id)
+        row.volume_m -= 1000
+
+
+def _week_long_run_changed_since(engine: Engine, stores: Stores, plan: Plan, _: Plan) -> None:
+    """Only the skeleton long run of the week changes."""
+    if isinstance(plans := stores[1], FakePlanStore):
+        week = replace(plan.weeks[0], long_run_m=plan.weeks[0].long_run_m - 1000)
+        plans.plans[plans.plans.index(plan)] = replace(plan, weeks=(week, *plan.weeks[1:]))
+        return
+    with Session(engine) as session, session.begin():
+        row = session.get_one(PlanWeekRow, plan.weeks[0].id)
+        row.long_run_m -= 1000
+
+
+def _shorter_since(engine: Engine, stores: Stores, plan: Plan, _: Plan) -> None:
+    sunday = plan.sessions[4]
+    if isinstance(plans := stores[1], FakePlanStore):
+        shorter = replace(sunday, distance_m=1000)
+        plans.plans[plans.plans.index(plan)] = replace(
+            plan, sessions=(*plan.sessions[:4], shorter, *plan.sessions[5:])
+        )
+        return
+    with Session(engine) as session, session.begin():
+        session.get_one(PlanSessionRow, sunday.id).distance_m = 1000
+
+
+def _long_run_linked_since(_: Engine, stores: Stores, plan: Plan, __: Plan) -> None:
+    stores[1].save_links(
+        plan.id, [replace(plan.sessions[4], activity=_ran(2, day(1, 6), 6000))], []
+    )
+
+
+def _any_engine(
+    meanwhile: Callable[[Stores, Plan, Plan], None],
+) -> Callable[[Engine, Stores, Plan, Plan], None]:
+    return lambda _, stores, plan, copy: meanwhile(stores, plan, copy)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize(
+    "meanwhile",
+    [
+        _long_run_linked_since,
+        _shorter_since,
+        _week_changed_since,
+        _week_long_run_changed_since,
+        _any_engine(_moved_since),
+        _any_engine(_missed_since),
+        _any_engine(_marked_since),
+        _any_engine(_replaced_since),
+    ],
+    ids=[
+        "linked",
+        "distance",
+        "week volume",
+        "week long run",
+        "moved",
+        "missed",
+        "marked",
+        "replaced",
+    ],
+)
+def test_an_approval_of_a_plan_that_changed_meanwhile_writes_nothing(
+    migrated_engine: Engine,
+    meanwhile: Callable[[Engine, Stores, Plan, Plan], None],
+    *,
+    sql: bool,
+) -> None:
+    stores, plan, copy, adjustment = _waiting(migrated_engine, sql=sql)
+    adjustments = stores[2]
+    meanwhile(migrated_engine, stores, plan, copy)
+    rows, log = _rows(migrated_engine, stores), adjustments.list()
+
+    with pytest.raises(PlanChangedError):
+        adjustments.approve(adjustment)
+
+    assert (_rows(migrated_engine, stores), adjustments.list()) == (rows, log)
+    row = adjustments.get(adjustment)
+    assert row is not None
+    assert row.status is AdjustmentStatus.WAITING
