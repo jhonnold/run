@@ -2041,6 +2041,40 @@ export const waitingClient: WaitingClient = {
     null,
 };
 
+/** The time of the next weekly review, and whether the review waits for the new plan. */
+export interface WeeklyReview {
+  /** A UTC time, or null when no review will run. */
+  nextAt: string | null;
+  waitingForPlan: boolean;
+}
+
+export type WeeklyReviewClient = () => Promise<WeeklyReview>;
+
+export class WeeklyReviewError extends Error {
+  override name = "WeeklyReviewError";
+}
+
+/** The next weekly review. A bad body throws `WeeklyReviewError`. */
+export function parseWeeklyReview(body: unknown): WeeklyReview {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "next_at" in body &&
+    (typeof body.next_at === "string" || body.next_at === null) &&
+    "waiting_for_plan" in body &&
+    typeof body.waiting_for_plan === "boolean"
+  ) {
+    return { nextAt: body.next_at, waitingForPlan: body.waiting_for_plan };
+  }
+  throw new WeeklyReviewError(INVALID);
+}
+
+export async function fetchWeeklyReview(): Promise<WeeklyReview> {
+  return parseWeeklyReview(
+    await requestJson("/api/weekly-review", WeeklyReviewError),
+  );
+}
+
 const NO_CHECKS = [
   "strength",
   "unlinked",

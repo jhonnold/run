@@ -204,8 +204,12 @@ class WeeklyReviewManager:
         self._now = now
         self._lock = threading.Lock()
 
-    def next_review_at(self) -> datetime:
-        """The next Sunday 20:00, local time."""
+    def next_review_at(self) -> datetime | None:
+        """The next Sunday 20:00, local time. None with no active plan or with a recovery block,
+        which no review changes."""
+        plan = self._plans.active()
+        if plan is None or plan.kind is PlanKind.RECOVERY:
+            return None
         return next_review(self._local_now())
 
     def waiting_for_plan(self) -> bool:

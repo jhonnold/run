@@ -15,6 +15,7 @@ import {
   fetchMissedSessions,
   fetchRunReview,
   fetchSyncStatus,
+  fetchWeeklyReview,
   linkClient,
   LinkError,
   paceZonesClient,
@@ -24,6 +25,7 @@ import {
   settingsClient,
   syncNow,
   waitingClient,
+  WeeklyReviewError,
 } from "./api";
 import type { WeeklyTemplate } from "./api";
 import { hevyClient } from "./hevyApi";
@@ -1748,6 +1750,22 @@ describe("the adjustments client", () => {
     await expect(waitingClient.reject(3, null)).rejects.toThrow(
       AdjustmentsError,
     );
+  });
+
+  it("reads the next weekly review, and fails with no waiting state", async () => {
+    const review = { next_at: "2026-12-14T01:00:00Z", waiting_for_plan: true };
+    serve(review);
+    expect(await fetchWeeklyReview()).toEqual({
+      nextAt: "2026-12-14T01:00:00Z",
+      waitingForPlan: true,
+    });
+    expect(fetch).toHaveBeenCalledWith("/api/weekly-review", undefined);
+
+    serve({ ...review, next_at: null });
+    expect((await fetchWeeklyReview()).nextAt).toBeNull();
+
+    serve({ ...review, waiting_for_plan: undefined });
+    await expect(fetchWeeklyReview()).rejects.toThrow(WeeklyReviewError);
   });
 
   const check = {
