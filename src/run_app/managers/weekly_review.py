@@ -34,6 +34,7 @@ from run_app.models import (
     AdjustmentKind,
     AdjustmentStatus,
     BuildState,
+    Disruption,
     Guardrail,
     GuardrailFailure,
     PaceZones,
@@ -314,7 +315,7 @@ class WeeklyReviewManager:
             disruptions=disruptions,
         )
         if not roll_failures(roll, context):
-            self._apply_roll(review_id, plan, by, roll, ROLLED)
+            self._apply_roll(review_id, plan, by, roll, ROLLED, disruptions=disruptions)
             return
         values = effective_values(self._baseline.baseline())
         if values is None:
@@ -341,16 +342,28 @@ class WeeklyReviewManager:
                 failures = roll_failures(added, context)
                 if not failures:
                     self._store.add_try(review_id, ())
-                    self._apply_roll(review_id, plan, by, added, ROLLED_BY_CLAUDE)
+                    self._apply_roll(
+                        review_id, plan, by, added, ROLLED_BY_CLAUDE, disruptions=disruptions
+                    )
                     return
                 request = replace(request, previous=answer)
             self._store.add_try(review_id, failures)
             request = replace(request, failures=failures)
         self._store.finish(review_id, AdjustmentStatus.FAILED, NO_VALID_WEEK)
 
-    def _apply_roll(
-        self, review_id: int, plan: Plan, by: int, roll: RolledPlan, reason: str
+    def _apply_roll(  # noqa: PLR0913 - the review, its plan and roll, and the ranges it read
+        self,
+        review_id: int,
+        plan: Plan,
+        by: int,
+        roll: RolledPlan,
+        reason: str,
+        *,
+        disruptions: Sequence[Disruption],
     ) -> None:
+        if self._changed(disruptions):
+            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+            return
         try:
             self._store.roll(
                 review_id,
@@ -438,7 +451,7 @@ class WeeklyReviewManager:
                 if not failures:
                     self._store.add_try(review_id, ())
                     ruled_answer = replace(answer, sessions=ruled.sessions, lifts=ruled.lifts)
-                    self._apply(review_id, plan, weeks, ruled_answer)
+                    self._apply(review_id, plan, weeks, ruled_answer, disruptions)
                     return
                 request = replace(request, previous=answer)
             self._store.add_try(review_id, failures)
@@ -446,8 +459,16 @@ class WeeklyReviewManager:
         self._store.finish(review_id, AdjustmentStatus.FAILED, NO_VALID_WINDOW)
 
     def _apply(
-        self, review_id: int, plan: Plan, weeks: tuple[int, ...], answer: WindowProposal
+        self,
+        review_id: int,
+        plan: Plan,
+        weeks: tuple[int, ...],
+        answer: WindowProposal,
+        disruptions: Sequence[Disruption],
     ) -> None:
+        if self._changed(disruptions):
+            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+            return
         added = Proposal((), answer.sessions, answer.lifts)
         try:
             self._store.extend(
@@ -461,6 +482,12 @@ class WeeklyReviewManager:
             )
         except PlanChangedError:
             self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+
+    def _changed(self, disruptions: Sequence[Disruption]) -> bool:
+        """Whether a disruption was saved, edited or deleted since the review read them, as
+        while Claude answered. Its rules would then be missing from the weeks the review adds.
+        The short window between this read and the store's write is accepted."""
+        return tuple(self._disruptions.disruptions()) != tuple(disruptions)
 
 
 def _reviewable(plan: Plan | None, monday: date) -> bool:

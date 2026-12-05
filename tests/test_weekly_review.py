@@ -1480,3 +1480,36 @@ def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() ->
     assert {s.run_type for s in week_5 if inside(reduced, s.on)} == {RunType.EASY}
     assert all((session_minutes(s, SEED_ZONES) or 0) <= 30 for s in week_5 if inside(reduced, s.on))
 
+
+def _disrupted_meanwhile(weekly: Weekly, off: Disruption) -> None:
+    weekly.disruptions.rows.append(off)
+
+
+@pytest.mark.parametrize("path", ["extend", "roll"])
+def test_a_disruption_saved_while_claude_answers_fails_the_review_and_writes_nothing(
+    path: str,
+) -> None:
+    if path == "extend":
+        stores = _stores(None)
+        plan = _stored(stores, _half_plan())
+        weekly = Weekly(stores)
+        off = Disruption(day(3, 1), day(3, 3), DisruptionMode.OFF, 1, "Travel")
+        weekly.window = FakeDuringWindowProposer(
+            lambda: _disrupted_meanwhile(weekly, off), _answer((3, 4))
+        )
+    else:
+        weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
+        off = Disruption(day(5, 1), day(5, 2), DisruptionMode.OFF, 1, "Travel")
+
+        def answer(request: ProposalRequest) -> Proposal:
+            _disrupted_meanwhile(weekly, off)
+            return GeneratedProposer().propose(request)
+
+        weekly.proposer = FakeAnsweringProposer(answer)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    assert weekly.plans.active() == plan
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
