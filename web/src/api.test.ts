@@ -1535,6 +1535,27 @@ describe("the adjustments client", () => {
     await expect(fetchAdjustments()).rejects.toThrow(AdjustmentsError);
   });
 
+  it("reads an undo row and the undone adjustment that it puts back", async () => {
+    serve({
+      adjustments: [
+        { ...applied, id: 8, undoes_id: 2, undoable: false },
+        { ...applied, status: "undone", undoable: false },
+      ],
+      calls_7_days: 0,
+      limits,
+      job_on: true,
+    });
+
+    const log = await fetchAdjustments();
+
+    expect(
+      log.adjustments.map((a) => [a.id, a.status, a.undoesId, a.undoable]),
+    ).toEqual([
+      [8, "applied", 2, false],
+      [2, "undone", null, false],
+    ]);
+  });
+
   it.each(ADJUSTMENT_STATUSES)("reads the status %s", async (status) => {
     serve({
       adjustments: [{ ...failed, status }],
