@@ -534,6 +534,9 @@ def test_a_plan_that_changed_before_the_save_refuses_the_disruption() -> None:
 
     with pytest.raises(DisruptionRefusedError, match=CHANGED):
         disrupt.manager.add(WEEK_1)
+    disrupt.store.rows[1] = replace(WEEK_1, id=1)
+    with pytest.raises(DisruptionRefusedError, match=CHANGED):
+        disrupt.manager.delete(1)
 
 
 def test_with_no_active_plan_a_disruption_is_stored_and_changes_nothing() -> None:
@@ -675,6 +678,9 @@ def test_a_started_disruption_ends_early_and_its_past_days_stay() -> None:
     thursday = day(1, 3)
     disrupt = Disrupt(_plan())
     saved = disrupt.manager.add(WEEK_1)
+    disrupt.today = WEEK_1.starts_on
+    with pytest.raises(DisruptionRefusedError, match=HAS_STARTED):
+        disrupt.manager.delete(1)
     disrupt.today = thursday
     early = replace(saved.disruption, ends_on=thursday)
 

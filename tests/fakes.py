@@ -1445,9 +1445,12 @@ class FakeDisruptionStore:
 
 
 class FakeChangedDisruptionStore(FakeDisruptionStore):
-    """The plan changes between each read and the save: every save is refused."""
+    """The plan changes between each read and the save: every save and delete is refused."""
 
     def save(self, *_: object, **__: object) -> SavedDisruption:
+        raise PlanChangedError
+
+    def delete(self, *_: object, **__: object) -> None:
         raise PlanChangedError
 
 
