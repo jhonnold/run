@@ -143,6 +143,7 @@ MOVE_NO_PLAN = "The plan has no session that can move."
 MOVE_DISRUPTED = (
     "A disruption rules this session, so it cannot move. Edit or delete the disruption first."
 )
+MOVE_SICK = "Sick days rule this session, so it cannot move."
 MOVE_HELD = "A waiting proposal holds this session. Approve or reject it first."
 MOVE_STALE = "The plan changed since the page loaded. Nothing changed."
 MOVE_PROBLEMS = {
@@ -487,7 +488,10 @@ class AdjustmentManager:
             raise HandMoveRefusedError(MOVE_STALE)
         disruptions = self._disruptions.disruptions()
         if shown is not None and disrupted_day(shown.on, disruptions):
-            raise HandMoveRefusedError(MOVE_DISRUPTED)
+            sick = [d for d in disruptions if d.mode is DisruptionMode.SICK]
+            raise HandMoveRefusedError(
+                MOVE_SICK if disrupted_day(shown.on, sick) else MOVE_DISRUPTED
+            )
         try:
             change = hand_move(plan, session_id, on, self._local_now().date())
         except InvalidMoveError as error:
