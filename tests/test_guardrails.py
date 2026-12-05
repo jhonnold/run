@@ -1001,3 +1001,8 @@ def test_an_open_sick_entry_rules_up_to_today_and_never_a_race() -> None:
         (Guardrail.DISRUPTIONS, 1)
     ]
     assert {f.week for f in check(proposal, raw) if f.guardrail is Guardrail.DISRUPTIONS} == {2}
+    # Only a sick entry spares the race: an off or reduced day still rules it.
+    for mode in (DisruptionMode.OFF, DisruptionMode.REDUCED):
+        ranged = (*context().disruptions, Disruption(today, today, mode))
+        failures = check(tune_up_plan(), replace(tune_up_context(), disruptions=ranged))
+        assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.DISRUPTIONS, 1)]

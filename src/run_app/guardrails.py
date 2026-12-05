@@ -262,7 +262,8 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
         for session in proposal.sessions:
             if not inside(disruption, session.on) or session.state is not SessionState.PLANNED:
                 continue
-            if session.run_type is RunType.RACE:  # A fixed session: the runner decides.
+            # A race on a sick day is a fixed session: the runner decides.
+            if session.run_type is RunType.RACE and disruption.mode is DisruptionMode.SICK:
                 continue
             minutes = session_minutes(session, context.zones)
             if disruption.mode != DisruptionMode.REDUCED:
