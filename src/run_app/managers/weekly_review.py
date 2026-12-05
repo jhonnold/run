@@ -295,7 +295,7 @@ class WeeklyReviewManager:
         disruptions = self._disruptions.disruptions()
         unit = self._settings.units().distance
         roll = (
-            rolled(plan, by, template, zones, moved, disruptions)
+            rolled(plan, by, template, zones, moved, disruptions=disruptions)
             if by < MAINTENANCE_WEEKS
             else None
         )

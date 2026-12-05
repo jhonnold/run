@@ -265,12 +265,13 @@ def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrai
     return Proposal(maintenance_weeks(starts_on, (number,), runs, lifts), tuple(runs), tuple(lifts))
 
 
-def rolled(
+def rolled(  # noqa: PLR0913 - the plan, the weeks that passed and what the copies follow
     plan: Plan,
     by: int,
     template: WeeklyTemplate,
     zones: PaceZones,
     moved: Collection[int] = (),
+    *,
     disruptions: Sequence[Disruption] = (),
 ) -> RolledPlan | None:
     """The maintenance plan from week `by` + 1: it drops the `by` weeks before, keeps the rest,
