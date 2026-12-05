@@ -26,7 +26,9 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
+from run_app.adapters.health_signals_db import SqlHealthSignalStore
 from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
+from run_app.health_signals import HealthSignal, HealthSyncAttempt, HealthSyncHistory, HealthValue
 from run_app.models import (
     Activity,
     ActivityFile,
@@ -459,3 +461,49 @@ def test_a_heart_rate_zone_body_of_another_shape_is_kept_with_no_zones(tmp_path:
 
     assert fetched.zones == ()
     assert json.loads(fetched.response.body) == {"not": "a list"}
+
+
+def test_a_second_health_upsert_updates_and_adds_no_duplicate(migrated_engine: Engine) -> None:
+    store = SqlHealthSignalStore(migrated_engine)
+    day = date(2026, 12, 3)
+
+    store.upsert([HealthValue(day, HealthSignal.HRV, 50.0)], FETCHED_AT)
+    store.upsert(
+        [
+            HealthValue(day, HealthSignal.HRV, 52.0),
+            HealthValue(day, HealthSignal.STEPS, 6210.0),
+            HealthValue(day, HealthSignal.STEPS, 6300.0),
+        ],
+        FETCHED_AT,
+    )
+
+    assert store.values(day, day) == [
+        HealthValue(day, HealthSignal.HRV, 52.0),
+        HealthValue(day, HealthSignal.STEPS, 6300.0),
+    ]
+
+
+def test_the_health_values_keep_the_window_edges_and_an_empty_upsert_deletes_nothing(
+    migrated_engine: Engine,
+) -> None:
+    store = SqlHealthSignalStore(migrated_engine)
+    weights = [HealthValue(date(2026, 12, d), HealthSignal.WEIGHT, 78.0 + d) for d in range(1, 6)]
+    store.upsert(weights, FETCHED_AT)
+
+    store.upsert([], FETCHED_AT)
+
+    assert store.values(date(2026, 12, 2), date(2026, 12, 4)) == weights[1:4]
+
+
+def test_the_health_history_has_the_last_attempt_and_the_last_success(
+    migrated_engine: Engine,
+) -> None:
+    store = SqlHealthSignalStore(migrated_engine)
+    assert store.history() == HealthSyncHistory()
+
+    ok = HealthSyncAttempt(FETCHED_AT, datetime(2026, 11, 29, 16, 13, tzinfo=UTC))
+    failed = HealthSyncAttempt(FETCHED_AT, FETCHED_AT, error="Garmin rejected the key (401).")
+    store.record(ok)
+    store.record(failed)
+
+    assert store.history() == HealthSyncHistory(last_attempt=failed, last_success=ok)

@@ -480,3 +480,27 @@ class HevyRoutineRow(Base):
     sent_at: Mapped[datetime | None]
     error: Mapped[str | None] = mapped_column(Text)
     retry_at: Mapped[datetime | None]
+
+
+class HealthSignalValueRow(Base):
+    """The value of one health signal on one day. `fetched_at` is UTC with no offset."""
+
+    __tablename__ = "health_signal_value"
+    __table_args__ = (UniqueConstraint("day", "signal", name="uq_health_signal_value_day_signal"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[date]
+    signal: Mapped[str] = mapped_column(Text)
+    value: Mapped[float]
+    fetched_at: Mapped[datetime]
+
+
+class HealthSignalSyncRow(Base):
+    """One read of the health signals. Times are UTC with no offset. No error means success."""
+
+    __tablename__ = "health_signal_sync"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime]
+    error: Mapped[str | None] = mapped_column(Text)
