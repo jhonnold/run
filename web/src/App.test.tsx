@@ -11358,9 +11358,17 @@ describe("Sick entry dialog", () => {
   it("shows the backend's refusal to log sick, and stays open while it saves", async () => {
     const sentence = "You are sick since Nov 27. Mark well again first.";
     let refuse: (error: Error) => void = () => undefined;
+    let [reads, arrive] = [0, (): void => undefined];
     const { onClose, onSaved } = renderEntry(
       "sick",
       sickWith(null, {
+        preview: () =>
+          new Promise((resolve) => {
+            reads += 1;
+            arrive = () => {
+              resolve([]);
+            };
+          }),
         start: () =>
           new Promise((_, reject) => {
             refuse = reject;
@@ -11368,6 +11376,7 @@ describe("Sick entry dialog", () => {
       }),
     );
     const save = screen.getByRole("button", { name: "Save" });
+    arrive();
     await waitFor(() => {
       expect(save).toBeEnabled();
     });
@@ -11379,6 +11388,13 @@ describe("Sick entry dialog", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(onSaved).not.toHaveBeenCalled();
+    // The preview reads again: Save waits for it, and the alert stays.
+    expect([reads, save.hasAttribute("disabled")]).toEqual([2, true]);
+    arrive();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -11393,29 +11409,36 @@ describe("Sick entry dialog", () => {
       on: "2026-12-01",
       runType: "threshold" as const,
     };
+    let [reads, arrive] = [0, (): void => undefined];
     const { onSaved } = renderEntry(
       "well",
       sickWith(SICK, {
         ramp: () =>
-          Promise.resolve({
-            levelM: 24 * METERS_PER_MILE,
-            rampM: 16.5 * METERS_PER_MILE,
-            refused: null,
-            changes: [
-              {
-                before: threshold,
-                after: {
-                  ...threshold,
-                  runType: "easy",
-                  distanceM: 3.5 * METERS_PER_MILE,
-                },
-              },
-            ],
+          new Promise((resolve) => {
+            reads += 1;
+            arrive = () => {
+              resolve({
+                levelM: 24 * METERS_PER_MILE,
+                rampM: 16.5 * METERS_PER_MILE,
+                refused: null,
+                changes: [
+                  {
+                    before: threshold,
+                    after: {
+                      ...threshold,
+                      runType: "easy",
+                      distanceM: 3.5 * METERS_PER_MILE,
+                    },
+                  },
+                ],
+              });
+            };
           }),
         well: () => answer(),
       }),
     );
 
+    arrive();
     const dialog = screen.getByRole("dialog", { name: "I'm well again" });
     expect(
       await within(dialog).findByRole("list", { name: "Session changes" }),
@@ -11423,11 +11446,19 @@ describe("Sick entry dialog", () => {
     expect(dialog).toHaveTextContent(
       "16.5 mi in the next 7 days, against 24.0 mi the week before.",
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    fireEvent.click(save);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       sentence,
     );
     expect(onSaved).not.toHaveBeenCalled();
+    // The ramp reads again: Save waits for it, and the alert stays.
+    expect([reads, save.hasAttribute("disabled")]).toEqual([2, true]);
+    arrive();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(sentence);
 
     answer = () =>
       Promise.resolve({

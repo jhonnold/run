@@ -77,8 +77,11 @@ function SickView({
   const [startsOn, setStartsOn] = useState(today);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused save reads the preview again: the plan may have changed since it was shown.
+  const [reads, setReads] = useState(0);
   const [shown, setShown] = useState<{
     startsOn: string;
+    reads: number;
     changes: AdjustmentChange[];
   } | null>(null);
   // While the save runs, the dialog stays open to show a refusal.
@@ -95,7 +98,7 @@ function SickView({
     let active = true;
     client.preview(startsOn).then(
       (changes) => {
-        if (active) setShown({ startsOn, changes });
+        if (active) setShown({ startsOn, reads, changes });
       },
       (failure: unknown) => {
         if (active) setError(messageOf(failure));
@@ -104,8 +107,11 @@ function SickView({
     return () => {
       active = false;
     };
-  }, [client, startsOn, local]);
-  const changes = shown?.startsOn === startsOn ? shown.changes : null;
+  }, [client, startsOn, local, reads]);
+  const changes =
+    shown?.startsOn === startsOn && shown.reads === reads
+      ? shown.changes
+      : null;
   const alert = local ?? error;
 
   function save(): void {
@@ -114,6 +120,7 @@ function SickView({
     client.start(startsOn).then(onSaved, (failure: unknown) => {
       setSaving(false);
       setError(messageOf(failure));
+      setReads((n) => n + 1);
     });
   }
 
@@ -189,16 +196,21 @@ function WellView({
   onSaved,
 }: ViewProps): ReactElement {
   const unit = useSettings().units.distance;
-  const [ramp, setRamp] = useState<SickRamp | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused save reads the ramp again: the plan may have changed since it was shown.
+  const [reads, setReads] = useState(0);
+  const [shown, setShown] = useState<{ reads: number; ramp: SickRamp } | null>(
+    null,
+  );
+  const ramp = shown?.reads === reads ? shown.ramp : null;
   const close = saving ? NOTHING : onClose;
   useEscape(close);
   useEffect(() => {
     let active = true;
     client.ramp().then(
       (loaded) => {
-        if (active) setRamp(loaded);
+        if (active) setShown({ reads, ramp: loaded });
       },
       (failure: unknown) => {
         if (active) setError(messageOf(failure));
@@ -207,7 +219,7 @@ function WellView({
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, reads]);
   const days = `the next ${String(limits.rampDays)} days`;
   const refused = ramp?.refused ?? null;
 
@@ -217,6 +229,7 @@ function WellView({
     client.well().then(onSaved, (failure: unknown) => {
       setSaving(false);
       setError(messageOf(failure));
+      setReads((n) => n + 1);
     });
   }
 
