@@ -18,6 +18,7 @@ from run_app.disruptions import (
     apply_rules,
     check_draft,
     disrupted_week,
+    inside,
     kept_in_range,
     restore_changes,
     rule_changes,
@@ -57,6 +58,7 @@ from run_app.models import (
     Units,
     WeightUnit,
 )
+from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
@@ -274,11 +276,11 @@ def test_restore_puts_each_ruled_session_back_as_it_was(mode: DisruptionMode) ->
     rules = rule_changes(plan, d, ZONES, DistanceUnit.MILES, TODAY)
     ruled = _applied(plan, rules)
 
-    pairs, kept = restore_changes(ruled, [_rule_row(*rules)], d, TODAY)
+    pairs, kept = restore_changes(ruled, [_rule_row(*rules)], d, TODAY, rolled_from=())
 
     assert (_applied(ruled, pairs), kept, len(pairs)) == (plan, 0, 7)
     # From Thursday on, Monday to Wednesday stay as the rules left them.
-    later, _ = restore_changes(ruled, [_rule_row(*rules)], d, day(1, 3))
+    later, _ = restore_changes(ruled, [_rule_row(*rules)], d, day(1, 3), rolled_from=())
     assert [c.before.id for c in later if c.before] == [3, 12, 4, 5]
 
 
@@ -293,20 +295,22 @@ def test_a_session_changed_since_the_rules_stays_and_counts() -> None:
         ruled, sessions=(linked, moved, *ruled.sessions[2:]), lifts=(planned, ruled.lifts[1])
     )
 
-    pairs, kept = restore_changes(changed, [_rule_row(*rules)], d, TODAY)
+    pairs, kept = restore_changes(changed, [_rule_row(*rules)], d, TODAY, rolled_from=())
 
     assert kept == 3
     assert [c.before.id for c in pairs if c.before] == [3, 12, 4, 5]
     assert _applied(changed, pairs).sessions[2:] == plan.sessions[2:]
 
 
-def test_after_a_roll_restore_finds_a_session_by_date_and_content() -> None:
-    plan, d = _plan(), _d(day(1, 1), day(1, 6), OFF)
+@pytest.mark.parametrize("mode", [OFF, REDUCED])
+def test_after_a_roll_restore_finds_a_session_by_date_and_content(mode: DisruptionMode) -> None:
+    plan, d = _plan(), _d(day(1, 1), day(1, 6), mode)
     rules = rule_changes(plan, d, ZONES, DistanceUnit.MILES, TODAY)
 
     def rolled(p: Plan) -> Plan:
         return replace(
             p,
+            id=2,
             sessions=tuple(replace(s, id=(s.id or 0) + 100) for s in p.sessions),
             lifts=tuple(replace(s, id=(s.id or 0) + 100) for s in p.lifts),
         )
@@ -319,7 +323,7 @@ def test_after_a_roll_restore_finds_a_session_by_date_and_content() -> None:
     )
     runs = [c for c in rules if isinstance(c.after, RunSession)]
 
-    pairs, kept = restore_changes(ruled, [_rule_row(*runs)], d, TODAY)
+    pairs, kept = restore_changes(ruled, [_rule_row(*runs)], d, TODAY, rolled_from={1})
 
     expected = rolled(plan)
     skipped = replace(expected.lifts[0], state=SessionState.SKIPPED)
@@ -328,8 +332,47 @@ def test_after_a_roll_restore_finds_a_session_by_date_and_content() -> None:
         0,
     )
     # Before `from_day`, a skipped session stays skipped too.
-    later, _ = restore_changes(ruled, [_rule_row(*runs)], d, day(1, 5))
+    later, _ = restore_changes(ruled, [_rule_row(*runs)], d, day(1, 5), rolled_from={1})
     assert [c.before.id for c in later if c.before] == [104, 105]
+
+
+def _rebuilt(proposal: Proposal, d: Disruption, first_id: int) -> Plan:
+    """A new plan, id 2, with the rules of `d` applied by its build."""
+    ruled = apply_rules(proposal, (d,), ZONES, DistanceUnit.MILES)
+    return replace(active(ruled, first_id), id=2)
+
+
+def _long_runs(proposal: Proposal) -> Proposal:
+    """Every run of week 1 a 14 km long run."""
+    runs = tuple(
+        replace(s, run_type=RunType.LONG, distance_m=14_000.0) if s.on <= day(1, 6) else s
+        for s in proposal.sessions
+    )
+    return replace(proposal, sessions=runs)
+
+
+@pytest.mark.parametrize(
+    ("proposal", "first_id"),
+    [
+        (_long_runs(design_plan()), 1),
+        (_long_runs(design_plan()), 101),
+        (recovery_block(STARTS_ON, 2, TEMPLATE, ZONES, 40 * MILE_M, today=TODAY), 101),
+    ],
+    ids=["a rebuild with the same ids", "a rebuild with new ids", "a recovery block"],
+)
+def test_after_a_rebuild_or_a_block_restore_writes_nothing_of_the_old_plan(
+    proposal: Proposal, first_id: int
+) -> None:
+    plan = _plan()
+    rules = rule_changes(plan, WEEK_1, ZONES, DistanceUnit.MILES, TODAY)
+    new = _rebuilt(proposal, WEEK_1, first_id)
+
+    pairs, kept = restore_changes(new, [_rule_row(*rules)], WEEK_1, TODAY, rolled_from=())
+
+    # Only the new plan's own skipped lifts come back; its reduced runs cannot, and stay.
+    lifts = [s for s in new.lifts if inside(WEEK_1, s.on)]
+    assert [c.before for c in pairs] == lifts
+    assert (kept, len(rules)) == (len(rules) - len(lifts), 7)
 
 
 def test_a_week_is_disrupted_when_one_of_its_days_is_in_a_range() -> None:
