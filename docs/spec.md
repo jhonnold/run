@@ -155,7 +155,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Code checks the triggers. Claude runs only after a trigger. The triggers are:
   - a missed or partial hard session or long run. A missed session counts from 06:00 on the morning after its day, so a late upload can still complete it.
   - a pace or heart rate that is far from the target: an easy run or long run more than 15 s/km faster than the easy zone, or more than 5 bpm over the top of heart rate zone 2; the reps of a hard session together more than 10 s/km off their zone
-  - a new or changed disruption, sick entry or niggle entry
+  - a new or changed disruption (its dates or mode), sick entry or niggle entry
   - the weekly review, each Sunday at 20:00
   - a request from you
   - a change to the event or the goal
@@ -182,9 +182,13 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 ### Disruptions and health
 
-- A disruption in reduced mode removes the lifting sessions and replaces each run session with a short, easy run.
-- A disruption in off mode, and a sick entry, remove all sessions in the range.
-- After a disruption ends, the plan ramps from your current level. It does not reschedule the missed sessions.
+- You add a disruption with a start date, an end date, a reason and a mode: reduced, the default, or off. The end date is on or after the start date, the start is today or later and within a year, a disruption lasts 28 days at most, and two disruptions do not overlap. A disruption may not hold a tune-up race or the goal event day. The reason holds 60 characters at most, and it is never sent to Claude. These limits live in one module in code, with the guardrail values.
+- Code applies the mode at once, with no approval, to each planned session in the range: in reduced mode, each lifting session is skipped and each run becomes an easy run of at most 30 minutes and at most its own distance; in off mode, each run and lifting session is skipped. A completed, partial, missed, linked or marked session stays as it is, and so does a mobility session. The skeleton does not change. The form shows each change before you save, and the log shows the changes as one adjustment.
+- A sick entry removes all sessions in its range.
+- A plan week with a day in a disruption is exempt from the volume match, the light quality session and the long run day. Every other guardrail applies to it.
+- After a disruption of 4 days or more, Claude proposes changes to the week before it, the weeks of the range and the week after it, as for a trigger, 3 tries at most. It never changes a session in the range. The proposal always waits for your approval. A rejected proposal leaves the rule changes in the range as they are.
+- After a disruption ends, the plan continues from the level before it. The weekly increase limit counts from the highest week before the disruption, and the plan does not add the missed sessions. If you reject Claude's proposal, the weeks after the disruption stay as planned.
+- You can edit a disruption, or delete one that has not started. A delete puts back each session that the rules changed and that is still as they left it. An edit puts back the sessions from today on, then applies the new range and mode. A started disruption keeps its start date: to end it early, move its end date. An edit of the dates or the mode, and a delete, end its waiting proposal.
 - Health signals are soft inputs. They cause suggestions only.
 
 ### Lifting

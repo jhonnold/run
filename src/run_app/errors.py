@@ -232,3 +232,7 @@ class InvalidMoveError(Exception):
 
 class HandMoveRefusedError(Exception):
     """The move by hand changed nothing. The message is the plain sentence for the runner."""
+
+
+class InvalidDisruptionError(Exception):
+    """The disruption cannot be saved. The message is the plain sentence for the runner."""
