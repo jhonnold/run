@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from math import floor
 
-from run_app.disruptions import disrupted_day, overlap
+from run_app.disruptions import disrupted_day, eased_until, overlap
 from run_app.errors import DisruptionOverlapError, InvalidDisruptionError
 from run_app.guardrail_limits import SICK_BACKDATE_DAYS, SICK_RAMP_DAYS, SICK_RAMP_SHARE
 from run_app.models import (
@@ -20,6 +20,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionState,
+    SkeletonWeek,
 )
 from run_app.plan import ZONE_OF, week_of
 from run_app.units import meters_per
@@ -93,9 +94,32 @@ class Ramp:
 def ramp_level(plan: Plan, entry: Disruption) -> float:
     """The skeleton volume of the plan week before the week that the sick entry started in, or
     the baseline weekly volume when that week is not in the plan."""
-    number = week_of(plan.starts_on, entry.starts_on) - 1
-    week = next((w for w in plan.weeks if w.number == number), None)
-    return plan.baseline_weekly_m if week is None else week.volume_m
+    return week_before(plan.weeks, plan.starts_on, plan.baseline_weekly_m, entry)
+
+
+def week_before(
+    weeks: Sequence[SkeletonWeek], starts_on: date, baseline_weekly_m: float, entry: Disruption
+) -> float:
+    """`ramp_level` of a plan that starts on `starts_on` with these skeleton weeks."""
+    number = week_of(starts_on, entry.starts_on) - 1
+    week = next((w for w in weeks if w.number == number), None)
+    return baseline_weekly_m if week is None else week.volume_m
+
+
+def ramp_runs(
+    sessions: Sequence[RunSession], ended: Disruption, others: Sequence[Disruption]
+) -> list[RunSession]:
+    """The open runs of the ramp after the ended sick entry: planned with no link, not a race,
+    from the day after its end to `eased_until`, and not on a day of the `others` disruptions."""
+    last = eased_until(ended)
+    if ended.ends_on is None or last is None:
+        return []
+    return [
+        s
+        for s in sessions
+        if ended.ends_on < s.on <= last and skippable(s) and s.state is SessionState.PLANNED
+        if not disrupted_day(s.on, others)
+    ]
 
 
 def ramp_changes(
@@ -111,13 +135,7 @@ def ramp_changes(
     to at most that share of the week before the entry (`ramp_level`). Each distance is floored
     to 0.1 of the unit, and a run that floors to 0 is skipped. A hard session becomes an easy run.
     A long run stays a long run, shorter. With no open run there is no change."""
-    last = today + timedelta(days=SICK_RAMP_DAYS)
-    runs = [
-        s
-        for s in plan.sessions
-        if today < s.on <= last and skippable(s) and s.state is SessionState.PLANNED
-        if not disrupted_day(s.on, others)
-    ]
+    runs = ramp_runs(plan.sessions, replace(ended, ends_on=today), others)
     level, planned = ramp_level(plan, ended), sum(s.distance_m for s in runs)
     if planned <= 0:
         return Ramp((), level, 0.0)

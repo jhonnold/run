@@ -953,13 +953,37 @@ def test_the_ramp_after_sick_passes_every_guardrail_in_its_eased_weeks(
 
     ramped = _proposal(_written(plan, (*sick, *ramp.changes)))
 
-    assert (check(skipped, eased), check(ramped, eased)) == ([], [])
+    # Before the ramp, the days after the entry break it; a sick entry still open has none yet.
+    ramp_rules = [
+        "The run on 2026-12-09 is in the ramp after sick: only easy runs.",
+        (
+            "The runs of the ramp after sick from 2026-12-09 add up to more than 70% of the week "
+            "before it."
+        ),
+    ]
+    assert [f.detail for f in check(skipped, eased)][-2:] == ramp_rules
+    still_open = as_of((*others, replace(ended, ends_on=None)), day(1, 1))
+    assert check(skipped, replace(guardrail_context, disruptions=still_open)) == []
+    assert check(ramped, eased) == []
+    # The ramp days take no hard session, and no more volume.
+    hard = tuple(
+        replace(s, run_type=RunType.THRESHOLD) if s.on == day(1, 3) else s for s in ramped.sessions
+    )
+    assert [f.detail for f in check(replace(ramped, sessions=hard), eased)] == [
+        "The run on 2026-12-10 is in the ramp after sick: only easy runs."
+    ]
+    more = with_run(ramped, day(1, 3), RunType.EASY, 6)
+    assert [f.detail for f in check(more, eased)] == ramp_rules[1:]
     # With no sick entry, the ramp breaks the volume match and a light quality session.
     plain = {f.guardrail for f in check(skipped, guardrail_context)}
     assert {f.guardrail for f in check(ramped, guardrail_context)} - plain == lost
-    # A long run longer than its skeleton long run still fails in an eased week.
+    # A long run longer than its skeleton long run still fails in an eased week, and here it
+    # breaks the ramp too.
     longer = with_run(ramped, day(1, 6), RunType.LONG, 9)
-    assert [f.guardrail for f in check(longer, eased)] == [Guardrail.VOLUME_MATCH]
+    assert [f.guardrail for f in check(longer, eased)] == [
+        Guardrail.DISRUPTIONS,
+        Guardrail.VOLUME_MATCH,
+    ]
 
 
 def test_an_open_sick_entry_rules_up_to_today_and_never_a_race() -> None:

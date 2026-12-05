@@ -18,6 +18,7 @@ from run_app.guardrail_limits import (
     MAX_HARD_DAYS_IN_A_ROW,
     MINUTES_PER_SET,
     REDUCED_RUN_MAX_MIN,
+    SICK_RAMP_SHARE,
     START_VOLUME_MIN,
     TAPER_WEEK_MAX,
     TUNE_UP_EASY_DAYS,
@@ -49,6 +50,7 @@ from run_app.models import (
     Weekday,
 )
 from run_app.plan import plan_weeks, week_count, week_of, window_end
+from run_app.sick import ramp_runs, week_before
 
 HARD_RUNS = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 """The run types of a hard session. A long run is not a hard session."""
@@ -277,6 +279,39 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
             failures.append(
                 GuardrailFailure(
                     Guardrail.DISRUPTIONS, detail, week_of(context.starts_on, session.on)
+                )
+            )
+    return [*failures, *_ramps(proposal, context)]
+
+
+def _ramps(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """The ramp after an ended sick entry holds easy runs only, and they add up to at most
+    `SICK_RAMP_SHARE` of the week before the entry, as well again wrote it. A sick entry that is
+    still open has no ramp yet."""
+    failures: list[GuardrailFailure] = []
+    for ended in context.disruptions:
+        if ended.mode is not DisruptionMode.SICK or ended.still_open or ended.ends_on is None:
+            continue
+        others = [d for d in context.disruptions if d is not ended]
+        runs = ramp_runs(proposal.sessions, ended, others)
+        failures.extend(
+            GuardrailFailure(
+                Guardrail.DISRUPTIONS,
+                f"The run on {s.on} is in the ramp after sick: only easy runs.",
+                week_of(context.starts_on, s.on),
+            )
+            for s in runs
+            if s.run_type in HARD_RUNS
+        )
+        level = week_before(proposal.weeks, context.starts_on, context.baseline_weekly_m, ended)
+        first = ended.ends_on + timedelta(days=1)
+        if level > 0 and sum(s.distance_m for s in runs) > SICK_RAMP_SHARE * level + 1:
+            failures.append(
+                GuardrailFailure(
+                    Guardrail.DISRUPTIONS,
+                    f"The runs of the ramp after sick from {first} add up to more than "
+                    f"{SICK_RAMP_SHARE:.0%} of the week before it.",
+                    week_of(context.starts_on, first),
                 )
             )
     return failures

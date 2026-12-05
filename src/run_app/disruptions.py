@@ -156,7 +156,8 @@ def as_of(disruptions: Sequence[Disruption], today: date) -> tuple[Disruption, .
     """The disruptions with an open sick entry ending today: its later days are not sick yet.
     Every guardrail and manager reads them so, while the store keeps the open end."""
     return tuple(
-        replace(d, ends_on=today) if _sick(d) and d.ends_on is None else d for d in disruptions
+        replace(d, ends_on=today, still_open=True) if _sick(d) and d.ends_on is None else d
+        for d in disruptions
     )
 
 

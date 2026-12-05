@@ -1020,6 +1020,9 @@ class Disruption:
     reason: str = ""
     revision: int = 1
     """It grows with each change of the dates or the mode."""
+    still_open: bool = False
+    """A sick entry that is still open, which `as_of` ends today for the plan's readers: no ramp
+    follows it yet."""
 
 
 @dataclass(frozen=True)

@@ -873,7 +873,9 @@ def test_two_open_sick_entries_overlap_and_an_open_one_ends_today_as_of_today() 
 
     # AC5: the store checks the overlap again when it saves.
     assert overlap(later, (OPEN,)) == "This range overlaps the disruption of Dec 7 on."
-    assert as_of((ended, OPEN, OTHER), SICK_DAY) == (ended, replace(OPEN, ends_on=SICK_DAY), OTHER)
+    # It is marked still open: no ramp follows it yet.
+    up_to_today = replace(OPEN, ends_on=SICK_DAY, still_open=True)
+    assert as_of((ended, OPEN, OTHER), SICK_DAY) == (ended, up_to_today, OTHER)
 
 
 def test_a_sick_entry_wins_over_a_reduced_range_on_its_days() -> None:
