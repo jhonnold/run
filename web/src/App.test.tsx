@@ -1055,7 +1055,8 @@ function sickWith(
   const entry = { open };
   return {
     entry,
-    current: () => Promise.resolve({ open: entry.open, limits: SICK_LIMITS }),
+    current: () =>
+      Promise.resolve({ open: entry.open, last: null, limits: SICK_LIMITS }),
     preview: () => Promise.resolve([]),
     start: (startsOn) => {
       entry.open = { id: 9, startsOn, endsOn: null, days: 1 };
