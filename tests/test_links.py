@@ -6,6 +6,7 @@ from itertools import permutations
 import pytest
 
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
+from run_app.hevy import RoutineSlot
 from run_app.links import (
     choose_link,
     link_preview,
@@ -41,11 +42,13 @@ from run_app.plan import ZONE_OF
 from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
+    FakeHevyWorkouts,
     FakePlanBuildStore,
     FakePlanStore,
     FakeReplacedMeanwhilePlanStore,
     a_run,
     a_strength,
+    a_workout,
 )
 from tests.plans import (
     HALF,
@@ -483,6 +486,30 @@ def test_the_manager_links_and_saves_only_the_sessions_that_changed() -> None:
     assert _states(plans) == [done, SessionState.PARTIAL, planned, planned, planned, done, planned]
     [(runs, lifts)] = plans.saved_links
     assert [s.id for s in (*runs, *lifts)] == [100, 101, 150]
+
+
+def test_the_manager_stores_the_hevy_workout_of_a_lift_once_and_a_deletion_reopens_it() -> None:
+    """Friday's routine, done on Monday of its week, links to Friday's lift."""
+    plans = _store()
+    hevy = FakeHevyWorkouts(a_workout("w1", datetime.combine(MON, time(18), UTC), 40, "r1"))
+    hevy.slots = {"r1": RoutineSlot(day(1, 4), 0)}
+    manager = LinkManager(
+        plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
+    )
+
+    manager.link()
+    manager.link()
+
+    def lifts() -> list[tuple[str | None, SessionState]]:
+        plan = plans.get(1)
+        assert plan is not None
+        return [(s.hevy_workout_id, s.state) for s in plan.lifts[:2]]
+
+    assert lifts() == [(None, SessionState.MISSED), ("w1", SessionState.COMPLETED)]
+    assert len(plans.saved_links) == 1
+    hevy.known = []
+    manager.link()
+    assert lifts() == [(None, SessionState.MISSED), (None, SessionState.PLANNED)]
 
 
 def test_the_manager_does_nothing_with_no_active_plan() -> None:

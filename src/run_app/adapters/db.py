@@ -37,6 +37,7 @@ from run_app.adapters.tables import (
     GarminResponseRow,
     GarminSyncRow,
     HeartRateZonesRow,
+    HevyWorkoutRow,
     HomeGymRow,
     LiftRebuildRow,
     MaintenanceTargetRow,
@@ -1093,12 +1094,18 @@ def _write_links(
         and (row := session.get(PlanSessionRow, s.id)) is not None
         and row.plan_id == plan_id
     ]
+    if not _workouts_hold(session, [s for _, s in rows if isinstance(s, LiftingSession)]):
+        return False
     for row, _ in rows:
         row.garmin_id = None
+        row.hevy_workout_id = None
     session.flush()
     for row, s in rows:
         row.garmin_id = None if s.activity is None else s.activity.garmin_id
         row.manual_link = s.manual_link
+        if isinstance(s, LiftingSession):
+            row.hevy_workout_id = s.hevy_workout_id
+            row.hevy_manual_link = s.hevy_manual_link
         # A snapshot read before a disruption skipped the session does not plan it again. A link
         # still completes it.
         stale = row.state == SessionState.SKIPPED.value and s.state in _UNDONE
@@ -1115,6 +1122,23 @@ def _write_links(
         ):
             row.state = m.state.value
     return True
+
+
+def _workouts_hold(session: Session, lifts: Sequence[LiftingSession]) -> bool:
+    """Whether each Hevy workout that the lifts link to is stored and not deleted, and is not
+    unplanned by hand unless the link is manual. A link that read the workouts before a delete,
+    or before the key of another Hevy user, then writes nothing; the next link catches up."""
+    wanted = {s.hevy_workout_id: s.hevy_manual_link for s in lifts if s.hevy_workout_id}
+    if not wanted:
+        return True
+    query = select(HevyWorkoutRow).where(HevyWorkoutRow.workout_id.in_(wanted))
+    found = {row.workout_id: row for row in session.scalars(query)}
+    return all(
+        (row := found.get(workout_id)) is not None
+        and row.deleted_at is None
+        and (manual or row.unplanned_at is None)
+        for workout_id, manual in wanted.items()
+    )
 
 
 def _set_state(session: Session, old: PlanState, new: PlanState) -> None:
@@ -1171,6 +1195,8 @@ def _add_sessions(
     lifts = [(session_row("lift", lift), lift) for lift in proposal.lifts]
     for row, lift in lifts:
         _fill_lift_row(row, lift)
+        row.hevy_workout_id = lift.hevy_workout_id
+        row.hevy_manual_link = lift.hevy_manual_link
     session.add_all(row for row, _ in lifts)
     session.flush()
     session.add_all(e for row, lift in lifts for e in _exercise_rows(row.id, lift))
@@ -1261,6 +1287,8 @@ def _lift(
         mark,
         _activity_of(row, linked),
         row.manual_link,
+        row.hevy_workout_id,
+        row.hevy_manual_link,
     )
 
 

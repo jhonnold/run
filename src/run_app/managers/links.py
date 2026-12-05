@@ -1,11 +1,12 @@
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Protocol
 
 from run_app.disruptions import inside, skips
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
+from run_app.hevy import HevyWorkout, RoutineSlot
 from run_app.links import (
     choose_link,
     link_key,
@@ -30,6 +31,7 @@ from run_app.models import (
 )
 from run_app.plan import week_of
 from run_app.recovery import optional_through
+from run_app.workout_links import link_workouts
 
 NOT_IN_PLAN = "This activity is not in the active plan."
 OTHER_WEEK = "Pick a session in the week of the activity."
@@ -96,6 +98,20 @@ class DisruptionList(Protocol):
     def disruptions(self) -> tuple[Disruption, ...]: ...
 
 
+class HevyWorkouts(Protocol):
+    def workouts(self, since: date) -> list[HevyWorkout]:
+        """The Hevy workouts not deleted that started from `since` on, UTC."""
+        ...
+
+    def routine_slots(self) -> dict[str, RoutineSlot]:
+        """The slot of each routine that Hevy holds, by routine id, past slots too."""
+        ...
+
+    def unplanned_workouts(self) -> frozenset[str]:
+        """The Hevy ids of the workouts whose link the runner removed."""
+        ...
+
+
 class LinkManager:
     """Link the activities to the sessions of the active plan, again from the start each time.
 
@@ -103,7 +119,7 @@ class LinkManager:
     runner's changes of link go through the same recompute, under the same lock.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the optional sources are keywords
         self,
         plans: LinkStore,
         activities: ActivityList,
@@ -111,7 +127,12 @@ class LinkManager:
         today: Callable[[], date],
         now: Callable[[], datetime],
         disruptions: DisruptionList | None = None,
+        workouts: HevyWorkouts | None = None,
+        tz: tzinfo | None = None,
     ) -> None:
+        """`tz` gives the local date of a Hevy workout; None is the server's time zone."""
+        self._workouts = workouts
+        self._tz = tz
         self._plans = plans
         self._activities = activities
         self._disruptions = disruptions
@@ -232,8 +253,22 @@ class LinkManager:
         recovery block is optional. A session that a disruption skips stays skipped when it
         loses its link."""
         activities = self._activities.list(since=plan.starts_on)
+        workouts: list[HevyWorkout] = []
+        if self._workouts is not None:  # The Hevy link first: link_sessions keeps it.
+            workouts = self._workouts.workouts(plan.starts_on - timedelta(days=1))
+            routines = self._workouts.routine_slots()
+            unplanned = self._workouts.unplanned_workouts()
+            lifts = link_workouts(
+                lifts, workouts, routines, unplanned, starts_on=plan.starts_on, tz=self._tz
+            )
         runs, lifts = link_sessions(
-            runs, lifts, activities, self._today(), removed, excused_through=optional_through(plan)
+            runs,
+            lifts,
+            activities,
+            self._today(),
+            removed,
+            excused_through=optional_through(plan),
+            workouts=workouts,
         )
         ds = () if self._disruptions is None else self._disruptions.disruptions()
         return tuple(_excused(s, ds) for s in runs), tuple(_excused(s, ds) for s in lifts)

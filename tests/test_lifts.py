@@ -331,6 +331,15 @@ def test_unmark() -> None:
         None,
         strength,
     )
+    # So does a Hevy workout.
+    hevy = Setup(today=day(2, 0))
+    hevy.manager.mark(FRIDAY, 40)
+    hevy.plans.save_links(1, [], [replace(hevy.lift(FRIDAY), hevy_workout_id="w1")])
+    hevy.manager.unmark(FRIDAY)
+    assert (hevy.lift(FRIDAY).state, hevy.lift(FRIDAY).hevy_workout_id) == (
+        SessionState.COMPLETED,
+        "w1",
+    )
 
 
 def test_only_a_planned_lift_of_the_active_plan_can_be_marked() -> None:
