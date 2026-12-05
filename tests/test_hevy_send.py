@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.errors import (
+    HevyBusyError,
     HevyKeyRejectedError,
     HevyNotFoundError,
     HevyRateLimitedError,
@@ -36,6 +37,7 @@ from run_app.managers.hevy import (
     RETRY,
     TOO_MANY_ROUTINES,
     UNREACHABLE,
+    WAIT_S,
     HevyManager,
 )
 from run_app.models import (
@@ -151,25 +153,21 @@ def test_an_exercise_hevy_has_no_template_for_gets_one_custom_template_once(
     assert store.templates()[_X.SUITCASE_CARRY] == HevyTemplate("t1", "Suitcase carry", custom=True)
 
 
-@pytest.mark.parametrize(
-    ("error", "reason"),
-    [
-        (HevyRequestRejectedError(400), "Hevy refused the exercise Suitcase carry (400)."),
-        (HevyUnavailableError(), "Hevy is not reachable."),
-    ],
-)
-def test_a_template_hevy_does_not_make_fails_only_its_exercise(
-    migrated_engine: Engine, store: SqlHevyStore, error: Exception, reason: str
+def test_a_template_hevy_refuses_fails_only_its_exercise_and_hevy_out_of_reach_ends_the_run(
+    migrated_engine: Engine, store: SqlHevyStore
 ) -> None:
     hevy = FakeHevyClient()
     hevy.known_templates = [HevyTemplate("B2", "Goblet Squat", custom=False)]
-    hevy.fail["create_template"] = error
+    hevy.fail["create_template"] = HevyRequestRejectedError(400)
+    manager = manager_with(migrated_engine, hevy, FakeClock())
 
-    failures = manager_with(migrated_engine, hevy, FakeClock()).ensure_templates(
-        KEY, [_X.SUITCASE_CARRY, _X.GOBLET_SQUAT]
-    )
+    failures = manager.ensure_templates(KEY, [_X.SUITCASE_CARRY, _X.GOBLET_SQUAT])
+    hevy.fail["create_template"] = HevyUnavailableError()
+    with pytest.raises(HevyUnavailableError):
+        manager.ensure_templates(KEY, [_X.SUITCASE_CARRY, _X.STEP_UP])
 
-    assert failures == {_X.SUITCASE_CARRY: reason}
+    assert failures == {_X.SUITCASE_CARRY: "Hevy refused the exercise Suitcase carry (400)."}
+    assert len(_calls(hevy, "create_template")) == 2
     assert set(store.templates()) == {_X.GOBLET_SQUAT}
 
 
@@ -356,20 +354,28 @@ def test_a_lift_whose_exercise_has_no_template_fails_and_the_others_are_sent(
     assert [routines[slot].state for slot in FUTURE[1:]] == [RoutineState.SENT] * 2
 
 
-def test_an_update_hevy_cannot_take_is_failed_and_keeps_its_routine(
+def test_hevy_out_of_reach_ends_the_run_at_the_first_update_and_each_slot_keeps_its_routine(
     migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
 ) -> None:
     plan = approved(migrated_engine)
     manager = manager_with(migrated_engine, hevy, FakeClock())
     manager.send()
     hevy.fail["update_routine"] = HevyUnavailableError()
-    SqlPlanStore(migrated_engine).save_lift(_heavier(plan.lifts[3]))
+    for one in plan.lifts[2:]:
+        SqlPlanStore(migrated_engine).save_lift(_heavier(one))
+    hevy.calls.clear()
 
     manager.send()
 
-    failed = store.routines()[FUTURE[2]]
-    assert (failed.state, failed.routine_id) == (RoutineState.FAILED, "r3")
-    assert failed.error == "Hevy is not reachable."
+    assert [name for name, _ in hevy.calls] == ["update_routine"]
+    routines = store.routines()
+    assert [(routines[s].state, routines[s].routine_id) for s in FUTURE[1:]] == [
+        (RoutineState.FAILED, "r2"),
+        (RoutineState.FAILED, "r3"),
+    ]
+    assert {(routines[s].error, routines[s].retry_at) for s in FUTURE[1:]} == {
+        ("Hevy is not reachable.", FakeClock.START + RETRY)
+    }
 
 
 def test_a_run_sends_no_more_than_the_budgets_and_a_later_run_sends_the_rest(
@@ -533,6 +539,27 @@ def test_a_lift_that_leaves_the_plan_has_its_routine_retitled_once(
     assert hevy.calls == calls
     removed = store.routines()[FUTURE[2]]
     assert (removed.state, removed.routine_id) == (RoutineState.REMOVED, "r3")
+
+
+def test_hevy_out_of_reach_ends_the_retitles_and_each_one_left_waits(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, hevy, clock)
+    manager.send()
+    hevy.fail["update_routine"] = HevyUnavailableError()
+    approved(migrated_engine, LIFTS[:2])
+    hevy.calls.clear()
+    manager.send()
+    clock.advance(1)
+    manager.send()
+
+    assert [(name, args[1]) for name, args in hevy.calls] == [("update_routine", "r2")]
+    routines = store.routines()
+    assert {(routines[s].state, routines[s].error, routines[s].retry_at) for s in FUTURE[1:]} == {
+        (RoutineState.SENT, UNREACHABLE, FakeClock.START + RETRY)
+    }
 
 
 def test_a_past_routine_and_a_kept_lift_are_not_removed(
@@ -721,6 +748,35 @@ def test_a_create_that_was_cut_short_and_then_left_the_plan_is_looked_for_and_re
     assert [r.title for r in hevy.known_routines] == ["RUN · not in the plan · Fri Dec 11"] * len(
         made
     )
+
+
+def test_connecting_or_sending_again_while_a_run_holds_the_lock_is_refused_and_changes_nothing(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    plan = approved(migrated_engine)
+    lock = threading.Lock()
+    manager = HevyManager(
+        hevy,
+        store,
+        SqlPlanStore(migrated_engine),
+        today=lambda: TODAY,
+        now=FakeClock().now,
+        lock=lock,
+        wait_s=0.05,
+    )
+    manager.send()
+    before = store.routines()
+    lock.acquire()
+
+    with pytest.raises(HevyBusyError):
+        manager.connect("other-key")
+    with pytest.raises(HevyBusyError):
+        manager.send_again(plan.lifts[2].id or 0)
+
+    lock.release()
+    assert WAIT_S == 10
+    assert store.load_key() == KEY
+    assert store.routines() == before
 
 
 @pytest.mark.usefixtures("store")

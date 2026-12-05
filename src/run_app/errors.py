@@ -266,3 +266,7 @@ class DisruptionRefusedError(Exception):
 
 class DisruptionOverlapError(InvalidDisruptionError):
     """The range overlaps another disruption: a conflict with a stored one, not a bad draft."""
+
+
+class HevyBusyError(Exception):
+    """A Hevy send or read held the Hevy lock longer than a request waits for it."""
