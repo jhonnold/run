@@ -140,6 +140,7 @@ def _adjustment_manager(
         calls=builds,
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
+        disruptions=SqlDisruptionStore(engine),
     )
     manager.abandon_running()
     return manager
