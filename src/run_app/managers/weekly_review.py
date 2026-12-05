@@ -47,6 +47,7 @@ from run_app.weekly_review import (
     WindowProposal,
     WindowRequest,
     entering_weeks,
+    next_review,
     review_key,
     reviewed_monday,
     roll_failures,
@@ -202,6 +203,21 @@ class WeeklyReviewManager:
         self._local_now = local_now
         self._now = now
         self._lock = threading.Lock()
+
+    def next_review_at(self) -> datetime:
+        """The next Sunday 20:00, local time."""
+        return next_review(self._local_now())
+
+    def waiting_for_plan(self) -> bool:
+        """The review of the latest week is due, but waits until the runner approves or rejects
+        the plan that waits, or until the build that runs ends."""
+        monday = reviewed_monday(self._local_now())
+        plan = self._plans.active()
+        if not _reviewable(plan, monday) or self._store.taken([review_key(monday)]):
+            return False
+        build = self._builds.latest()
+        running = build is not None and build.state is BuildState.RUNNING
+        return self._plans.pending() is not None or running
 
     def review(self) -> None:
         """Review the week of the latest Sunday 20:00, unless it has a row.
