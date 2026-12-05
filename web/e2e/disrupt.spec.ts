@@ -262,6 +262,11 @@ test("deleted before it starts, the sessions come back exactly as they were", as
     await request.get(`/api/adjustments/${String(second)}`)
   ).json()) as { status: string };
   expect(ended.status).toBe("failed");
+  // The two proposals made one call each to the fake Claude.
+  const log = (await (await request.get("/api/adjustments")).json()) as {
+    calls_7_days: number;
+  };
+  expect(log.calls_7_days).toBe(2);
 });
 
 test("on a phone, the menu opens the disruption dialog", async ({ page }) => {
