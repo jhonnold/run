@@ -5,7 +5,12 @@ from itertools import permutations
 
 import pytest
 
-from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
+from run_app.errors import (
+    ActivityNotFoundError,
+    HevyWorkoutNotFoundError,
+    LinkNotChangeableError,
+    SessionNotFoundError,
+)
 from run_app.guardrails import check
 from run_app.hevy import DoneExercise, DoneSet, HevyTemplate, RoutineSlot
 from run_app.links import (
@@ -45,6 +50,7 @@ from run_app.models import (
 )
 from run_app.plan import ZONE_OF
 from run_app.recovery import recovery_block
+from run_app.workout_links import WorkoutChoices
 from tests.fakes import (
     FakeActivityLookup,
     FakeDisruptions,
@@ -517,6 +523,120 @@ def test_the_manager_stores_the_hevy_workout_of_a_lift_once_and_a_deletion_reope
     hevy.known = []
     manager.link()
     assert lifts() == [(None, SessionState.MISSED), (None, SessionState.PLANNED)]
+
+
+def _hevy_manager(plans: FakePlanStore, *starts: date) -> tuple[LinkManager, FakeHevyWorkouts]:
+    """A link manager with a 40-minute Hevy workout `w<n>` at 18:00 UTC on each date."""
+    hevy = FakeHevyWorkouts(
+        *(
+            a_workout(f"w{i}", datetime.combine(on, time(18), UTC), 40)
+            for i, on in enumerate(starts)
+        )
+    )
+    manager = LinkManager(
+        plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
+    )
+    return manager, hevy
+
+
+def _hevy_lifts(plans: FakePlanStore) -> list[tuple[str | None, SessionState, bool]]:
+    plan = plans.get(1)
+    assert plan is not None
+    return [(s.hevy_workout_id, s.state, s.hevy_manual_link) for s in plan.lifts[:2]]
+
+
+def test_a_hevy_workout_linked_by_hand_stays_through_later_links() -> None:
+    """Monday's workout links by date to Monday's lift; the runner moves it to Friday's."""
+    plans = _store()
+    manager, _ = _hevy_manager(plans, MON)
+    manager.link()
+
+    preview = manager.change_workout("w0", 151)
+    saves = len(plans.saved_links)
+    manager.link()
+    manager.link()
+
+    assert [(m.workout.id, m.session and m.session.id) for m in preview.workouts] == [("w0", 151)]
+    assert [(c.after.id, c.after.state) for c in preview.sessions] == [
+        (150, SessionState.MISSED),
+        (151, SessionState.COMPLETED),
+    ]
+    assert len(plans.saved_links) == saves
+    assert _hevy_lifts(plans) == [(None, MISSED, False), ("w0", DONE, True)]
+
+
+def test_a_removed_hevy_link_stays_removed_until_the_runner_links_it_again() -> None:
+    plans = _store()
+    manager, hevy = _hevy_manager(plans, MON)
+    manager.link()
+
+    preview = manager.change_workout("w0", None)
+    hevy.unplanned = set(plans.unplanned_workouts)
+    manager.link()
+
+    assert [(m.workout.id, m.session) for m in preview.workouts] == [("w0", None)]
+    assert plans.unplanned_workouts == {"w0": MARK.at}
+    assert _hevy_lifts(plans) == [(None, MISSED, False), (None, PLANNED, False)]
+    manager.change_workout("w0", 150)
+    assert (plans.unplanned_workouts, _hevy_lifts(plans)[0]) == ({}, ("w0", DONE, True))
+
+
+def test_the_preview_of_a_hevy_link_is_what_the_change_stores_and_writes_nothing() -> None:
+    plans = _store()
+    manager, _ = _hevy_manager(plans, MON, day(1, 4))
+    manager.link()
+    before, saves = plans.get(1), len(plans.saved_links)
+
+    preview = manager.preview_workout("w0", 151)
+
+    assert (plans.get(1), len(plans.saved_links), plans.unplanned_workouts) == (before, saves, {})
+    # Friday's own workout goes back to the automatic link, and no other lift is on its date.
+    assert [(m.workout.id, m.session and m.session.id) for m in preview.workouts] == [
+        ("w0", 151),
+        ("w1", None),
+    ]
+    assert preview == manager.change_workout("w0", 151)
+
+
+@pytest.mark.parametrize(
+    ("start", "session_id", "error"),
+    [
+        (day(2, 0), 150, LinkNotChangeableError("Pick a session in the week")),
+        (MON, 100, LinkNotChangeableError("A Hevy workout links to a lifting session")),
+        (STARTS_ON - timedelta(days=1), None, LinkNotChangeableError("not in the active plan")),
+        (MON, 999, SessionNotFoundError()),
+    ],
+    ids=["other week", "run", "before", "no session"],
+)
+def test_a_hevy_link_change_that_does_not_fit_is_refused_and_writes_nothing(
+    start: date, session_id: int | None, error: Exception
+) -> None:
+    plans = _store()
+    manager, _ = _hevy_manager(plans, start)
+    before = plans.get(1)
+
+    with pytest.raises(type(error), match=str(error) or None):
+        manager.preview_workout("w0", session_id)
+    with pytest.raises(type(error), match=str(error) or None):
+        manager.change_workout("w0", session_id)
+    with pytest.raises(HevyWorkoutNotFoundError):
+        manager.change_workout("w9", 150)
+
+    assert (plans.get(1), plans.saved_links, plans.unplanned_workouts) == (before, [], {})
+
+
+def test_the_choices_of_a_hevy_workout_are_the_lifts_of_its_week() -> None:
+    plans = _store()
+    manager, _ = _hevy_manager(plans, MON)
+    manager.link()
+    plan = plans.get(1)
+    assert plan is not None
+
+    assert manager.workout_choices("w0") == WorkoutChoices(
+        STARTS_ON, plan.lifts[:2], plan.lifts[0], {"w0": "Lift"}
+    )
+    with pytest.raises(LinkNotChangeableError, match="not in the active plan"):
+        _hevy_manager(_store(PlanState.PENDING), MON)[0].workout_choices("w0")
 
 
 def test_the_manager_does_nothing_with_no_active_plan() -> None:

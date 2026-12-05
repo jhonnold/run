@@ -1,9 +1,20 @@
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, SecretStr
 
+from run_app.api.activities import ActivitySessionBody, session_body
+from run_app.api.links import (
+    ActivityMoveBody,
+    LinkBody,
+    LinkChoiceBody,
+    LinkChoicesBody,
+    LinkManagerDep,
+    SessionChangeBody,
+)
 from run_app.errors import (
     DatabaseUnavailableError,
     HevyBusyError,
@@ -12,6 +23,8 @@ from run_app.errors import (
     HevyRateLimitedError,
     HevySendRefusedError,
     HevyUnavailableError,
+    HevyWorkoutNotFoundError,
+    LinkNotChangeableError,
     SessionNotFoundError,
 )
 from run_app.hevy import (
@@ -25,6 +38,7 @@ from run_app.hevy import (
 from run_app.managers.hevy import HevyManager
 from run_app.managers.hevy_workouts import HevyWorkoutManager
 from run_app.models import EquipmentProfile, SessionState
+from run_app.workout_links import WorkoutChoices, WorkoutPreview
 from run_app.workouts import ExerciseResult, LiftReview, Outcome
 
 router = APIRouter()
@@ -297,3 +311,112 @@ def get_lift(session_id: int, workouts: Workouts) -> LiftReviewResponse:
         ) from error
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
+
+
+class WorkoutMoveBody(BaseModel):
+    """A Hevy workout whose lifting session changes. No session: it becomes unplanned."""
+
+    id: str
+    title: str
+    session: ActivitySessionBody | None
+
+
+class WorkoutPreviewBody(BaseModel):
+    """What a change of the link of a Hevy workout does, as the preview of an activity's link."""
+
+    workouts: list[WorkoutMoveBody]
+    activities: list[ActivityMoveBody]
+    sessions: list[SessionChangeBody]
+
+
+@contextmanager
+def _link_errors() -> Generator[None]:
+    try:
+        yield
+    except HevyWorkoutNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No such Hevy workout."
+        ) from error
+    except SessionNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This session is not in the active plan.",
+        ) from error
+    except LinkNotChangeableError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+def _workout_choices(choices: WorkoutChoices) -> LinkChoicesBody:
+    """The choices as an activity's: `activity_name` is the title of the lift's Hevy workout."""
+    return LinkChoicesBody(
+        week_starts_on=choices.week_starts_on,
+        current_session_id=None if choices.current is None else choices.current.id,
+        sessions=[
+            LinkChoiceBody(
+                session=session_body(lift),
+                activity_name=None
+                if lift.hevy_workout_id is None
+                else choices.titles.get(lift.hevy_workout_id),
+            )
+            for lift in choices.lifts
+        ],
+    )
+
+
+def _workout_preview(preview: WorkoutPreview) -> WorkoutPreviewBody:
+    return WorkoutPreviewBody(
+        workouts=[
+            WorkoutMoveBody(
+                id=move.workout.id,
+                title=move.workout.title,
+                session=None if move.session is None else session_body(move.session),
+            )
+            for move in preview.workouts
+        ],
+        activities=[
+            ActivityMoveBody(
+                garmin_id=move.activity.garmin_id,
+                name=move.activity.name,
+                session=None if move.session is None else session_body(move.session),
+            )
+            for move in preview.activities
+        ],
+        sessions=[
+            SessionChangeBody(
+                before=change.before.state,
+                session=session_body(change.after),
+                activity_name=None if change.after.activity is None else change.after.activity.name,
+            )
+            for change in preview.sessions
+        ],
+    )
+
+
+@router.get("/hevy/workouts/{workout_id}/link")
+def get_workout_link_choices(workout_id: str, manager: LinkManagerDep) -> LinkChoicesBody:
+    """The lifting sessions that the Hevy workout may link to; 409 when it is not in the active
+    plan."""
+    with _link_errors():
+        return _workout_choices(manager.workout_choices(workout_id))
+
+
+@router.get("/hevy/workouts/{workout_id}/link/preview")
+def get_workout_link_preview(
+    workout_id: str, manager: LinkManagerDep, session_id: int | None = None
+) -> WorkoutPreviewBody:
+    """What a manual link to the lifting session would change, or with no session a removal. It
+    writes nothing."""
+    with _link_errors():
+        return _workout_preview(manager.preview_workout(workout_id, session_id))
+
+
+@router.put("/hevy/workouts/{workout_id}/link")
+def put_workout_link(
+    workout_id: str, body: LinkBody, manager: LinkManagerDep
+) -> WorkoutPreviewBody:
+    """Link the Hevy workout by hand to the lifting session, or with null remove its link. Give
+    what it changed. A manual link stays through later reads and links."""
+    with _link_errors():
+        return _workout_preview(manager.change_workout(workout_id, body.session_id))
