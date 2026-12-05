@@ -1128,8 +1128,10 @@ def test_a_major_result_waits_with_its_change_and_never_changes_the_plan() -> No
     assert adjust.manager.waiting() == (row,)
 
 
-def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: Engine) -> None:
-    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+def _sql(engine: Engine, answer: AdjustmentProposal) -> tuple[Adjust, AdjustmentManager]:
+    """`_partial_only` stored and active, and a manager on the stores of the database, with the
+    harness's proposer, settings, pace zones and local time."""
+    builds, plans = SqlPlanBuildStore(engine), SqlPlanStore(engine)
     seed = _partial_only()
     build = builds.start_maintenance(29_000, None, AT)
     builds.add_try(build.id, ())
@@ -1142,14 +1144,13 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
     partial, threshold = plan.sessions[3], plan.sessions[1]
     done = seed.sessions[3].activity
     assert done is not None
-    SqlActivityStore(migrated_engine).upsert([done])
+    SqlActivityStore(engine).upsert([done])
     linked = replace(partial, state=SessionState.PARTIAL, activity=done)
     plans.save_links(plan.id, [linked, replace(threshold, state=SessionState.SKIPPED)], [])
-    store = SqlAdjustmentStore(migrated_engine)
-    adjust = Adjust(HOLD)
+    adjust = Adjust(answer)
     manager = AdjustmentManager(
         adjust.proposer,
-        store,
+        SqlAdjustmentStore(engine),
         plans,
         builds=builds,
         syncs=adjust.syncs,
@@ -1159,21 +1160,27 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
         zones=PaceZoneManager(adjust.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
         settings=adjust.settings,
         calls=builds,
-        local_now=lambda: SEED_NOW,
+        local_now=lambda: adjust.local_now,
         now=lambda: AT,
     )
+    return adjust, manager
 
-    def rows() -> object:
-        with migrated_engine.connect() as connection:
-            return [
-                connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
-                for table in ("plan", "plan_week", "plan_session", "plan_exercise")
-            ]
 
-    before = rows()
+def _stored(engine: Engine, *tables: str) -> object:
+    with engine.connect() as connection:
+        return [
+            connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
+            for table in ("plan", "plan_week", "plan_session", "plan_exercise", *tables)
+        ]
+
+
+def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: Engine) -> None:
+    _, manager = _sql(migrated_engine, HOLD)
+    before = _stored(migrated_engine)
+
     manager.check()
 
-    assert rows() == before
+    assert _stored(migrated_engine) == before
     [row] = manager.waiting()
     assert (row.status, row.rules, len(row.changes)) == (
         AdjustmentStatus.WAITING,
@@ -1917,6 +1924,51 @@ def test_a_refused_undo_says_why_and_changes_and_logs_nothing(
     assert str(refused.value) == sentence
     assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
     assert len(adjust.proposer.requests) == requests
+
+
+def _harness(change: Callable[[Adjust], None]) -> Callable[[Adjust, Engine], None]:
+    return lambda adjust, _: change(adjust)
+
+
+def _shorter_in_the_database(_: Adjust, engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE plan_session SET distance_m = 12000 WHERE on_date = :on"),
+            {"on": day(3, 5).isoformat()},
+        )
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "sentence"),
+    [
+        pytest.param(_shorter_in_the_database, UNDO_STALE, id="changed since"),
+        pytest.param(_harness(_on(day(3, 1))), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
+        pytest.param(
+            _harness(_on(day(4, 0))), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"
+        ),
+        pytest.param(_harness(_no_zones), NO_ZONES, id="no zones"),
+        pytest.param(
+            _harness(_no_monday_runs),
+            "The undo would break run days in week 3. Nothing changed.",
+            id="guardrail",
+        ),
+    ],
+)
+def test_a_refused_undo_writes_no_row_of_the_database(
+    migrated_engine: Engine, meanwhile: Callable[[Adjust, Engine], None], sentence: str
+) -> None:
+    adjust, manager = _sql(migrated_engine, MOVE_AND_HOLD)
+    manager.check()
+    [row] = manager.waiting()
+    manager.approve(row.id)
+    meanwhile(adjust, migrated_engine)
+    before = _stored(migrated_engine, "adjustment")
+
+    with pytest.raises(UndoRefusedError) as refused:
+        manager.undo(row.id)
+
+    assert str(refused.value) == sentence
+    assert _stored(migrated_engine, "adjustment") == before
 
 
 def test_an_undo_a_rejected_proposal_and_added_sessions_cannot_be_undone() -> None:
