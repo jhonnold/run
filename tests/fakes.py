@@ -10,6 +10,7 @@ from run_app.disruptions import (
     WAITING_ENDED,
     inside,
     overlap,
+    planned_again,
     proposal_key,
 )
 from run_app.errors import (
@@ -1363,6 +1364,8 @@ class FakeDisruptionStore:
             marked = isinstance(s, LiftingSession) and s.mark is not None
             if s is None or s.activity or marked or _content(s) != c.before or not c.after:
                 raise PlanChangedError
+        if run_clash(plan, planned_again(writes)):
+            raise PlanChangedError
         after = {c.after.id: c.after for c in writes if c.after}
 
         def written[S: RunSession | LiftingSession](s: S) -> S:

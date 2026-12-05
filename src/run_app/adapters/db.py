@@ -59,6 +59,7 @@ from run_app.disruptions import (
     WAITING_ENDED,
     inside,
     overlap,
+    planned_again,
     proposal_key,
 )
 from run_app.errors import (
@@ -1611,6 +1612,7 @@ class SqlDisruptionStore:
                 old = None if disruption.id is None else session.get(DisruptionRow, disruption.id)
                 ranges = [] if old is None else [_disruption(old)]
                 saved = _disruption(_save_disruption(session, disruption, at))
+                _restore_clash(session, plan_id, writes)
                 for change in writes:
                     _set_session(session, plan, change)
                 _end_waiting(session, plan_id, [*ranges, saved])
@@ -1641,6 +1643,7 @@ class SqlDisruptionStore:
                     plan = session.get(PlanRow, plan_id)
                     if plan is None or plan.state != PlanState.ACTIVE.value:
                         raise PlanChangedError
+                    _restore_clash(session, plan_id, writes)
                     for change in writes:
                         _set_session(session, plan, change)
                 _end_disruption(session, _disruption(row), REMOVED)
@@ -1671,6 +1674,14 @@ def _end_disruption(session: Session, d: Disruption, reason: str) -> None:
     for row in session.scalars(waiting):
         row.status = AdjustmentStatus.FAILED.value
         row.reason = reason
+
+
+def _restore_clash(session: Session, plan_id: int, writes: Sequence[AdjustedSession]) -> None:
+    """Raise `PlanChangedError` when a run that comes back from skipped lands on a day with
+    another run of the plan."""
+    back = planned_again(writes)
+    if back and _run_clash(session, plan_id, back):
+        raise PlanChangedError
 
 
 def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> None:

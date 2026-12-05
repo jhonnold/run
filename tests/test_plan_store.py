@@ -2402,6 +2402,46 @@ def test_a_deleted_disruption_puts_its_sessions_back_and_ends_its_rows(
     assert (proposal.status, proposal.reason) == (AdjustmentStatus.FAILED, REMOVED)
 
 
+def _run_onto(engine: Engine, stores: Stores, run: RunSession, on: date) -> None:
+    """Put a run on another day directly, as no move by hand can onto a ruled run's day."""
+    plans = stores[1]
+    if isinstance(plans, FakePlanStore):
+        plan = plans.plans[0]
+        sessions = tuple(replace(s, on=on) if s.id == run.id else s for s in plan.sessions)
+        plans.plans[0] = replace(plan, sessions=sessions)
+        return
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE plan_session SET on_date = :on WHERE id = :id"),
+            {"on": on.isoformat(), "id": run.id},
+        )
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_restore_that_puts_a_run_back_on_a_day_with_another_run_writes_nothing(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    off = replace(WEEK_1, mode=DisruptionMode.OFF)
+    writes = rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    saved = store.save(off, plan.id, writes, "-", propose=False, at=AT).disruption
+    back = [AdjustedSession(c.after, c.before) for c in writes]
+    # A run of week 2 now sits on the day of week 1's skipped threshold run.
+    week_2 = next(s for s in plan.sessions if s.on >= day(2, 0))
+    _run_onto(migrated_engine, stores, week_2, day(1, 2))
+    before = _all_rows(migrated_engine, stores, store)
+
+    # A delete, and an edit to reduced that puts the threshold run back as it was.
+    with pytest.raises(PlanChangedError):
+        store.delete(1, plan.id, back)
+    threshold = [c for c in back if c.after and c.after.on == day(1, 2)]
+    reduced = replace(saved, mode=DisruptionMode.REDUCED)
+    with pytest.raises(PlanChangedError):
+        store.save(reduced, plan.id, threshold, "-", logged=(), propose=False, at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
+
+
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_an_edit_of_the_mode_writes_from_now_logs_from_before_and_ends_the_old_rows(
     migrated_engine: Engine, *, sql: bool

@@ -392,6 +392,19 @@ def restore_changes(
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max)), kept
 
 
+def planned_again(writes: Sequence[AdjustedSession]) -> tuple[AdjustedSession, ...]:
+    """The runs that a restore puts back from skipped to planned. Each must find its day free of
+    any other run, as a move does (`run_clash`)."""
+    return tuple(
+        c
+        for c in writes
+        if isinstance(c.after, RunSession)
+        and c.before is not None
+        and c.before.state is SessionState.SKIPPED
+        and c.after.state is SessionState.PLANNED
+    )
+
+
 def _open(session: PlanSession) -> bool:
     """No link and no hand mark."""
     marked = isinstance(session, LiftingSession) and session.mark is not None
