@@ -888,6 +888,41 @@ class SqlPlanStore:
             raise DatabaseUnavailableError from error
         return True
 
+    def save_workout_change(
+        self,
+        plan_id: int,
+        workout_id: str,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        *,
+        removed_at: datetime | None,
+    ) -> bool:
+        """Store the links of a change of a Hevy workout's link by the runner, as `save_links`
+        does, in one transaction. With `removed_at`, the runner removed the workout's link and it
+        is unplanned by hand from then on; with None, the runner linked it by hand. False, and
+        nothing changes, when the plan is not active or the workout is not stored or deleted."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                # The write lock first, as in `_write_links`: no read or link commits between the
+                # check of the workout and the writes.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                row = session.scalars(
+                    select(HevyWorkoutRow).where(HevyWorkoutRow.workout_id == workout_id)
+                ).first()
+                if row is None or row.deleted_at is not None:
+                    return False
+                if not _write_links(session, plan_id, runs, lifts):
+                    return False
+                if removed_at is None:
+                    row.unplanned_at = None
+                elif row.unplanned_at is None:
+                    row.unplanned_at = _to_db(removed_at)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return True
+
     def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
         """The session that each activity links to: in the active plan, else in the replaced
         plan approved last. A replaced plan counts only before the first day of the active plan:
