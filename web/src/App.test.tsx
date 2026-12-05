@@ -9700,6 +9700,52 @@ describe("lifting session page", () => {
     expect(within(dialog).getByRole("alert")).toBeInTheDocument();
   });
 
+  it("links a Hevy workout of the week with no link here, and Escape closes the dialog", async () => {
+    const previews: [string, number | null][] = [];
+    const other = { ...WORKOUT, id: "w-2", title: "Evening lift" };
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith()),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () =>
+          Promise.resolve({
+            ...REVIEW,
+            state: "planned",
+            workout: null,
+            unlinked: [other],
+          }),
+        link: {
+          linkChoices: () =>
+            Promise.resolve({ ...CHOICES, currentSessionId: null }),
+          linkPreview: (workoutId, sessionId) => {
+            previews.push([workoutId, sessionId]);
+            return Promise.resolve({
+              workouts: [],
+              activities: [],
+              sessions: [],
+            });
+          },
+        },
+      }),
+    });
+    const recorded = await screen.findByRole("region", { name: "Recorded by" });
+    expect(recorded).toHaveTextContent("Evening liftDec 3, 6:00 PM · 40 min");
+
+    fireEvent.click(
+      within(recorded).getByRole("button", { name: "Link here" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByRole("radio", { name: /Lift A/ }),
+    ).toBeChecked();
+    expect(previews).toEqual([["w-2", 12]]);
+    expect(
+      within(dialog).queryByRole("button", { name: "Remove link" }),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("says it loads until the session comes", async () => {
     renderAt("/lifts/12", {
       plans: plansWith(activeWith()),
