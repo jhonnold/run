@@ -4551,6 +4551,9 @@ describe("Adjustments", () => {
         }),
       ).toHaveTextContent("Applied");
     });
+    // With nothing running, the log reads again no more.
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
+    expect(log).toHaveBeenCalledTimes(2);
   });
 
   it("shows a proposal that may change the goal, with the note it answers", async () => {
