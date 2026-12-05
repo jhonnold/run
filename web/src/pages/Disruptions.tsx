@@ -150,8 +150,11 @@ function Timeline({
   const span = TIMELINE_WEEKS * 7;
   const at = (on: string): number =>
     Math.min(Math.max(daysBetween(monday, on), 0), span);
+  const after = isoDate(
+    new Date(fromIsoDate(monday).getTime() + span * DAY_MS),
+  );
   const shown = disruptions.filter(
-    (d) => d.endsOn === null || d.endsOn >= monday,
+    (d) => (d.endsOn === null || d.endsOn >= monday) && d.startsOn < after,
   );
   const label = [
     `Timeline of ${String(TIMELINE_WEEKS)} weeks from ${day(monday)}.`,

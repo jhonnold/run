@@ -10492,6 +10492,22 @@ describe("Disruptions", () => {
     ).toBeVisible();
   });
 
+  it("leaves out of the timeline a disruption that starts after its 12 weeks", async () => {
+    const later = {
+      ...TRAVEL,
+      id: 8,
+      startsOn: "2027-02-15",
+      endsOn: "2027-02-16",
+    };
+    renderAt("/disruptions", { disruptions: disruptionsWith([TRAVEL, later]) });
+
+    expect(
+      await screen.findByRole("img", { name: /^Timeline of 12 weeks/ }),
+    ).toHaveAccessibleName(
+      "Timeline of 12 weeks from Mon Nov 23. Travel, reduced, Mon Dec 14 to Fri Dec 18.",
+    );
+  });
+
   it("says 1 day for a disruption of one day", async () => {
     const today = {
       ...ACTIVE,
