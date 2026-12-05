@@ -10481,6 +10481,21 @@ describe("Disruptions", () => {
     expect(screen.queryByText(/Work trip/)).toBeNull();
   });
 
+  it("says 1 day for a disruption of one day", async () => {
+    const today = {
+      ...ACTIVE,
+      startsOn: "2026-11-29",
+      endsOn: "2026-11-29",
+      days: 1,
+    };
+    renderAt("/disruptions", { disruptions: disruptionsWith([today]) });
+
+    const active = await screen.findByRole("region", {
+      name: "Active disruption",
+    });
+    expect(active).toHaveTextContent("1 day · 4 sessions skipped.");
+  });
+
   it("adds a disruption from the `?add=1` link, and follows Claude's proposal until it waits", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let listed: Disruption[] = [];

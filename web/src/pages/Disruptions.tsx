@@ -127,7 +127,8 @@ function DisruptionCard({
         {disruption.reason} · {datesText(disruption)}
       </h2>
       <p className="muted">
-        {String(disruption.days)} days · {changedText(disruption)}.
+        {String(disruption.days)} {disruption.days === 1 ? "day" : "days"} ·{" "}
+        {changedText(disruption)}.
       </p>
       {status !== null && <p role="status">{status}</p>}
     </section>
