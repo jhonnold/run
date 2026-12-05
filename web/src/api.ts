@@ -3354,7 +3354,7 @@ export interface DisruptionList {
 export interface DisruptionDraft {
   startsOn: string;
   endsOn: string;
-  mode: "reduced" | "off";
+  mode: Exclude<DisruptionMode, "sick">;
   reason: string;
 }
 
