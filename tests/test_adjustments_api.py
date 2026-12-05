@@ -70,6 +70,14 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
             ),
             {"id": old},
         )
+        # The failed row's facts were stored before the counts existed.
+        connection.execute(
+            text(
+                "UPDATE adjustment SET trigger_facts = "
+                "json_remove(trigger_facts, '$.sessions', '$.completed') WHERE id = :id"
+            ),
+            {"id": failed},
+        )
 
     with TestClient(build_app()) as client:
         body = client.get("/api/adjustments").json()
@@ -130,6 +138,7 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     assert (second["kind"], second["status"], second["tries"]) == (None, "failed", 3)
     assert second["reason"] == "No valid adjustment after 3 tries."
     assert (second["sessions_changed"], second["changes"]) == (0, [])
+    assert (second["facts"]["sessions"], second["facts"]["completed"]) == (None, None)
     assert second["facts"]["heart_rate"] == {
         "average_bpm": 158,
         "ceiling_bpm": 151,
