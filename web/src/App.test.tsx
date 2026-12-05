@@ -1203,6 +1203,135 @@ describe("Today", () => {
     return screen.findByRole("region", { name: "Today's session" });
   }
 
+  it("shows the proposal that expires first before today's session, and an approval reads the plan again", async () => {
+    const get = vi.fn(() => Promise.resolve(PLAN_PLANS));
+    const second: Adjustment = {
+      ...WAITING,
+      id: 8,
+      reason: "Second.",
+      expiresOn: "2026-12-17",
+    };
+    const waiting = waitingWith([WAITING, second], [WAITING]);
+    await sessionOn(5, { plans: { ...plansWith(PLAN_PLANS), get }, waiting });
+
+    const card = await screen.findByRole("region", {
+      name: "Adjustment waiting for approval",
+    });
+    expect(card).toHaveTextContent("Second.");
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Approve", "Reject"]);
+    expect(
+      card.compareDocumentPosition(
+        screen.getByRole("region", { name: "Today's session" }),
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(
+      screen.getByRole("link", { name: "1 more proposal waits for approval" }),
+    ).toHaveAttribute("href", "/adjustments");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Approve and apply",
+      }),
+    );
+
+    expect(
+      await screen.findByText("Approved: the plan has the changes."),
+    ).toBeInTheDocument();
+    expect(waiting.approved).toEqual([8]);
+    await waitFor(() => {
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      await screen.findByRole("region", {
+        name: "Adjustment waiting for approval",
+      }),
+    ).toHaveTextContent(WAITING.reason);
+    expect(screen.queryByRole("link", { name: /more proposal/ })).toBeNull();
+  });
+
+  it("points to the new proposal of a note when another one shows on Today", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const answer: Adjustment = {
+      ...WAITING,
+      id: 9,
+      followsId: 6,
+      expiresOn: "2026-12-26",
+    };
+    const sooner: Adjustment = {
+      ...WAITING,
+      id: 8,
+      reason: "Sooner.",
+      expiresOn: "2026-12-18",
+    };
+    const lists = [[WAITING], [], [answer, sooner]];
+    const waiting = {
+      ...waitingWith(),
+      list: () => Promise.resolve([...(lists.shift() ?? [answer, sooner])]),
+    };
+    await sessionOn(5, { waiting });
+
+    fireEvent.click(
+      within(
+        await screen.findByRole("region", {
+          name: "Adjustment waiting for approval",
+        }),
+      ).getByRole("button", { name: "Reject" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Why\?/ }), {
+      target: { value: "Less" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The new proposal waits for you on the Adjustments page.",
+      );
+    });
+    expect(
+      screen.getByRole("region", { name: "Adjustment waiting for approval" }),
+    ).toHaveTextContent("Sooner.");
+    expect(
+      within(screen.getByRole("status")).getByRole("link", {
+        name: "Adjustments",
+      }),
+    ).toHaveAttribute("href", "/adjustments");
+    vi.useRealTimers();
+  });
+
+  it("shows no waiting card when nothing waits, and a waiting one on a maintenance plan", async () => {
+    await sessionOn(5);
+    expect(
+      screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    const active = PLAN_PLANS.active ?? PLAN;
+    renderAt("/", {
+      plans: plansWith({
+        active: { ...active, kind: "maintenance", event: null },
+        pending: null,
+      }),
+      now: new Date(2026, 11, 5, 7),
+      waiting: waitingWith([WAITING]),
+    });
+    expect(
+      await screen.findByRole("region", {
+        name: "Adjustment waiting for approval",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Today's session" }),
+    ).toBeInTheDocument();
+  });
+
   it("shows today's run with the pace range of its zone now, as the Plan page shows it", async () => {
     let card = await sessionOn(5, { paceZones: paceZonesWith(ZONES_10K) });
 

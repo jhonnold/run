@@ -175,7 +175,7 @@ type Open = { decision: "approve" | "reject"; adjustment: Adjustment } | null;
 type Asked =
   | { kind: "approved" | "rejected" }
   | { kind: "proposal"; rejectedId: number; followUpId: number }
-  | { kind: "ended"; status: AdjustmentStatus }
+  | { kind: "ended"; status: AdjustmentStatus; followUpId: number }
   | null;
 
 const ASKED_TEXT = {
@@ -186,8 +186,16 @@ const ASKED_TEXT = {
 };
 
 /** What came of the new proposal of a note. */
-function endedText(status: AdjustmentStatus): ReactNode {
-  if (status === "waiting") return "The new proposal waits for you.";
+function endedText(status: AdjustmentStatus, shown: boolean): ReactNode {
+  if (status === "waiting" && shown) return "The new proposal waits for you.";
+  if (status === "waiting") {
+    return (
+      <>
+        The new proposal waits for you on the{" "}
+        <Link to="/adjustments">Adjustments</Link> page.
+      </>
+    );
+  }
   const what =
     status === "applied"
       ? "The new proposal applied at once"
@@ -207,10 +215,22 @@ function endedText(status: AdjustmentStatus): ReactNode {
  * proposal, so a refusal still shows after the card goes. */
 export function WaitingCards({
   titleOf,
+  max,
 }: {
   titleOf: (adjustment: Adjustment) => string;
+  /** Show at most this many, the first to expire first, and a link to the rest. */
+  max?: number;
 }): ReactElement {
   const { waiting, status } = useWaiting();
+  const shown =
+    max === undefined
+      ? waiting
+      : waiting
+          .toSorted((a, b) =>
+            (a.expiresOn ?? "").localeCompare(b.expiresOn ?? ""),
+          )
+          .slice(0, max);
+  const more = waiting.length - shown.length;
   const [open, setOpen] = useState<Open>(null);
   const [asked, setAsked] = useState<Asked>(null);
   const close = (): void => {
@@ -228,7 +248,11 @@ export function WaitingCards({
     (waits ? Promise.resolve("waiting" as const) : status(asked.followUpId))
       .then((now) => {
         if (active && now !== null && now !== "running") {
-          setAsked({ kind: "ended", status: now });
+          setAsked({
+            kind: "ended",
+            status: now,
+            followUpId: asked.followUpId,
+          });
         }
       })
       .catch(() => undefined);
@@ -240,7 +264,10 @@ export function WaitingCards({
     asked === null
       ? null
       : asked.kind === "ended"
-        ? endedText(asked.status)
+        ? endedText(
+            asked.status,
+            shown.some((a) => a.id === asked.followUpId),
+          )
         : ASKED_TEXT[asked.kind];
   return (
     <>
@@ -253,7 +280,7 @@ export function WaitingCards({
           {text}
         </p>
       )}
-      {waiting.map((adjustment) => (
+      {shown.map((adjustment) => (
         <WaitingCard
           key={adjustment.id}
           adjustment={adjustment}
@@ -266,6 +293,14 @@ export function WaitingCards({
           }}
         />
       ))}
+      {more > 0 && (
+        <p className="waiting-more">
+          <Link to="/adjustments">
+            {more} more {more === 1 ? "proposal waits" : "proposals wait"} for
+            approval
+          </Link>
+        </p>
+      )}
       {open?.decision === "approve" && (
         <ApproveDialog
           adjustment={open.adjustment}

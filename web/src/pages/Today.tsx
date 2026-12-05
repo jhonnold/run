@@ -15,7 +15,9 @@ import { useFitness } from "../fitness";
 import { formatDay, formatFullDay } from "../format";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
+import { useWaiting } from "../waiting";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
+import { triggerText } from "./Adjustments";
 import { useBuild } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
@@ -25,6 +27,7 @@ import { PlanHeader } from "./PlanHeader";
 import { blockEnd, blockWhere } from "./RecoveryCard";
 import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
+import { WaitingCards } from "./WaitingCard";
 import { WeekStrip } from "./WeekStrip";
 import type { ActivitiesState } from "./WeekStrip";
 
@@ -87,6 +90,8 @@ export function Today({
   }, []);
   // A maintenance plan offers an event only while no build runs.
   const { build } = useBuild(builds, reload);
+  // A decision on a proposal may change the plan.
+  const { revision } = useWaiting();
 
   useEffect(() => {
     let active = true;
@@ -105,7 +110,7 @@ export function Today({
     return () => {
       active = false;
     };
-  }, [plans, loads]);
+  }, [plans, loads, revision]);
 
   // The last 12 weeks, as the Activities page reads them, again after each sync.
   const since = isoDate(weekStart(now, RANGE_WEEKS - 1));
@@ -167,6 +172,8 @@ export function Today({
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
+      {/* The proposal that expires first, beside today's session on a desk. */}
+      {plan !== null && <WaitingCards titleOf={triggerText} max={1} />}
       {plan !== null && (
         <TodaySession plan={plan} zones={zones} unit={units.distance} />
       )}
@@ -182,7 +189,7 @@ export function Today({
           </Link>
         </section>
       )}
-      {/* The adjustment that waits for approval (#26) and the sick state (#32) go here. */}
+      {/* The sick state (#32) goes here. */}
       {plan !== null && (
         <WeekStrip
           plan={plan}
