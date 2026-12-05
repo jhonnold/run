@@ -1083,6 +1083,8 @@ def test_an_approved_adjustment_writes_exactly_its_stored_change_in_place(
     assert adjustments.get(adjustment) == replace(waiting, status=AdjustmentStatus.APPROVED)
     with pytest.raises(AdjustmentNotWaitingError):
         adjustments.approve(adjustment)
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjustments.reject(adjustment, None, AT)
     with pytest.raises(AdjustmentNotFoundError):
         adjustments.approve(999)
 
@@ -1200,3 +1202,84 @@ def test_an_approval_of_a_plan_that_changed_meanwhile_writes_nothing(
     row = adjustments.get(adjustment)
     assert row is not None
     assert row.status is AdjustmentStatus.WAITING
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, _, _, adjustment = _waiting(migrated_engine, sql=sql)
+    adjustments = stores[2]
+    rows = _rows(migrated_engine, stores)
+    (waiting,) = adjustments.waiting()
+    second = adjustments.start(replace(MISSED, key="activity:7"), waiting.plan_id, AT)
+    assert second is not None
+    adjustments.wait(second, waiting.changes, waiting.weeks, waiting.rules, REASON)
+
+    # A reject with no note starts nothing, and writes no session or week.
+    assert adjustments.reject(adjustment, None, AT) is None
+    assert _rows(migrated_engine, stores) == rows
+    assert adjustments.get(adjustment) == replace(waiting, status=AdjustmentStatus.REJECTED)
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjustments.approve(adjustment)
+
+    # A reject with a note starts one running adjustment of the same trigger, with no key.
+    later = AT + timedelta(minutes=5)
+    follow_up = adjustments.reject(second, "Keep the long run", later)
+    assert follow_up is not None
+    rejected = adjustments.get(second)
+    assert rejected is not None
+    assert (rejected.status, rejected.note, rejected.reject_note) == (
+        AdjustmentStatus.REJECTED,
+        None,
+        "Keep the long run",
+    )
+    assert adjustments.get(follow_up) == replace(
+        waiting,
+        id=follow_up,
+        at=later,
+        kind=None,
+        status=AdjustmentStatus.RUNNING,
+        reason="",
+        changes=(),
+        weeks=(),
+        rules=frozenset(),
+        note="Keep the long run",
+        follows_id=second,
+    )
+    assert _rows(migrated_engine, stores) == rows
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjustments.reject(second, "Again", later)
+    # A follow-up keeps the note that it answers when it is rejected, with another note or none.
+    adjustments.wait(follow_up, waiting.changes, waiting.weeks, waiting.rules, REASON)
+    third = adjustments.reject(follow_up, "Not Saturday", later)
+    assert third is not None
+    adjustments.wait(third, waiting.changes, waiting.weeks, waiting.rules, REASON)
+    assert adjustments.reject(third, None, later) is None
+    answered, latest = adjustments.get(follow_up), adjustments.get(third)
+    assert answered is not None
+    assert latest is not None
+    assert (answered.note, answered.reject_note) == ("Keep the long run", "Not Saturday")
+    assert (latest.note, latest.reject_note, latest.follows_id) == ("Not Saturday", None, follow_up)
+    assert len(adjustments.list()) == 4
+    assert adjustments.taken([MISSED.key, "activity:7"]) == {MISSED.key, "activity:7"}
+    if sql:
+        with Session(migrated_engine) as session:
+            assert session.get_one(AdjustmentRow, follow_up).trigger_key is None
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_waiting_adjustment_ends_once(migrated_engine: Engine, *, sql: bool) -> None:
+    stores, _, _, adjustment = _waiting(migrated_engine, sql=sql)
+    adjustments = stores[2]
+    rows = _rows(migrated_engine, stores)
+
+    assert adjustments.end_waiting(adjustment, AdjustmentStatus.FAILED, "Expired.")
+    ended = adjustments.get(adjustment)
+    assert not adjustments.end_waiting(adjustment, AdjustmentStatus.FAILED, "Replaced.")
+    assert not adjustments.end_waiting(999, AdjustmentStatus.FAILED, "Replaced.")
+
+    assert ended is not None
+    assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, "Expired.")
+    assert adjustments.get(adjustment) == ended
+    assert _rows(migrated_engine, stores) == rows
