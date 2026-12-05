@@ -8777,15 +8777,19 @@ function hevyWith(
     routines = [],
     get = () => Promise.resolve(connection),
     review = () => Promise.reject(new Error("No lifting session page here.")),
+    sendAgain = () =>
+      Promise.resolve({ connected: connection.connected, routines: [] }),
   }: {
     connect?: HevyClient["connect"];
     routines?: RoutineStatus[] | (() => RoutineStatus[]);
     get?: HevyClient["get"];
     review?: HevyClient["review"];
+    sendAgain?: HevyClient["sendAgain"];
   } = {},
-): HevyClient & { routineCalls: () => number; keys: string[] } {
+): HevyClient & { routineCalls: () => number; keys: string[]; sent: number[] } {
   let calls = 0;
   const keys: string[] = [];
+  const sent: number[] = [];
   return {
     get,
     connect: (apiKey) => {
@@ -8800,10 +8804,13 @@ function hevyWith(
       });
     },
     review,
-    sendAgain: () =>
-      Promise.resolve({ connected: connection.connected, routines: [] }),
+    sendAgain: (sessionId) => {
+      sent.push(sessionId);
+      return sendAgain(sessionId);
+    },
     routineCalls: () => calls,
     keys,
+    sent,
   };
 }
 
@@ -8967,6 +8974,29 @@ describe("Hevy in Settings", () => {
     expect(screen.getByLabelText("Hevy API key")).toHaveValue("");
   });
 
+  it.each([
+    [
+      { workoutsReadAt: "2026-11-30T18:30:00Z", workoutsError: null },
+      "Hevy workouts read Nov 30, 6:30 PM",
+    ],
+    [
+      {
+        workoutsReadAt: "2026-11-30T18:30:00Z",
+        workoutsError: "Hevy's rate limit was reached (429).",
+      },
+      "Hevy workouts could not be read: Hevy's rate limit was reached (429).",
+    ],
+  ])(
+    "says when the Hevy workouts were read, or why not",
+    async (read, line) => {
+      renderAt("/settings", {
+        hevy: hevyWith({ ...HEVY_CONNECTED, ...read }),
+      });
+
+      expect(await within(hevyRow()).findByText(line)).toBeInTheDocument();
+    },
+  );
+
   it("reads the routines again each minute", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const hevy = hevyWith(HEVY_CONNECTED);
@@ -9070,6 +9100,41 @@ describe("Hevy on the lifting card", () => {
 
     expect(await screen.findByText("Sending to Hevy…")).toBeInTheDocument();
     expect(hevy.routineCalls()).toBe(2);
+  });
+
+  it("marks a session done in Hevy, also recorded by Garmin, and links to its page (AC2)", async () => {
+    const [first, second] = LIFTS;
+    if (first === undefined || second === undefined)
+      throw new Error("No lifts.");
+    const lift = {
+      ...first,
+      state: "completed" as const,
+      hevyWorkoutId: "w-1",
+      activity: {
+        garminId: 9001,
+        name: "Strength",
+        distanceM: null,
+        durationS: 2700,
+      },
+    };
+    renderAt("/plan", {
+      plans: plansWith({
+        ...ACTIVE,
+        active: ACTIVE.active && { ...ACTIVE.active, lifts: [lift, second] },
+      }),
+      hevy: hevyWith(HEVY_CONNECTED),
+    });
+    const card = await screen.findByRole("region", { name: "Lifting session" });
+
+    expect(
+      within(card).getByText(
+        "Completed · Hevy · also Garmin strength · 45 min",
+      ),
+    ).toHaveClass("chip");
+    expect(card).not.toHaveTextContent("Completed · Garmin strength");
+    expect(
+      within(card).getByRole("link", { name: "Open the session page" }),
+    ).toHaveAttribute("href", "/lifts/11");
   });
 
   it("says when the routine waits to be sent", async () => {
@@ -9390,6 +9455,109 @@ describe("lifting session page", () => {
       ]);
     });
     expect(screen.queryByText("Completed")).not.toBeInTheDocument();
+  });
+
+  it("sends the routine again now, then reads the routines again (AC5)", async () => {
+    let answer: () => void = () => undefined;
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      routines: [
+        {
+          sessionId: 12,
+          state: "sent",
+          sentAt: "2026-11-30T20:02:00Z",
+          error: null,
+          retryAt: null,
+        },
+      ],
+      review: () =>
+        Promise.resolve({ ...REVIEW, state: "planned", workout: null }),
+      sendAgain: () =>
+        new Promise((resolve) => {
+          answer = () => {
+            resolve({ connected: true, routines: [] });
+          };
+        }),
+    });
+    renderAt("/lifts/12", { plans: plansWith(activeWith()), hevy });
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+    await within(routine).findByText(
+      "In Hevy as a routine · sent Nov 30, 8:02 PM",
+    );
+    const reads = hevy.routineCalls();
+
+    fireEvent.click(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    );
+
+    expect(
+      within(routine).getByRole("button", { name: "Sending…" }),
+    ).toBeDisabled();
+    act(answer);
+    expect(await within(routine).findByRole("status")).toHaveTextContent(
+      "Hevy gets the routine again now.",
+    );
+    expect(hevy.sent).toEqual([12]);
+    await waitFor(() => {
+      expect(hevy.routineCalls()).toBe(reads + 1);
+    });
+    expect(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    ).toBeEnabled();
+  });
+
+  it("shows a busy Hevy as an alert, and the button works again", async () => {
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      review: () =>
+        Promise.resolve({ ...REVIEW, state: "planned", workout: null }),
+      sendAgain: () =>
+        Promise.reject(
+          new HevyError("Hevy is busy sending. Try again in a minute."),
+        ),
+    });
+    renderAt("/lifts/12", { plans: plansWith(activeWith()), hevy });
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+
+    fireEvent.click(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    );
+
+    expect(await within(routine).findByRole("alert")).toHaveTextContent(
+      "Hevy is busy sending. Try again in a minute.",
+    );
+    expect(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    ).toBeEnabled();
+  });
+
+  it("has no Send again now for a completed session, and no routine with no key", async () => {
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith({ state: "completed" })),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () => Promise.resolve(REVIEW),
+      }),
+    });
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+
+    expect(routine).toHaveTextContent("Not sent to Hevy.");
+    expect(within(routine).queryByRole("button")).not.toBeInTheDocument();
+    cleanup();
+
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith()),
+      hevy: hevyWith(HEVY_NOT_CONNECTED, {
+        review: () => Promise.resolve({ ...REVIEW, workout: null }),
+      }),
+    });
+    await screen.findByRole("region", { name: "Recorded by" });
+    expect(
+      screen.queryByRole("region", { name: "Routine in Hevy" }),
+    ).not.toBeInTheDocument();
   });
 
   it("says it loads until the session comes", async () => {

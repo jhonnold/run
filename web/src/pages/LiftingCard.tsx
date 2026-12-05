@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 
 import type {
   EquipmentProfile,
@@ -147,13 +148,27 @@ export function LiftingCard({
           )}
         </div>
       )}
-      {lift.markedMin === null && lift.activity !== null && (
+      {lift.markedMin === null && lift.hevyWorkoutId !== null && (
         <div className="lift__mark">
           <span className="chip">
-            Completed · Garmin strength ·{" "}
-            {Math.round(lift.activity.durationS / 60)} min
+            Completed · Hevy
+            {lift.activity !== null &&
+              ` · also Garmin strength · ${String(Math.round(lift.activity.durationS / 60))} min`}
           </span>
         </div>
+      )}
+      {lift.markedMin === null &&
+        lift.hevyWorkoutId === null &&
+        lift.activity !== null && (
+          <div className="lift__mark">
+            <span className="chip">
+              Completed · Garmin strength ·{" "}
+              {Math.round(lift.activity.durationS / 60)} min
+            </span>
+          </div>
+        )}
+      {active && (
+        <Link to={`/lifts/${String(liftId)}`}>Open the session page</Link>
       )}
       {active && markable && (
         <button
