@@ -95,6 +95,7 @@ test("logging sick from two days ago skips those days and today, not missed, wit
   ]);
   expect(after.sessions.filter((s) => s.state === "missed")).toEqual([]);
   expect(runOn(after, day(1)).state).toBe("planned");
+  // The adjust job is off here, so this only shows that logging sick calls no Claude itself.
   expect(await calls(request)).toBe(callsBefore);
 });
 
@@ -169,7 +170,7 @@ test("on a phone the menu opens the sick dialog, and a refusal shows in it", asy
   await expect(dialog).toBeVisible();
   // Today is the end day of the entry that just ended: the preview is refused, and Save waits.
   await expect(dialog.getByRole("alert")).toContainText(
-    "This range overlaps the disruption of",
+    "You marked well again today. Log sick again from tomorrow.",
   );
   await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
