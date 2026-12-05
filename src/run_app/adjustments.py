@@ -15,7 +15,13 @@ from dataclasses import replace
 from datetime import date, timedelta
 from math import fsum
 
-from run_app.errors import InvalidProposalError, InvalidUndoError, PlanChangedError
+from run_app.errors import (
+    InvalidMoveError,
+    InvalidProposalError,
+    InvalidUndoError,
+    PlanChangedError,
+    SessionNotFoundError,
+)
 from run_app.guardrails import HARD_RUNS, check
 from run_app.models import (
     AdjustedSession,
@@ -29,6 +35,7 @@ from run_app.models import (
     GuardrailFailure,
     LiftingSession,
     MajorRule,
+    MoveProblem,
     Phase,
     Plan,
     PlanSession,
@@ -563,3 +570,65 @@ def _stays(session: PlanSession, today: date) -> bool:
         or (isinstance(session, LiftingSession) and session.mark is not None)
         or session.on < today
     )
+
+
+def hand_move(plan: Plan, session_id: int, on: date, today: date) -> AdjustedSession:
+    """The runner's move of a run or lift of the plan to the day `on` of its own plan week, as
+    the log keeps it: before and after with its id, and only the date changes.
+
+    Raise `SessionNotFoundError` when no run or lift of the plan has the id. Raise
+    `InvalidMoveError`, first problem first: a race; a session that is not planned, or is linked
+    or marked; a session before today; a day before today; a day in another plan week; its own
+    day; a run onto a day with another run. A move from today or to today is allowed."""
+    session = next((s for s in (*plan.sessions, *plan.lifts) if s.id == session_id), None)
+    if session is None:
+        raise SessionNotFoundError
+    if isinstance(session, RunSession) and session.run_type is RunType.RACE:
+        problem = MoveProblem.RACE
+    elif (
+        session.state is not SessionState.PLANNED
+        or session.activity is not None
+        or (isinstance(session, LiftingSession) and session.mark is not None)
+    ):
+        problem = MoveProblem.DONE
+    elif session.on < today:
+        problem = MoveProblem.PAST_SESSION
+    elif on < today:
+        problem = MoveProblem.PAST_DAY
+    elif week_of(plan.starts_on, on) != week_of(plan.starts_on, session.on):
+        problem = MoveProblem.OTHER_WEEK
+    elif on == session.on:
+        problem = MoveProblem.SAME_DAY
+    elif isinstance(session, RunSession) and any(
+        s.on == on for s in plan.sessions if s.id != session.id
+    ):
+        problem = MoveProblem.RUN_ON_RUN
+    else:
+        before = _logged(session)
+        return AdjustedSession(before, replace(before, on=on))
+    raise InvalidMoveError(problem)
+
+
+def moved_plan(plan: Plan, change: AdjustedSession) -> Proposal:
+    """The whole plan with the move by hand in place."""
+    return replay(plan, (change,), ())
+
+
+def hand_context(context: GuardrailContext, change: AdjustedSession) -> GuardrailContext:
+    """The context of the check of a move by hand: the runner's own choice of day skips the
+    weekly template for that weekday. A run's new weekday becomes a run day, and a long run's the
+    long run day; a lift's new weekday becomes a lifting day. Every other guardrail stays, "one
+    lift a day" too. The check compares the plan before and after in the same context, so the
+    wider template only hides the failures of a session on that weekday."""
+    session = change.after
+    if session is None:
+        return context
+    weekday = DAYS[session.on.weekday()]
+    template = context.template
+    if isinstance(session, LiftingSession):
+        template = replace(template, lifting_days=template.lifting_days | {weekday})
+    else:
+        template = replace(template, run_days=template.run_days | {weekday})
+        if session.run_type is RunType.LONG:
+            template = replace(template, long_run_day=weekday)
+    return replace(context, template=template)
