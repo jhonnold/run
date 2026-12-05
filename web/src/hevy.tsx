@@ -12,6 +12,21 @@ import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 
 /** How often the routines are read again: the backend sends about once a minute. */
 export const ROUTINE_POLL_MS = 60_000;
+/** After "send again", the routines are read this often, at most SEND_POLLS times, until the
+ * routine of the session changes. */
+export const SEND_POLL_MS = 2_000;
+export const SEND_POLLS = 15;
+
+function sameRoutine(
+  before: RoutineStatus | undefined,
+  after: RoutineStatus | undefined,
+): boolean {
+  return JSON.stringify(before) === JSON.stringify(after);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export type HevyState =
   | { kind: "loading" }
@@ -28,7 +43,8 @@ interface HevyContextValue {
   retry: () => void;
   /** Read the routines again now, after a change to the plan or the key. */
   refresh: () => void;
-  /** Send the routine of a lifting session now, then read the routines again. A refusal is
+  /** Send the routine of a lifting session now. It resolves once the routines read again show
+   * the session's routine changed by the send, or after SEND_POLLS reads. A refusal is
    * thrown. */
   sendAgain: (sessionId: number) => Promise<void>;
 }
@@ -115,10 +131,20 @@ export function HevyProvider({
   );
   const sendAgain = useCallback(
     async (sessionId: number) => {
-      await client.sendAgain(sessionId);
-      refresh();
+      const find = (list: RoutineStatus[]): RoutineStatus | undefined =>
+        list.find((item) => item.sessionId === sessionId);
+      const before = find((await client.sendAgain(sessionId)).routines);
+      for (let poll = 0; poll < SEND_POLLS; poll += 1) {
+        await wait(SEND_POLL_MS);
+        const body = await client.routines().catch(() => null);
+        if (body === null) continue;
+        setRoutines(
+          new Map(body.routines.map((item) => [item.sessionId, item])),
+        );
+        if (!sameRoutine(before, find(body.routines))) return;
+      }
     },
-    [client, refresh],
+    [client],
   );
   const retry = useCallback(() => {
     setState({ kind: "loading" });
