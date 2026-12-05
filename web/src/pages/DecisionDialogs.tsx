@@ -1,9 +1,12 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { Adjustment } from "../api";
+import type { Adjustment, RejectOutcome } from "../api";
 import { Icon } from "../shell/Icon";
 import { useWaiting } from "../waiting";
+
+/** The longest note that the backend takes. */
+export const NOTE_MAX = 300;
 
 const NOTHING = (): void => undefined;
 
@@ -125,6 +128,96 @@ export function ApproveDialog({
           onClick={save}
         >
           Approve and apply
+        </button>
+      </div>
+    </Frame>
+  );
+}
+
+interface RejectDialogProps {
+  adjustment: Adjustment;
+  onClose: () => void;
+  onRejected: (outcome: RejectOutcome) => void;
+}
+
+/** Reject a waiting proposal, with a note that asks Claude for a new one. */
+export function RejectDialog({
+  adjustment,
+  onClose,
+  onRejected,
+}: RejectDialogProps): ReactElement {
+  const id = useId();
+  const { reject } = useWaiting();
+  const [note, setNote] = useState("");
+  const [ask, setAsk] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = saving ? NOTHING : onClose;
+  useEscape(close);
+  const text = note.trim();
+
+  function save(): void {
+    setSaving(true);
+    setError(null);
+    reject(adjustment.id, ask && text !== "" ? text : null).then(
+      onRejected,
+      (failure: unknown) => {
+        setSaving(false);
+        setError(messageOf(failure));
+      },
+    );
+  }
+
+  return (
+    <Frame title="Reject this change?" close={close}>
+      <p className="muted">The plan stays as it was.</p>
+      <div className="field">
+        <label htmlFor={`${id}-note`}>
+          Why? (optional, sent with a new request)
+        </label>
+        <textarea
+          id={`${id}-note`}
+          className="input decision-note"
+          rows={3}
+          maxLength={NOTE_MAX}
+          value={note}
+          // The note is what the runner opened the dialog to write.
+          autoFocus
+          onChange={(event) => {
+            setNote(event.target.value);
+          }}
+        />
+        <span className="hint">
+          {note.length} of {NOTE_MAX} characters
+        </span>
+      </div>
+      <label className="decision-ask">
+        <input
+          type="checkbox"
+          checked={ask}
+          disabled={text === ""}
+          onChange={(event) => {
+            setAsk(event.target.checked);
+          }}
+        />
+        Ask Claude for a new proposal with my note
+      </label>
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+      <div className="dialog__actions">
+        <button type="button" className="button" onClick={close}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="button button--danger"
+          disabled={saving}
+          onClick={save}
+        >
+          Reject
         </button>
       </div>
     </Frame>

@@ -20,7 +20,7 @@ import {
 import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
-import { useWaiting } from "../waiting";
+import { REFRESH_MS, useWaiting } from "../waiting";
 import { isoDate } from "../weeks";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
 import { WaitingCards, changeLine } from "./WaitingCard";
@@ -307,6 +307,21 @@ export function Adjustments({
   const lastSyncedAt =
     sync.state.kind === "ready" ? sync.state.status.lastSyncedAt : null;
 
+  const all = state.kind === "ready" ? state.log.adjustments : [];
+  // While an adjustment runs, for example the new proposal of a note, the log reads again
+  // every minute, as the waiting proposals do.
+  const running = all.some((a) => a.status === "running");
+  const [polls, setPolls] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => {
+      setPolls((count) => count + 1);
+    }, REFRESH_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [running]);
+
   // Read the log again after each sync, which checks the triggers, and each decision.
   useEffect(() => {
     let active = true;
@@ -321,9 +336,8 @@ export function Adjustments({
     return () => {
       active = false;
     };
-  }, [client, lastSyncedAt, revision]);
+  }, [client, lastSyncedAt, revision, polls]);
 
-  const all = state.kind === "ready" ? state.log.adjustments : [];
   const shown = all.filter((a) => keeps(filter, trigger, a));
 
   return (

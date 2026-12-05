@@ -13,7 +13,7 @@ import { useSettings } from "../settings";
 import { useWaiting } from "../waiting";
 import { isoDate } from "../weeks";
 import { sessionName } from "./ChangeLinkDialog";
-import { ApproveDialog } from "./DecisionDialogs";
+import { ApproveDialog, RejectDialog } from "./DecisionDialogs";
 import { inUnit } from "./DetailWindow";
 
 /** "Sat Dec 19". */
@@ -118,14 +118,16 @@ interface WaitingCardProps {
   /** What fired, for example "Partial long run · Wed Dec 2". */
   title: string;
   onApprove: () => void;
+  onReject: () => void;
 }
 
 /** A major adjustment that waits for the runner: what fired, Claude's reason, why it is major,
- * the note it answers, the changes, when it expires, and the button to approve it. */
+ * the note it answers, the changes, when it expires, and the buttons to decide. */
 export function WaitingCard({
   adjustment,
   title,
   onApprove,
+  onReject,
 }: WaitingCardProps): ReactElement {
   const since = formatMonthDay(isoDate(new Date(adjustment.at)));
   return (
@@ -157,12 +159,30 @@ export function WaitingCard({
         >
           Approve
         </button>
+        <button type="button" className="button" onClick={onReject}>
+          Reject
+        </button>
       </div>
     </section>
   );
 }
 
-/** The waiting proposals as cards, and the dialog to approve one. The dialog keeps its
+type Open = { decision: "approve" | "reject"; adjustment: Adjustment } | null;
+
+/** What the runner asked for, until it shows. */
+type Asked =
+  | { kind: "approved" | "rejected" }
+  | { kind: "proposal"; rejectedId: number }
+  | null;
+
+const ASKED_TEXT = {
+  approved: "Approved: the plan has the changes.",
+  rejected: "Rejected: the plan stays as it was.",
+  proposal:
+    "Claude is making a new proposal with your note. This can take a few minutes. The page checks every minute: a proposal that waits for you shows here, and one that applies at once or fails shows in the adjustment log.",
+};
+
+/** The waiting proposals as cards, and the dialogs to approve or reject them. A dialog keeps its
  * proposal, so a refusal still shows after the card goes. */
 export function WaitingCards({
   titleOf,
@@ -170,16 +190,20 @@ export function WaitingCards({
   titleOf: (adjustment: Adjustment) => string;
 }): ReactElement {
   const { waiting } = useWaiting();
-  const [open, setOpen] = useState<Adjustment | null>(null);
-  const [approved, setApproved] = useState(false);
+  const [open, setOpen] = useState<Open>(null);
+  const [asked, setAsked] = useState<Asked>(null);
   const close = (): void => {
     setOpen(null);
   };
+  // The new proposal shows as a card once it waits.
+  const answered =
+    asked?.kind === "proposal" &&
+    waiting.some((a) => a.followsId === asked.rejectedId);
   return (
     <>
-      {approved && (
+      {asked !== null && !answered && (
         <p role="status" className="card waiting-asked">
-          Approved: the plan has the changes.
+          {ASKED_TEXT[asked.kind]}
         </p>
       )}
       {waiting.map((adjustment) => (
@@ -188,22 +212,39 @@ export function WaitingCards({
           adjustment={adjustment}
           title={titleOf(adjustment)}
           onApprove={() => {
-            setOpen(adjustment);
+            setOpen({ decision: "approve", adjustment });
+          }}
+          onReject={() => {
+            setOpen({ decision: "reject", adjustment });
           }}
         />
       ))}
-      {open !== null && (
+      {open?.decision === "approve" && (
         <ApproveDialog
-          adjustment={open}
-          title={titleOf(open)}
+          adjustment={open.adjustment}
+          title={titleOf(open.adjustment)}
           onClose={close}
           onApproved={() => {
-            setApproved(true);
+            setAsked({ kind: "approved" });
             close();
           }}
         >
-          <WaitingChanges adjustment={open} />
+          <WaitingChanges adjustment={open.adjustment} />
         </ApproveDialog>
+      )}
+      {open?.decision === "reject" && (
+        <RejectDialog
+          adjustment={open.adjustment}
+          onClose={close}
+          onRejected={({ followUpId }) => {
+            setAsked(
+              followUpId === null
+                ? { kind: "rejected" }
+                : { kind: "proposal", rejectedId: open.adjustment.id },
+            );
+            close();
+          }}
+        />
       )}
     </>
   );

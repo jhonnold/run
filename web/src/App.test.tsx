@@ -60,6 +60,7 @@ import type {
   PredictionsClient,
   RebuildOutcome,
   RecoveryLength,
+  RejectOutcome,
   ResultEntry,
   RunReview,
   ReviewLap,
@@ -871,7 +872,11 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
     reject: (id, note) => {
       rejected.push([id, note]);
       const row: Adjustment = { ...WAITING, id, status: "rejected" };
-      return Promise.resolve({ rejected: row, followUpId: null });
+      // A note starts a new proposal, as on the backend.
+      return Promise.resolve({
+        rejected: row,
+        followUpId: note === null ? null : 9,
+      });
     },
     approved,
     rejected,
@@ -4203,10 +4208,10 @@ describe("Adjustments", () => {
       within(card)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Approve"]);
+    ).toEqual(["Approve", "Reject"]);
   });
 
-  /** Open the dialog of the card's button "Approve". */
+  /** Open the dialog of the card's button "Approve" or "Reject". */
   async function openDecision(button: string): Promise<HTMLElement> {
     const card = await screen.findByRole("region", {
       name: "Adjustment waiting for approval",
@@ -4321,7 +4326,7 @@ describe("Adjustments", () => {
     expect(approve).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the dialog open while it saves, and Cancel or Escape approves nothing", async () => {
+  it("keeps the dialog open while it saves, and Cancel or Escape sends nothing", async () => {
     const approve = vi.fn(() => new Promise<Adjustment>(() => undefined));
     const waiting = { ...waitingWith([WAITING]), approve };
     renderAt("/adjustments", { waiting });
@@ -4332,10 +4337,11 @@ describe("Adjustments", () => {
       }),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await openDecision("Approve");
+    await openDecision("Reject");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(approve).not.toHaveBeenCalled();
+    expect(waiting.rejected).toEqual([]);
 
     const dialog = await openDecision("Approve");
     fireEvent.click(
@@ -4345,6 +4351,157 @@ describe("Adjustments", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(dialog).toBeInTheDocument();
     expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a proposal with no note, and nothing else happens", async () => {
+    const waiting = waitingWith([WAITING], []);
+    renderAt("/adjustments", { waiting });
+
+    const dialog = await openDecision("Reject");
+    expect(dialog).toHaveAccessibleName("Reject this change?");
+    const note = within(dialog).getByRole("textbox", {
+      name: "Why? (optional, sent with a new request)",
+    });
+    expect(note).toHaveFocus();
+    expect(
+      within(dialog).getByRole("checkbox", {
+        name: "Ask Claude for a new proposal with my note",
+      }),
+    ).toBeDisabled();
+    const reject = within(dialog).getByRole("button", { name: "Reject" });
+    fireEvent.click(reject);
+    fireEvent.click(reject);
+
+    expect(
+      await screen.findByText("Rejected: the plan stays as it was."),
+    ).toBeInTheDocument();
+    expect(waiting.rejected).toEqual([[6, null]]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("rejects a proposal with a note, and the new proposal shows on a later refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const typed = "<b>Keep</b> the long run";
+    const answer: Adjustment = {
+      ...WAITING,
+      id: 9,
+      at: "2026-12-04T07:02:00Z",
+      note: typed,
+      followsId: 6,
+    };
+    const waiting = waitingWith([WAITING], [], [answer]);
+    renderAt("/adjustments", { waiting });
+
+    const dialog = await openDecision("Reject");
+    const note = within(dialog).getByRole("textbox", { name: /Why\?/ });
+    expect(note).toHaveAttribute("maxlength", "300");
+    fireEvent.change(note, { target: { value: typed } });
+    expect(dialog).toHaveTextContent("24 of 300 characters");
+    const ask = within(dialog).getByRole("checkbox", {
+      name: "Ask Claude for a new proposal with my note",
+    });
+    expect(ask).toBeEnabled();
+    expect(ask).toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Claude is making a new proposal with your note.",
+    );
+    expect(waiting.rejected).toEqual([[6, typed]]);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", {
+          name: "Adjustment waiting for approval",
+        }),
+      ).not.toBeInTheDocument();
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    const card = await screen.findByRole("region", {
+      name: "Adjustment waiting for approval",
+    });
+    // The note is text, never markup.
+    expect(card).toHaveTextContent(`Your note: “${typed}”`);
+    expect(card.querySelector("b")).toBeNull();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("keeps the reject dialog open while it saves, and shows the backend's refusal", async () => {
+    const sentence = "A note may hold 300 characters at most.";
+    let refuse: (reason: Error) => void = () => undefined;
+    const reject = vi.fn(
+      () =>
+        new Promise<RejectOutcome>((_, fail) => {
+          refuse = fail;
+        }),
+    );
+    renderAt("/adjustments", {
+      waiting: { ...waitingWith([WAITING]), reject },
+    });
+
+    const dialog = await openDecision("Reject");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(dialog).toBeInTheDocument();
+
+    await act(async () => {
+      refuse(new DecisionError(sentence));
+      await Promise.resolve();
+    });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(sentence);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(reject).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends no note when the runner unticks the request for a new proposal", async () => {
+    const waiting = waitingWith([WAITING], []);
+    renderAt("/adjustments", { waiting });
+
+    const dialog = await openDecision("Reject");
+    fireEvent.change(within(dialog).getByRole("textbox"), {
+      target: { value: "Keep the long run" },
+    });
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+
+    expect(
+      await screen.findByText("Rejected: the plan stays as it was."),
+    ).toBeInTheDocument();
+    expect(waiting.rejected).toEqual([[6, null]]);
+  });
+
+  it("reads the log again each minute while an adjustment runs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running: Adjustment = {
+      ...WAITING,
+      id: 9,
+      status: "running",
+      kind: null,
+      expiresOn: null,
+    };
+    const applied: Adjustment = { ...running, status: "applied" };
+    const log = vi
+      .fn<AdjustmentsClient>(logWith(applied))
+      .mockImplementationOnce(logWith(running));
+    renderAt("/adjustments", { adjustments: log });
+    expect(
+      within(await table()).getByRole("row", { name: /Partial long run/ }),
+    ).toHaveTextContent("Running");
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("table")).getByRole("row", {
+          name: /Partial long run/,
+        }),
+      ).toHaveTextContent("Applied");
+    });
   });
 
   it("shows a proposal that may change the goal, with the note it answers", async () => {

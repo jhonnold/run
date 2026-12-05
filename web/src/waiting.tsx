@@ -26,7 +26,7 @@ interface WaitingContextValue {
 const WaitingContext = createContext<WaitingContextValue | null>(null);
 
 /** How often the proposals refresh, so that one from a check in the background shows. */
-const REFRESH_MS = 60_000;
+export const REFRESH_MS = 60_000;
 
 interface WaitingProviderProps {
   client: WaitingClient;

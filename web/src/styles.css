@@ -2878,6 +2878,19 @@ a.activity-name:hover {
   font-size: 13px;
 }
 
+.decision-note {
+  min-height: 88px;
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.decision-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
 @media (width < 1024px) {
   .dialog-backdrop:has(> .dialog--sheet) {
     align-items: flex-end;
