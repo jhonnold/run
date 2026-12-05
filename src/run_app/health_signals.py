@@ -32,7 +32,7 @@ class HealthSignal(StrEnum):
     RESTING_HR = "resting_hr"
     """In bpm."""
     BODY_BATTERY = "body_battery"
-    """The level at waking."""
+    """The highest level of the day. Garmin sends no level at waking."""
     STRESS = "stress"
     """The average level of the day."""
     STEPS = "steps"
