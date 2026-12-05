@@ -5,8 +5,9 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
+from run_app.disruptions import inside
 from run_app.errors import ClaudeUnavailableError
-from run_app.guardrails import check
+from run_app.guardrails import check, session_minutes
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import RESTARTED, PlanManager
@@ -17,6 +18,8 @@ from run_app.models import (
     ActivityType,
     BaselineCorrections,
     BuildState,
+    Disruption,
+    DisruptionMode,
     EventResult,
     Guardrail,
     GuardrailContext,
@@ -49,6 +52,8 @@ from run_app.recovery import (
 )
 from tests.fakes import (
     FakeActivityLookup,
+    FakeAdjustmentStore,
+    FakeDisruptionStore,
     FakePlanBuildStore,
     FakePlanStore,
     FakeProposer,
@@ -284,6 +289,7 @@ class Recovery:
             self.results, FakeActivityLookup(), lambda: self.today, lambda: AT
         )
         self.proposer = FakeProposer(*answers)
+        self.disruptions = FakeDisruptionStore(self.plans, FakeAdjustmentStore(self.plans))
         planner = PlanManager(
             self.proposer,
             self.plans,
@@ -304,6 +310,7 @@ class Recovery:
             today=lambda: self.today,
             now=lambda: self.now,
             checker=checker,
+            disruptions=self.disruptions,
         )
 
     def upload(self, *activities: Activity) -> None:
@@ -353,6 +360,23 @@ def test_the_day_after_the_goal_event_a_recovery_block_replaces_the_event_plan(
     setup.manager.advance()
 
     assert setup.plans.plans == plans
+
+
+def test_a_block_over_a_reduced_disruption_has_only_short_easy_runs_there() -> None:
+    setup = Recovery()
+    week_2 = AFTER + timedelta(days=7)
+    reduced = Disruption(week_2, week_2 + timedelta(days=6), DisruptionMode.REDUCED, 1, "Travel")
+    setup.disruptions.rows[1] = reduced
+
+    setup.manager.advance()
+
+    plain = recovery_block(AFTER, 2, TEMPLATE, ZONES, PEAK, today=AFTER).sessions
+    ruled = _without_ids(setup.block()).sessions
+    assert any((session_minutes(s, ZONES) or 0) > 30 for s in plain if inside(reduced, s.on))
+    in_range = [s for s in ruled if inside(reduced, s.on)]
+    assert in_range
+    assert all((session_minutes(s, ZONES) or 0) <= 30 for s in in_range)
+    assert [s for s in ruled if s.on < week_2] == [s for s in plain if s.on < week_2]
 
 
 def test_the_block_is_checked_from_the_peak_week_not_from_the_taper() -> None:

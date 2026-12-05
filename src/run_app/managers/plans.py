@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from run_app.baseline import effective_values
+from run_app.disruptions import apply_rules
 from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
@@ -185,6 +186,21 @@ class SettingsSource(Protocol):
     def save_maintenance_target(self, weekly_m: float) -> float: ...
 
 
+class DisruptionSource(Protocol):
+    def disruptions(self) -> tuple[Disruption, ...]:
+        """Every disruption, by start date."""
+        ...
+
+
+class _NoDisruptions:
+    def disruptions(self) -> tuple[Disruption, ...]:
+        return ()
+
+
+NO_DISRUPTIONS: DisruptionSource = _NoDisruptions()
+"""The source of a manager that is given no disruptions."""
+
+
 class PlanManager:
     """Build an event or a maintenance plan: Claude proposes, the guardrails check, 3 tries at
     most.
@@ -204,6 +220,7 @@ class PlanManager:
         settings: SettingsSource,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        disruptions: DisruptionSource = NO_DISRUPTIONS,
     ) -> None:
         self._proposer = proposer
         self._plans = plans
@@ -213,6 +230,7 @@ class PlanManager:
         self._settings = settings
         self._today = today
         self._now = now
+        self._disruptions = disruptions
 
     def start(self, event: Event) -> PlanBuild:
         """Store the event and a running build. `run` does the build."""
@@ -355,6 +373,7 @@ class PlanManager:
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
+        disruptions = self._disruptions.disruptions()
         context = guardrail_context(
             self._settings,
             request.event,
@@ -364,6 +383,7 @@ class PlanManager:
             weekly_target_m=request.weekly_target_m,
             first_week=request.first_week,
             detail_through=request.detail_through,
+            disruptions=disruptions,
         )
         for _ in range(MAX_TRIES):
             try:
@@ -376,9 +396,13 @@ class PlanManager:
                 self._builds.finish(build_id, BuildState.FAILED, self._now(), error=message)
                 return
             else:
-                # Code places the tune-up races. `previous` stays Claude's own proposal.
-                races = with_tune_ups(
-                    proposal, request.event, request.starts_on, request.first_week
+                # Code places the tune-up races and applies the rules of each disruption.
+                # `previous` stays Claude's own proposal.
+                races = apply_rules(
+                    with_tune_ups(proposal, request.event, request.starts_on, request.first_week),
+                    disruptions,
+                    request.zones,
+                    request.unit,
                 )
                 plan = merged(request.kept, races)
                 failures = tuple(check(plan, context))
@@ -438,6 +462,7 @@ class PlanManager:
             weekly_target_m=plan.weekly_target_m,
             first_week=first_week,
             detail_through=plan.detail_through,
+            disruptions=self._disruptions.disruptions(),
         )
         whole = Proposal(plan.weeks, plan.sessions, plan.lifts)
         rebuild = (

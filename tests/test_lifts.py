@@ -244,10 +244,16 @@ def test_only_a_planned_lift_from_today_on_in_the_active_or_new_plan_can_switch(
     for session_id in (999, TUESDAY_RUN):
         with pytest.raises(SessionNotFoundError):
             setup.manager.switch_profile(session_id, GYM)
-    setup.plans.plans[0] = replace(
-        setup.plans.plans[0],
-        lifts=tuple(replace(s, state=SessionState.COMPLETED) for s in setup.plans.plans[0].lifts),
-    )
+    for state, sentence in [
+        (SessionState.SKIPPED, "skipped for a disruption"),
+        (SessionState.COMPLETED, "completed"),
+    ]:
+        setup.plans.plans[0] = replace(
+            setup.plans.plans[0],
+            lifts=tuple(replace(s, state=state) for s in setup.before[0].lifts),
+        )
+        with pytest.raises(LiftNotChangeableError, match=sentence):
+            setup.manager.switch_profile(MONDAY, GYM)
     with pytest.raises(LiftNotChangeableError, match="completed"):
         setup.manager.switch_profile(MONDAY, GYM)
     setup.plans.plans[1] = replace(setup.plans.plans[1], state=PlanState.REJECTED)

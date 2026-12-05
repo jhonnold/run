@@ -17,6 +17,8 @@ from run_app.errors import (
 from run_app.guardrails import HARD_RUNS, check
 from run_app.links import lift_state, mobility_state
 from run_app.managers.plans import (
+    NO_DISRUPTIONS,
+    DisruptionSource,
     PaceZoneSource,
     SettingsSource,
     gear_names,
@@ -93,6 +95,7 @@ class LiftManager:
         settings: SettingsSource,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        disruptions: DisruptionSource = NO_DISRUPTIONS,
     ) -> None:
         self._proposer = proposer
         self._plans = plans
@@ -100,6 +103,7 @@ class LiftManager:
         self._settings = settings
         self._today = today
         self._now = now
+        self._disruptions = disruptions
 
     def plans(self) -> Plans:
         return Plans(self._plans.active(), self._plans.pending())
@@ -113,6 +117,9 @@ class LiftManager:
         plan, lift = self._find(session_id)
         if plan.state not in {PlanState.ACTIVE, PlanState.PENDING}:
             msg = "This lifting session is not in the active or the new plan."
+            raise LiftNotChangeableError(msg)
+        if lift.state is SessionState.SKIPPED:
+            msg = "This lifting session is skipped for a disruption."
             raise LiftNotChangeableError(msg)
         if lift.state is not SessionState.PLANNED:
             msg = "This lifting session is completed. Undo the mark first."
@@ -217,6 +224,7 @@ class LiftManager:
             zones,
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
+            disruptions=self._disruptions.disruptions(),
         )
         before = Counter(check(_proposal(plan, lift), context))
         request = LiftRequest(

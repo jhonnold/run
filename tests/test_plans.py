@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from run_app.adapters.claude_prompt import parse_proposal
+from run_app.disruptions import inside
 from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
@@ -20,6 +21,7 @@ from run_app.errors import (
     PlanNotPendingError,
     PlanPendingError,
 )
+from run_app.guardrails import check
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import NOT_LOGGED_IN, RESTARTED, UNEXPECTED, PlanManager
@@ -30,6 +32,8 @@ from run_app.models import (
     BaselineValues,
     BuildState,
     BuildTry,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     EquipmentProfile,
     Event,
@@ -56,6 +60,8 @@ from run_app.models import (
 from run_app.plan import MAX_TARGET_M, maintenance_weeks, week_of
 from tests.fakes import (
     FakeActivityLookup,
+    FakeAdjustmentStore,
+    FakeDisruptionStore,
     FakePlanBuildStore,
     FakePlanStore,
     FakeProposer,
@@ -74,6 +80,7 @@ from tests.plans import (
     TEMPLATE,
     ZONES,
     allowed,
+    context,
     day,
     design_plan,
     maintenance,
@@ -125,6 +132,7 @@ class Setup:
         )
         results = [Result(21_097.5, 6300, date(2026, 11, 1), "Half")] if result else []
         self.today = TODAY
+        self.disruptions = FakeDisruptionStore(self.plans, FakeAdjustmentStore(self.plans))
         self.manager = PlanManager(
             self.proposer,
             self.plans,
@@ -136,6 +144,7 @@ class Setup:
             settings=SettingsManager(settings),
             today=lambda: self.today,
             now=lambda: NOW,
+            disruptions=self.disruptions,
         )
 
     def build(self, event: Event = HALF) -> int:
@@ -182,6 +191,24 @@ def test_a_valid_proposal_waits_for_approval() -> None:
         pending.id,
         (),
     )
+
+
+def test_a_build_over_a_disruption_applies_its_rules_and_approve_checks_them() -> None:
+    setup = Setup(design_plan())
+    off = Disruption(day(1, 2), day(1, 3), DisruptionMode.OFF, 1, "Travel")
+    setup.disruptions.rows[1] = off
+    off_context = replace(context(), disruptions=(off,))
+    assert Guardrail.DISRUPTIONS in {f.guardrail for f in check(design_plan(), off_context)}
+
+    setup.build()
+
+    pending = setup.plans.plans[-1]
+    assert len(setup.proposer.requests) == 1
+    planned = [*design_plan().sessions, *design_plan().lifts]
+    after = [*pending.sessions, *pending.lifts]
+    assert [s.state for s in after if inside(off, s.on)] == [SessionState.SKIPPED] * 2
+    assert [replace(s, state=SessionState.PLANNED) for s in after] == planned
+    assert setup.manager.approve(pending.id).state is PlanState.ACTIVE
 
 
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:

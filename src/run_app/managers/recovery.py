@@ -11,8 +11,10 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
+from run_app.disruptions import apply_rules
 from run_app.errors import BuildInProgressError, GuardrailsFailedError, MissingPlanInputError
 from run_app.guardrails import check
+from run_app.managers.plans import NO_DISRUPTIONS, DisruptionSource
 from run_app.models import (
     Activity,
     BuildState,
@@ -30,6 +32,7 @@ from run_app.models import (
     Result,
     RunSession,
     SessionState,
+    Units,
     WeeklyTemplate,
 )
 from run_app.recovery import (
@@ -108,6 +111,8 @@ class ResultBook(Protocol):
 class RecoverySettings(Protocol):
     def weekly_template(self) -> WeeklyTemplate: ...
 
+    def units(self) -> Units: ...
+
     def recovery_length(self) -> RecoveryLength: ...
 
 
@@ -149,6 +154,7 @@ class RecoveryManager:
         today: Callable[[], date],
         now: Callable[[], datetime],
         checker: Callable[[Proposal, GuardrailContext], list[GuardrailFailure]] = check,
+        disruptions: DisruptionSource = NO_DISRUPTIONS,
     ) -> None:
         self._plans = plans
         self._builds = builds
@@ -159,6 +165,7 @@ class RecoveryManager:
         self._today = today
         self._now = now
         self._checker = checker
+        self._disruptions = disruptions
         self._lock = threading.Lock()
         self._logged: set[int] = set()
         """The plans whose next plan could not start, each logged once."""
@@ -203,8 +210,16 @@ class RecoveryManager:
         weeks = block_weeks(self._settings.recovery_length(), event.distance_m)
         starts_on = block_start(event.run_on)
         peak_m = max((w.volume_m for w in plan.weeks), default=0) or plan.baseline_weekly_m
-        block = recovery_block(starts_on, weeks, template, zones, peak_m, today=today)
-        context = GuardrailContext(None, starts_on, template, peak_m, zones, recovery_weeks=weeks)
+        disruptions = self._disruptions.disruptions()
+        block = apply_rules(
+            recovery_block(starts_on, weeks, template, zones, peak_m, today=today),
+            disruptions,
+            zones,
+            self._settings.units().distance,
+        )
+        context = GuardrailContext(
+            None, starts_on, template, peak_m, zones, disruptions=disruptions, recovery_weeks=weeks
+        )
         failures = self._checker(block, context)
         if failures:
             self._log_once(plan.id, "The recovery block of plan %s fails %s", failures)
