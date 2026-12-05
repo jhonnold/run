@@ -9,8 +9,10 @@ Hevy workout to one lifting session at most. The rules, in order:
    is in the lift's plan week. A routine belongs to a slot (see `hevy`), so this rule reads the
    lifts by slot, which orders the lifts of one date by session id. It is the one rule that
    depends on session ids, as the routines were sent by them.
-3. Any other workout links to a lift on its local date, the nearest in duration.
-4. The rest stays unplanned, and so does a workout whose link the runner removed.
+3. A workout that overlaps in time the strength activity the runner linked by hand to a lift
+   links to that lift, so that one session completes one lift.
+4. Any other workout links to a lift on its local date, the nearest in duration.
+5. The rest stays unplanned, and so does a workout whose link the runner removed.
 
 A Garmin strength activity that overlaps in time the Hevy workout of a lift records the same
 session: `overlaps` gives it to that lift before the Garmin link pairs by cost.
@@ -72,13 +74,19 @@ def link_workouts(  # noqa: PLR0913 - the plan's first day and the time zone are
             starts_on, lifts[i].on
         ):
             by_routine.append((_cost(w, lifts[i]), w.started_at, w.id, i))
+    by_hand = sorted(
+        (_cost(w, lift), w.started_at, w.id, i)
+        for w in free
+        for i, lift in enumerate(lifts)
+        if lift.manual_link and lift.activity is not None and _overlap(lift.activity, w)
+    )
     by_date = sorted(
         (_cost(w, lift), w.started_at, w.id, -minutes(lift), lift.description, i)
         for w in free
         for i, lift in enumerate(lifts)
         if lift.on == local_date(w, tz)
     )
-    for pairs in (sorted(by_routine), by_date):
+    for pairs in (sorted(by_routine), by_hand, by_date):
         for _, _, workout_id, *_, i in pairs:
             if i not in links and workout_id not in taken:
                 links[i] = (workout_id, False)

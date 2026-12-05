@@ -245,13 +245,15 @@ def test_a_strength_activity_at_another_time_of_the_day_is_another_session() -> 
     assert found == {"short": ("w1", None), "long": (None, 9)}
 
 
-def test_a_manual_or_removed_garmin_link_wins_over_the_time_of_a_hevy_workout() -> None:
+def test_a_hevy_workout_follows_a_manual_garmin_link_of_its_time_and_a_removed_one_wins() -> None:
+    """The runner linked the Garmin activity of the session to the long lift by hand: the Hevy
+    workout of the same time takes that lift too, so the session completes one lift, not two."""
     workouts = [done("w1", FRI, 20, hour=17)]
     manual = replace(LONG, activity=GARMIN, manual_link=True)
 
     assert _both([SHORT, manual], workouts, [GARMIN]) == {
-        "short": ("w1", None),
-        "long": (None, 9),
+        "short": (None, None),
+        "long": ("w1", 9),
     }
     assert _both([SHORT, LONG], workouts, [GARMIN], frozenset({9})) == {
         "short": ("w1", None),
