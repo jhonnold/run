@@ -469,7 +469,10 @@ def test_the_detail_window_of_each_stored_plan_stays_as_it_was(database_path: Pa
         windows = connection.execute(text("SELECT id, detail_through FROM plan ORDER BY id"))
         # An event plan has weeks 1 to 2, a maintenance plan all 4, and a recovery block none.
         assert windows.all() == [(1, 2), (2, 4), (3, None)]
-        command.downgrade(config, "0021")
+        command.downgrade(config, "0022")
 
-    assert "detail_through" not in {c["name"] for c in inspect(engine).get_columns("plan")}
+    tables = inspect(engine)
+    assert "detail_through" not in {c["name"] for c in tables.get_columns("plan")}
+    # The major adjustments of 0022 stay.
+    assert "weeks" in {c["name"] for c in tables.get_columns("adjustment")}
     engine.dispose()
