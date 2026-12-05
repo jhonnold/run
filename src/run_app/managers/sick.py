@@ -124,7 +124,8 @@ class SickManager:
         return open_entry(self._store.disruptions())
 
     def last(self) -> Disruption | None:
-        """The sick entry that ended last, if any: its ramp days follow its end."""
+        """The sick entry that ended last, if any: its ramp days follow its end. Two sick
+        entries never overlap, so the one that started last ended last."""
         ended = [d for d in self._store.disruptions() if d.mode is SICK and d.ends_on]
         return max(ended, key=lambda d: d.starts_on, default=None)
 
