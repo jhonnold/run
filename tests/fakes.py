@@ -701,6 +701,8 @@ class FakePlanStore:
         runs: Sequence[RunSession],
         lifts: Sequence[LiftingSession],
         mobility: Sequence[MobilitySession] = (),
+        *,
+        loads: Sequence[LiftingSession] = (),
     ) -> None:
         """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
 
@@ -729,10 +731,18 @@ class FakePlanStore:
                 )
             return old
 
+        raised = {lift.id: lift.exercises for lift in loads}
+
+        def loaded(old: LiftingSession) -> LiftingSession:
+            exercises = raised.get(old.id)
+            if exercises is None or old.state is not SessionState.PLANNED:
+                return old
+            return replace(old, exercises=exercises)
+
         self.plans[self.plans.index(plan)] = replace(
             plan,
             sessions=tuple(linked(s) for s in plan.sessions),
-            lifts=tuple(linked(lift) for lift in plan.lifts),
+            lifts=tuple(loaded(linked(lift)) for lift in plan.lifts),
             mobility=tuple(_mobility_state(m, mobility) for m in plan.mobility),
         )
 
@@ -1942,6 +1952,7 @@ class FakeHevyWorkouts:
         self.known = list(workouts)
         self.slots: dict[str, RoutineSlot] = {}
         self.unplanned: set[str] = set()
+        self.known_templates: dict[ExerciseKey, HevyTemplate] = {}
 
     def workouts(self, since: date) -> list[HevyWorkout]:
         return [w for w in self.known if w.started_at.date() >= since]
@@ -1951,6 +1962,9 @@ class FakeHevyWorkouts:
 
     def unplanned_workouts(self) -> frozenset[str]:
         return frozenset(self.unplanned)
+
+    def templates(self) -> dict[ExerciseKey, HevyTemplate]:
+        return dict(self.known_templates)
 
 
 class FakeStoredActivities:

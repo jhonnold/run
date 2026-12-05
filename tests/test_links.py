@@ -6,7 +6,7 @@ from itertools import permutations
 import pytest
 
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
-from run_app.hevy import RoutineSlot
+from run_app.hevy import DoneExercise, DoneSet, HevyTemplate, RoutineSlot
 from run_app.links import (
     choose_link,
     link_preview,
@@ -774,3 +774,36 @@ def test_the_missed_sessions_are_those_of_the_active_plan_from_a_day_by_date() -
     late.link()
     assert [s.on for s in late.missed()] == [MON, WED]
     assert _manager(_store(PlanState.PENDING)).missed() == ()
+
+
+def test_a_lift_done_in_full_in_hevy_raises_next_weeks_lower_load_once() -> None:
+    """AC4: Monday's Romanian deadlift at 25 lb, done in full, lifts next Monday's 15 lb."""
+    plans = _store()
+    plan = plans.get(1)
+    assert plan is not None
+    monday = plan.lifts[0]
+    rdl = monday.exercises[1]
+    lower = replace(rdl, load_kg=15 * 0.45359237)
+    next_week = replace(monday, on=day(2, 0), id=160, exercises=(monday.exercises[0], lower))
+    plans.plans[0] = replace(plan, lifts=(*plan.lifts, next_week))
+    sets = tuple(DoneSet("normal", 8, None, round(rdl.load_kg, 2)) for _ in range(3))
+    workout = replace(
+        a_workout("w1", datetime.combine(MON, time(18), UTC), 40),
+        exercises=(DoneExercise("t-rdl", "Romanian Deadlift (Dumbbell)", sets),),
+    )
+    hevy = FakeHevyWorkouts(workout)
+    hevy.known_templates = {
+        ExerciseKey.ROMANIAN_DEADLIFT: HevyTemplate("t-rdl", "Romanian Deadlift", custom=False)
+    }
+    manager = LinkManager(
+        plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
+    )
+
+    manager.link()
+    manager.link()
+
+    linked = plans.get(1)
+    assert linked is not None
+    assert linked.lifts[0].hevy_workout_id == "w1"
+    assert linked.lifts[-1].exercises == (monday.exercises[0], rdl)
+    assert len(plans.saved_links) == 1

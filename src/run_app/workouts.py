@@ -4,13 +4,14 @@ Loads are kilograms per implement, as the plan keeps them. The Settings unit app
 a load is shown.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import date
 from typing import Literal
 
 from run_app.hevy import DoneSet, HevyWorkout, set_load_kg
 from run_app.lifting import exercise, exercise_name
-from run_app.models import ExerciseKey, LiftExercise, LiftingSession
+from run_app.models import ExerciseKey, LiftExercise, LiftingSession, SessionState
 
 LOAD_TOLERANCE_KG = 0.25
 """How much lighter than planned a done set may be and still count at the planned load: a load
@@ -76,3 +77,50 @@ def compare(
         done = tuple(one for one in extra.sets if one.kind != WARM_UP)
         results.append(ExerciseResult(extra.title, key, None, timed, done, "not_planned"))
     return tuple(results)
+
+
+def load_floors(
+    lifts: Sequence[LiftingSession],
+    results: Mapping[int, tuple[ExerciseResult, ...]],
+    today: date,
+) -> list[LiftingSession]:
+    """The planned lifts from `today` on whose loads rise, with the raised loads.
+
+    `results` holds the comparison of each lift with a Hevy workout, by session id. For each
+    exercise of a planned lift, the latest earlier lift with a workout, with the same equipment
+    profile and the same exercise, decides: when every planned set of it was done at the planned
+    load, that planned load is a floor. A load never falls, and a body weight exercise has none.
+    The floor is the planned load, not the done weight, so a weight that Hevy counts in another
+    way never doubles a load.
+    """
+    done = sorted(
+        (lift for lift in lifts if lift.id is not None and lift.id in results),
+        key=lambda lift: (lift.on, lift.id or 0),
+    )
+    raised: list[LiftingSession] = []
+    for lift in lifts:
+        if lift.state is not SessionState.PLANNED or lift.on < today:
+            continue
+        earlier = [d for d in done if d.on < lift.on and d.profile is lift.profile]
+        exercises = tuple(_floor(planned, earlier, results) for planned in lift.exercises)
+        if exercises != lift.exercises:
+            raised.append(replace(lift, exercises=exercises))
+    return raised
+
+
+def _floor(
+    planned: LiftExercise,
+    earlier: Sequence[LiftingSession],
+    results: Mapping[int, tuple[ExerciseResult, ...]],
+) -> LiftExercise:
+    if planned.load_kg == 0:
+        return planned
+    for lift in reversed(earlier):
+        result = next(
+            (r for r in results[lift.id or 0] if r.exercise is planned.exercise),
+            None,
+        )
+        if result is not None and result.planned is not None:
+            floor = result.planned.load_kg if result.outcome == "in_full" else 0
+            return replace(planned, load_kg=max(planned.load_kg, floor))
+    return planned

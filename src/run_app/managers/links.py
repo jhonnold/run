@@ -6,7 +6,7 @@ from typing import Protocol
 
 from run_app.disruptions import inside, skips
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
-from run_app.hevy import HevyWorkout, RoutineSlot
+from run_app.hevy import HevyTemplate, HevyWorkout, RoutineSlot
 from run_app.links import (
     choose_link,
     link_key,
@@ -19,6 +19,7 @@ from run_app.models import (
     Activity,
     ActivityType,
     Disruption,
+    ExerciseKey,
     LiftingSession,
     LinkChoices,
     LinkPreview,
@@ -32,6 +33,7 @@ from run_app.models import (
 from run_app.plan import week_of
 from run_app.recovery import optional_through
 from run_app.workout_links import link_workouts
+from run_app.workouts import compare, load_floors
 
 NOT_IN_PLAN = "This activity is not in the active plan."
 OTHER_WEEK = "Pick a session in the week of the activity."
@@ -48,10 +50,12 @@ class LinkStore(Protocol):
         runs: Sequence[RunSession],
         lifts: Sequence[LiftingSession],
         mobility: Sequence[MobilitySession] = (),
+        *,
+        loads: Sequence[LiftingSession] = (),
     ) -> None:
         """Store the linked activity and the state of each session, by its id, and the state of
         each mobility session. Only the active plan changes, and a session with a hand mark stays
-        completed."""
+        completed. In the same transaction, raise the loads of `loads`, planned lifts only."""
         ...
 
     def unplanned_by_hand(self) -> frozenset[int]:
@@ -111,6 +115,10 @@ class HevyWorkouts(Protocol):
         """The Hevy ids of the workouts whose link the runner removed."""
         ...
 
+    def templates(self) -> dict[ExerciseKey, HevyTemplate]:
+        """The Hevy template of each exercise."""
+        ...
+
 
 class LinkManager:
     """Link the activities to the sessions of the active plan, again from the start each time.
@@ -156,8 +164,23 @@ class LinkManager:
                 for m in plan.mobility
                 if (state := mobility_state(m, self._today(), excused)) is not m.state
             ]
-            if changed_runs or changed_lifts or mobility:
-                self._plans.save_links(plan.id, changed_runs, changed_lifts, mobility)
+            loads = self._loads(plan, lifts)
+            if changed_runs or changed_lifts or mobility or loads:
+                self._plans.save_links(plan.id, changed_runs, changed_lifts, mobility, loads=loads)
+
+    def _loads(self, plan: Plan, lifts: Sequence[LiftingSession]) -> list[LiftingSession]:
+        """The planned lifts whose loads rise after the exercises done in full in Hevy."""
+        if self._workouts is None or not any(lift.hevy_workout_id for lift in lifts):
+            return []
+        since = plan.starts_on - timedelta(days=1)
+        workouts = {w.id: w for w in self._workouts.workouts(since)}
+        keys = {t.id: key for key, t in self._workouts.templates().items()}
+        results = {
+            lift.id: compare(lift, workouts[lift.hevy_workout_id], keys)
+            for lift in lifts
+            if lift.id is not None and lift.hevy_workout_id in workouts
+        }
+        return load_floors(lifts, results, self._today())
 
     def choices(self, garmin_id: int) -> LinkChoices:
         """The sessions of the activity's plan week that fit its type, by date, and its session

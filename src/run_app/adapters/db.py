@@ -834,17 +834,21 @@ class SqlPlanStore:
         runs: Sequence[RunSession],
         lifts: Sequence[LiftingSession],
         mobility: Sequence[MobilitySession] = (),
+        *,
+        loads: Sequence[LiftingSession] = (),
     ) -> None:
         """Store the linked activity and the state of each session, by its id, in one transaction.
 
         Only the active plan changes: when an approve came first, nothing does. An unknown id, or
         the id of a session of another plan, is skipped. A session with a hand mark stays
         completed. Every link goes to NULL first, so that an activity that moves from one session
-        to another does not break the unique index. A mobility session has a state only.
+        to another does not break the unique index. A mobility session has a state only. The
+        loads of `loads` rise, never fall, and only in a lift that is planned.
         """
         try:
             with Session(self._engine) as session, session.begin():
-                _write_links(session, plan_id, runs, lifts, mobility)
+                if _write_links(session, plan_id, runs, lifts, mobility):
+                    _raise_loads(session, plan_id, loads)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -1122,6 +1126,20 @@ def _write_links(
         ):
             row.state = m.state.value
     return True
+
+
+def _raise_loads(session: Session, plan_id: int, lifts: Sequence[LiftingSession]) -> None:
+    """Raise the load of each exercise at its position, in planned lifts of the plan only."""
+    for lift in lifts:
+        row = None if lift.id is None else session.get(PlanSessionRow, lift.id)
+        if row is None or row.plan_id != plan_id or row.state != SessionState.PLANNED.value:
+            continue
+        query = select(PlanExerciseRow).where(PlanExerciseRow.session_id == row.id)
+        stored = {one.position: one for one in session.scalars(query)}
+        for position, planned in enumerate(lift.exercises):
+            one = stored.get(position)
+            if one is not None and one.exercise == planned.exercise.value:
+                one.load_kg = max(one.load_kg, planned.load_kg)
 
 
 def _workouts_hold(session: Session, lifts: Sequence[LiftingSession]) -> bool:
