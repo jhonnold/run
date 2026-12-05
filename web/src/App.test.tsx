@@ -6184,7 +6184,7 @@ describe("Adjustments", () => {
     });
   });
 
-  it("shows a move by hand as Your change, under the Any trigger only", async () => {
+  it("shows a move by hand as Your change, with its Undo, under the Any trigger only", async () => {
     const thursday = { ...easy, id: 4, on: "2026-12-10" };
     const HAND: Adjustment = {
       ...APPLIED,
@@ -6197,6 +6197,7 @@ describe("Adjustments", () => {
       reason: "You moved this session from Thu Dec 10 to Fri Dec 11.",
       tries: 0,
       changes: [{ before: thursday, after: { ...thursday, on: "2026-12-11" } }],
+      undoable: true,
     };
     renderAt("/adjustments", { adjustments: logWith(HAND, APPLIED, FAILED) });
 
@@ -6211,8 +6212,11 @@ describe("Adjustments", () => {
       "Your change · Thu Dec 10",
       "Thu Dec 10 Easy run → Fri Dec 11" + HAND.reason,
       "1",
-      "Applied",
+      "AppliedUndo",
     ]);
+    expect(
+      within(hand).getByRole("button", { name: /^Undo/ }),
+    ).toBeInTheDocument();
     for (const option of ["session", "target", "review", "request"]) {
       fireEvent.change(screen.getByLabelText("Trigger"), {
         target: { value: option },
