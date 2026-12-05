@@ -849,6 +849,8 @@ def test_the_review_waits_with_no_row_and_no_call(
     weekly.manager.review()
 
     assert (weekly.store.list(), weekly.window.requests, weekly.proposer.requests) == ((), [], [])
+    # Only a plan that waits or a build that runs makes the review wait.
+    assert weekly.manager.waiting_for_plan() is (cause is _building)
 
 
 def test_a_review_that_waits_for_a_plan_runs_once_the_runner_decides() -> None:
@@ -858,16 +860,21 @@ def test_a_review_that_waits_for_a_plan_runs_once_the_runner_decides() -> None:
     weekly.builds.finish(build.id, BuildState.READY, NOW)
     proposal = Proposal(plan.weeks, plan.sessions, plan.lifts)
     pending = weekly.plans.add_pending(build.id, proposal, STARTS_ON, plan.baseline_weekly_m, NOW)
+    assert weekly.manager.next_review_at() == _at(day(3, 6), 20)
 
     weekly.manager.review()
 
     assert weekly.store.list() == ()
+    assert weekly.manager.waiting_for_plan()
     # Still waiting after the next Sunday, then rejected: one review, of the latest week.
     weekly.local_now = _at(day(3, 6), 21)
     weekly.manager.review()
     weekly.plans.reject(pending.id)
     weekly.manager.review()
     assert [row.trigger_on for row in weekly.store.list()] == [day(3, 6)]
+    # A new plan that waits after the review does not hold it: the week has its review.
+    weekly.plans.add_pending(build.id, proposal, STARTS_ON, plan.baseline_weekly_m, NOW)
+    assert not weekly.manager.waiting_for_plan()
 
 
 def test_the_row_holds_the_score_of_the_week() -> None:
