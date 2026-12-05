@@ -1327,6 +1327,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         weekly_target_m=row.weekly_target_m,
         mobility=tuple(_mobility(s) for s in sessions if s.kind == "mobility"),
         detail_through=row.detail_through,
+        rolled_from_id=row.rolled_from_id,
     )
 
 
@@ -2589,6 +2590,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     created_at=_to_db(at),
                     approved_at=_to_db(at),
                     weekly_target_m=old.weekly_target_m,
+                    rolled_from_id=plan_id,
                 )
                 session.add(row)
                 session.flush()

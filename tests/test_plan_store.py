@@ -2055,6 +2055,7 @@ def test_a_roll_replaces_the_maintenance_plan_with_its_next_4_weeks(
         roll.baseline_m,
         old.weekly_target_m,
     )
+    assert (new.rolled_from_id, old.rolled_from_id) == (old.id, None)
     assert [w.number for w in new.weeks] == [1, 2, 3, 4]
     # Weeks 1 to 3 are old weeks 2 to 4 with every link, manual flag, state and mark, the late
     # link too; week 4 is the added week.

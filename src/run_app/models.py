@@ -932,6 +932,8 @@ class Plan:
     mobility: tuple[MobilitySession, ...] = ()
     detail_through: int | None = None
     """The last week of the detail window. None: the default of the kind, from `window_end`."""
+    rolled_from_id: int | None = None
+    """The plan that a weekly review rolled this one from, copying its sessions to new ids."""
 
 
 @dataclass(frozen=True)

@@ -1587,6 +1587,7 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             at,
             tuple(replace(s, id=next(ids)) for s in (*kept.lifts, *added.lifts)),
             weekly_target_m=plan.weekly_target_m,
+            rolled_from_id=plan.id,
         )
         self._plans.plans[self._plans.plans.index(plan)] = replace(plan, state=PlanState.REPLACED)
         self._plans.plans.append(new)
