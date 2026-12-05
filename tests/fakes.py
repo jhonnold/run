@@ -42,6 +42,7 @@ from run_app.hevy import (
     HevyWorkout,
     RoutineDraft,
     RoutineSlot,
+    event_at,
 )
 from run_app.models import (
     Activity,
@@ -1928,9 +1929,10 @@ class FakeHevyClient:
         self, api_key: str, since: datetime, page: int
     ) -> tuple[list[HevyWorkout | DeletedWorkout], int]:
         self._call("workout_events", api_key, since, page)
-        size = self.events_per_page or max(len(self.known_events), 1)
-        pages = max(-(-len(self.known_events) // size), 1)
-        return self.known_events[(page - 1) * size : page * size], pages
+        known = [e for e in self.known_events if (at := event_at(e)) is None or at >= since]
+        size = self.events_per_page or max(len(known), 1)
+        pages = max(-(-len(known) // size), 1)
+        return known[(page - 1) * size : page * size], pages
 
 
 class FakeHevyWorkouts:

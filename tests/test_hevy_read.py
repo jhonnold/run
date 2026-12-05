@@ -1,6 +1,7 @@
 import logging
 import threading
-from datetime import UTC, date, datetime, time
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from sqlalchemy import Engine
@@ -36,12 +37,24 @@ def _local_midnight(day: date) -> datetime:
     return datetime.combine(day, time()).astimezone(UTC)
 
 
+class _Saved(SqlHevyStore):
+    """The store, noting the id of each event that a read saves."""
+
+    def __init__(self, engine: Engine) -> None:
+        super().__init__(engine)
+        self.saved: list[str] = []
+
+    def save_workouts(self, items: Sequence[HevyWorkout | DeletedWorkout], at: datetime) -> None:
+        self.saved.extend(item.id for item in items)
+        super().save_workouts(items, at)
+
+
 class _Reader:
     """A read manager on the test database, with a fake Hevy, linker and lock."""
 
     def __init__(self, engine: Engine, hevy: FakeHevyClient | None = None) -> None:
         self.hevy = hevy or FakeHevyClient()
-        self.store = SqlHevyStore(engine)
+        self.store = _Saved(engine)
         self.lock = threading.Lock()
         self.linker = FakeLinker(lock=self.lock)
         self.clock = FakeClock()
@@ -91,18 +104,54 @@ def test_with_no_active_plan_the_first_read_goes_back_the_backfill(reader: _Read
     assert reader.since() == [_local_midnight(TODAY - BACKFILL)]
 
 
-def test_a_read_over_the_page_cap_keeps_the_cursor_and_shows_why(reader: _Reader) -> None:
-    reader.hevy.known_events = [
-        a_workout(f"w{n}", datetime(2026, 11, 20, 12, n, tzinfo=UTC), 40)
-        for n in range(MAX_READ_PAGES + 1)
-    ]
+def _history(count: int) -> list[HevyWorkout]:
+    """`count` workouts edited an hour apart, newest first, as Hevy gives the events."""
+    first = datetime(2026, 11, 11, tzinfo=UTC)  # after the backfill
+    return [a_workout(f"w{n}", first + timedelta(hours=n), 40) for n in reversed(range(count))]
+
+
+def test_a_read_over_the_page_cap_stores_the_oldest_pages_and_moves_the_cursor_past_them(
+    reader: _Reader,
+) -> None:
+    history = _history(MAX_READ_PAGES + 1)
+    reader.hevy.known_events = history
     reader.hevy.events_per_page = 1
 
     reader.manager.read()
 
     assert len(reader.since()) == MAX_READ_PAGES
-    assert reader.store.read_state() == WorkoutRead(read_at=NOW, error=TOO_MANY_WORKOUTS)
-    assert len(reader.store.workouts(date(2026, 11, 1))) == MAX_READ_PAGES
+    oldest = history[2:]
+    assert reader.store.saved == [w.id for w in oldest]
+    since = oldest[0].updated_at - timedelta(seconds=1)
+    assert reader.store.read_state() == WorkoutRead(since, NOW, TOO_MANY_WORKOUTS)
+    # Events that come oldest first, against the assumption, never move the cursor.
+    reader.store.save_read(WorkoutRead())
+    reader.hevy.known_events = history[::-1]
+    reader.manager.read()
+    assert reader.store.read_state() == WorkoutRead(None, NOW, TOO_MANY_WORKOUTS)
+
+
+def test_a_long_history_is_read_in_full_over_runs_and_an_error_keeps_the_progress(
+    reader: _Reader,
+) -> None:
+    """700 events: each run stores the oldest it can, a failed run loses nothing, and the
+    third run that works reads the rest. No workout is stored twice."""
+    history = _history(700)
+    reader.hevy.known_events = history
+    reader.hevy.events_per_page = 10
+    reader.manager.read()
+    progress = reader.store.read_state().since
+    reader.hevy.fail["workout_events"] = HevyUnavailableError()
+    reader.manager.read()
+    assert reader.store.read_state().since == progress
+    del reader.hevy.fail["workout_events"]
+    reader.manager.read()
+    reader.manager.read()
+
+    assert set(reader.store.saved) == {w.id for w in history}
+    assert len(reader.store.saved) == 700 + 2  # each stop's second is read again, at no cost
+    assert len(reader.store.workouts(date(2026, 11, 10))) == 700
+    assert reader.store.read_state() == WorkoutRead(NOW - OVERLAP, NOW)
 
 
 @pytest.mark.parametrize(

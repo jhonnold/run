@@ -214,6 +214,12 @@ class DeletedWorkout:
     deleted_at: datetime | None
 
 
+def event_at(event: HevyWorkout | DeletedWorkout) -> datetime | None:
+    """The time of a workout event, which `since` filters on: the workout's `updated_at`, or
+    the time of the delete when Hevy gives it. ASSUMED, as the names are."""
+    return event.updated_at if isinstance(event, HevyWorkout) else event.deleted_at
+
+
 @dataclass(frozen=True)
 class WorkoutRead:
     """Where the next read of the Hevy workouts starts, when the last read ran, and why it

@@ -13,14 +13,17 @@ from run_app.errors import (
     HevyUnavailableError,
     HevyUnknownEventError,
 )
-from run_app.hevy import DeletedWorkout, HevyWorkout, StoredHevyKey, WorkoutRead
+from run_app.hevy import DeletedWorkout, HevyWorkout, StoredHevyKey, WorkoutRead, event_at
 from run_app.managers.hevy import RATE_LIMITED, RETRY, UNREACHABLE, ActivePlans
 
 logger = logging.getLogger(__name__)
 
 MAX_READ_PAGES = 30
-"""The most pages of workout events that one read takes."""
-TOO_MANY_WORKOUTS = "Hevy has more workouts than one read takes."
+"""The most pages of workout events that one read takes, apart from pages that come in while
+it reads."""
+TOO_MANY_WORKOUTS = "Hevy has more workouts than one read takes. The next read goes on."
+_SAME_SECOND = timedelta(seconds=1)
+"""Hevy takes `since` to the second, so a read that stops part way reads that second again."""
 BACKFILL = timedelta(days=28)
 """How far back the first read goes with no active plan."""
 OVERLAP = timedelta(minutes=5)
@@ -101,8 +104,10 @@ class HevyWorkoutManager:
     def read(self) -> None:
         """Read every workout event since the cursor, store them, and link.
 
-        The cursor moves on only after a read of every page. A failed read stores its reason
-        and changes nothing else: no workout is taken as gone. A rejected key or a rate limit
+        The cursor moves to the start of this read after a read of every page. With more pages
+        than one read takes, it stores the oldest pages and moves the cursor to the newest of
+        them, so the next read goes on from there. A failed read stores its reason and changes
+        nothing else: no workout is taken as gone. A rejected key or a rate limit
         also pauses the reads for RETRY. With no key, Hevy is not called. A restart reads at
         once from the stored cursor and forgets the pause.
         """
@@ -111,8 +116,9 @@ class HevyWorkoutManager:
         if key is None or (self._paused_until is not None and now < self._paused_until):
             return
         state = self._store.read_state()
+        since = state.since or self._first_since()
         try:
-            events, complete = self._events(key.api_key, state.since or self._first_since())
+            events, complete = self._events(key.api_key, since)
         except _READ_ERRORS as error:
             if isinstance(error, HevyKeyRejectedError | HevyRateLimitedError):
                 self._paused_until = now + RETRY
@@ -122,20 +128,24 @@ class HevyWorkoutManager:
         if complete:
             read = WorkoutRead(since=now - OVERLAP, read_at=now)
         else:
-            read = WorkoutRead(since=state.since, read_at=now, error=TOO_MANY_WORKOUTS)
+            read = WorkoutRead(_progress(events, state.since), now, TOO_MANY_WORKOUTS)
         if self._save(key, read, events, now):
             self._linker.link()
 
     def _events(self, api_key: str, since: datetime) -> tuple[list[WorkoutEvent], bool]:
-        """The events of every page, newest first, up to MAX_READ_PAGES pages, and whether that
-        was every page. No lock is held."""
-        found: list[WorkoutEvent] = []
-        page, page_count = 1, 1
-        while page <= min(page_count, MAX_READ_PAGES):
+        """The events of every page, newest first, and True. With more than MAX_READ_PAGES
+        pages, the events of the last MAX_READ_PAGES - 1 pages, the oldest, and False. Either
+        way it reads up to the last page, also when pages come in meanwhile. No lock is held."""
+        found, page_count = self._client.workout_events(api_key, since, 1)
+        complete = page_count <= MAX_READ_PAGES
+        if not complete:
+            found = []
+        page = 2 if complete else page_count - MAX_READ_PAGES + 2
+        while page <= page_count:
             events, page_count = self._client.workout_events(api_key, since, page)
             found.extend(events)
             page += 1
-        return found, page_count <= MAX_READ_PAGES
+        return found, complete
 
     def _first_since(self) -> datetime:
         """00:00 local of the start of the active plan, else of BACKFILL days ago, in UTC."""
@@ -160,3 +170,13 @@ class HevyWorkoutManager:
                 self._store.save_workouts(events, at)
             self._store.save_read(read)
         return True
+
+
+def _progress(events: Sequence[WorkoutEvent], since: datetime | None) -> datetime | None:
+    """Where the read after a part read starts: the second of the newest event read. Hevy gives
+    the events newest first (ASSUMED); when the times say otherwise, the cursor stays, so no
+    event is skipped."""
+    times = [at for e in events if (at := event_at(e)) is not None]
+    if not times or times != sorted(times, reverse=True):
+        return since
+    return times[0] - _SAME_SECOND
