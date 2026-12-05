@@ -5040,29 +5040,42 @@ describe("Adjustments", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the backend's refusal of an undo, and the dialog stays open", async () => {
-    const sentence =
-      "A later adjustment of Dec 5 changed the same sessions. Undo it first.";
-    const waiting = {
-      ...waitingWith([]),
-      undo: () => Promise.reject(new DecisionError(sentence)),
-    };
-    renderAt("/adjustments", { adjustments: logWith(UNDOABLE), waiting });
+  // Each sentence that the API can send with a refused undo.
+  it.each([
+    "No such adjustment.",
+    "This adjustment cannot be undone.",
+    "Another plan is active since this adjustment. Nothing changed.",
+    "A later adjustment of Dec 5 changed the same sessions. Undo it first.",
+    "A waiting proposal holds these sessions. Approve or reject it first.",
+    "The plan changed since the adjustment. Nothing changed.",
+    "A session would go back to a day that has passed. Nothing changed.",
+    "Each session of this adjustment is done or its day has passed. Nothing changed.",
+    "No pace zones. Nothing changed.",
+    "The undo would break hard days in week 3. Nothing changed.",
+  ])(
+    "shows the refusal of an undo, %s, and the dialog stays open",
+    async (sentence) => {
+      const waiting = {
+        ...waitingWith([]),
+        undo: () => Promise.reject(new DecisionError(sentence)),
+      };
+      renderAt("/adjustments", { adjustments: logWith(UNDOABLE), waiting });
 
-    fireEvent.click(
-      within(await table()).getByRole("button", { name: /^Undo/ }),
-    );
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+      fireEvent.click(
+        within(await table()).getByRole("button", { name: /^Undo/ }),
+      );
+      const dialog = screen.getByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
 
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      sentence,
-    );
-    expect(dialog).toBeInTheDocument();
-    expect(screen.queryByText(/^Undone:/)).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        sentence,
+      );
+      expect(dialog).toBeInTheDocument();
+      expect(screen.queryByText(/^Undone:/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    },
+  );
 
   it("shows the trigger limits in the runner's unit", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
