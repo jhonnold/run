@@ -1436,8 +1436,10 @@ def _finished(stores: ReviewStores, _: Plan, review: int) -> None:
         (None, Proposal((), (race(replace(WEEK_3_RACE, run_on=day(4, 5))),))),
         (None, Proposal((), (replace(design_plan().sessions[0], on=day(5, 1)),))),
         (None, Proposal((), (), (replace(design_plan().lifts[0], on=day(2, 0)),))),
+        # Week 4 alone after another review moved the window to week 3.
+        (_window_moved, Proposal((), _week_3_and_4().sessions[5:], _week_3_and_4().lifts)),
     ],
-    ids=["replaced", "window moved", "not running", "race", "week 5", "week 2"],
+    ids=["replaced", "window moved", "not running", "race", "week 5", "week 2", "week 4 only"],
 )
 def test_a_weekly_review_of_a_plan_that_changed_writes_nothing(
     migrated_engine: Engine,
@@ -1500,3 +1502,52 @@ def test_a_weekly_review_extends_a_window_stored_as_2_as_the_default_window(
     reviews.extend(review, plan.id, None, 4, added=_week_3_and_4(), reason="")
 
     assert _active(plans).detail_through == 4
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_weekly_review_extends_no_maintenance_plan(migrated_engine: Engine, *, sql: bool) -> None:
+    """A maintenance plan with empty weeks 3 and 4: only an event plan has a window that slides."""
+    builds, plans, reviews = _review_stores(migrated_engine, sql=sql)
+    proposal = design_plan()
+    pending = plans.add_pending(
+        _built(builds, PlanKind.MAINTENANCE), proposal, STARTS_ON, BASELINE_M, AT
+    )
+    plan = plans.approve(pending.id, AT, proposal)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-2", plan.id, AT)
+    assert review is not None
+
+    with pytest.raises(PlanChangedError):
+        reviews.extend(review, plan.id, None, 4, added=_week_3_and_4(), reason="")
+
+    assert _active(plans) == plan
+
+
+def test_a_weekly_review_extends_no_plan_while_a_build_runs(migrated_engine: Engine) -> None:
+    """A rebuild that started during the review's call would land against the old window."""
+    stores = _review_stores(migrated_engine, sql=True)
+    builds, plans, reviews = stores
+    plan, review = _reviewed(migrated_engine, stores)
+    builds.start(HALF, AT, base_plan_id=plan.id)
+
+    with pytest.raises(PlanChangedError):
+        reviews.extend(review, plan.id, None, 4, added=_week_3_and_4(), reason="")
+
+    assert _active(plans) == plan
+
+
+def test_a_weekly_review_that_the_database_refuses_is_not_a_reviewed_week(
+    migrated_engine: Engine,
+) -> None:
+    """Only the unique key means that the week has its review: a row that breaks another rule,
+    such as a NOT NULL column, is a fault."""
+    reviews = SqlWeeklyReviewStore(migrated_engine)
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TRIGGER refuse BEFORE INSERT ON adjustment BEGIN "
+                "SELECT RAISE(ABORT, 'NOT NULL constraint failed: adjustment.note'); END"
+            )
+        )
+
+    with pytest.raises(DatabaseUnavailableError):
+        reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-2", 1, AT)

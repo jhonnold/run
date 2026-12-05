@@ -1897,8 +1897,11 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                 session.add(row)
                 session.flush()
                 return row.id
-        except IntegrityError:
-            return None
+        except IntegrityError as error:
+            # Only the unique key means that the week was reviewed; any other refusal is a fault.
+            if "trigger_key" in str(error.orig):
+                return None
+            raise DatabaseUnavailableError from error
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -1917,9 +1920,9 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         one transaction. The sessions of the other weeks stay as they are, with their ids.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active event plan,
-        its window is not `detail_through_before` any more, the review is not running, a session
-        is not in an entering week or is a race, or an entering week has a session that code did
-        not place.
+        its window is not `detail_through_before` any more, a build runs, the review is not
+        running, a session is not in an entering week or is a race, or an entering week has a
+        session that code did not place.
         """
         try:
             with Session(self._engine) as session, session.begin():
@@ -1929,10 +1932,14 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                 )
                 plan = session.get(PlanRow, plan_id)
                 review = session.get(AdjustmentRow, adjustment_id)
+                build = session.scalars(
+                    select(PlanBuildRow.state).order_by(PlanBuildRow.id.desc()).limit(1)
+                ).first()
                 if (
                     plan is None
                     or plan.state != PlanState.ACTIVE.value
                     or plan.kind != PlanKind.EVENT.value
+                    or build == BuildState.RUNNING.value
                     or (plan.detail_through or DETAIL_WEEKS)
                     != (detail_through_before or DETAIL_WEEKS)
                     or review is None
