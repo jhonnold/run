@@ -11,6 +11,8 @@ from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adjustments import (
     added_failures,
     apply_moves,
+    apply_proposal,
+    change_possible,
     changed_sessions,
     changed_weeks,
     classify,
@@ -70,6 +72,7 @@ from run_app.models import (
     ReviewLap,
     RunSession,
     RunType,
+    SessionEdit,
     SessionMove,
     SessionState,
     SyncAttempt,
@@ -274,6 +277,135 @@ def test_a_move_is_possible_only_to_a_later_day_of_the_week() -> None:
     assert not move_possible([sunday], day(1, 5))
     assert move_possible([thursday], TODAY)
     assert not move_possible([], TODAY)
+
+
+def test_a_run_after_today_can_change_when_no_session_can_move() -> None:
+    sunday = _plan().sessions[4]
+    tuesday = _week_1(_plan()).sessions[0]
+
+    assert change_possible([sunday], day(1, 5))
+    assert not move_possible([sunday], day(1, 5))
+    assert not change_possible([sunday], day(1, 6))
+    assert not change_possible([tuesday], day(1, 6))
+    assert change_possible([tuesday], day(1, 5))
+
+
+def test_a_session_that_a_waiting_proposal_changes_is_held() -> None:
+    plan = _plan()
+    thursday = plan.sessions[THU]
+
+    movable = movable_sessions(plan, TODAY, _pace(plan), held={thursday.id or 0})
+
+    assert movable == tuple(s for s in movable_sessions(plan, TODAY, _pace(plan)) if s != thursday)
+
+
+def _edited(*edits: SessionEdit, moves: tuple[SessionMove, ...] = ()) -> tuple[Plan, Proposal]:
+    """The design plan on Wednesday of week 1, and the edits applied. The numbers: 1 Wednesday's
+    threshold run (today), 2 Thursday's easy run, 3 Friday's lift, 4 Saturday's easy run, 5
+    Sunday's long run, then week 2: 6 Tuesday's easy run, 7 Wednesday's interval run."""
+    plan = _plan()
+    movable = movable_sessions(plan, TODAY, _pace(plan))
+    return plan, apply_proposal(plan, movable, AdjustmentProposal(moves, "-", edits), TODAY, MILES)
+
+
+def test_an_edit_shortens_a_run_in_place_and_its_week_follows() -> None:
+    plan, after = _edited(SessionEdit(2, 3 * MILE_M))
+    thursday, week = plan.sessions[THU], plan.weeks[0]
+
+    assert after.sessions[THU] == replace(thursday, distance_m=3 * MILE_M)
+    assert after.sessions[:THU] + after.sessions[THU + 1 :] == (
+        plan.sessions[:THU] + plan.sessions[THU + 1 :]
+    )
+    # Week 1 had 26 mi of runs and a volume of 26 mi: both lose the mile.
+    assert after.weeks[0] == replace(week, volume_m=pytest.approx(25 * MILE_M))
+    assert (after.weeks[1:], after.lifts) == (plan.weeks[1:], plan.lifts)
+    assert classify(plan, after) is AdjustmentKind.MAJOR
+    assert major_rules(plan, after) == {VOLUME}
+    assert changed_sessions(plan, after) == (AdjustedSession(thursday, after.sessions[THU]),)
+    assert _edited(SessionEdit(2, MILE_M))[1].sessions[THU].distance_m == MILE_M
+
+
+def test_a_shorter_long_run_sets_the_long_run_of_its_week() -> None:
+    plan, after = _edited(SessionEdit(5, 7 * MILE_M))
+
+    assert after.sessions[SUN].distance_m == 7 * MILE_M
+    assert after.weeks[0].long_run_m == 7 * MILE_M
+    assert major_rules(plan, after) == {VOLUME, LONG_RUN}
+
+
+def test_a_hard_session_made_easy_keeps_its_stored_distance_at_the_same_tenth() -> None:
+    """5.96 mi is 6.0 mi at the one decimal that the prompt shows."""
+    plan, after = _edited(SessionEdit(7, 5.96 * MILE_M, easy=True))
+    interval = plan.sessions[6]
+
+    assert after.sessions[6] == replace(
+        interval, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description=""
+    )
+    assert after.weeks == plan.weeks
+    assert major_rules(plan, after) == {GOAL}
+
+
+def test_a_session_can_move_and_get_shorter_in_one_proposal() -> None:
+    plan, after = _edited(SessionEdit(2, 3 * MILE_M), moves=(SessionMove(2, FRI),))
+
+    assert after.sessions[THU] == replace(plan.sessions[THU], on=day(1, 4), distance_m=3 * MILE_M)
+
+
+def test_the_week_keeps_its_volume_match_after_an_edit() -> None:
+    """The sessions of week 1 are 91% of its volume, inside the 10%. After a 5 mi cut, a volume
+    lowered by the same 5 mi would put them outside; a volume that scales keeps the 9%."""
+    plan = _plan(with_week(design_plan(), 1, volume_mi=26 / 0.91))
+    movable = movable_sessions(plan, TODAY, _pace(plan))
+    edit = AdjustmentProposal((), "-", (SessionEdit(5, 3 * MILE_M),))
+
+    after = apply_proposal(plan, movable, edit, TODAY, MILES)
+
+    def matches(proposal: Proposal) -> bool:
+        return not [f for f in check(proposal, context()) if f.guardrail is Guardrail.VOLUME_MATCH]
+
+    assert matches(_proposal(plan))
+    assert matches(after)
+    assert after.weeks[0].volume_m == pytest.approx(plan.weeks[0].volume_m * 21 / 26)
+
+
+@pytest.mark.parametrize(
+    ("edits", "message"),
+    [
+        pytest.param([SessionEdit(3, 1000)], "Session 3 is a lifting session: it may", id="lift"),
+        pytest.param([SessionEdit(1, 1000)], "Session 1 is today: only a session", id="today"),
+        pytest.param([SessionEdit(2, 4.1 * MILE_M)], "Session 2 may only get shorter", id="longer"),
+        pytest.param([SessionEdit(2, 0)], "Session 2 may not get shorter than 1 mi", id="zero"),
+        pytest.param(
+            [SessionEdit(2, -MILE_M)], "Session 2 may not get shorter than 1", id="below 0"
+        ),
+        pytest.param([SessionEdit(2, 0.999 * MILE_M)], "Session 2 may not get", id="under 1 mi"),
+        pytest.param(
+            [SessionEdit(5, 8 * MILE_M, easy=True)],
+            "Session 5 is not a hard session: only a hard session can become easy",
+            id="easy long run",
+        ),
+        pytest.param([SessionEdit(2, 4.04 * MILE_M)], "Session 2 does not change", id="no change"),
+        pytest.param(
+            [SessionEdit(2, 3 * MILE_M), SessionEdit(2, 2 * MILE_M)],
+            "Session 2 is changed twice",
+            id="twice",
+        ),
+        pytest.param([SessionEdit(11, 1000)], "Session 11 is not a number", id="index over"),
+        pytest.param([], "Give at least one change", id="nothing"),
+    ],
+)
+def test_an_edit_that_breaks_a_rule_is_refused(edits: list[SessionEdit], message: str) -> None:
+    with pytest.raises(InvalidProposalError, match=message):
+        _edited(*edits)
+
+
+def test_the_missed_session_of_the_trigger_may_only_move() -> None:
+    plan = _week_1(_plan())
+    movable = movable_sessions(plan, TODAY, _missed(plan))
+    edit = AdjustmentProposal((), "-", (SessionEdit(1, 1000),))
+
+    with pytest.raises(InvalidProposalError, match="Session 1 was missed: it may only move"):
+        apply_proposal(plan, movable, edit, TODAY, MILES)
 
 
 def _swap(proposal: Proposal, session: RunSession) -> Proposal:

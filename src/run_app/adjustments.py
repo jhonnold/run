@@ -9,7 +9,7 @@ which rules of the specification make it major.
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 from math import fsum
@@ -20,6 +20,7 @@ from run_app.models import (
     AdjustedSession,
     AdjustmentKind,
     AdjustmentProposal,
+    DistanceUnit,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
@@ -31,12 +32,15 @@ from run_app.models import (
     Proposal,
     RunSession,
     RunType,
+    SessionEdit,
     SessionState,
+    SkeletonWeek,
     Trigger,
     WeekChange,
     Weekday,
 )
-from run_app.plan import week_of
+from run_app.plan import ZONE_OF, week_of
+from run_app.units import meters_per
 
 DAYS = list(Weekday)
 
@@ -87,14 +91,21 @@ def _rescheduled(session: PlanSession, today: date, trigger: Trigger) -> bool:
     )
 
 
-def movable_sessions(plan: Plan, today: date, trigger: Trigger) -> tuple[PlanSession, ...]:
+def movable_sessions(
+    plan: Plan, today: date, trigger: Trigger, held: Collection[int] = frozenset()
+) -> tuple[PlanSession, ...]:
     """The sessions that an adjustment may move, in date order, runs first on a day. A completed,
     partial or skipped session, a linked or marked one, a race, and every other session before
-    today stay where they are. Of the missed sessions, only the trigger's own may move."""
+    today stay where they are. Of the missed sessions, only the trigger's own may move. The
+    sessions with an id in `held`, which a waiting proposal changes, stay too."""
     sessions: list[PlanSession] = [*plan.sessions, *plan.lifts]
     return tuple(
         sorted(
-            (s for s in sessions if _open(s, today) or _rescheduled(s, today, trigger)),
+            (
+                s
+                for s in sessions
+                if (_open(s, today) or _rescheduled(s, today, trigger)) and s.id not in held
+            ),
             key=lambda s: s.on,
         )
     )
@@ -106,6 +117,14 @@ def move_possible(movable: Sequence[PlanSession], today: date) -> bool:
         day > today and day != s.on
         for s in movable
         for day in (_monday(s.on) + timedelta(days=n) for n in range(7))
+    )
+
+
+def change_possible(movable: Sequence[PlanSession], today: date) -> bool:
+    """Whether some session can move, or some run session after today can get shorter. The
+    trigger's own missed session is before today, so it may only move."""
+    return move_possible(movable, today) or any(
+        isinstance(s, RunSession) and s.on > today for s in movable
     )
 
 
@@ -147,6 +166,103 @@ def apply_moves(
             msg = f"{s.on:%A} already has a run. Move that run too, or pick a day with no run."
             raise InvalidProposalError(msg)
     return Proposal(plan.weeks, sessions, tuple(at(s) for s in plan.lifts))
+
+
+def apply_proposal(
+    plan: Plan,
+    movable: Sequence[PlanSession],
+    proposal: AdjustmentProposal,
+    today: date,
+    unit: DistanceUnit,
+) -> Proposal:
+    """The whole plan with the moves, then the edits, and the skeleton weeks that follow them.
+
+    An edit may only make a run session after today shorter, at the one decimal of the runner's
+    unit and to 1 unit at least, or make a hard session an easy run. A lift and the trigger's
+    missed session may only move. Raise `InvalidProposalError`, with a sentence for Claude, on
+    any other edit."""
+    if not proposal.moves and not proposal.edits:
+        msg = "Give at least one change."
+        raise InvalidProposalError(msg)
+    moved = (
+        apply_moves(plan, movable, proposal, today)
+        if proposal.moves
+        else Proposal(plan.weeks, plan.sessions, plan.lifts)
+    )
+    edited: dict[int, RunSession] = {}
+    for edit in proposal.edits:
+        if not 1 <= edit.index <= len(movable):
+            msg = f"Session {edit.index} is not a number from the list."
+            raise InvalidProposalError(msg)
+        session = movable[edit.index - 1]
+        if (session.id or 0) in edited:
+            msg = f"Session {edit.index} is changed twice."
+            raise InvalidProposalError(msg)
+        now = next((s for s in moved.sessions if s.id == session.id), None)
+        edited[session.id or 0] = _edit(session, now, edit, today, unit)
+    sessions = tuple(edited.get(s.id or 0, s) for s in moved.sessions)
+    return follow_weeks(plan, Proposal(moved.weeks, sessions, moved.lifts))
+
+
+def _edit(
+    session: PlanSession,
+    now: RunSession | None,
+    edit: SessionEdit,
+    today: date,
+    unit: DistanceUnit,
+) -> RunSession:
+    """The session as it is after the moves, `now`, with the edit."""
+    n = edit.index
+    if isinstance(session, LiftingSession) or now is None:
+        msg = f"Session {n} is a lifting session: it may only move."
+        raise InvalidProposalError(msg)
+    if session.state is SessionState.MISSED:
+        msg = f"Session {n} was missed: it may only move."
+        raise InvalidProposalError(msg)
+    if session.on <= today:
+        msg = f"Session {n} is today: only a session after today may change."
+        raise InvalidProposalError(msg)
+    per = meters_per(unit)
+    old, new = round(session.distance_m / per, 1), round(edit.distance_m / per, 1)
+    if new > old:
+        msg = f"Session {n} may only get shorter."
+        raise InvalidProposalError(msg)
+    if edit.distance_m < per:
+        msg = f"Session {n} may not get shorter than 1 {unit}."
+        raise InvalidProposalError(msg)
+    if edit.easy and session.run_type not in HARD_RUNS:
+        msg = f"Session {n} is not a hard session: only a hard session can become easy."
+        raise InvalidProposalError(msg)
+    if new == old and not edit.easy:
+        msg = f"Session {n} does not change."
+        raise InvalidProposalError(msg)
+    distance = session.distance_m if new == old else edit.distance_m
+    if not edit.easy:
+        return replace(now, distance_m=distance)
+    easy = RunType.EASY
+    return replace(now, distance_m=distance, run_type=easy, pace_zone=ZONE_OF[easy], description="")
+
+
+def follow_weeks(plan: Plan, after: Proposal) -> Proposal:
+    """`after` with each skeleton week whose run distance changed following its sessions. Its
+    volume scales with the run distance of the week, so the gap between the sessions and the
+    volume keeps its share and `volume_match` stays as it was. Its long run becomes the distance
+    of its long run when that changed. No other week and no other field changes."""
+    old, new = _run_volume(plan, plan.sessions), _run_volume(plan, after.sessions)
+    longs = {
+        week_of(plan.starts_on, a.on): a.distance_m
+        for b, a in zip(plan.sessions, after.sessions, strict=True)
+        if a.run_type is RunType.LONG and a.distance_m != b.distance_m
+    }
+
+    def follow(week: SkeletonWeek) -> SkeletonWeek:
+        before, now = old.get(week.number, 0.0), new.get(week.number, 0.0)
+        if before <= 0 or now == before:
+            return week
+        volume = week.volume_m * now / before
+        return replace(week, volume_m=volume, long_run_m=longs.get(week.number, week.long_run_m))
+
+    return replace(after, weeks=tuple(follow(w) for w in after.weeks))
 
 
 def classify(before: Plan, after: Proposal) -> AdjustmentKind:
