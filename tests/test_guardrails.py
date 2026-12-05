@@ -870,8 +870,7 @@ def test_a_disrupted_week_keeps_every_rule_but_three() -> None:
             id="second hard session",
         ),
         pytest.param(
-            # As long as the long run: a shorter one would pass the volume match here.
-            with_run(maintenance_plan(), day(2, 5), RunType.LONG, 7.5),
+            with_run(maintenance_plan(), day(2, 5), RunType.LONG, 2.5),
             maintenance_context(),
             day(2, 0),
             Guardrail.LONG_RUN_DAY,
