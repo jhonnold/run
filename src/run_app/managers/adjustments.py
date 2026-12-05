@@ -503,7 +503,10 @@ class AdjustmentManager:
         today = self._local_now().date()
         self._sweep(today)
         row = self._store.get(adjustment_id)
-        if row is None or row.status is not AdjustmentStatus.RUNNING or row.note is None:
+        if row is None or row.status is not AdjustmentStatus.RUNNING:
+            return
+        if row.note is None:
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
             return
         plan, zones = self._plans.active(), self._zones.current()
         if plan is None or plan.id != row.plan_id:

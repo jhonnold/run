@@ -2104,6 +2104,20 @@ def test_a_note_runs_once_the_sweep_ends_an_expired_proposal_that_holds_its_sess
     )
 
 
+def test_a_request_with_no_text_fails_with_no_call() -> None:
+    adjust = Adjust(VALID)
+    adjustment_id = adjust.manager.ask(SWAP)
+    row = adjust.store.rows[adjustment_id]
+    adjust.store.rows[adjustment_id] = replace(row, note=None)
+
+    adjust.manager.run_request(adjustment_id)
+
+    failed = adjust.store.get(adjustment_id)
+    assert failed is not None
+    assert (failed.status, failed.reason, failed.tries) == (AdjustmentStatus.FAILED, UNEXPECTED, 0)
+    assert adjust.proposer.requests == []
+
+
 def _no_plan(adjust: Adjust) -> None:
     adjust.plans.plans.clear()
 
