@@ -748,6 +748,11 @@ def test_a_started_disruption_ends_early_and_its_past_days_stay() -> None:
         disrupt.manager.delete(1)
     disrupt.today = thursday
     early = replace(saved.disruption, ends_on=thursday)
+    # The runner ran Tuesday's reduced run, and Wednesday's was missed.
+    [plan] = disrupt.plans.plans
+    ran = replace(plan.sessions[0], state=SessionState.COMPLETED, activity=a_run(1, 8))
+    missed = replace(plan.sessions[1], state=SessionState.MISSED)
+    disrupt.plans.plans[0] = replace(plan, sessions=(ran, missed, *plan.sessions[2:]))
 
     edited = disrupt.manager.edit(1, early)
 
@@ -761,15 +766,22 @@ def test_a_started_disruption_ends_early_and_its_past_days_stay() -> None:
     past = [c for c in old_row.changes if c.after is not None and c.after.on < thursday]
     assert len(past) == 3
     assert [c for c in new_row.changes if c.after is not None and c.after.on < thursday] == past
-    # Monday to Wednesday stay reduced; Thursday stays in the range; the weekend comes back.
+    # Monday to Wednesday stay as they are; Thursday stays in the range; the weekend comes back.
     [plan] = disrupt.plans.plans
-    reduced = {s.id: s for s in _after(_plan(), WEEK_1)}
+    reduced = {s.id: s for s in _after(_plan(), WEEK_1)} | {1: ran, 2: missed}
     expected = [
         reduced[s.id] if s.on <= thursday else s for s in (*_plan().sessions, *_plan().lifts)
     ]
     assert [*plan.sessions, *plan.lifts] == expected
     with pytest.raises(DisruptionRefusedError, match=HAS_STARTED):
         disrupt.manager.delete(1)
+    # A delete is refused once it has started; a second edit puts back from today on only.
+    off = disrupt.manager.edit(1, replace(early, mode=OFF))
+    [plan] = disrupt.plans.plans
+    assert [*plan.sessions, *plan.lifts] == [
+        s if s.on < thursday else _after(_plan(), off.disruption, thursday)[i]
+        for i, s in enumerate(expected)
+    ]
 
 
 def test_a_new_reason_changes_no_session_and_starts_no_proposal() -> None:
