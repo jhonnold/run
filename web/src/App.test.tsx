@@ -2964,6 +2964,11 @@ describe("a move by hand", () => {
     expect(screen.queryByRole("status")).toBeNull();
     // A refusal may come from a plan that changed since the page loaded.
     expect(loads).toBe(2);
+    // Escape takes effect once the refusal has settled: `useEscape` swaps its handler in a
+    // passive effect, after the alert shows.
+    await act(async () => {
+      await Promise.resolve();
+    });
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
