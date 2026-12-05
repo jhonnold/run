@@ -19,6 +19,7 @@ from run_app.models import (
     Trigger,
     TriggerKind,
 )
+from run_app.weekly_review import reviewed_monday
 from tests.plans import HALF, STARTS_ON, day, design_plan
 
 REASON = "Moved Thursday's easy run to Friday after the missed threshold run."
@@ -191,3 +192,29 @@ def test_the_log_says_whether_the_job_checks_the_triggers(
         body = client.get("/api/adjustments").json()
 
     assert (body["adjustments"], body["job_on"]) == ([], job == "1")
+
+
+def test_the_next_weekly_review_is_on_sunday_at_8_pm_and_waits_for_a_new_plan(
+    migrated_engine: Engine,
+) -> None:
+    """The app's own manager reads the real time: the plan starts on the latest reviewed Monday,
+    and a new plan waits for approval."""
+    now = datetime.now(UTC)
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    with TestClient(build_app()) as client:
+        alone = client.get("/api/weekly-review").json()
+        for approve in (True, False):
+            build = builds.start(HALF, now)
+            builds.finish(build.id, BuildState.READY, now)
+            monday = reviewed_monday(datetime.now())  # noqa: DTZ005 - the review's local time
+            plan = plans.add_pending(build.id, design_plan(), monday, 0, now)
+            if approve:
+                plans.approve(plan.id, now)
+        waiting = client.get("/api/weekly-review").json()
+
+    next_at = datetime.fromisoformat(alone["next_at"])
+    assert alone["next_at"].endswith("Z")
+    local = next_at.astimezone()
+    assert (local.weekday(), local.hour, local.minute) == (6, 20, 0)
+    assert now < next_at <= now + timedelta(days=7)
+    assert (alone["waiting_for_plan"], waiting["waiting_for_plan"]) == (False, True)

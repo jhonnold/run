@@ -24,6 +24,7 @@ from run_app.adapters.db import (
     SqlSchemaProbe,
     SqlSettingsStore,
     SqlSyncLog,
+    SqlWeeklyReviewStore,
     create_db_engine,
     upgrade_to_head,
 )
@@ -51,6 +52,7 @@ from run_app.api import (
     predictions,
     recovery,
     settings,
+    weekly_review,
 )
 from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
@@ -77,6 +79,7 @@ from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sync import SyncManager
+from run_app.managers.weekly_review import WeeklyReviewManager
 
 
 def _proposer() -> ClaudeProposer | GeneratedProposer:
@@ -136,6 +139,32 @@ def _adjustment_manager(
     )
     manager.abandon_running()
     return manager
+
+
+def _weekly_review_manager(  # noqa: PLR0913 - a review reads from each of them
+    engine: Engine,
+    proposer: ClaudeProposer | GeneratedProposer,
+    *,
+    plans: PlanManager,
+    baseline: BaselineManager,
+    zones: PaceZoneManager,
+    settings: SettingsManager,
+) -> WeeklyReviewManager:
+    """The weekly review. The plan manager builds and approves a maintenance plan that ran out."""
+    return WeeklyReviewManager(
+        proposer,
+        proposer,
+        SqlWeeklyReviewStore(engine),
+        SqlPlanStore(engine),
+        builds=SqlPlanBuildStore(engine),
+        activities=SqlActivityStore(engine),
+        baseline=baseline,
+        zones=zones,
+        settings=settings,
+        restart=plans,
+        local_now=datetime.now,
+        now=partial(datetime.now, UTC),
+    )
 
 
 async def _cancel(task: "asyncio.Task[None] | None") -> None:
@@ -234,6 +263,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.adjustment_manager = adjustment_manager = _adjustment_manager(
         engine, proposer, review_manager, pace_zone_manager, settings_manager
     )
+    # After the adjustment manager, which fails a review that a restart stopped.
+    app.state.weekly_review_manager = _weekly_review_manager(
+        engine,
+        proposer,
+        plans=plan_manager,
+        baseline=baseline_manager,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+    )
     app.state.review_manager = review_manager
     app.state.hevy_manager = hevy_manager = HevyManager(
         _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
@@ -294,6 +332,7 @@ def build_app() -> FastAPI:
     app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
     app.include_router(adjustments.router, prefix="/api")
+    app.include_router(weekly_review.router, prefix="/api")
     app.include_router(links.router, prefix="/api")
     app.include_router(hevy.router, prefix="/api")
     app.include_router(recovery.router, prefix="/api")
