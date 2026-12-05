@@ -259,6 +259,16 @@ def test_a_hevy_workout_follows_a_manual_garmin_link_of_its_time_and_a_removed_o
         "short": ("w1", None),
         "long": (None, None),
     }
+    # The workout is from the routine of the short lift: the hand link still wins.
+    lifts = [replace(SHORT, id=1), replace(manual, id=2)]
+    routine = [done("w1", FRI, 20, "r1", hour=17)]
+    slot = {"r1": RoutineSlot(FRI, 0)}
+    hevy = link_workouts(lifts, routine, slot, frozenset(), starts_on=STARTS_ON, tz=CHICAGO)
+    found = link_sessions([], hevy, [GARMIN], FRI, workouts=routine)[1]
+    assert [(s.hevy_workout_id, s.state) for s in found] == [
+        (None, SessionState.PLANNED),
+        ("w1", SessionState.COMPLETED),
+    ]
 
 
 def test_a_choice_by_hand_links_the_workout_manually_and_a_removal_unplans_it() -> None:

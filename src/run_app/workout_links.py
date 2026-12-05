@@ -117,7 +117,7 @@ def link_workouts(  # noqa: PLR0913 - the plan's first day and the time zone are
         for i, lift in enumerate(lifts)
         if lift.on == local_date(w, tz)
     )
-    for pairs in (sorted(by_routine), by_hand, by_date):
+    for pairs in (by_hand, sorted(by_routine), by_date):
         for _, _, workout_id, *_, i in pairs:
             if i not in links and workout_id not in taken:
                 links[i] = (workout_id, False)
