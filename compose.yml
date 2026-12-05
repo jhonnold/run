@@ -1,0 +1,49 @@
+# The app in one container: `docker compose up -d --build`. See "Container" in README.md.
+# Compose reads RUN_PORT, RUN_CLAUDE_LOGIN, RUN_IMAGE_TAG and TZ from the shell or from .env.
+# The app's RUN_* variables reach the container only through the optional .env, so that an
+# unset one keeps the app's default instead of an empty value.
+name: run
+
+services:
+  app:
+    build: .
+    image: run:${RUN_IMAGE_TAG:-local}
+    # The app spawns the Claude CLI. An init process reaps it and passes on stop signals.
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # The weekly review runs on Sunday at 20:00 in this time zone. Unset, it is UTC.
+      TZ: ${TZ:-UTC}
+    ports:
+      # Loopback only. The homelab deploy publishes it for its reverse proxy.
+      - "127.0.0.1:${RUN_PORT:-8000}:8000"
+    volumes:
+      # The database, the Garmin token cache and the working directory of Claude calls.
+      - run-data:/data
+      # The Claude login. A name is a named volume; a path is a host directory, which the CLI
+      # writes to when it refreshes the login.
+      - ${RUN_CLAUDE_LOGIN:-claude-login}:/claude
+    healthcheck:
+      # urlopen raises on a 503, which /api/health answers when the database cannot be read.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  run-data:
+  claude-login:
