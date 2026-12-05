@@ -83,6 +83,9 @@ const MAJOR_PORT = 8132;
 // its plan.
 const ASK_PORT = 8134;
 const DISRUPT_PORT = 8135;
+// The sick spec has its own server and database. Only the link job runs: it skips the sick days
+// before it links, so no day of the sick entry becomes missed.
+const SICK_PORT = 8136;
 
 // The recovery spec has its own server and database: an event plan whose goal event was
 // yesterday. Its recovery job is on, and off in the other servers.
@@ -146,6 +149,7 @@ export default defineConfig({
         "hand.spec.ts",
         "disrupt.spec.ts",
         "health.spec.ts",
+        "sick.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -214,6 +218,11 @@ export default defineConfig({
       testMatch: "health.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(HEALTH_PORT)}` },
     },
+    {
+      name: "sick",
+      testMatch: "sick.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(SICK_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -244,5 +253,9 @@ export default defineConfig({
       RUN_HEVY_SEND: "off",
     }),
     server(HEALTH_PORT, "fake", "seed_health.py", NO_ADJUST),
+    server(SICK_PORT, "fake", "seed_sick.py", {
+      ...NO_ADJUST,
+      RUN_HEVY_SEND: "off",
+    }),
   ],
 });
