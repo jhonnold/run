@@ -11534,6 +11534,32 @@ describe("Sick pages", () => {
     expect(within(week2).queryByText("Ramp")).toBeNull();
   });
 
+  it("logs sick from the Disruptions page, and the list reads again", async () => {
+    const list = vi.fn(() =>
+      Promise.resolve({ disruptions: [], limits: DISRUPTION_LIMITS }),
+    );
+    renderAt("/disruptions", {
+      disruptions: disruptionsWith([], { list }),
+      now: WEDNESDAY,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Log sick" }));
+    const dialog = screen.getByRole("dialog", { name: "I'm sick" });
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    const lists = list.mock.calls.length;
+    fireEvent.click(save);
+
+    const card = await screen.findByRole("region", { name: "Sick entry" });
+    expect(card).toHaveTextContent("Sick · Day 1");
+    expect(screen.queryByRole("button", { name: "Log sick" })).toBeNull();
+    await waitFor(() => {
+      expect(list.mock.calls.length).toBeGreaterThan(lists);
+    });
+  });
+
   it("logs sick from the phone menu, and names a sick row in the log", async () => {
     renderAt("/", { now: WEDNESDAY });
 
