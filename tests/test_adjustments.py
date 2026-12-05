@@ -3769,17 +3769,34 @@ def _with_range(adjust: Adjust, disruption: Disruption) -> Adjust:
     return adjust
 
 
+def _with_lift() -> FakePlanStore:
+    """The seed plan with a lifting session on Tuesday of week 3, the second movable session."""
+    lift = replace(design_plan().lifts[0], on=day(3, 1), id=99)
+    return FakePlanStore(FakePlanBuildStore(), replace(_seed_plan(), lifts=(lift,)))
+
+
 @pytest.mark.parametrize(
-    ("answer", "mode"),
-    [(VALID, DisruptionMode.OFF), (THRESHOLD_TO_FRIDAY, DisruptionMode.REDUCED)],
-    ids=["a run into an off range", "a hard session into a reduced range"],
+    ("answer", "mode", "plans"),
+    [
+        (VALID, DisruptionMode.OFF, None),
+        (THRESHOLD_TO_FRIDAY, DisruptionMode.REDUCED, None),
+        (THRESHOLD_TO_FRIDAY, DisruptionMode.REDUCED, _with_lift),
+    ],
+    ids=[
+        "a run into an off range",
+        "a hard session into a reduced range",
+        "a lift into a reduced range",
+    ],
 )
 def test_a_trigger_cannot_move_a_session_into_a_disruption(
-    answer: AdjustmentProposal, mode: DisruptionMode
+    answer: AdjustmentProposal,
+    mode: DisruptionMode,
+    plans: Callable[[], FakePlanStore] | None,
 ) -> None:
-    free = Adjust(*[answer] * 3)
+    free = Adjust(*[answer] * 3, plans=None if plans is None else plans())
     free.manager.check()
-    adjust = _with_range(Adjust(*[answer] * 3), replace(OFF_FRIDAY, mode=mode))
+    adjust = Adjust(*[answer] * 3, plans=None if plans is None else plans())
+    adjust = _with_range(adjust, replace(OFF_FRIDAY, mode=mode))
 
     adjust.manager.check()
 
