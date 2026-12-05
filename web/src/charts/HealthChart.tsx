@@ -50,7 +50,6 @@ export function HealthChart({
 }): ReactElement {
   const { points, normalRange } = series;
   const scale = healthScale(points, normalRange);
-  const middle = (scale.min + scale.max) / 2;
   const last = points.length - 1;
   const dates = [...new Set([0, Math.floor(last / 2), last])];
   return (
@@ -69,7 +68,7 @@ export function HealthChart({
           fill={BAND}
         />
       )}
-      {[scale.max, middle, scale.min].map((value) => (
+      {scale.ticks.map((value) => (
         <g key={value}>
           <line
             x1={LEFT}

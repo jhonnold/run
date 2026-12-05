@@ -13,6 +13,8 @@ const PAD = 0.05;
 export interface HealthScale {
   min: number;
   max: number;
+  /** The values of the y-axis grid, top to bottom: none when there is nothing to scale. */
+  ticks: readonly number[];
 }
 
 /** The range of the values, the averages and the band, padded 5% on each side. */
@@ -24,11 +26,12 @@ export function healthScale(
     .flatMap((point) => [point.value, point.average])
     .filter((value) => value !== null);
   if (range !== null) values.push(range.low, range.high);
-  if (values.length === 0) return { min: 0, max: 1 };
+  if (values.length === 0) return { min: 0, max: 1, ticks: [] };
   const low = Math.min(...values);
   const high = Math.max(...values);
   const pad = (high - low || Math.abs(high) || 1) * PAD;
-  return { min: low - pad, max: high + pad };
+  const [min, max] = [low - pad, high + pad];
+  return { min, max, ticks: [max, (min + max) / 2, min] };
 }
 
 /** The x of the point at `index` of `count` points, oldest on the left. */
