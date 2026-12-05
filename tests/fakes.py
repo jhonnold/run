@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 from run_app.adjustments import run_clash, undo_blocker, undoable
-from run_app.disruptions import WAITING_ENDED, inside, overlap
+from run_app.disruptions import WAITING_ENDED, inside, overlap, proposal_key
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1043,6 +1043,7 @@ class FakeAdjustmentStore:
             row.facts,
             note=note,
             follows_id=adjustment_id,
+            disruption_id=row.disruption_id,
         )
         self._keys[follow_up] = None
         return follow_up
@@ -1319,7 +1320,7 @@ class FakeDisruptionStore:
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
-        propose_key: str | None,
+        propose: bool,
         at: datetime,
     ) -> SavedDisruption:
         """Like the database: every check first, then the row, the sessions and the log."""
@@ -1375,7 +1376,7 @@ class FakeDisruptionStore:
                 key=None,
             )
         proposal_id = None
-        if propose_key is not None and log.by_key(propose_key) is None:
+        if propose and log.by_key(proposal_key(saved)) is None:
             proposal_id = log.add(
                 saved,
                 plan_id,
@@ -1383,7 +1384,7 @@ class FakeDisruptionStore:
                 status=AdjustmentStatus.RUNNING,
                 reason="",
                 changes=(),
-                key=propose_key,
+                key=proposal_key(saved),
             )
         return SavedDisruption(saved, rule_id, proposal_id)
 

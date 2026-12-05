@@ -25,7 +25,7 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
-from run_app.disruptions import disrupted_day
+from run_app.disruptions import disrupted_day, nearby, proposal_key
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
@@ -153,6 +153,7 @@ MOVE_PROBLEMS = {
     MoveProblem.RUN_ON_RUN: "{day} already has a run.",
 }
 """The sentence of each refused move by hand. `{day}` is the weekday of the new day."""
+DISRUPTION_GONE = "The disruption changed or was removed. Nothing changed."
 
 logger = logging.getLogger(__name__)
 
@@ -554,6 +555,10 @@ class AdjustmentManager:
         if zones is None:
             self._store.finish(follow_up_id, AdjustmentStatus.FAILED, NO_ZONES)
             return
+        rejected = () if parent is None else parent.changes
+        if row.disruption_id is not None:
+            self._near_disruption(row, plan, zones, today, rejected=rejected)
+            return
         if row.trigger is TriggerKind.REQUEST:
             trigger, ask = None, self._asked(row)
             missing = ask is None
@@ -563,7 +568,6 @@ class AdjustmentManager:
         if missing:
             self._store.finish(follow_up_id, AdjustmentStatus.FAILED, STALE)
             return
-        rejected = () if parent is None else parent.changes
         self._propose(
             follow_up_id, plan, trigger, zones, today, note=row.note, rejected=rejected, ask=ask
         )
@@ -571,12 +575,62 @@ class AdjustmentManager:
     def _asked(self, row: Adjustment) -> str | None:
         """The text of the request that a follow-up answers: the note of the first adjustment
         of its chain of rejects."""
+        root = self._root(row)
+        return None if root is None else root.note
+
+    def _root(self, row: Adjustment) -> Adjustment | None:
+        """The first adjustment of the row's chain of rejects. None when one is gone."""
         while row.follows_id is not None:
             parent = self._store.get(row.follows_id)
             if parent is None:
                 return None
             row = parent
-        return row.note
+        return row
+
+    def propose_near_disruption(self, adjustment_id: int) -> None:
+        """Ask Claude for changes to the weeks near a new disruption, 3 tries at most, for the
+        running row that the save of the disruption stored. The proposal always waits for the
+        runner's approval, whatever it changes; a reject leaves the rule changes in the range.
+        It waits for a running check, and runs in the background. It never raises: an error
+        fails the adjustment, and the plan and the rule changes stay."""
+        with self._lock:
+            try:
+                today = self._local_now().date()
+                self._sweep(today)
+                row = self._store.get(adjustment_id)
+                if row is None or row.status is not AdjustmentStatus.RUNNING:
+                    return
+                plan, zones = self._plans.active(), self._zones.current()
+                if plan is None or plan.id != row.plan_id:
+                    self._store.finish(adjustment_id, AdjustmentStatus.FAILED, REPLACED)
+                elif zones is None:
+                    self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_ZONES)
+                else:
+                    self._near_disruption(row, plan, zones, today)
+            except Exception as error:  # noqa: BLE001 - it never raises
+                _unexpected(adjustment_id, error)
+                self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+
+    def _near_disruption(
+        self,
+        row: Adjustment,
+        plan: Plan,
+        zones: PaceZones,
+        today: date,
+        *,
+        rejected: tuple[AdjustedSession, ...] = (),
+    ) -> None:
+        """Propose for the row's disruption, only while it is at the revision that started the
+        row's chain: an edit of its dates or mode, or a delete, fails the row."""
+        d = next((d for d in self._disruptions.disruptions() if d.id == row.disruption_id), None)
+        root = self._root(row)
+        started = None if d is None else self._store.by_key(proposal_key(d))
+        if d is None or root is None or started is None or started.id != root.id:
+            self._store.finish(row.id, AdjustmentStatus.FAILED, DISRUPTION_GONE)
+            return
+        self._propose(
+            row.id, plan, None, zones, today, note=row.note, rejected=rejected, disruption=d
+        )
 
     def ask(self, text: str) -> int:
         """Store the runner's request, cleaned, as a running adjustment, and give its id: run
@@ -806,15 +860,17 @@ class AdjustmentManager:
         note: str | None = None,
         rejected: tuple[AdjustedSession, ...] = (),
         ask: str | None = None,
+        disruption: Disruption | None = None,
     ) -> bool:
         """False when Claude could not answer. With no trigger, the runner's request `ask`: an
         answer with no change is valid, and skips the adjustment after one call. A session in a
         disruption never moves or changes. The disruptions stay as at the start: a save during
         the calls fails the adjustment."""
         disruptions = self._disruptions.disruptions()
-        movable = _outside(movable_sessions(plan, today, trigger, self._held(plan)), disruptions)
+        held = self._held(plan)
+        movable = _allowed(movable_sessions(plan, today, trigger, held), disruptions, disruption)
         if not change_possible(movable, today):
-            free = _outside(movable_sessions(plan, today, trigger), disruptions)
+            free = _allowed(movable_sessions(plan, today, trigger), disruptions, disruption)
             reason = HELD if change_possible(free, today) else NOTHING_MOVES
             self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, reason)
             return True
@@ -823,7 +879,16 @@ class AdjustmentManager:
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         unit, template = settings.units().distance, settings.weekly_template()
         request = AdjustmentRequest(
-            plan, trigger, movable, today, unit, template, note=note, rejected=rejected, ask=ask
+            plan,
+            trigger,
+            movable,
+            today,
+            unit,
+            template,
+            note=note,
+            rejected=rejected,
+            ask=ask,
+            disruption=disruption,
         )
         for _ in self._tries(adjustment_id):
             try:
@@ -850,7 +915,10 @@ class AdjustmentManager:
                     failures = added_failures(before, after, context)
                     if not failures:
                         self._store.add_try(adjustment_id, ())
-                        self._apply(adjustment_id, plan, after, answer.reason, disruptions)
+                        wait = disruption is not None
+                        self._apply(
+                            adjustment_id, plan, after, answer.reason, disruptions, wait=wait
+                        )
                         return True
                 request = replace(request, previous=answer)
             self._store.add_try(adjustment_id, failures)
@@ -885,24 +953,27 @@ class AdjustmentManager:
             disruptions=self._disruptions.disruptions() if disruptions is None else disruptions,
         )
 
-    def _apply(
+    def _apply(  # noqa: PLR0913 - the result, the disruptions it saw, and whether it waits
         self,
         adjustment_id: int,
         plan: Plan,
         after: Proposal,
         reason: str,
         disruptions: Sequence[Disruption],
+        *,
+        wait: bool = False,
     ) -> None:
-        """Apply a minor result at once. A major one waits for approval, and the plan stays. A
-        request cancelled during the call keeps its cancel: the answer is discarded. A
-        disruption saved during the calls fails the adjustment: the result did not see it."""
+        """Apply a minor result at once. A major one waits for approval, and the plan stays, and
+        so does any result with `wait`: a proposal near a disruption. A request cancelled during
+        the call keeps its cancel: the answer is discarded. A disruption saved during the calls
+        fails the adjustment: the result did not see it."""
         if self._disruptions.disruptions() != tuple(disruptions):
             self._store.end_running(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
             return
         kind = classify(plan, after)
         changes = changed_sessions(plan, after)
         try:
-            if kind is AdjustmentKind.MAJOR:
+            if kind is AdjustmentKind.MAJOR or wait:
                 weeks, rules = changed_weeks(plan, after), major_rules(plan, after)
                 self._store.wait(adjustment_id, changes, weeks, rules, reason)
                 return
@@ -913,11 +984,15 @@ class AdjustmentManager:
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
 
 
-def _outside(
-    movable: Sequence[PlanSession], disruptions: Sequence[Disruption]
+def _allowed(
+    movable: Sequence[PlanSession],
+    disruptions: Sequence[Disruption],
+    disruption: Disruption | None,
 ) -> tuple[PlanSession, ...]:
-    """The sessions on a day in no disruption."""
-    return tuple(s for s in movable if not disrupted_day(s.on, disruptions))
+    """The sessions on a day in no disruption; for a proposal near `disruption`, only those of
+    the weeks near it."""
+    outside = tuple(s for s in movable if not disrupted_day(s.on, disruptions))
+    return outside if disruption is None else nearby(outside, disruption, disruptions)
 
 
 def first_changed_day(adjustment: Adjustment) -> date:

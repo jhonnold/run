@@ -2228,7 +2228,7 @@ def test_a_saved_disruption_writes_its_rule_changes_in_place_and_logs_them(
     d = replace(WEEK_1, mode=mode)
     writes = rule_changes(plan, d, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
 
-    saved = store.save(d, plan.id, writes, "By rule.", propose_key=None, at=AT)
+    saved = store.save(d, plan.id, writes, "By rule.", propose=False, at=AT)
 
     after = {c.after.id: c.after for c in writes if c.after}
     active = _active(plans)
@@ -2302,7 +2302,7 @@ def test_a_refused_disruption_save_writes_nothing(
     before = _all_rows(migrated_engine, stores, store)
 
     with pytest.raises((PlanChangedError, InvalidDisruptionError)):
-        store.save(WEEK_1, plan.id, writes, "By rule.", propose_key="disruption:9:1", at=AT)
+        store.save(WEEK_1, plan.id, writes, "By rule.", propose=True, at=AT)
 
     assert _all_rows(migrated_engine, stores, store) == before
 
@@ -2315,7 +2315,7 @@ def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_
     stores, plan, _, waiting = _waiting(migrated_engine, sql=sql)
     store = _disruptions(migrated_engine, stores[1], stores[2])
     elsewhere = Disruption(day(3, 0), day(3, 2), reason="Work")
-    store.save(elsewhere, plan.id, (), "", propose_key=None, at=AT)
+    store.save(elsewhere, plan.id, (), "", propose=False, at=AT)
     kept = stores[2].get(waiting)
     assert kept is not None
     assert kept.status is AdjustmentStatus.WAITING
@@ -2324,13 +2324,13 @@ def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_
     moved = replace(stored, starts_on=day(4, 0), ends_on=day(4, 6))
     writes = rule_changes(plan, moved, ZONES, DistanceUnit.MILES, TODAY)
 
-    saved = store.save(moved, plan.id, writes, "By rule.", propose_key="disruption:1:1", at=AT)
+    saved = store.save(moved, plan.id, writes, "By rule.", propose=True, at=AT)
     again = store.save(
         replace(saved.disruption, reason="Trip"),
         plan.id,
         (),
         "",
-        propose_key="disruption:1:1",
+        propose=True,
         at=AT,
     )
 
@@ -2338,7 +2338,7 @@ def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_
     assert ended is not None
     assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, WAITING_ENDED)
     assert (again.rule_row_id, again.proposal_row_id) == (None, None)
-    proposal = stores[2].by_key("disruption:1:1")
+    proposal = stores[2].by_key("disruption:2:2")
     assert proposal is not None
     assert (proposal.id, proposal.status, proposal.trigger, proposal.disruption_id) == (
         saved.proposal_row_id,
@@ -2346,6 +2346,14 @@ def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_
         TriggerKind.DISRUPTION,
         saved.disruption.id,
     )
+    # The follow-up of a reject with a note keeps the disruption.
+    last = plan.sessions[-1]
+    stores[2].wait(proposal.id, [AdjustedSession(last, last)], (), (), "Ramp back.")
+    follow_up = stores[2].reject(proposal.id, "Less", AT, "busy")
+    assert follow_up is not None
+    row = stores[2].get(follow_up)
+    assert row is not None
+    assert (row.status, row.disruption_id) == (AdjustmentStatus.RUNNING, saved.disruption.id)
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
@@ -2359,7 +2367,7 @@ def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_complet
         plan.id,
         rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1),
         "-",
-        propose_key=None,
+        propose=False,
         at=AT,
     )
     run = _ran(1, day(1, 2), 8000)
