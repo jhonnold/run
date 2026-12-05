@@ -664,8 +664,10 @@ def _undo_breaks(failure: GuardrailFailure) -> str:
 
 
 def _undo_later(blocker: Adjustment) -> str:
-    """The day of the later adjustment is the day of its UTC time."""
-    on = f"{blocker.at:%b} {blocker.at.day}"
+    """The day of the later adjustment is its local day, as the log shows it and as the local
+    clock of the manager counts days."""
+    at = blocker.at.astimezone()
+    on = f"{at:%b} {at.day}"
     return f"A later adjustment of {on} changed the same sessions. Undo it first."
 
 

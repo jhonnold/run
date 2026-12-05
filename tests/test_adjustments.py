@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
+from time import tzset
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1853,16 +1854,24 @@ def test_an_undo_leaves_a_long_run_done_since_and_puts_the_rest_back() -> None:
     assert undone.reason.endswith(" 1 session(s) done since stay as they are.")
 
 
-def test_a_later_adjustment_of_the_same_session_is_undone_first() -> None:
+def test_a_later_adjustment_of_the_same_session_is_undone_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     adjust, row = _approved()
     friday = adjust.plans.plans[0].sessions[4]
-    later = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", friday), 1, AT)
+    # Dec 5 in UTC, still the evening of Dec 4 at the runner's home.
+    at = datetime(2026, 12, 5, 3, tzinfo=UTC)
+    later = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", friday), 1, at)
     assert later is not None
     thursday = AdjustedSession(friday, replace(friday, on=day(3, 3)))
     adjust.store.apply(later, 1, [thursday], AdjustmentKind.MINOR, "-")
 
-    with pytest.raises(UndoRefusedError) as refused:
-        adjust.manager.undo(row.id)
+    with monkeypatch.context() as local:
+        local.setenv("TZ", "America/Chicago")
+        tzset()
+        with pytest.raises(UndoRefusedError) as refused:
+            adjust.manager.undo(row.id)
+    tzset()
     sentence = "A later adjustment of Dec 4 changed the same sessions. Undo it first."
     assert str(refused.value) == sentence
 
