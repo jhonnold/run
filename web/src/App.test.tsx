@@ -10496,6 +10496,44 @@ describe("Disruptions", () => {
     expect(active).toHaveTextContent("1 day · 4 sessions skipped.");
   });
 
+  it("keeps the cards and an open dialog when a poll fails, and polls on", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = {
+      ...TRAVEL,
+      proposal: { id: 31, status: "running" as const, kind: null },
+    };
+    const waiting = {
+      ...TRAVEL,
+      proposal: { id: 31, status: "waiting" as const, kind: "major" as const },
+    };
+    const list = vi
+      .fn<DisruptionsClient["list"]>()
+      .mockResolvedValueOnce({
+        disruptions: [running],
+        limits: DISRUPTION_LIMITS,
+      })
+      .mockRejectedValueOnce(new DisruptionError("Database unavailable"))
+      .mockResolvedValue({ disruptions: [waiting], limits: DISRUPTION_LIMITS });
+    renderAt("/disruptions", { disruptions: disruptionsWith([], { list }) });
+    await screen.findByRole("region", { name: "Upcoming disruption" });
+    fireEvent.click(screen.getByRole("button", { name: "Add disruption" }));
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByRole("dialog", { name: "Add a disruption" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+
+    expect(
+      await screen.findByRole("link", { name: "waiting for your approval" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("dialog", { name: "Add a disruption" }),
+    ).toBeVisible();
+  });
+
   it("adds a disruption from the `?add=1` link, and follows Claude's proposal until it waits", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let listed: Disruption[] = [];

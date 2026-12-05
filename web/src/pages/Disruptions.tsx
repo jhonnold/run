@@ -157,7 +157,14 @@ export function Disruptions({
         if (active) setState({ kind: "ready", list });
       },
       (failure: unknown) => {
-        if (active) setState({ kind: "error", message: messageOf(failure) });
+        // A failed poll keeps the list it has, and the next poll tries again.
+        if (active) {
+          setState((now) =>
+            now.kind === "ready"
+              ? now
+              : { kind: "error", message: messageOf(failure) },
+          );
+        }
       },
     );
     return () => {
