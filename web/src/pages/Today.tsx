@@ -91,7 +91,7 @@ export function Today({
   // A maintenance plan offers an event only while no build runs.
   const { build } = useBuild(builds, reload);
   // A decision on a proposal may change the plan.
-  const { revision } = useWaiting();
+  const { revision, waiting } = useWaiting();
 
   useEffect(() => {
     let active = true;
@@ -212,6 +212,7 @@ export function Today({
           plan={plan}
           unit={units.distance}
           current={planWeek(plan, now)?.number}
+          proposed={waiting.flatMap((a) => a.weeks)}
         />
       )}
       {state.kind === "error" && <p role="alert">{state.message}</p>}
