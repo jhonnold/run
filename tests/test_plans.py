@@ -209,6 +209,13 @@ def test_a_build_over_a_disruption_applies_its_rules_and_approve_checks_them() -
     assert [s.state for s in after if inside(off, s.on)] == [SessionState.SKIPPED] * 2
     assert [replace(s, state=SessionState.PLANNED) for s in after] == planned
     assert setup.manager.approve(pending.id).state is PlanState.ACTIVE
+    # A plan built before the disruption was saved is refused on approve.
+    late = Setup(design_plan())
+    late.build()
+    late.disruptions.rows[1] = off
+    with pytest.raises(GuardrailsFailedError) as refused:
+        late.manager.approve(late.plans.plans[-1].id)
+    assert Guardrail.DISRUPTIONS in {f.guardrail for f in refused.value.failures}
 
 
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:
