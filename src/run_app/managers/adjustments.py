@@ -1,7 +1,7 @@
 import logging
 import threading
 import unicodedata
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import NoReturn, Protocol
@@ -23,6 +23,7 @@ from run_app.adjustments import (
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
@@ -111,6 +112,9 @@ RECOVERY = "A recovery block takes no adjustment."
 PENDING = "A new plan waits for your approval. Approve or reject it first."
 BUILDING = "A plan build is running. Ask again when it ends."
 NO_CHANGE = "Claude made no change: {reason}"
+CANCELLED_TEXT = "You cancelled the request. Nothing changed."
+NOT_A_REQUEST = "Only a request can be cancelled."
+WAITS = "The proposal waits for your approval. Reject it if you do not want it."
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +503,28 @@ class AdjustmentManager:
                 _unexpected(adjustment_id, error)
                 self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
 
+    def cancel(self, adjustment_id: int) -> Adjustment:
+        """Cancel a running request, and give it cancelled. It takes no lock: `run_request`
+        holds it during the calls to Claude. A call in flight still counts, and its answer is
+        discarded: the store writes nothing to a cancelled row, and no next try starts.
+
+        Raise `AdjustmentNotFoundError`, `RequestRefusedError` for an adjustment that is not a
+        request or a proposal that waits for approval, and `AdjustmentNotRunningError` for a
+        request that has ended."""
+        row = self._store.get(adjustment_id)
+        if row is None:
+            raise AdjustmentNotFoundError
+        if row.trigger is not TriggerKind.REQUEST:
+            raise RequestRefusedError(NOT_A_REQUEST)
+        cancelled = AdjustmentStatus.CANCELLED
+        if not self._store.end_running(adjustment_id, cancelled, CANCELLED_TEXT):
+            ended = self._store.get(adjustment_id)
+            if ended is not None and ended.status is AdjustmentStatus.WAITING:
+                raise RequestRefusedError(WAITS)
+            raise AdjustmentNotRunningError
+        ended = self._store.get(adjustment_id)
+        return replace(row, status=cancelled, reason=CANCELLED_TEXT) if ended is None else ended
+
     def _run_request(self, adjustment_id: int) -> None:
         today = self._local_now().date()
         self._sweep(today)
@@ -687,7 +713,7 @@ class AdjustmentManager:
         request = AdjustmentRequest(
             plan, trigger, movable, today, unit, template, note=note, rejected=rejected, ask=ask
         )
-        for _ in range(MAX_TRIES):
+        for _ in self._tries(adjustment_id):
             try:
                 answer = self._proposer.propose_adjustment(request)
             except InvalidProposalError as error:
@@ -720,6 +746,16 @@ class AdjustmentManager:
         self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_VALID)
         return True
 
+    def _tries(self, adjustment_id: int) -> Iterator[int]:
+        """The numbers of the tries, `MAX_TRIES` at most, while the adjustment runs: after the
+        runner cancels a request, no next call starts, and the end of `_propose` writes
+        nothing."""
+        for number in range(1, MAX_TRIES + 1):
+            row = self._store.get(adjustment_id)
+            if row is None or row.status is not AdjustmentStatus.RUNNING:
+                return
+            yield number
+
     def _context(self, plan: Plan, zones: PaceZones) -> GuardrailContext:
         return guardrail_context(
             self._settings,
@@ -732,15 +768,18 @@ class AdjustmentManager:
         )
 
     def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
-        """Apply a minor result at once. A major one waits for approval, and the plan stays."""
+        """Apply a minor result at once. A major one waits for approval, and the plan stays. A
+        request cancelled during the call keeps its cancel: the answer is discarded."""
         kind = classify(plan, after)
         changes = changed_sessions(plan, after)
-        if kind is AdjustmentKind.MAJOR:
-            weeks, rules = changed_weeks(plan, after), major_rules(plan, after)
-            self._store.wait(adjustment_id, changes, weeks, rules, reason)
-            return
         try:
+            if kind is AdjustmentKind.MAJOR:
+                weeks, rules = changed_weeks(plan, after), major_rules(plan, after)
+                self._store.wait(adjustment_id, changes, weeks, rules, reason)
+                return
             self._store.apply(adjustment_id, plan.id, changes, kind, reason)
+        except AdjustmentNotRunningError:
+            return
         except PlanChangedError:
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
 
