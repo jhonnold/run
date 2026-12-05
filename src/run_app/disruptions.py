@@ -235,6 +235,26 @@ def kept_in_range(plan: Plan, disruption: Disruption, today: date) -> tuple[Plan
     return tuple(sorted(kept, key=lambda s: s.on))
 
 
+def rule_reason(disruption: Disruption, changes: Sequence[AdjustedSession], kept: int) -> str:
+    """The log text of the rule changes, with the count of the sessions in the range that stay."""
+    after = [c.after for c in changes if c.after is not None]
+    shorter = sum(isinstance(s, RunSession) and s.state is SessionState.PLANNED for s in after)
+    runs = sum(isinstance(s, RunSession) and s.state is SessionState.SKIPPED for s in after)
+    lifts = sum(isinstance(s, LiftingSession) for s in after)
+    parts = [
+        f"{n} {text}"
+        for n, text in (
+            (shorter, "run(s) made short and easy"),
+            (runs, "run(s) skipped"),
+            (lifts, "lifting session(s) skipped"),
+        )
+        if n
+    ]
+    text = f"{disruption.mode.value.capitalize()} disruption {_range(disruption)}: "
+    text += ", ".join(parts) + ", by rule with no approval."
+    return text + (f" {kept} session(s) in the range stay as they are." if kept else "")
+
+
 def apply_rules(
     proposal: Proposal, disruptions: Sequence[Disruption], zones: PaceZones, unit: DistanceUnit
 ) -> Proposal:

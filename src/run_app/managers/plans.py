@@ -26,6 +26,7 @@ from run_app.models import (
     BaselineValues,
     BuildState,
     CurrentFitness,
+    Disruption,
     Event,
     Exercise,
     ExerciseChoice,
@@ -642,6 +643,7 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
     weekly_target_m: float | None = None,
     first_week: int = 1,
     detail_through: int | None = None,
+    disruptions: Sequence[Disruption] = (),
 ) -> GuardrailContext:
     """The context with the weekly template and the exercises that each equipment profile
     allows now. A stored plan passes its `detail_through`, the end of its detail window."""
@@ -656,6 +658,7 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
         weekly_target_m=weekly_target_m,
         first_week=first_week,
         detail_through=detail_through,
+        disruptions=tuple(disruptions),
     )
 
 

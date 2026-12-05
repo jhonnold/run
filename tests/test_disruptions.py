@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
@@ -20,9 +21,14 @@ from run_app.disruptions import (
     kept_in_range,
     rule_changes,
 )
-from run_app.errors import InvalidDisruptionError
+from run_app.errors import DisruptionRefusedError, InvalidDisruptionError
 from run_app.guardrails import HARD_RUNS, session_minutes
+from run_app.managers.disruptions import BUILDING, NO_ZONES, PENDING, DisruptionManager
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    AdjustmentKind,
+    AdjustmentStatus,
     Disruption,
     DisruptionMode,
     DistanceUnit,
@@ -31,17 +37,32 @@ from run_app.models import (
     MobilitySession,
     Plan,
     PlanSession,
+    PlanState,
     Proposal,
+    Result,
     RunSession,
     RunType,
     SessionState,
+    TriggerKind,
+    Units,
+    WeightUnit,
 )
-from tests.fakes import a_run
+from tests.fakes import (
+    FakeActivityLookup,
+    FakeAdjustmentStore,
+    FakeDisruptionStore,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
+    a_run,
+)
 from tests.plans import (
     HALF,
     MILE_M,
     RACE_A,
     STARTS_ON,
+    TEMPLATE,
     ZONES,
     active,
     day,
@@ -228,3 +249,139 @@ def test_a_week_is_disrupted_when_one_of_its_days_is_in_a_range() -> None:
 
     assert [disrupted_week(STARTS_ON, (weekend,), n) for n in (1, 2, 3)] == [True, True, False]
     assert [disrupted_week(STARTS_ON, (sick,), n) for n in (2, 3, 30)] == [False, True, True]
+
+
+AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
+HALF_RESULT = Result(21_097.5, 6300, date(2026, 11, 1), "Half")
+
+
+class Disrupt:
+    """The design plan active on Friday before week 1, with the runner's settings in miles."""
+
+    def __init__(self, *plans: Plan) -> None:
+        self.builds = FakePlanBuildStore()
+        self.plans = FakePlanStore(self.builds, *plans)
+        self.log = FakeAdjustmentStore(self.plans)
+        self.store = FakeDisruptionStore(self.plans, self.log)
+        self.results = FakeResultStore(HALF_RESULT)
+        settings = FakeSettingsStore()
+        settings.template = TEMPLATE
+        settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
+        zones = PaceZoneManager(self.results, FakeActivityLookup(), lambda: TODAY, lambda: AT)
+        self.manager = DisruptionManager(
+            self.store,
+            self.plans,
+            builds=self.builds,
+            zones=zones,
+            settings=SettingsManager(settings),
+            today=lambda: TODAY,
+            now=lambda: AT,
+        )
+
+
+@pytest.mark.parametrize("mode", [REDUCED, OFF])
+def test_a_saved_disruption_rules_its_range_at_once_as_the_preview_showed(
+    mode: DisruptionMode,
+) -> None:
+    disrupt = Disrupt(_plan())
+    draft = replace(WEEK_1, mode=mode, reason=" Travel ")
+
+    preview = disrupt.manager.preview(draft)
+    assert (disrupt.plans.plans, disrupt.store.rows) == ([_plan()], {})
+    saved = disrupt.manager.add(draft)
+
+    [plan] = disrupt.plans.plans
+    in_range = [s for s in (*plan.sessions, *plan.lifts) if s.on <= day(1, 6)]
+    planned = [s for s in in_range if s.state is SessionState.PLANNED]
+    if mode is REDUCED:
+        # AC1: no lifting session and no hard session is left in the range.
+        assert not [s for s in planned if isinstance(s, LiftingSession)]
+        assert all(isinstance(s, RunSession) and s.run_type not in HARD_RUNS for s in planned)
+        reason = "5 run(s) made short and easy, 2 lifting session(s) skipped"
+    else:
+        # AC2: off leaves no session in the range, and each is skipped.
+        assert (planned, len(in_range)) == ([], 7)
+        reason = "5 run(s) skipped, 2 lifting session(s) skipped"
+    assert saved.disruption == replace(draft, id=1, reason="Travel")
+    assert saved.proposal_row_id is None
+    [row] = disrupt.log.list()
+    assert (row.id, row.trigger, row.status, row.kind, row.disruption_id) == (
+        saved.rule_row_id,
+        TriggerKind.DISRUPTION,
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MAJOR,
+        1,
+    )
+    assert row.reason == (
+        f"{mode.value.capitalize()} disruption Dec 7 to Dec 13: {reason}, by rule with no approval."
+    )
+    assert row.changes == preview.changes
+    assert (len(preview.changes), preview.kept, preview.empty) == (7, (), False)
+
+
+def _pending(disrupt: Disrupt) -> None:
+    disrupt.plans.plans.append(replace(_plan(), id=2, state=PlanState.PENDING))
+
+
+def _building(disrupt: Disrupt) -> None:
+    disrupt.builds.start(HALF, AT)
+
+
+def _no_zones(disrupt: Disrupt) -> None:
+    disrupt.results.results.clear()
+
+
+def _stored(disrupt: Disrupt) -> None:
+    disrupt.store.rows[2] = OTHER
+
+
+@pytest.mark.parametrize(
+    ("draft", "change", "error", "sentence"),
+    [
+        (_d(day(1, 3), day(1, 2)), None, InvalidDisruptionError, END_BEFORE_START),
+        (_d(day(1, 6), day(2, 0)), _stored, InvalidDisruptionError, "overlaps .* Dec 14 to"),
+        (_d(date(2027, 3, 27), date(2027, 3, 28)), None, InvalidDisruptionError, "Mar 28"),
+        (WEEK_1, _pending, DisruptionRefusedError, PENDING),
+        (WEEK_1, _building, DisruptionRefusedError, BUILDING),
+        (WEEK_1, _no_zones, DisruptionRefusedError, NO_ZONES),
+    ],
+)
+def test_a_disruption_that_cannot_save_stores_and_changes_nothing(
+    draft: Disruption,
+    change: Callable[[Disrupt], None] | None,
+    error: type[Exception],
+    sentence: str,
+) -> None:
+    disrupt = Disrupt(_plan())
+    if change is not None:
+        change(disrupt)
+    before, rows = list(disrupt.plans.plans), dict(disrupt.store.rows)
+
+    for attempt in (disrupt.manager.preview, disrupt.manager.add):
+        with pytest.raises(error, match=sentence):
+            attempt(draft)
+
+    assert (disrupt.plans.plans, disrupt.store.rows, disrupt.log.list()) == (before, rows, ())
+
+
+def test_with_no_active_plan_a_disruption_is_stored_and_changes_nothing() -> None:
+    disrupt = Disrupt()
+
+    preview = disrupt.manager.preview(WEEK_1)
+    saved = disrupt.manager.add(WEEK_1)
+
+    assert preview.empty
+    assert (saved.disruption.id, saved.rule_row_id, saved.proposal_row_id) == (1, None, None)
+    assert disrupt.manager.list() == (saved.disruption,)
+    assert disrupt.log.list() == ()
+
+
+def test_a_range_with_no_session_yet_previews_empty_and_logs_no_row() -> None:
+    disrupt = Disrupt(_plan())
+    week_3 = _d(day(3, 0), day(3, 6))
+
+    assert disrupt.manager.preview(week_3).empty
+    saved = disrupt.manager.add(week_3)
+
+    assert saved.rule_row_id is None
+    assert (disrupt.plans.plans, disrupt.log.list()) == ([_plan()], ())
