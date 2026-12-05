@@ -1515,3 +1515,11 @@ class Niggle:
     severity: int
     id: int | None = None
     resolved_on: date | None = None
+
+
+@dataclass(frozen=True)
+class SavedNiggle:
+    """A saved niggle, and the log row of its rule changes, None with no change."""
+
+    niggle: Niggle
+    rule_row_id: int | None

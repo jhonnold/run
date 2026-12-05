@@ -126,6 +126,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SavedDisruption,
+    SavedNiggle,
     SessionState,
     Side,
     SkeletonWeek,
@@ -1813,9 +1814,17 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
         row.distance_m = after.distance_m
         row.pace_zone = after.pace_zone.value
         row.description = after.description
+    elif isinstance(before, LiftingSession) and after.exercises != before.exercises:
+        # A niggle removes exercises. The new rows take the positions of the old ones, as in
+        # `save_lift`, so the old ones go first.
+        session.execute(delete(PlanExerciseRow).where(PlanExerciseRow.session_id == row.id))
+        session.flush()
+        session.add_all(_exercise_rows(row.id, after))
 
 
-def _end_waiting(session: Session, plan_id: int, ranges: Sequence[Disruption]) -> None:
+def _end_waiting(
+    session: Session, plan_id: int, ranges: Sequence[Disruption], reason: str = WAITING_ENDED
+) -> None:
     query = select(AdjustmentRow).where(
         AdjustmentRow.plan_id == plan_id,
         AdjustmentRow.status == AdjustmentStatus.WAITING.value,
@@ -1824,7 +1833,7 @@ def _end_waiting(session: Session, plan_id: int, ranges: Sequence[Disruption]) -
         days = {s.on for c in _adjustment(row).changes for s in (c.before, c.after) if s}
         if any(inside(d, on) for d in ranges for on in days):
             row.status = AdjustmentStatus.FAILED.value
-            row.reason = WAITING_ENDED
+            row.reason = reason
 
 
 def _disruption_row(plan_id: int, d: Disruption, at: datetime) -> AdjustmentRow:
@@ -1844,7 +1853,7 @@ def _disruption_row(plan_id: int, d: Disruption, at: datetime) -> AdjustmentRow:
 def _rule_row(  # noqa: PLR0913 - the row's plan, disruption, changes, reason and time
     session: Session,
     plan_id: int,
-    d: Disruption,
+    d: Disruption | Niggle,
     writes: Sequence[AdjustedSession],
     *,
     reason: str,
@@ -1853,7 +1862,14 @@ def _rule_row(  # noqa: PLR0913 - the row's plan, disruption, changes, reason an
     """The applied log row of the rule changes. None, and no row, with no change."""
     if not writes:
         return None
-    row = _disruption_row(plan_id, d, at)
+    if isinstance(d, Niggle):
+        # A niggle's row has no disruption: its day is the first day that it changes.
+        first = min(s.on for c in writes for s in (c.before, c.after) if s)
+        row = _disruption_row(plan_id, Disruption(first, first), at)
+        row.trigger = TriggerKind.NIGGLE.value
+        row.niggle_id = d.id
+    else:
+        row = _disruption_row(plan_id, d, at)
     row.kind = AdjustmentKind.MAJOR.value
     row.status = AdjustmentStatus.APPLIED.value
     row.reason = reason
@@ -2024,12 +2040,13 @@ def _open_sick(session: Session, disruption_id: int) -> Disruption:
 def _write_rules(  # noqa: PLR0913 - the plan, the entry, its writes, the ranges, reason and time
     session: Session,
     plan_id: int,
-    d: Disruption,
+    d: Disruption | Niggle,
     writes: Sequence[AdjustedSession],
     *,
     ends: Sequence[Disruption],
     reason: str,
     at: datetime,
+    ended: str = WAITING_ENDED,
 ) -> int | None:
     """Write the rule changes of the disruption to the active plan, end each waiting proposal
     with a day in `ends`, and add their applied rule row. Raise `PlanChangedError` as `save`."""
@@ -2039,8 +2056,12 @@ def _write_rules(  # noqa: PLR0913 - the plan, the entry, its writes, the ranges
         raise PlanChangedError
     for change in writes:
         _set_session(session, plan, change)
-    _end_waiting(session, plan_id, ends)
+    _end_waiting(session, plan_id, ends, ended)
     return _rule_row(session, plan_id, d, writes, reason=reason, at=at)
+
+
+NIGGLE_ENDED = "A niggle changed these sessions. Nothing changed."
+"""The reason of a waiting proposal that the rule changes of a niggle ended."""
 
 
 class SqlNiggleStore:
@@ -2071,18 +2092,49 @@ class SqlNiggleStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
-    def save(self, niggle: Niggle, *, at: datetime) -> Niggle:
-        """Add the niggle, or change the severity of the one with its id, and give it as stored.
-        Raise `InvalidNiggleError`, and write nothing, when another niggle of its body part and
-        side is open, or the one with its id is resolved; `NiggleNotFoundError` with none."""
+    def save(
+        self,
+        niggle: Niggle,
+        plan_id: int | None = None,
+        writes: Sequence[AdjustedSession] = (),
+        reason: str = "",
+        *,
+        at: datetime,
+    ) -> SavedNiggle:
+        """Add the niggle, or change the severity of the one with its id, and with a plan write
+        its rule changes, in one transaction:
+        each session of `writes` in place to its after, the exercises of a lifting session
+        included; each waiting proposal of the plan with a day of a change ended as failed; and
+        their applied rule row, when there are any.
+
+        Raise `InvalidNiggleError` when another niggle of its body part and side is open, or the
+        one with its id is resolved; `NiggleNotFoundError` with none; and `PlanChangedError` when
+        the plan is not active, or a session is not exactly its before any more, or is linked or
+        marked. Then nothing is written."""
         try:
             with Session(self._engine) as session, session.begin():
-                return _niggle(_save_niggle(session, niggle, at))
-        except SQLAlchemyError as error:
+                saved = _niggle(_save_niggle(session, niggle, at))
+                if plan_id is None:
+                    return SavedNiggle(saved, None)
+                days = sorted({s.on for c in writes for s in (c.before, c.after) if s})
+                ends = [Disruption(on, on) for on in days]
+                rule_id = _write_rules(
+                    session,
+                    plan_id,
+                    saved,
+                    writes,
+                    ends=ends,
+                    reason=reason,
+                    at=at,
+                    ended=NIGGLE_ENDED,
+                )
+                return SavedNiggle(saved, rule_id)
+        except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
     def resolve(self, niggle_id: int, on: date, at: datetime) -> Niggle:
-        """Mark the open niggle resolved on `on`. Raise as `save`, and write nothing."""
+        """Mark the open niggle resolved on `on`. No session changes. Raise
+        `NiggleNotFoundError`, or `InvalidNiggleError` when it is resolved, and write nothing."""
         try:
             with Session(self._engine) as session, session.begin():
                 row = _open_niggle(session, niggle_id)

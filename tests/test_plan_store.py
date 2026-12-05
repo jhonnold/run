@@ -72,6 +72,7 @@ from run_app.models import (
     DistanceUnit,
     EquipmentProfile,
     EventResult,
+    ExerciseKey,
     Guardrail,
     GuardrailFailure,
     HandMark,
@@ -102,6 +103,7 @@ from run_app.models import (
     Weekday,
     WeightUnit,
 )
+from run_app.niggles import niggle_changes
 from run_app.plan import ZONE_OF, merged, week_of
 from run_app.recovery import block_start, recovery_block
 from run_app.sick import ramp_changes, sick_changes
@@ -2866,7 +2868,10 @@ def test_a_refused_sick_entry_writes_nothing(
 
 def _niggles(engine: Engine, *, sql: bool) -> tuple[Stores, SqlNiggleStore | FakeNiggleStore]:
     stores = _stores(engine, sql=sql)
-    return stores, SqlNiggleStore(engine) if sql else FakeNiggleStore()
+    _, plans, adjustments = stores
+    if isinstance(plans, FakePlanStore) and isinstance(adjustments, FakeAdjustmentStore):
+        return stores, FakeNiggleStore(plans, adjustments)
+    return stores, SqlNiggleStore(engine)
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
@@ -2876,8 +2881,8 @@ def test_one_niggle_is_open_for_each_body_part_and_side_and_a_resolved_one_stays
     stores, store = _niggles(migrated_engine, sql=sql)
     achilles = Niggle(day(1, 0), BodyPart.ACHILLES, Side.LEFT, 3)
 
-    saved = store.save(achilles, at=AT)
-    right = store.save(replace(achilles, side=Side.RIGHT, starts_on=day(1, 1)), at=AT)
+    saved = store.save(achilles, at=AT).niggle
+    right = store.save(replace(achilles, side=Side.RIGHT, starts_on=day(1, 1)), at=AT).niggle
 
     assert saved == replace(achilles, id=1)
     assert store.open() == store.niggles() == (right, saved)
@@ -2887,7 +2892,7 @@ def test_one_niggle_is_open_for_each_body_part_and_side_and_a_resolved_one_stays
         store.save(replace(achilles, severity=5), at=AT)
     assert _all_rows(migrated_engine, stores, store) == before
 
-    assert store.save(replace(saved, severity=7), at=AT) == replace(saved, severity=7)
+    assert store.save(replace(saved, severity=7), at=AT).niggle == replace(saved, severity=7)
     resolved = store.resolve(1, day(1, 2), AT)
     assert resolved == replace(saved, severity=7, resolved_on=day(1, 2))
     assert (store.open(), store.get(1)) == ((right,), resolved)
@@ -2900,4 +2905,77 @@ def test_one_niggle_is_open_for_each_body_part_and_side_and_a_resolved_one_stays
     with pytest.raises(NiggleNotFoundError):
         store.resolve(9, day(1, 3), AT)
     assert _all_rows(migrated_engine, stores, store) == before
-    assert store.save(achilles, at=AT).id == 3
+    assert store.save(achilles, at=AT).niggle.id == 3
+
+
+ACHILLES = Niggle(day(1, 0), BodyPart.ACHILLES, Side.LEFT, 7)
+"""A left Achilles niggle at 7 since Monday of week 1: from today, Wednesday, no hard session,
+every run at most 45 min and Friday's lift without its reverse lunge and calf raise."""
+
+
+def _niggled(engine: Engine, *, sql: bool) -> tuple[Stores, SqlNiggleStore | FakeNiggleStore, Plan]:
+    stores, store = _niggles(engine, sql=sql)
+    builds, plans, _ = stores
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    return stores, store, plans.approve(pending.id, AT, design_plan())
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_saved_niggle_writes_its_rule_changes_in_place_and_logs_them(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, plan = _niggled(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    held = _waits(stores, plan, plan.sessions[1], "missed:a")
+    other = _waits(stores, plan, plan.sessions[0], "missed:b")
+    changes = niggle_changes(plan, [ACHILLES], ZONES, DistanceUnit.MILES, TODAY)
+
+    saved = store.save(ACHILLES, plan.id, changes, "By rule.", at=AT)
+
+    assert saved.niggle == replace(ACHILLES, id=1)
+    after = {c.after.id: c.after for c in changes if c.after}
+    now = _active(plans)
+    assert {s.id: s for s in (*now.sessions, *now.lifts) if s.id in after} == after
+    friday = next(s for s in now.lifts if s.on == day(1, 4))
+    assert [e.exercise for e in friday.exercises] == [
+        ExerciseKey.SIDE_PLANK,
+        ExerciseKey.DUMBBELL_ROW,
+    ]
+    (row,) = [r for r in adjustments.list() if r.id == saved.rule_row_id]
+    assert (row.trigger, row.trigger_on, row.niggle_id, row.disruption_id) == (
+        TriggerKind.NIGGLE,
+        TODAY,
+        1,
+        None,
+    )
+    assert (row.reason, row.changes, undoable(row)) == ("By rule.", changes, False)
+    # The waiting proposal that holds a changed session ends; the other waits on.
+    assert (_status(stores, held), _status(stores, other)) == (
+        AdjustmentStatus.FAILED,
+        AdjustmentStatus.WAITING,
+    )
+    held_row = adjustments.get(held)
+    assert held_row is not None
+    assert held_row.reason == "A niggle changed these sessions. Nothing changed."
+    # With no plan, only the row is stored.
+    knee = replace(ACHILLES, body_part=BodyPart.KNEE)
+    assert store.save(knee, at=AT).rule_row_id is None
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize("meanwhile", [_linked, _marked, _another_plan])
+def test_a_refused_niggle_save_writes_nothing(
+    migrated_engine: Engine,
+    *,
+    sql: bool,
+    meanwhile: Callable[[Engine, Stores, Plan, object], None],
+) -> None:
+    stores, store, plan = _niggled(migrated_engine, sql=sql)
+    changes = niggle_changes(plan, [ACHILLES], ZONES, DistanceUnit.MILES, TODAY)
+    meanwhile(migrated_engine, stores, plan, store)
+    before = _all_rows(migrated_engine, stores, store)
+
+    with pytest.raises(PlanChangedError):
+        store.save(ACHILLES, plan.id, changes, "By rule.", at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
