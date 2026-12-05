@@ -4753,6 +4753,13 @@ describe("Adjustments", () => {
     facts: null,
     note: "Swap Thursday and Friday",
   };
+  const DISRUPTION: Adjustment = {
+    ...REQUEST,
+    id: 8,
+    trigger: "disruption",
+    triggerOn: "2026-12-07",
+    note: null,
+  };
   const CANCELLED: Adjustment = {
     ...REQUEST,
     id: 7,
@@ -4895,9 +4902,9 @@ describe("Adjustments", () => {
     );
   });
 
-  it("filters requests, and keeps a cancelled one with the rejected or failed", async () => {
+  it("filters requests and disruptions, and keeps a cancelled request with the failed", async () => {
     renderAt("/adjustments", {
-      adjustments: logWith(REQUEST, CANCELLED, RUNNING, APPLIED),
+      adjustments: logWith(REQUEST, CANCELLED, RUNNING, APPLIED, DISRUPTION),
     });
     const ids = async (): Promise<(string | undefined)[]> =>
       within(await table())
@@ -4910,6 +4917,13 @@ describe("Adjustments", () => {
       target: { value: "request" },
     });
     expect(await ids()).toEqual(["Your request", "Your request"]);
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "disruption" },
+    });
+    expect(await ids()).toEqual(["Disruption"]);
+    expect(
+      within(await table()).getByText("Disruption · Mon Dec 7"),
+    ).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Trigger"), {
       target: { value: "target" },
     });
