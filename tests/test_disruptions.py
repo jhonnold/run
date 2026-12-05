@@ -676,32 +676,39 @@ def test_a_delete_or_edit_that_meets_a_session_moved_since_is_refused(
     assert (disrupt.plans.plans, disrupt.store.rows, disrupt.log.list()) == before
 
 
-def _new_ids(plan: Plan) -> Plan:
-    """The plan as a roll copies it: id 2, new session ids."""
-    return replace(
-        plan,
-        id=2,
-        sessions=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.sessions),
-        lifts=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.lifts),
-        rolled_from_id=1,
-    )
+def _new_ids(plan: Plan, rolls: int = 1) -> Plan:
+    """The plan as `rolls` weekly rolls copy it, one after another: new plan and session ids."""
+    for _ in range(rolls):
+        plan_id = plan.id
+        plan = replace(
+            plan,
+            id=plan_id + 1,
+            sessions=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.sessions),
+            lifts=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.lifts),
+            rolled_from_id=plan_id,
+        )
+    return plan
 
 
-@pytest.mark.parametrize("rolled", [False, True], ids=["a rebuild", "a roll"])
+@pytest.mark.parametrize("rolls", [0, 1, 2], ids=["a rebuild", "a roll", "two rolls"])
 def test_after_a_rebuild_a_delete_writes_nothing_of_the_old_plan_and_after_a_roll_it_does(
-    *, rolled: bool
+    *, rolls: int
 ) -> None:
     disrupt = Disrupt(_plan())
     saved = disrupt.manager.add(WEEK_1)
     [old] = disrupt.plans.plans
-    new = _new_ids(old) if rolled else _rebuilt(_long_runs(design_plan()), WEEK_1, 101)
-    disrupt.plans.plans = [replace(old, state=PlanState.REPLACED), new]
+    new = _new_ids(old, rolls) if rolls else _rebuilt(_long_runs(design_plan()), WEEK_1, 101)
+    # The rule rows stay on the first plan; each roll replaces the plan before it.
+    between = [replace(_new_ids(old, n), state=PlanState.REPLACED) for n in range(rolls)]
+    disrupt.plans.plans = (
+        [*between, new] if rolls else [replace(old, state=PlanState.REPLACED), new]
+    )
 
     deleted = disrupt.manager.delete(saved.disruption.id or 0)
 
     active = disrupt.plans.active()
-    if rolled:
-        assert (deleted, active) == (DeletedDisruption(7, 0), _new_ids(_plan()))
+    if rolls:
+        assert (deleted, active) == (DeletedDisruption(7, 0), _new_ids(_plan(), rolls))
         return
     # Only the rebuilt plan's own skipped lifts come back; its 5 reduced runs stay.
     assert deleted == DeletedDisruption(2, 5)
