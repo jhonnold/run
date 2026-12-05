@@ -26,6 +26,8 @@ import {
   predictionsClient,
   RunReviewError,
   settingsClient,
+  SickError,
+  sickClient,
   syncNow,
   waitingClient,
   WeeklyReviewError,
@@ -2431,6 +2433,8 @@ describe("the plans client", () => {
           light_quality_share_max: 0.2,
           maintenance_lifts: 2,
           start_volume_min: 0.75,
+          sick_ramp_days: 7,
+          sick_ramp_share: 0.7,
         }),
       ),
     );
@@ -2450,6 +2454,8 @@ describe("the plans client", () => {
       lightQualityShareMax: 0.2,
       maintenanceLifts: 2,
       startVolumeMin: 0.75,
+      sickRampDays: 7,
+      sickRampShare: 0.7,
     });
   });
 
@@ -3260,5 +3266,124 @@ describe("disruptionsClient", () => {
     await expect(result).rejects.toThrow(DisruptionError);
     await expect(result).rejects.toThrow(detail);
     await expect(disruptionsClient.remove(1)).rejects.toThrow(detail);
+  });
+});
+
+describe("sickClient", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const session = {
+    id: 3,
+    on: "2026-12-09",
+    kind: "run",
+    run_type: "threshold",
+    description: "Hill reps",
+    distance_m: 8047,
+    state: "planned",
+    manual_link: false,
+  };
+  const open = { id: 2, starts_on: "2026-12-07", ends_on: null, days: 3 };
+  const limits = { backdate_days: 7, ramp_days: 7, ramp_share: 0.7 };
+  const post = (body?: object): RequestInit =>
+    body === undefined
+      ? { method: "POST" }
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        };
+
+  function serve(body: unknown, status = 200): void {
+    stubFetch(() => Promise.resolve(Response.json(body, { status })));
+  }
+
+  it("reads the open entry with no end, and none", async () => {
+    serve({ open, limits });
+    expect(await sickClient.current()).toEqual({
+      open: { id: 2, startsOn: "2026-12-07", endsOn: null, days: 3 },
+      limits: { backdateDays: 7, rampDays: 7, rampShare: 0.7 },
+    });
+    expect(fetch).toHaveBeenCalledWith("/api/sick", undefined);
+
+    serve({ open: null, limits });
+    expect((await sickClient.current()).open).toBeNull();
+  });
+
+  it("previews and logs sick, then previews the ramp and is well again", async () => {
+    const skipped = { ...session, state: "skipped" };
+    serve({ changes: [{ before: session, after: skipped }] });
+    const [skip] = await sickClient.preview("2026-12-07");
+    expect([skip?.before?.state, skip?.after?.state]).toEqual([
+      "planned",
+      "skipped",
+    ]);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/sick/preview",
+      post({ starts_on: "2026-12-07" }),
+    );
+
+    serve(open, 201);
+    expect((await sickClient.start("2026-12-07")).endsOn).toBeNull();
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/sick",
+      post({ starts_on: "2026-12-07" }),
+    );
+
+    const easy = { ...session, run_type: "easy", distance_m: 5150 };
+    serve({
+      level_m: 38_624,
+      ramp_m: 26_554,
+      changes: [{ before: session, after: easy }],
+    });
+    const ramp = await sickClient.ramp();
+    expect([ramp.levelM, ramp.rampM, ramp.changes[0]?.after?.runType]).toEqual([
+      38_624,
+      26_554,
+      "easy",
+    ]);
+    expect(fetch).toHaveBeenCalledWith("/api/sick/ramp", undefined);
+
+    serve({ sick: { ...open, ends_on: "2026-12-09" }, changed: 5 });
+    expect(await sickClient.well()).toEqual({
+      sick: { id: 2, startsOn: "2026-12-07", endsOn: "2026-12-09", days: 3 },
+      changed: 5,
+    });
+    expect(fetch).toHaveBeenCalledWith("/api/sick/well", post());
+  });
+
+  it.each([
+    ["an open entry with no days", { open: { ...open, days: null }, limits }],
+    ["no limits", { open: null }],
+    [
+      "a limit that is not a number",
+      { open: null, limits: { ...limits, ramp_days: "7" } },
+    ],
+  ])("fails on a state with %s", async (_, body) => {
+    serve(body);
+
+    await expect(sickClient.current()).rejects.toThrow(SickError);
+  });
+
+  it("fails on a ramp with a change that has no session after", async () => {
+    serve({
+      level_m: 1,
+      ramp_m: 0,
+      changes: [{ before: session, after: null }],
+    });
+
+    await expect(sickClient.ramp()).rejects.toThrow(SickError);
+  });
+
+  it.each([
+    [422, "You are sick since Dec 7. Mark well again first."],
+    [409, "This range overlaps the disruption of Dec 4 to Dec 5."],
+    [404, "No sick entry is open."],
+  ])("carries the backend's sentence of a %i", async (status, detail) => {
+    serve({ detail }, status);
+
+    await expect(sickClient.start("2026-12-08")).rejects.toThrow(detail);
+    await expect(sickClient.well()).rejects.toThrow(SickError);
   });
 });

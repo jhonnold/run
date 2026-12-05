@@ -2450,6 +2450,9 @@ export interface GuardrailLimits {
   maintenanceLifts: number;
   /** The least volume of week 1 of an event plan, as a share of the baseline weekly volume. */
   startVolumeMin: number;
+  /** After sick, the ramp days hold easy runs only, at most this share of the week before. */
+  sickRampDays: number;
+  sickRampShare: number;
 }
 
 const FITNESS_SOURCES = ["runs", "baseline"] as const;
@@ -2839,7 +2842,11 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     "maintenance_lifts" in body &&
     typeof body.maintenance_lifts === "number" &&
     "start_volume_min" in body &&
-    typeof body.start_volume_min === "number"
+    typeof body.start_volume_min === "number" &&
+    "sick_ramp_days" in body &&
+    typeof body.sick_ramp_days === "number" &&
+    "sick_ramp_share" in body &&
+    typeof body.sick_ramp_share === "number"
   ) {
     return {
       weeklyIncreaseMax: body.weekly_increase_max,
@@ -2856,6 +2863,8 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
       lightQualityShareMax: body.light_quality_share_max,
       maintenanceLifts: body.maintenance_lifts,
       startVolumeMin: body.start_volume_min,
+      sickRampDays: body.sick_ramp_days,
+      sickRampShare: body.sick_ramp_share,
     };
   }
   throw new PlansError(INVALID);
@@ -3632,5 +3641,192 @@ export const disruptionsClient: DisruptionsClient = {
       await requestJson(`${DISRUPTIONS}/${String(id)}`, DisruptionError, {
         method: "DELETE",
       }),
+    ),
+};
+
+/** The sick entry: `endsOn` is null while it is open, and `days` count to today. */
+export interface SickEntry {
+  id: number;
+  /** ISO dates. */
+  startsOn: string;
+  endsOn: string | null;
+  days: number;
+}
+
+/** The limits of a sick entry, from the backend. */
+export interface SickLimits {
+  /** A sick entry starts today or up to this many days back. */
+  backdateDays: number;
+  rampDays: number;
+  /** The runs of the ramp add up to at most this share of the week before the entry. */
+  rampShare: number;
+}
+
+export interface SickState {
+  open: SickEntry | null;
+  limits: SickLimits;
+}
+
+/** What well again writes besides the end of the entry today: each change of the ramp, the
+ * volume of the week before the entry, and what the runs of the ramp days add up to, in meters. */
+export interface SickRamp {
+  levelM: number;
+  rampM: number;
+  changes: AdjustmentChange[];
+}
+
+/** The entry, ended today, and the number of sessions that the ramp changed. */
+export interface WellAgain {
+  sick: SickEntry;
+  changed: number;
+}
+
+export interface SickClient {
+  current: () => Promise<SickState>;
+  /** What logging sick from the date would skip now. It writes nothing. */
+  preview: (startsOn: string) => Promise<AdjustmentChange[]>;
+  start: (startsOn: string) => Promise<SickEntry>;
+  /** What well again would write. It writes nothing. */
+  ramp: () => Promise<SickRamp>;
+  well: () => Promise<WellAgain>;
+}
+
+/** A refused or failed request of the sick entry. The message is the backend's sentence. */
+export class SickError extends Error {
+  override name = "SickError";
+}
+
+function parseSickEntry(item: unknown): SickEntry {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    typeof item.id === "number" &&
+    "starts_on" in item &&
+    typeof item.starts_on === "string" &&
+    "ends_on" in item &&
+    isNullableString(item.ends_on) &&
+    "days" in item &&
+    typeof item.days === "number"
+  ) {
+    return {
+      id: item.id,
+      startsOn: item.starts_on,
+      endsOn: item.ends_on,
+      days: item.days,
+    };
+  }
+  throw new SickError(INVALID);
+}
+
+/** The open sick entry, null with none, and the limits. A bad body throws `SickError`. */
+export function parseSickState(body: unknown): SickState {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "open" in body &&
+    "limits" in body &&
+    typeof body.limits === "object" &&
+    body.limits !== null &&
+    "backdate_days" in body.limits &&
+    typeof body.limits.backdate_days === "number" &&
+    "ramp_days" in body.limits &&
+    typeof body.limits.ramp_days === "number" &&
+    "ramp_share" in body.limits &&
+    typeof body.limits.ramp_share === "number"
+  ) {
+    return {
+      open: body.open === null ? null : parseSickEntry(body.open),
+      limits: {
+        backdateDays: body.limits.backdate_days,
+        rampDays: body.limits.ramp_days,
+        rampShare: body.limits.ramp_share,
+      },
+    };
+  }
+  throw new SickError(INVALID);
+}
+
+/** Each change, a session before and after: neither may be missing. */
+function parseSickChanges(changes: unknown): AdjustmentChange[] {
+  if (!Array.isArray(changes)) throw new SickError(INVALID);
+  return changes.map((change: unknown) => {
+    if (
+      typeof change === "object" &&
+      change !== null &&
+      "before" in change &&
+      "after" in change
+    ) {
+      const before = parseActivitySession(change.before, SickError);
+      const after = parseActivitySession(change.after, SickError);
+      if (before !== null && after !== null) return { before, after };
+    }
+    throw new SickError(INVALID);
+  });
+}
+
+function parseSkips(body: unknown): AdjustmentChange[] {
+  if (typeof body === "object" && body !== null && "changes" in body) {
+    return parseSickChanges(body.changes);
+  }
+  throw new SickError(INVALID);
+}
+
+function parseSickRamp(body: unknown): SickRamp {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "level_m" in body &&
+    typeof body.level_m === "number" &&
+    "ramp_m" in body &&
+    typeof body.ramp_m === "number" &&
+    "changes" in body
+  ) {
+    return {
+      levelM: body.level_m,
+      rampM: body.ramp_m,
+      changes: parseSickChanges(body.changes),
+    };
+  }
+  throw new SickError(INVALID);
+}
+
+function parseWellAgain(body: unknown): WellAgain {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "sick" in body &&
+    "changed" in body &&
+    typeof body.changed === "number"
+  ) {
+    return { sick: parseSickEntry(body.sick), changed: body.changed };
+  }
+  throw new SickError(INVALID);
+}
+
+const SICK = "/api/sick";
+
+export const sickClient: SickClient = {
+  current: async () => parseSickState(await requestJson(SICK, SickError)),
+  preview: async (startsOn) =>
+    parseSkips(
+      await requestJson(
+        `${SICK}/preview`,
+        SickError,
+        sendJson("POST", { starts_on: startsOn }),
+      ),
+    ),
+  start: async (startsOn) =>
+    parseSickEntry(
+      await requestJson(
+        SICK,
+        SickError,
+        sendJson("POST", { starts_on: startsOn }),
+      ),
+    ),
+  ramp: async () => parseSickRamp(await requestJson(`${SICK}/ramp`, SickError)),
+  well: async () =>
+    parseWellAgain(
+      await requestJson(`${SICK}/well`, SickError, { method: "POST" }),
     ),
 };
