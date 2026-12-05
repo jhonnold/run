@@ -9,10 +9,12 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 
 from run_app.adjustments import added_failures
+from run_app.disruptions import disrupted_week
 from run_app.guardrail_limits import weekly_aims
 from run_app.models import (
     Activity,
     ActivityType,
+    Disruption,
     GuardrailContext,
     GuardrailFailure,
     LiftingSession,
@@ -219,10 +221,12 @@ def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrai
     template: WeeklyTemplate,
     zones: PaceZones,
     moved: Collection[int] = (),
+    model: int | None = None,
 ) -> Proposal:
     """The week after the last week of `proposal`, a plan from `starts_on`: a copy of the last
-    week 7 days later, planned, with no link, mark or id. Every run grows or shrinks by the same
-    share, the aim of the new week from `weekly_aims` over the last week's volume, so that the
+    week, or of week `model`, as many weeks later, planned, with no link, mark or id. Every run
+    grows or shrinks by the same share, the aim of the new week from `weekly_aims` over the
+    copied week's volume, so that the
     long run share and the light quality share stay. The share is lower when a run would pass
     its session length: the week then falls short of its aim. The copy of a session whose id is
     in `moved`, one that the runner moved by hand, goes back to the days of the template."""
@@ -230,15 +234,16 @@ def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrai
     number = last.number + 1
     volumes = [(week.number, week.volume_m) for week in proposal.weeks]
     aim = weekly_aims(baseline_m, target_m, [*volumes, (number, 0.0)], number)[number]
-    week = timedelta(weeks=1)
+    copy = last if model is None else next(w for w in proposal.weeks if w.number == model)
+    week = timedelta(weeks=number - copy.number)
 
     def copied(on: date) -> bool:
-        return week_of(starts_on, on) == last.number
+        return week_of(starts_on, on) == copy.number
 
     sources = [s for s in proposal.sessions if copied(s.on)]
     scale = min(
         [
-            aim / last.volume_m if last.volume_m > 0 else 1.0,
+            aim / copy.volume_m if copy.volume_m > 0 else 1.0,
             *(_longest_m(s, template, zones) / s.distance_m for s in sources if s.distance_m > 0),
         ]
     )
@@ -266,11 +271,13 @@ def rolled(
     template: WeeklyTemplate,
     zones: PaceZones,
     moved: Collection[int] = (),
+    disruptions: Sequence[Disruption] = (),
 ) -> RolledPlan | None:
     """The maintenance plan from week `by` + 1: it drops the `by` weeks before, keeps the rest,
-    and adds `by` weeks with `next_week`, so that it holds 4 weeks again. `moved` holds the ids
-    of the sessions that the runner moved by hand. None when no week is left to keep, or with no
-    weekly volume target."""
+    and adds `by` weeks with `next_week`, so that it holds 4 weeks again. Each added week copies
+    the latest week with no day in a disruption, whose sessions the rules left as planned; with
+    none, the last week. `moved` holds the ids of the sessions that the runner moved by hand.
+    None when no week is left to keep, or with no weekly volume target."""
     target = plan.weekly_target_m
     if by >= MAINTENANCE_WEEKS or target is None:
         return None
@@ -280,6 +287,10 @@ def rolled(
     kept = shifted(plan, by)
     weeks, added = kept, Proposal((), ())
     for _ in range(by):
+        model = max(
+            (w.number for w in weeks.weeks if not disrupted_week(starts_on, disruptions, w.number)),
+            default=None,
+        )
         week = next_week(
             weeks,
             starts_on,
@@ -288,6 +299,7 @@ def rolled(
             template=template,
             zones=zones,
             moved=moved,
+            model=model,
         )
         weeks, added = merged(weeks, week), merged(added, week)
     return RolledPlan(starts_on, baseline_m, kept, added)

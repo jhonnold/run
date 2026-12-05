@@ -9,9 +9,10 @@ from sqlalchemy import Engine
 from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReviewStore
 from run_app.adjustments import added_failures, hand_move
+from run_app.disruptions import apply_rules, inside
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.guardrail_limits import weekly_aims
-from run_app.guardrails import check
+from run_app.guardrails import check, session_minutes
 from run_app.lifting import FULL_GYM, suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -38,6 +39,8 @@ from run_app.models import (
     BaselineCorrections,
     BaselineValues,
     BuildState,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     Event,
     Guardrail,
@@ -87,6 +90,7 @@ from run_app.weekly_review import (
 from tests.fakes import (
     FakeActivityLookup,
     FakeAnsweringProposer,
+    FakeDisruptions,
     FakeDuringWindowProposer,
     FakePlanBuildStore,
     FakePlanStore,
@@ -760,6 +764,7 @@ class Weekly:
         self.results = FakeResultStore(*([] if result is None else [result]))
         self.activities = FakeActivityLookup(*activities)
         self.local_now = local_now
+        self.disruptions = FakeDisruptions()
         self.manager = self.restart()
 
     def restart(self) -> WeeklyReviewManager:
@@ -794,6 +799,7 @@ class Weekly:
             restart=plans,
             local_now=lambda: self.local_now,
             now=lambda: NOW,
+            disruptions=self.disruptions,
         )
 
 
@@ -1419,3 +1425,53 @@ def test_a_roll_of_a_plan_that_changed_while_claude_answered_writes_nothing() ->
     assert weekly.plans.active() == changed[0]
     (row,) = weekly.store.list()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+
+
+def test_the_weeks_that_enter_the_window_get_the_rules_of_a_disruption() -> None:
+    stores = _stores(None)
+    plan = _stored(stores, _half_plan())
+    answer = _answer((3, 4))
+    weekly = Weekly(stores, windows=[answer])
+    off = Disruption(day(3, 1), day(3, 3), DisruptionMode.OFF, 1, "Travel")
+    weekly.disruptions.rows.append(off)
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    added = [s for s in (*active.sessions, *active.lifts) if s.on >= day(3, 0)]
+    assert [s.state for s in added if inside(off, s.on)] == [SessionState.SKIPPED] * 3
+    assert all(s.state is SessionState.PLANNED for s in added if not inside(off, s.on))
+    assert active.id == plan.id
+    (row,) = weekly.store.list()
+    assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 1)
+
+
+def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() -> None:
+    """Week 4 is reduced, and so are the first 2 days of the week that the roll adds."""
+    stores = _stores(None)
+    reduced = Disruption(day(4, 0), day(5, 1), DisruptionMode.REDUCED, 1, "Travel")
+    built = _built(SEED_TEMPLATE, SEED_ZONES, 20, 25)[0]
+    ruled = apply_rules(
+        Proposal(built.weeks, built.sessions), (reduced,), SEED_ZONES, DistanceUnit.MILES
+    )
+    _stored(stores, replace(built, sessions=ruled.sessions))
+    weekly = Weekly(stores, template=SEED_TEMPLATE, result=SEED_RESULT)
+    weekly.disruptions.rows.append(reduced)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    assert weekly.proposer.requests == []
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason) == (AdjustmentStatus.APPLIED, ROLLED)
+    active = weekly.plans.active()
+    assert active is not None
+    week_5 = [s for s in active.sessions if s.on >= day(5, 0)]
+    # Week 3's shape: its threshold run and long run, after the range.
+    assert {s.run_type for s in week_5 if not inside(reduced, s.on)} >= {
+        RunType.THRESHOLD,
+        RunType.LONG,
+    }
+    assert {s.run_type for s in week_5 if inside(reduced, s.on)} == {RunType.EASY}
+    assert all((session_minutes(s, SEED_ZONES) or 0) <= 30 for s in week_5 if inside(reduced, s.on))
