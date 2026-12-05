@@ -2267,6 +2267,15 @@ def _marked(_: Engine, stores: Stores, plan: Plan, __: object) -> None:
     stores[1].save_lift(replace(plan.lifts[1], state=SessionState.COMPLETED, mark=MARK))
 
 
+def _shortened(_: Engine, stores: Stores, plan: Plan, __: object) -> None:
+    run = plan.sessions[1]
+    adjustment = stores[2].start(replace(MISSED, session=run), plan.id, AT)
+    assert adjustment is not None
+    shorter = replace(run, distance_m=run.distance_m - 1000)
+    stores[2].wait(adjustment, [AdjustedSession(run, shorter)], (), frozenset(), REASON)
+    stores[2].approve(adjustment)
+
+
 def _overlapped(_: Engine, __: Stores, ___: Plan, store: object) -> None:
     assert isinstance(store, SqlDisruptionStore | FakeDisruptionStore)
     store.save_row(Disruption(day(1, 6), day(2, 0), reason="Ski"), AT)
@@ -2279,7 +2288,7 @@ def _another_plan(_: Engine, stores: Stores, plan: Plan, __: object) -> None:
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
-@pytest.mark.parametrize("meanwhile", [_linked, _marked, _overlapped, _another_plan])
+@pytest.mark.parametrize("meanwhile", [_linked, _marked, _shortened, _overlapped, _another_plan])
 def test_a_refused_disruption_save_writes_nothing(
     migrated_engine: Engine,
     *,
