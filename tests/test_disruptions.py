@@ -1067,7 +1067,7 @@ class Sick:
             self.plans,
             builds=builds,
             zones=zones,
-            settings=SettingsManager(settings),
+            settings=SettingsManager(self.settings),
             today=lambda: self.today,
             now=lambda: AT,
         )
