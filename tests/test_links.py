@@ -599,6 +599,74 @@ def test_a_removed_hevy_link_stays_removed_until_the_runner_links_it_again() -> 
     assert (plans.unplanned_workouts, _hevy_lifts(plans)[0]) == ({}, ("w0", DONE, True))
 
 
+def _sick_monday(
+    plans: FakePlanStore, workout_on: date, *activities: Activity
+) -> tuple[LinkManager, FakeHevyWorkouts]:
+    """Sick since Monday and still sick: Monday's lift is stored skipped, as the daily skip left
+    it. The manager reads the sick entry as every plan change does, up to today. `w0` is a Hevy
+    workout on `workout_on`."""
+    plan = plans.get(1)
+    assert plan is not None
+    plans.plans[0] = replace(
+        plan, lifts=(replace(plan.lifts[0], state=SessionState.SKIPPED), *plan.lifts[1:])
+    )
+    sick = HardInputs(FakeDisruptions(Disruption(MON, None, DisruptionMode.SICK)), lambda: TODAY)
+    _, hevy = _hevy_manager(plans, workout_on)
+    manager = LinkManager(
+        plans,
+        FakeActivityLookup(*activities),
+        today=lambda: TODAY,
+        now=lambda: MARK.at,
+        disruptions=sick,
+        workouts=hevy,
+        tz=UTC,
+    )
+    return manager, hevy
+
+
+def test_a_lift_of_a_sick_day_done_in_hevy_completes_and_is_skipped_again_without_it() -> None:
+    """The open sick entry excuses Monday, so a lost link leaves the lift skipped, not missed."""
+    plans = _store()
+    manager, hevy = _sick_monday(plans, MON)
+
+    manager.link()
+    assert _hevy_lifts(plans)[0] == ("w0", DONE, False)
+    hevy.known = []  # deleted in Hevy
+    manager.link()
+    assert _hevy_lifts(plans)[0] == (None, SessionState.SKIPPED, False)
+
+    plans = _store()
+    manager, _ = _sick_monday(plans, MON)
+    manager.link()
+    manager.change_workout("w0", None)  # the link removed by hand
+    assert _hevy_lifts(plans)[0] == (None, SessionState.SKIPPED, False)
+
+
+def test_a_hand_link_to_a_lift_of_a_sick_day_is_allowed_for_hevy_as_for_garmin() -> None:
+    """Tuesday's strength activity and Hevy workout link to no lift on their own. By hand, each
+    completes Monday's skipped lift of a sick day, and its removal skips the lift again."""
+    garmin = _store()
+    manager, _ = _sick_monday(garmin, TUE, a_strength(9, TUE, 40))
+    manager.link()
+    manager.change(9, 150)
+    plan = garmin.get(1)
+    assert plan is not None
+    assert (plan.lifts[0].state, plan.lifts[0].manual_link) == (DONE, True)
+    manager.change(9, None)
+    plan = garmin.get(1)
+    assert plan is not None
+    assert plan.lifts[0].state is SessionState.SKIPPED
+
+    hevy = _store()
+    manager, _ = _sick_monday(hevy, TUE)
+    manager.link()
+    assert _hevy_lifts(hevy)[0] == (None, SessionState.SKIPPED, False)
+    manager.change_workout("w0", 150)
+    assert _hevy_lifts(hevy)[0] == ("w0", DONE, True)
+    manager.change_workout("w0", None)
+    assert _hevy_lifts(hevy)[0] == (None, SessionState.SKIPPED, False)
+
+
 def test_the_preview_of_a_hevy_link_is_what_the_change_stores_and_writes_nothing() -> None:
     plans = _store()
     manager, _ = _hevy_manager(plans, MON, day(1, 4))
