@@ -55,6 +55,10 @@ REDUCED_RUN = "Short and easy for the disruption"
 
 WAITING_ENDED = "A disruption changed these sessions. Nothing changed."
 """The reason of a waiting proposal that a saved disruption ended."""
+PROPOSAL_ENDED = "The disruption changed. Nothing changed."
+"""The reason of the waiting proposal of a disruption whose dates or mode changed."""
+REMOVED = "The disruption was removed. Nothing changed."
+"""The reason of the waiting proposal of a deleted disruption."""
 
 
 def inside(disruption: Disruption, on: date) -> bool:
@@ -386,6 +390,19 @@ def restore_changes(
     back = {(type(c.before), c.before.on) for c in pairs if c.before is not None}
     kept += sum((type(a), a.on) not in back for a in missing)
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max)), kept
+
+
+def planned_again(writes: Sequence[AdjustedSession]) -> tuple[AdjustedSession, ...]:
+    """The runs that a restore puts back from skipped to planned. Each must find its day free of
+    any other run, as a move does (`run_clash`)."""
+    return tuple(
+        c
+        for c in writes
+        if isinstance(c.after, RunSession)
+        and c.before is not None
+        and c.before.state is SessionState.SKIPPED
+        and c.after.state is SessionState.PLANNED
+    )
 
 
 def _open(session: PlanSession) -> bool:

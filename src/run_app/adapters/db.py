@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import (
     ColumnElement,
     Engine,
+    Select,
     create_engine,
     delete,
     func,
@@ -52,7 +53,15 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.adjustments import undo_blocker, undoable
-from run_app.disruptions import WAITING_ENDED, inside, overlap, proposal_key
+from run_app.disruptions import (
+    PROPOSAL_ENDED,
+    REMOVED,
+    WAITING_ENDED,
+    inside,
+    overlap,
+    planned_again,
+    proposal_key,
+)
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1319,6 +1328,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         weekly_target_m=row.weekly_target_m,
         mobility=tuple(_mobility(s) for s in sessions if s.kind == "mobility"),
         detail_through=row.detail_through,
+        rolled_from_id=row.rolled_from_id,
     )
 
 
@@ -1560,6 +1570,15 @@ class SqlDisruptionStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def rule_rows(self, disruption_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of the disruption's rule changes, oldest first."""
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(_rule_rows(disruption_id).order_by(AdjustmentRow.id))
+                return tuple(_adjustment(row) for row in rows)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
         self,
         disruption: Disruption,
@@ -1567,14 +1586,18 @@ class SqlDisruptionStore:
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
+        logged: Sequence[AdjustedSession] | None = None,
         propose: bool,
         at: datetime,
     ) -> SavedDisruption:
         """Save the disruption and its rule changes in one transaction, after the write lock:
         the row as `save_row`; each session of `writes` in place to its after, with its state
         and a run's content; each waiting proposal of the plan with a day in the old or the new
-        range ended as failed; the applied rule row with `writes`, when there are any; and with
-        `propose`, its running proposal row, unless a row has its key (`proposal_key`).
+        range ended as failed; on an edit of the dates or the mode, its old rule rows undone and
+        its waiting proposal ended; the applied rule row with `logged` (by default `writes`), when
+        there are any; and with `propose`, its running proposal row, unless a row has its key
+        (`proposal_key`). An edit writes from the sessions as they are to the new rules, and logs
+        them from before any rule.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not active, or a session is
         not exactly its before any more, or is linked or marked."""
@@ -1589,15 +1612,76 @@ class SqlDisruptionStore:
                 old = None if disruption.id is None else session.get(DisruptionRow, disruption.id)
                 ranges = [] if old is None else [_disruption(old)]
                 saved = _disruption(_save_disruption(session, disruption, at))
+                _restore_clash(session, plan_id, writes)
                 for change in writes:
                     _set_session(session, plan, change)
                 _end_waiting(session, plan_id, [*ranges, saved])
-                rule_id = _rule_row(session, plan_id, saved, writes, reason=reason, at=at)
+                if ranges and ranges[0].revision != saved.revision:
+                    _end_disruption(session, ranges[0], PROPOSAL_ENDED)
+                logged = writes if logged is None else logged
+                rule_id = _rule_row(session, plan_id, saved, logged, reason=reason, at=at)
                 key = proposal_key(saved)
                 proposal_id = _proposal(session, plan_id, saved, key, at) if propose else None
                 return SavedDisruption(saved, rule_id, proposal_id)
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
+
+    def delete(
+        self, disruption_id: int, plan_id: int | None, writes: Sequence[AdjustedSession]
+    ) -> None:
+        """Delete the disruption in one transaction, after the write lock: each session of
+        `writes` in place to its after, as `save` writes them; its rule rows undone; its
+        waiting proposal ended; and its row. Its log rows stay. Raise `DisruptionNotFoundError`,
+        or `PlanChangedError` as `save`, and then write nothing."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.execute(update(DisruptionRow).values(id=DisruptionRow.id))
+                row = session.get(DisruptionRow, disruption_id)
+                if row is None:
+                    raise DisruptionNotFoundError
+                if plan_id is not None:
+                    plan = session.get(PlanRow, plan_id)
+                    if plan is None or plan.state != PlanState.ACTIVE.value:
+                        raise PlanChangedError
+                    _restore_clash(session, plan_id, writes)
+                    for change in writes:
+                        _set_session(session, plan, change)
+                _end_disruption(session, _disruption(row), REMOVED)
+                session.delete(row)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+
+def _rule_rows(disruption_id: int) -> Select[AdjustmentRow]:
+    """The applied rule rows of the disruption: no key, no reject and no undo before them."""
+    return select(AdjustmentRow).where(
+        AdjustmentRow.disruption_id == disruption_id,
+        AdjustmentRow.status == AdjustmentStatus.APPLIED.value,
+        AdjustmentRow.trigger_key.is_(None),
+        AdjustmentRow.follows_id.is_(None),
+        AdjustmentRow.undoes_id.is_(None),
+    )
+
+
+def _end_disruption(session: Session, d: Disruption, reason: str) -> None:
+    """Undo the rule rows of the disruption, and fail its waiting proposals with `reason`."""
+    for row in session.scalars(_rule_rows(d.id or 0)):
+        row.status = AdjustmentStatus.UNDONE.value
+    waiting = select(AdjustmentRow).where(
+        AdjustmentRow.disruption_id == d.id,
+        AdjustmentRow.status == AdjustmentStatus.WAITING.value,
+    )
+    for row in session.scalars(waiting):
+        row.status = AdjustmentStatus.FAILED.value
+        row.reason = reason
+
+
+def _restore_clash(session: Session, plan_id: int, writes: Sequence[AdjustedSession]) -> None:
+    """Raise `PlanChangedError` when a run that comes back from skipped lands on a day with
+    another run of the plan."""
+    back = planned_again(writes)
+    if back and _run_clash(session, plan_id, back):
+        raise PlanChangedError
 
 
 def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> None:
@@ -2517,6 +2601,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     created_at=_to_db(at),
                     approved_at=_to_db(at),
                     weekly_target_m=old.weekly_target_m,
+                    rolled_from_id=plan_id,
                 )
                 session.add(row)
                 session.flush()

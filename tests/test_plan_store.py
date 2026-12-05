@@ -30,7 +30,7 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
-from run_app.disruptions import WAITING_ENDED, rule_changes
+from run_app.disruptions import PROPOSAL_ENDED, REMOVED, WAITING_ENDED, rule_changes
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -75,6 +75,7 @@ from run_app.models import (
     RepVerdict,
     RunSession,
     RunType,
+    SavedDisruption,
     SessionCheck,
     SessionEdit,
     SessionMove,
@@ -2054,6 +2055,7 @@ def test_a_roll_replaces_the_maintenance_plan_with_its_next_4_weeks(
         roll.baseline_m,
         old.weekly_target_m,
     )
+    assert (new.rolled_from_id, old.rolled_from_id) == (old.id, None)
     assert [w.number for w in new.weeks] == [1, 2, 3, 4]
     # Weeks 1 to 3 are old weeks 2 to 4 with every link, manual flag, state and mark, the late
     # link too; week 4 is the added week.
@@ -2354,6 +2356,137 @@ def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_
     row = stores[2].get(follow_up)
     assert row is not None
     assert (row.status, row.disruption_id) == (AdjustmentStatus.RUNNING, saved.disruption.id)
+
+
+def _ruled_week_1(
+    stores: Stores, store: SqlDisruptionStore | FakeDisruptionStore, plan: Plan
+) -> SavedDisruption:
+    """Week 1 saved reduced, and Claude's proposal for week 2 waits."""
+    writes = rule_changes(plan, WEEK_1, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    saved = store.save(WEEK_1, plan.id, writes, "By rule.", propose=True, at=AT)
+    last = plan.sessions[-1]
+    stores[2].wait(saved.proposal_row_id or 0, [AdjustedSession(last, last)], (), (), "Ramp.")
+    return saved
+
+
+def _row(stores: Stores, adjustment_id: int | None) -> Adjustment:
+    row = stores[2].get(adjustment_id or 0)
+    assert row is not None
+    return row
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_deleted_disruption_puts_its_sessions_back_and_ends_its_rows(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    saved = _ruled_week_1(stores, store, plan)
+    (rule,) = store.rule_rows(saved.disruption.id or 0)
+    back = [AdjustedSession(c.after, c.before) for c in rule.changes]
+    _linked(migrated_engine, stores, plan, store)
+    before = _all_rows(migrated_engine, stores, store)
+
+    # A session linked since: nothing is written.
+    with pytest.raises(PlanChangedError):
+        store.delete(1, plan.id, back)
+    assert _all_rows(migrated_engine, stores, store) == before
+    with pytest.raises(DisruptionNotFoundError):
+        store.delete(9, None, ())
+    store.delete(1, plan.id, [c for c in back if c.before and c.before.id != plan.sessions[1].id])
+
+    active = _active(stores[1])
+    assert [*active.sessions[2:], *active.lifts] == [*plan.sessions[2:], *plan.lifts]
+    assert (store.disruptions(), store.rule_rows(1)) == ((), ())
+    assert _row(stores, rule.id).status is AdjustmentStatus.UNDONE
+    proposal = _row(stores, saved.proposal_row_id)
+    assert (proposal.status, proposal.reason) == (AdjustmentStatus.FAILED, REMOVED)
+
+
+def _run_onto(engine: Engine, stores: Stores, run: RunSession, on: date) -> None:
+    """Put a run on another day directly, as no move by hand can onto a ruled run's day."""
+    plans = stores[1]
+    if isinstance(plans, FakePlanStore):
+        plan = plans.plans[0]
+        sessions = tuple(replace(s, on=on) if s.id == run.id else s for s in plan.sessions)
+        plans.plans[0] = replace(plan, sessions=sessions)
+        return
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE plan_session SET on_date = :on WHERE id = :id"),
+            {"on": on.isoformat(), "id": run.id},
+        )
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_restore_that_puts_a_run_back_on_a_day_with_another_run_writes_nothing(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    off = replace(WEEK_1, mode=DisruptionMode.OFF)
+    writes = rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    saved = store.save(off, plan.id, writes, "-", propose=False, at=AT).disruption
+    back = [AdjustedSession(c.after, c.before) for c in writes]
+    # A run of week 2 now sits on the day of week 1's skipped threshold run.
+    week_2 = next(s for s in plan.sessions if s.on >= day(2, 0))
+    _run_onto(migrated_engine, stores, week_2, day(1, 2))
+    before = _all_rows(migrated_engine, stores, store)
+
+    # A delete, and an edit to reduced that puts the threshold run back as it was.
+    with pytest.raises(PlanChangedError):
+        store.delete(1, plan.id, back)
+    threshold = [c for c in back if c.after and c.after.on == day(1, 2)]
+    reduced = replace(saved, mode=DisruptionMode.REDUCED)
+    with pytest.raises(PlanChangedError):
+        store.save(reduced, plan.id, threshold, "-", logged=(), propose=False, at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_edit_of_the_mode_writes_from_now_logs_from_before_and_ends_the_old_rows(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    saved = _ruled_week_1(stores, store, plan)
+    off = replace(saved.disruption, mode=DisruptionMode.OFF)
+    reduced = rule_changes(plan, WEEK_1, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    logged = rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    writes = [
+        AdjustedSession(r.after, o.after)
+        for r, o in zip(reduced, logged, strict=True)
+        if r.after != o.after
+    ]
+
+    edited = store.save(off, plan.id, writes, "Off.", logged=logged, propose=True, at=AT)
+
+    active = _active(stores[1])
+    assert all(s.state is SessionState.SKIPPED for s in (*active.sessions[:5], *active.lifts))
+    assert (len(writes), edited.disruption.revision) == (5, 2)
+    assert _row(stores, saved.rule_row_id).status is AdjustmentStatus.UNDONE
+    proposal = _row(stores, saved.proposal_row_id)
+    assert (proposal.status, proposal.reason) == (AdjustmentStatus.FAILED, PROPOSAL_ENDED)
+    (rule,) = store.rule_rows(1)
+    assert (rule.id, rule.changes) == (edited.rule_row_id, logged)
+    assert _row(stores, edited.proposal_row_id).status is AdjustmentStatus.RUNNING
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_refused_edit_writes_nothing(migrated_engine: Engine, *, sql: bool) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    saved = _ruled_week_1(stores, store, plan)
+    off = replace(saved.disruption, mode=DisruptionMode.OFF)
+    reduced = rule_changes(plan, WEEK_1, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    logged = rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    writes = [AdjustedSession(r.after, o.after) for r, o in zip(reduced, logged, strict=True)]
+    # Tuesday's threshold run is linked since the rules: the revision, the rows and the
+    # proposals all stay.
+    _linked(migrated_engine, stores, plan, store)
+    before = _all_rows(migrated_engine, stores, store)
+
+    with pytest.raises(PlanChangedError):
+        store.save(off, plan.id, writes, "Off.", logged=logged, propose=True, at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

@@ -255,6 +255,7 @@ class PlanRow(Base):
     garmin_id: Mapped[int | None] = mapped_column(BigInteger)
     """The run that finished the goal event of a recovery block, once code found it."""
     detail_through: Mapped[int | None]
+    rolled_from_id: Mapped[int | None]
     """The last plan week with full sessions. None: the default window of the plan's kind."""
 
 

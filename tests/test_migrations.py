@@ -532,3 +532,19 @@ def test_a_downgrade_to_0024_drops_the_disruptions_and_keeps_the_rows(database_p
     assert "disruption" not in tables.get_table_names()
     assert "disruption_id" not in {c["name"] for c in tables.get_columns("adjustment")}
     engine.dispose()
+
+
+def test_a_downgrade_to_0025_drops_the_plan_a_roll_came_from(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(engine, "0026", "UPDATE plan SET rolled_from_id = 7;")
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0025")
+        plans = connection.execute(text("SELECT COUNT(*) FROM plan")).scalar_one()
+
+    assert plans == 1
+    assert "rolled_from_id" not in {c["name"] for c in inspect(engine).get_columns("plan")}
+    engine.dispose()
