@@ -101,7 +101,12 @@ import type {
 } from "./healthSignalsApi";
 import { HevyProvider, SEND_POLL_MS, useHevy } from "./hevy";
 import { HevyError } from "./hevyApi";
-import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
+import type {
+  HevyClient,
+  HevyConnection,
+  LiftReview,
+  RoutineStatus,
+} from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { SettingsProvider } from "./settings";
 import { SyncProvider, useSync } from "./sync";
@@ -8770,10 +8775,12 @@ function hevyWith(
     connect = () => Promise.resolve(HEVY_CONNECTED),
     routines = [],
     get = () => Promise.resolve(connection),
+    review = () => Promise.reject(new Error("No lifting session page here.")),
   }: {
     connect?: HevyClient["connect"];
     routines?: RoutineStatus[] | (() => RoutineStatus[]);
     get?: HevyClient["get"];
+    review?: HevyClient["review"];
   } = {},
 ): HevyClient & { routineCalls: () => number; keys: string[] } {
   let calls = 0;
@@ -8791,7 +8798,7 @@ function hevyWith(
         routines: typeof routines === "function" ? routines() : routines,
       });
     },
-    review: () => Promise.reject(new Error("No lifting session page here.")),
+    review,
     sendAgain: () =>
       Promise.resolve({ connected: connection.connected, routines: [] }),
     routineCalls: () => calls,
@@ -9018,7 +9025,7 @@ describe("Hevy on the lifting card", () => {
     return screen.findByRole("region", { name: "Lifting session" });
   }
 
-  it("says when the routine was sent, as plain text", async () => {
+  it("says when the routine was sent, as a link to the lifting session page", async () => {
     const card = await cardWith([
       {
         sessionId: 11,
@@ -9029,12 +9036,11 @@ describe("Hevy on the lifting card", () => {
       },
     ]);
 
-    expect(
-      await within(card).findByText(
-        "In Hevy as a routine · sent Nov 30, 8:02 PM",
-      ),
-    ).not.toHaveClass("hevy-line--warn");
-    expect(within(card).queryByRole("link")).not.toBeInTheDocument();
+    const line = await within(card).findByRole("link", {
+      name: "In Hevy as a routine · sent Nov 30, 8:02 PM",
+    });
+    expect(line).toHaveAttribute("href", "/lifts/11");
+    expect(line.closest("p")).not.toHaveClass("hevy-line--warn");
   });
 
   it("reads the routines again after a profile switch, so the card says it waits", async () => {
@@ -9158,6 +9164,167 @@ describe("Hevy on the lifting card", () => {
       expect(hevy.routineCalls()).toBe(0);
     },
   );
+});
+
+describe("lifting session page", () => {
+  const WORKOUT = {
+    id: "w-1",
+    title: "RUN · Lift A · Dec 3",
+    startedAt: "2026-12-03T18:00:00Z",
+    endedAt: "2026-12-03T18:40:00Z",
+  };
+
+  function activeWith(lift: Partial<LiftingSession> = {}): Plans {
+    const lifts = LIFTS.map((l) => (l.id === 12 ? { ...l, ...lift } : l));
+    return {
+      active: { ...PLAN, state: "active", approvedAt: "x", lifts },
+      pending: null,
+    };
+  }
+
+  const REVIEW: LiftReview = {
+    sessionId: 12,
+    on: "2026-12-03",
+    description: "Lift A",
+    state: "completed",
+    profile: "home",
+    workout: WORKOUT,
+    garminId: null,
+    garminDurationS: null,
+    markedAt: null,
+    exercises: [],
+    unlinked: [],
+  };
+
+  function cells(): (string | null)[][] {
+    return screen
+      .getAllByRole("row")
+      .map((row) =>
+        Array.from(row.querySelectorAll("th, td"), (cell) => cell.textContent),
+      );
+  }
+
+  it("shows the Hevy workout and the Garmin strength activity of one session (AC2)", async () => {
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith({ state: "completed" })),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () =>
+          Promise.resolve({ ...REVIEW, garminId: 9001, garminDurationS: 2700 }),
+      }),
+    });
+
+    const recorded = await screen.findByRole("region", { name: "Recorded by" });
+
+    expect(recorded).toHaveTextContent("Done in Hevy · RUN · Lift A · Dec 3");
+    expect(
+      within(recorded).getByRole("link", { name: "Garmin strength activity" }),
+    ).toHaveAttribute("href", "/activities/9001");
+    expect(recorded).toHaveTextContent(
+      "45 min · the same session, counted once",
+    );
+  });
+
+  it("shows the plan only, in kilograms, for a session with no Hevy workout", async () => {
+    renderAt("/lifts/12", {
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+      plans: plansWith(activeWith()),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () =>
+          Promise.resolve({
+            ...REVIEW,
+            state: "planned",
+            workout: null,
+            exercises: [],
+          }),
+      }),
+    });
+
+    const recorded = await screen.findByRole("region", { name: "Recorded by" });
+
+    expect(recorded).toHaveTextContent(
+      "Nothing has recorded this session yet.",
+    );
+    await waitFor(() => {
+      expect(cells()).toEqual([
+        ["Exercise", "Planned"],
+        ["Goblet squat", "3 × 10 @ 22.5 kg"],
+        ["Romanian deadlift", "3 × 8 @ 18 kg"],
+        ["Push-up", "2 × 12"],
+      ]);
+    });
+    expect(screen.queryByText("Completed")).not.toBeInTheDocument();
+  });
+
+  it("says it loads until the session comes", async () => {
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith()),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () => new Promise<LiftReview>(() => undefined),
+      }),
+    });
+
+    expect(await screen.findByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("says when the session is not in the plan any more", async () => {
+    renderAt("/lifts/99", {
+      plans: plansWith(activeWith()),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () =>
+          Promise.reject(
+            new HevyError("This lifting session is not in the plan any more."),
+          ),
+      }),
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This lifting session is not in the plan any more.",
+    );
+    expect(
+      within(screen.getByRole("main")).getByRole("link", { name: "Plan" }),
+    ).toHaveAttribute("href", "/plan");
+  });
+
+  it("opens from the routine line of the lifting card", async () => {
+    const asked: number[] = [];
+    renderAt("/plan", {
+      plans: plansWith(activeWith()),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        routines: [
+          {
+            sessionId: 11,
+            state: "sent",
+            sentAt: "2026-11-30T20:02:00Z",
+            error: null,
+            retryAt: null,
+          },
+        ],
+        review: (id) => {
+          asked.push(id);
+          return Promise.resolve({
+            ...REVIEW,
+            sessionId: id,
+            workout: null,
+            exercises: [],
+          });
+        },
+      }),
+    });
+
+    fireEvent.click(
+      await screen.findByRole("link", {
+        name: "In Hevy as a routine · sent Nov 30, 8:02 PM",
+      }),
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Lift B · legs + core · 10 min",
+      }),
+    ).toBeInTheDocument();
+    expect(asked).toEqual([11]);
+  });
 });
 
 describe("Edit the event", () => {

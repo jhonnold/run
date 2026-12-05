@@ -3327,3 +3327,43 @@ a.activity-name:hover {
 .today__sick {
   align-self: flex-start;
 }
+
+/* The lifting session page: what recorded it, and planned against done. */
+.lift-page__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lift-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lift-sources li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lift-page__scroll {
+  overflow-x: auto;
+}
+
+.lift-table {
+  min-width: 520px;
+}
+
+.lift-table :is(th, td) {
+  text-align: left;
+}
+
+.hevy-line a {
+  color: inherit;
+}
