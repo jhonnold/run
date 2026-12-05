@@ -53,11 +53,13 @@ from run_app.adapters.tables import (
 from run_app.adjustments import undo_blocker, undoable
 from run_app.errors import (
     AdjustmentNotFoundError,
+    AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
     PlanChangedError,
+    RequestRunningError,
     SessionNotFoundError,
 )
 from run_app.models import (
@@ -1546,6 +1548,60 @@ class SqlAdjustmentStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def start_request(self, plan_id: int, on: date, text: str, at: datetime) -> int:
+        """Store the runner's request as a running adjustment, before any call to Claude, and
+        give its id: trigger `request` on `on`, no key, no facts, and the text as its `note`.
+        Raise `RequestRunningError`, and write nothing, while a request runs: one runs at a
+        time, across two tabs or a double click too."""
+        running = select(AdjustmentRow.id).where(
+            AdjustmentRow.trigger == TriggerKind.REQUEST.value,
+            AdjustmentRow.status == AdjustmentStatus.RUNNING.value,
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                # A write first takes the write lock, as in `apply`, so that two requests cannot
+                # both see no running one.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                if session.scalars(running).first() is not None:
+                    raise RequestRunningError
+                row = AdjustmentRow(
+                    at=_to_db(at),
+                    plan_id=plan_id,
+                    trigger=TriggerKind.REQUEST.value,
+                    trigger_key=None,
+                    trigger_on=on,
+                    trigger_run_type=None,
+                    status=AdjustmentStatus.RUNNING.value,
+                    reason="",
+                    tries=0,
+                    failures=[],
+                    changes=[],
+                    trigger_facts=None,
+                    note=text,
+                )
+                session.add(row)
+                session.flush()
+                return row.id
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def end_running(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
+        """End a running adjustment with the status and reason, for example a cancelled request.
+        False, and nothing written, when it does not run any more."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                _lock(session, adjustment_id)
+                row = session.get(AdjustmentRow, adjustment_id)
+                if row is None or row.status != AdjustmentStatus.RUNNING.value:
+                    return False
+                row.status = status.value
+                row.reason = reason
+                return True
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def taken(self, keys: Collection[str]) -> frozenset[str]:
         """The keys among `keys` whose cause has an adjustment."""
         query = select(AdjustmentRow.trigger_key).where(AdjustmentRow.trigger_key.in_(keys))
@@ -1575,10 +1631,14 @@ class SqlAdjustmentStore:
         reason: str,
         kind: AdjustmentKind | None = None,
     ) -> None:
-        """End an adjustment with no change to the plan: failed or skipped, with the reason."""
+        """End a running adjustment with no change to the plan: failed or skipped, with the
+        reason. It writes nothing when the adjustment does not run any more: a cancel stays."""
         try:
             with Session(self._engine) as session, session.begin():
+                _lock(session, adjustment_id)
                 row = session.get_one(AdjustmentRow, adjustment_id)
+                if row.status != AdjustmentStatus.RUNNING.value:
+                    return
                 row.status = status.value
                 row.reason = reason
                 row.kind = None if kind is None else kind.value
@@ -1619,7 +1679,8 @@ class SqlAdjustmentStore:
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active plan, or a
         session is not planned or missed, is linked or marked, or does not have its state and
-        date before any more.
+        date before any more. Raise `AdjustmentNotRunningError`, and write nothing, when the
+        adjustment does not run any more, for example a cancelled request.
         """
         try:
             with Session(self._engine) as session, session.begin():
@@ -1628,6 +1689,7 @@ class SqlAdjustmentStore:
                 session.execute(
                     update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
                 )
+                _running_row(session, adjustment_id)
                 plan = session.get(PlanRow, plan_id)
                 if plan is None or plan.state != PlanState.ACTIVE.value:
                     raise PlanChangedError
@@ -1656,10 +1718,12 @@ class SqlAdjustmentStore:
         reason: str,
     ) -> None:
         """Keep a major adjustment, with the full change of each session and week, before and
-        after, to wait for the runner's approval. It writes no session and no week."""
+        after, to wait for the runner's approval. It writes no session and no week. Raise
+        `AdjustmentNotRunningError`, and write nothing, when it does not run any more."""
         try:
             with Session(self._engine) as session, session.begin():
-                row = session.get_one(AdjustmentRow, adjustment_id)
+                _lock(session, adjustment_id)
+                row = _running_row(session, adjustment_id)
                 row.status = AdjustmentStatus.WAITING.value
                 row.kind = AdjustmentKind.MAJOR.value
                 row.reason = reason
@@ -1917,6 +1981,14 @@ def _lock(session: Session, adjustment_id: int) -> None:
         .where(AdjustmentRow.id == adjustment_id)
         .values(status=AdjustmentRow.status)
     )
+
+
+def _running_row(session: Session, adjustment_id: int) -> AdjustmentRow:
+    """The adjustment, while it runs. Raise `AdjustmentNotRunningError` otherwise."""
+    row = session.get_one(AdjustmentRow, adjustment_id)
+    if row.status != AdjustmentStatus.RUNNING.value:
+        raise AdjustmentNotRunningError
+    return row
 
 
 def _waiting_row(session: Session, adjustment_id: int) -> AdjustmentRow:

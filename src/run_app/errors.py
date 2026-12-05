@@ -202,3 +202,12 @@ class AdjustmentNotUndoableError(Exception):
 
 class UndoRefusedError(Exception):
     """The undo changed nothing. The message is the plain sentence for the runner."""
+
+
+class RequestRunningError(Exception):
+    """A request of the runner already runs: one runs at a time."""
+
+
+class AdjustmentNotRunningError(Exception):
+    """The adjustment does not run any more, for example a request that the runner cancelled.
+    Nothing was written."""

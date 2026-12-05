@@ -6,11 +6,13 @@ from itertools import count
 from run_app.adjustments import undo_blocker, undoable
 from run_app.errors import (
     AdjustmentNotFoundError,
+    AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
     GarminKeyRejectedError,
     PlanChangedError,
+    RequestRunningError,
     SessionNotFoundError,
 )
 from run_app.hevy import (
@@ -841,6 +843,45 @@ class FakeAdjustmentStore:
         self._keys[adjustment_id] = trigger.key
         return adjustment_id
 
+    def start_request(self, plan_id: int, on: date, text: str, at: datetime) -> int:
+        """Like the database: one running request at a time."""
+        if any(
+            r.trigger is TriggerKind.REQUEST and r.status is AdjustmentStatus.RUNNING
+            for r in self.rows.values()
+        ):
+            raise RequestRunningError
+        adjustment_id = len(self.rows) + 1
+        self.rows[adjustment_id] = Adjustment(
+            adjustment_id,
+            at,
+            plan_id,
+            TriggerKind.REQUEST,
+            on,
+            None,
+            None,
+            AdjustmentStatus.RUNNING,
+            "",
+            0,
+            (),
+            (),
+            note=text,
+        )
+        self._keys[adjustment_id] = None
+        return adjustment_id
+
+    def end_running(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
+        row = self.rows.get(adjustment_id)
+        if row is None or row.status is not AdjustmentStatus.RUNNING:
+            return False
+        self.rows[adjustment_id] = replace(row, status=status, reason=reason)
+        return True
+
+    def _running(self, adjustment_id: int) -> Adjustment:
+        row = self.rows[adjustment_id]
+        if row.status is not AdjustmentStatus.RUNNING:
+            raise AdjustmentNotRunningError
+        return row
+
     def taken(self, keys: Collection[str]) -> frozenset[str]:
         return frozenset(key for key in self._keys.values() if key is not None and key in keys)
 
@@ -858,6 +899,8 @@ class FakeAdjustmentStore:
         kind: AdjustmentKind | None = None,
     ) -> None:
         row = self.rows[adjustment_id]
+        if row.status is not AdjustmentStatus.RUNNING:
+            return
         self.rows[adjustment_id] = replace(row, status=status, reason=reason, kind=kind)
 
     def by_key(self, key: str) -> Adjustment | None:
@@ -876,7 +919,7 @@ class FakeAdjustmentStore:
     ) -> None:
         content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in changes)
         self.rows[adjustment_id] = replace(
-            self.rows[adjustment_id],
+            self._running(adjustment_id),
             status=AdjustmentStatus.WAITING,
             kind=AdjustmentKind.MAJOR,
             reason=reason,
@@ -1079,6 +1122,7 @@ class FakeAdjustmentStore:
         kind: AdjustmentKind,
         reason: str,
     ) -> None:
+        self._running(adjustment_id)
         plan = self._plans.get(plan_id)
         if plan is None or plan.state is not PlanState.ACTIVE:
             raise PlanChangedError

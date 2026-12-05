@@ -29,11 +29,13 @@ from run_app.adjustments import (
 )
 from run_app.errors import (
     AdjustmentNotFoundError,
+    AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
     PlanChangedError,
+    RequestRunningError,
     SessionNotFoundError,
 )
 from run_app.managers.links import LinkManager
@@ -1474,6 +1476,72 @@ def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
     if sql:
         with Session(migrated_engine) as session:
             assert session.get_one(AdjustmentRow, follow_up).trigger_key is None
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_one_request_runs_at_a_time_and_a_cancelled_one_stays_cancelled(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    plan, _ = _linked_and_marked(migrated_engine, stores)
+    adjustments = stores[2]
+    text = "Swap Thursday and Friday"
+
+    first = adjustments.start_request(plan.id, TODAY, text, AT)
+
+    running = AdjustmentStatus.RUNNING
+    request = Adjustment(
+        first,
+        AT,
+        plan.id,
+        TriggerKind.REQUEST,
+        TODAY,
+        None,
+        None,
+        running,
+        "",
+        0,
+        (),
+        (),
+        note=text,
+    )
+    assert adjustments.get(first) == request
+    with pytest.raises(RequestRunningError):
+        adjustments.start_request(plan.id, TODAY, "Less load", AT)
+    assert adjustments.list() == (request,)
+    # A trigger is not held back by a running request.
+    assert adjustments.start(MISSED, plan.id, AT) is not None
+
+    cancelled = AdjustmentStatus.CANCELLED
+    assert adjustments.end_running(first, cancelled, "You cancelled the request.")
+    assert not adjustments.end_running(first, AdjustmentStatus.FAILED, "Again.")
+    assert not adjustments.end_running(999, AdjustmentStatus.FAILED, "None.")
+    rows = _rows(migrated_engine, stores)
+
+    # A call that was in flight still counts, and nothing writes over the cancel.
+    adjustments.add_try(first, ())
+    thursday = plan.sessions[2].id or 0
+    with pytest.raises(AdjustmentNotRunningError):
+        adjustments.apply(
+            first, plan.id, _moves(plan, {thursday: Weekday.FRIDAY}), AdjustmentKind.MINOR, REASON
+        )
+    changes, weeks, rules = _shorter_long_run(plan)
+    with pytest.raises(AdjustmentNotRunningError):
+        adjustments.wait(first, changes, weeks, rules, REASON)
+    adjustments.finish(first, AdjustmentStatus.FAILED, "Too late.")
+
+    assert _rows(migrated_engine, stores) == rows
+    assert adjustments.get(first) == replace(
+        request, status=cancelled, reason="You cancelled the request.", tries=1
+    )
+    calls = (
+        adjustments.calls_since(AT)
+        if isinstance(adjustments, FakeAdjustmentStore)
+        else SqlPlanBuildStore(migrated_engine).calls_since(AT)
+    )
+    assert calls == 1
+    # Once it ended, a new request starts.
+    assert adjustments.start_request(plan.id, TODAY, "Less load", AT) not in {first, None}
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
