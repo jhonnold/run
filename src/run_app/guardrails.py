@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
 
+from run_app.disruptions import disrupted_week, inside
 from run_app.guardrail_limits import (
     LIFTING_DROP_MAX,
     LIGHT_QUALITY_SHARE_MAX,
@@ -30,7 +31,6 @@ from run_app.guardrail_limits import (
 from run_app.lifting import exercise_name, heavy_legs
 from run_app.lifting import minutes as lift_minutes
 from run_app.models import (
-    Disruption,
     DisruptionMode,
     EquipmentProfile,
     Event,
@@ -43,6 +43,7 @@ from run_app.models import (
     Proposal,
     RunSession,
     RunType,
+    SessionState,
     SkeletonWeek,
     Weekday,
 )
@@ -242,11 +243,8 @@ def _taper(proposal: Proposal, event: Event) -> list[GuardrailFailure]:
     return failures
 
 
-def _inside(disruption: Disruption, on: date) -> bool:
-    return disruption.starts_on <= on and (disruption.ends_on is None or on <= disruption.ends_on)
-
-
 def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Only a planned session counts: a skipped, done or missed one in a range is no failure."""
     failures: list[GuardrailFailure] = []
     for disruption in context.disruptions:
         failures.extend(
@@ -256,10 +254,10 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
                 week_of(context.starts_on, lift.on),
             )
             for lift in proposal.lifts
-            if _inside(disruption, lift.on)
+            if inside(disruption, lift.on) and lift.state is SessionState.PLANNED
         )
         for session in proposal.sessions:
-            if not _inside(disruption, session.on):
+            if not inside(disruption, session.on) or session.state is not SessionState.PLANNED:
                 continue
             minutes = session_minutes(session, context.zones)
             if disruption.mode != DisruptionMode.REDUCED:
@@ -667,7 +665,7 @@ def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[Guardr
 
 def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """Each week has `MAINTENANCE_LIFTS` lifts, or one on each lifting day outside a disruption
-    when it has fewer. None with no approved exercises."""
+    when it has fewer. None with no approved exercises. A skipped lift does not count."""
     failures: list[GuardrailFailure] = []
     for number in _window(context):
         monday = context.starts_on + timedelta(weeks=number - 1)
@@ -675,10 +673,13 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
             on
             for on in (monday + timedelta(days=d) for d in range(7))
             if _weekday(on) in context.template.lifting_days
-            and not any(_inside(disruption, on) for disruption in context.disruptions)
+            and not any(inside(disruption, on) for disruption in context.disruptions)
         ]
         expected = min(MAINTENANCE_LIFTS, len(days)) if context.exercises else 0
-        count = sum(week_of(context.starts_on, lift.on) == number for lift in proposal.lifts)
+        count = sum(
+            week_of(context.starts_on, lift.on) == number and lift.state is not SessionState.SKIPPED
+            for lift in proposal.lifts
+        )
         if count != expected:
             failures.append(
                 GuardrailFailure(
@@ -771,10 +772,28 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
     }
 
 
+DISRUPTED_WEEK_RULES = frozenset(
+    {Guardrail.VOLUME_MATCH, Guardrail.LIGHT_QUALITY, Guardrail.LONG_RUN_DAY}
+)
+"""The rules that a week with a day in a disruption is exempt from: the rules of a disruption
+skip and shorten its sessions by construction. Every other rule applies to it."""
+
+
+def _counts(failure: GuardrailFailure, context: GuardrailContext) -> bool:
+    week = failure.week
+    if week is None:
+        return True
+    exempt = failure.guardrail in DISRUPTED_WEEK_RULES and disrupted_week(
+        context.starts_on, context.disruptions, week
+    )
+    return week >= context.first_week and not exempt
+
+
 def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """The guardrails that the proposal breaks. An empty list means that it passes.
 
-    Failures in a week before `context.first_week` do not count.
+    Failures in a week before `context.first_week` do not count, and neither do those of
+    `DISRUPTED_WEEK_RULES` in a week with a day in a disruption.
     """
     rules = {**GUARDRAILS, **STRUCTURE_RULES, **_kind_rules(context)}
     return [
@@ -782,5 +801,5 @@ def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailur
         for guardrail in Guardrail
         if (rule := rules.get(guardrail)) is not None
         for failure in rule(proposal, context)
-        if failure.week is None or failure.week >= context.first_week
+        if _counts(failure, context)
     ]
