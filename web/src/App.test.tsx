@@ -21,6 +21,7 @@ import {
   PaceZonesError,
   PlansError,
   SettingsError,
+  WeeklyReviewError,
 } from "./api";
 import type {
   ActivitiesClient,
@@ -76,6 +77,8 @@ import type {
   TuneUpRace,
   Units,
   WaitingClient,
+  WeeklyReview,
+  WeeklyReviewClient,
   WeeklyTemplate,
 } from "./api";
 import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
@@ -775,6 +778,7 @@ interface Clients {
   adjustments?: AdjustmentsClient;
   adjustmentCheck?: AdjustmentCheckClient;
   waiting?: WaitingClient;
+  weeklyReview?: WeeklyReviewClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -931,6 +935,8 @@ function renderAt(
     // By default the trigger check never answers, so the review shows none.
     adjustmentCheck = () => new Promise<AdjustmentCheck>(() => undefined),
     waiting = waitingWith([]),
+    // By default the weekly review never answers, so the Adjustments page shows no time.
+    weeklyReview = () => new Promise<WeeklyReview>(() => undefined),
   }: Clients = {},
 ): void {
   render(
@@ -954,6 +960,7 @@ function renderAt(
         adjustments={adjustments}
         adjustmentCheck={adjustmentCheck}
         waiting={waiting}
+        weeklyReview={weeklyReview}
       />
     </MemoryRouter>,
   );
@@ -3386,6 +3393,29 @@ describe("Maintenance plan", () => {
     approvedAt: "2026-11-29T17:00:00",
   };
 
+  it("says which weeks Sunday's weekly review adds and drops, from week 2 on", async () => {
+    renderAt("/plan", {
+      plans: plansWith({ active: MAINTENANCE, pending: null }),
+      now: new Date(2026, 11, 9, 12),
+    });
+
+    expect(
+      await screen.findByText(
+        "Sunday's weekly review adds the week of Dec 28 and drops the week of Nov 30.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of the weekly review in week 1 of a maintenance plan", async () => {
+    renderAt("/plan", {
+      plans: plansWith({ active: MAINTENANCE, pending: null }),
+      now: new Date(2026, 11, 2, 12),
+    });
+
+    await screen.findByText("No event · rolls forward one week at a time");
+    expect(screen.queryByText(/weekly review adds/)).toBeNull();
+  });
+
   it.each(["/", "/plan"])(
     "shows an active maintenance plan at %s with its weekly target, and no goal, weeks to go or skeleton",
     async (path) => {
@@ -3477,7 +3507,7 @@ describe("Maintenance plan", () => {
     });
 
     expect(
-      await screen.findByText("No event · rolls forward 4 weeks at a time"),
+      await screen.findByText("No event · rolls forward one week at a time"),
     ).toBeInTheDocument();
     const detail = screen.getByRole("region", { name: "Detail window" });
     expect(detail).toHaveTextContent(/^4 weeks · all full sessions/);
@@ -5065,6 +5095,34 @@ describe("Adjustments", () => {
           name: "Adjustment waiting for approval",
         }),
       ).not.toBeInTheDocument();
+    });
+
+    it("shows the time of the next weekly review, or why it waits", async () => {
+      const next = { nextAt: "2026-12-13T20:00:00Z", waitingForPlan: false };
+      renderAt("/adjustments", { weeklyReview: () => Promise.resolve(next) });
+      expect(
+        await screen.findByText("Next weekly review: Sun, Dec 13 · 8:00 PM"),
+      ).toBeInTheDocument();
+      cleanup();
+
+      renderAt("/adjustments", {
+        weeklyReview: () => Promise.resolve({ ...next, waitingForPlan: true }),
+      });
+      expect(
+        await screen.findByText(
+          "The weekly review waits until you approve or reject the new plan.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the log with no review time when the review cannot load", async () => {
+      renderAt("/adjustments", {
+        adjustments: logWith(REVIEW),
+        weeklyReview: () => Promise.reject(new WeeklyReviewError("Down.")),
+      });
+
+      expect(row(await table(), /Weekly review/)).toBeInTheDocument();
+      expect(screen.queryByText(/Next weekly review/)).toBeNull();
     });
   });
 });

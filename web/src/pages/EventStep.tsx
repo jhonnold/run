@@ -44,7 +44,7 @@ const PLAN_CHOICES: readonly [PlanKind, string, string][] = [
   [
     "maintenance",
     "Just keep training",
-    "A maintenance plan that rolls forward 4 weeks at a time. Add an event whenever you like.",
+    "A maintenance plan that rolls forward one week at a time. Add an event whenever you like.",
   ],
 ];
 
