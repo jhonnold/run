@@ -3157,3 +3157,64 @@ a.activity-name:hover {
   padding: 0;
   list-style: none;
 }
+
+/* Health */
+
+.health {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.range {
+  display: flex;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.range__button {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.range__button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.health-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  gap: 12px;
+}
+
+.health-chart {
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.health-chart svg {
+  display: block;
+  height: auto;
+}
+
+.health-caption {
+  margin: 0;
+  font-size: 12px;
+}
+
+@media (width >= 1024px) {
+  .health-charts {
+    gap: 16px;
+  }
+}

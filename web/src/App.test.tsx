@@ -86,6 +86,13 @@ import type {
   WeeklyTemplate,
 } from "./api";
 import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
+import { HEALTH_SIGNALS, HealthSignalsError } from "./healthSignalsApi";
+import type {
+  HealthSignal,
+  HealthSignals,
+  HealthSignalsClient,
+  HealthSyncStatus,
+} from "./healthSignalsApi";
 import { HevyError } from "./hevyApi";
 import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
@@ -803,6 +810,7 @@ interface Clients {
   waiting?: WaitingClient;
   weeklyReview?: WeeklyReviewClient;
   disruptions?: DisruptionsClient;
+  healthSignals?: HealthSignalsClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -1042,6 +1050,7 @@ function renderAt(
     // By default the weekly review never answers, so the Adjustments page shows no time.
     weeklyReview = () => new Promise<WeeklyReview>(() => undefined),
     disruptions = disruptionsWith(),
+    healthSignals = () => new Promise<HealthSignals>(() => undefined),
   }: Clients = {},
 ): void {
   render(
@@ -1067,6 +1076,7 @@ function renderAt(
         waiting={waiting}
         weeklyReview={weeklyReview}
         disruptions={disruptions}
+        healthSignals={healthSignals}
       />
     </MemoryRouter>,
   );
@@ -10795,5 +10805,233 @@ describe("Disruptions", () => {
     ).toHaveTextContent(
       "The rule changes in the range stay. Only Claude's changes to the weeks near it go.",
     );
+  });
+});
+
+const HEALTH_TODAY = "2026-11-29";
+
+/** The value of each signal on every day, in SI units: sleep 7:12, weight 172.4 lb. */
+const HEALTH_VALUES: Record<HealthSignal, number | null> = {
+  sleep: 25920,
+  hrv: 51,
+  resting_hr: 48,
+  body_battery: 74,
+  stress: 28,
+  steps: 6210,
+  vo2_max: 52,
+  weight: 78.2,
+  bmi: 24.1,
+};
+
+const NO_HEALTH_VALUES: Partial<Record<HealthSignal, null>> =
+  Object.fromEntries(HEALTH_SIGNALS.map((signal) => [signal, null]));
+
+const HEALTH_SYNCED: HealthSyncStatus = {
+  state: "ok",
+  lastSyncedAt: "2026-11-29T12:00:00Z",
+  error: null,
+};
+
+interface HealthFixture {
+  values?: Partial<Record<HealthSignal, number | null>>;
+  /** The days with no value of a signal, in days before today. */
+  gaps?: Partial<Record<HealthSignal, number[]>>;
+  sync?: HealthSyncStatus;
+}
+
+/** `days` days of health signals that end on HEALTH_TODAY, as the server sends them. */
+function healthOf(
+  days: number,
+  { values = {}, gaps = {}, sync = HEALTH_SYNCED }: HealthFixture = {},
+): HealthSignals {
+  const today = Date.parse(`${HEALTH_TODAY}T00:00:00Z`);
+  const signals = HEALTH_SIGNALS.map((signal) => {
+    const value =
+      values[signal] === undefined ? HEALTH_VALUES[signal] : values[signal];
+    const points = Array.from({ length: days }, (_, index) => {
+      const ago = days - 1 - index;
+      const day = new Date(today - ago * 86_400_000).toISOString().slice(0, 10);
+      const shown = gaps[signal]?.includes(ago) ? null : value;
+      return { day, value: shown, average: shown };
+    });
+    const found = points.slice(-7).findLast((point) => point.value !== null);
+    return {
+      signal,
+      latest:
+        found?.value === undefined || found.value === null
+          ? null
+          : { day: found.day, value: found.value },
+      normalRange: value === null ? null : { low: value - 1, high: value + 1 },
+      points,
+    };
+  });
+  return { today: HEALTH_TODAY, days, sync, signals };
+}
+
+/** A health signals client that records the range of each request. */
+function healthSignalsWith(
+  fixture: HealthFixture = {},
+  calls: number[] = [],
+): HealthSignalsClient {
+  return (days) => {
+    calls.push(days);
+    return Promise.resolve(healthOf(days, fixture));
+  };
+}
+
+function region(name: string): HTMLElement {
+  return screen.getByRole("region", { name });
+}
+
+describe("Health page", () => {
+  it("shows the chart of each signal over 90 days", async () => {
+    const calls: number[] = [];
+    renderAt("/health", { healthSignals: healthSignalsWith({}, calls) });
+
+    expect(
+      await screen.findAllByRole("img", { name: /over 90 days$/ }),
+    ).toHaveLength(8);
+    expect(calls).toEqual([90]);
+    expect(screen.getByRole("button", { name: "90 d" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(region("HRV · ms")).toHaveTextContent("Avg 51");
+    expect(region("Sleep · hours")).toHaveTextContent("Avg 7:12");
+    expect(region("Steps")).toHaveTextContent("Avg 6,210");
+    expect(
+      screen.getByText("Garmin health signals · soft inputs"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows weight in the runner's unit to one decimal, and BMI only when Garmin returns it", async () => {
+    renderAt("/health", { healthSignals: healthSignalsWith() });
+
+    expect(
+      await screen.findByRole("region", { name: "Weight · lb" }),
+    ).toHaveTextContent("Avg 172.4 · BMI 24.1");
+    cleanup();
+
+    renderAt("/health", {
+      healthSignals: healthSignalsWith({ values: { bmi: null } }),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    const chart = await screen.findByRole("region", { name: "Weight · kg" });
+    expect(chart).toHaveTextContent("Avg 78.2");
+    expect(chart).not.toHaveTextContent("BMI");
+  });
+
+  it("shows a day with no value as a gap", async () => {
+    renderAt("/health", {
+      healthSignals: healthSignalsWith({
+        values: { vo2_max: null },
+        gaps: { hrv: [0] },
+      }),
+    });
+
+    expect(
+      await screen.findByRole("img", {
+        name: "HRV · ms over 90 days, 1 day with no value",
+      }),
+    ).toBeInTheDocument();
+    expect(region("HRV · ms")).toHaveTextContent("Avg 51");
+    expect(
+      screen.getByRole("img", {
+        name: "VO2 max over 90 days, 90 days with no value",
+      }),
+    ).toBeInTheDocument();
+    expect(region("VO2 max")).toHaveTextContent("No values");
+  });
+
+  it("changes every chart to the range that the runner picks", async () => {
+    const calls: number[] = [];
+    renderAt("/health", { healthSignals: healthSignalsWith({}, calls) });
+    await screen.findAllByRole("img", { name: /over 90 days$/ });
+
+    fireEvent.click(screen.getByRole("button", { name: "14 d" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByRole("img", { name: /over 14 days$/ }),
+      ).toHaveLength(8);
+    });
+    expect(calls).toEqual([90, 14]);
+    expect(screen.getByRole("button", { name: "14 d" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "90 d" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("says when no health signals have synced yet", async () => {
+    renderAt("/health", {
+      healthSignals: healthSignalsWith({
+        values: NO_HEALTH_VALUES,
+        sync: { state: "never", lastSyncedAt: null, error: null },
+      }),
+    });
+
+    expect(
+      await screen.findByText(
+        "No health signals yet. They appear after the next Garmin sync.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a failed read with its error and the last good read, never as no data", async () => {
+    const error = "Garmin rejected the key (401).";
+    renderAt("/health", {
+      healthSignals: healthSignalsWith({
+        sync: { state: "failed", lastSyncedAt: "2026-11-23T12:00:00Z", error },
+      }),
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Health signals could not sync: ${error} Last synced Mon, Nov 23.`,
+    );
+    expect(screen.getAllByRole("img", { name: /over 90 days$/ })).toHaveLength(
+      8,
+    );
+    cleanup();
+
+    renderAt("/health", {
+      healthSignals: healthSignalsWith({
+        values: NO_HEALTH_VALUES,
+        sync: { state: "failed", lastSyncedAt: null, error },
+      }),
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Health signals could not sync: ${error}`,
+    );
+    expect(screen.queryByText(/Last synced/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No health signals yet/)).not.toBeInTheDocument();
+  });
+
+  it("shows Loading…, and an error keeps the header and the range", async () => {
+    renderAt("/health");
+
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    cleanup();
+
+    renderAt("/health", {
+      healthSignals: () =>
+        Promise.reject(new HealthSignalsError("The server is not reachable.")),
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The server is not reachable.",
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Health" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Range" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("img")).toHaveLength(0);
   });
 });

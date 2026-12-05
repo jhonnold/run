@@ -41,6 +41,8 @@ import type {
   WeeklyReviewClient,
 } from "./api";
 import { GarminProvider, useGarmin } from "./garmin";
+import { healthSignalsClient } from "./healthSignalsApi";
+import type { HealthSignalsClient } from "./healthSignalsApi";
 import { HevyProvider } from "./hevy";
 import { hevyClient } from "./hevyApi";
 import type { HevyClient } from "./hevyApi";
@@ -50,6 +52,7 @@ import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { Adjustments } from "./pages/Adjustments";
 import { Disruptions } from "./pages/Disruptions";
+import { Health } from "./pages/Health";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
@@ -79,6 +82,7 @@ interface AppProps {
   links?: LinkClient;
   missed?: MissedSessionsClient;
   hevy?: HevyClient;
+  healthSignals?: HealthSignalsClient;
   /** The map of a route. Tests pass a fake, because jsdom has no WebGL. */
   mapView?: MapViewComponent;
   clock?: () => Date;
@@ -99,6 +103,7 @@ const BUILT = new Set([
   "/settings",
   "/adjustments",
   "/disruptions",
+  "/health",
 ]);
 
 export function App({
@@ -115,6 +120,7 @@ export function App({
   links = linkClient,
   missed = fetchMissedSessions,
   hevy = hevyClient,
+  healthSignals = healthSignalsClient,
   mapView = MapView,
   clock = systemClock,
   adjustments = fetchAdjustments,
@@ -206,6 +212,10 @@ export function App({
               <Route
                 path="/disruptions"
                 element={<Disruptions client={disruptions} />}
+              />
+              <Route
+                path="/health"
+                element={<Health client={healthSignals} />}
               />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
