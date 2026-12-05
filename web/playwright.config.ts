@@ -82,6 +82,7 @@ const MAJOR_PORT = 8132;
 // a request can be cancelled while it runs. Its background jobs are off: only requests change
 // its plan.
 const ASK_PORT = 8134;
+const DISRUPT_PORT = 8135;
 
 // The recovery spec has its own server and database: an event plan whose goal event was
 // yesterday. Its recovery job is on, and off in the other servers.
@@ -140,6 +141,7 @@ export default defineConfig({
         "weekly-maint.spec.ts",
         "ask.spec.ts",
         "hand.spec.ts",
+        "disrupt.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -198,6 +200,11 @@ export default defineConfig({
       testMatch: "hand.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(HAND_PORT)}` },
     },
+    {
+      name: "disrupt",
+      testMatch: "disrupt.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(DISRUPT_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -221,5 +228,11 @@ export default defineConfig({
       RUN_HEVY_SEND: "off",
     }),
     handServer(),
+    // The disruption's proposal runs from the endpoint's background task, not from a job.
+    server(DISRUPT_PORT, "fake", "seed_disrupt.py", {
+      ...NO_ADJUST,
+      RUN_LINK_JOB: "0",
+      RUN_HEVY_SEND: "off",
+    }),
   ],
 });

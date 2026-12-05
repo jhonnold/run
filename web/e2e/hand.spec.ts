@@ -84,6 +84,25 @@ function draggable(page: Page, number: number, name: string): Locator {
   return week(page, number).locator('[draggable="true"]', { hasText: name });
 }
 
+/**
+ * Opens the Plan page and waits until nothing moves on it: the current fitness, which the page
+ * reads after the plan, and the pace zones show, and then the web fonts that their text asks for
+ * load. A font that swaps in reflows the sessions, so a drag that starts before it can press the
+ * mouse on a session and release it where the day no longer is, and nothing drops.
+ */
+async function openPlan(page: Page): Promise<void> {
+  await page.goto("/plan");
+  await expect(
+    page.getByRole("region", { name: "Add an event" }).getByText("Volume"),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Pace zones" })
+      .getByText("Calculated from"),
+  ).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
 let monday2 = "";
 let calls = 0;
 
@@ -93,7 +112,7 @@ test("a move that breaks a guardrail does not apply, and the page names the guar
 }) => {
   monday2 = after((await plan(request)).active.starts_on, 7);
   calls = (await log(request)).calls_7_days;
-  await page.goto("/plan");
+  await openPlan(page);
   await expect(
     page.getByText("Drag a session to move it inside its week"),
   ).toBeVisible();
@@ -119,7 +138,7 @@ test("the runner drags Thursday's easy run to Friday, and the plan and the log s
 }) => {
   const thursday = after(monday2, 3);
   const friday = after(monday2, 4);
-  await page.goto("/plan");
+  await openPlan(page);
 
   await draggable(page, 2, "Easy run").dragTo(
     week(page, 2).getByRole("listitem").nth(4),
@@ -162,7 +181,7 @@ test("a session moves only to a day of its own week from today on", async ({
   request,
 }) => {
   const friday = after(monday2, 4);
-  await page.goto("/plan");
+  await openPlan(page);
 
   // A drag offers the days of the session's week with no other run, as drop targets.
   const easy = draggable(page, 2, "Easy run");
