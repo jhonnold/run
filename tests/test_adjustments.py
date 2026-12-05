@@ -4078,6 +4078,18 @@ def test_claude_proposes_the_weeks_near_a_disruption_and_the_proposal_waits() ->
     assert plan.sessions[5] == ruled[0].sessions[5] == adjust.before[0].sessions[5]
 
 
+def test_only_the_sessions_of_the_weeks_near_a_disruption_are_movable() -> None:
+    adjust = Adjust(AdjustmentProposal((), "-"))
+    # Thursday to Sunday of the empty week 2: weeks 1 to 3 are near it, week 4 is not.
+    saved = _saved(adjust, Disruption(day(2, 3), day(2, 6), reason="Travel"))
+    assert saved.proposal_row_id is not None
+
+    adjust.manager.propose_near_disruption(saved.proposal_row_id)
+
+    [request] = adjust.proposer.requests
+    assert {s.on for s in request.movable} == {day(3, 0), day(3, 2), day(3, 5)}
+
+
 def test_a_rejected_proposal_near_a_disruption_leaves_the_rule_changes() -> None:
     adjust = Adjust(_fake(lambda: adjust), _monday_to_friday(lambda: adjust))
     saved = _saved(adjust)
