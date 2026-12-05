@@ -1616,6 +1616,18 @@ def test_the_api_refuses_an_expired_proposal_with_a_plain_sentence() -> None:
     assert adjust.plans.plans == adjust.before
 
 
+def test_the_api_refuses_an_approval_with_no_pace_zones_and_the_proposal_waits() -> None:
+    adjust, row = _waiting(HOLD)
+    adjust.results.results.clear()
+
+    with _client(adjust) as client:
+        refused = client.post(f"/api/adjustments/{row.id}/approve")
+        waiting = client.get("/api/adjustments/waiting").json()["adjustments"]
+
+    assert (refused.status_code, refused.json()) == (409, {"detail": NO_ZONES})
+    assert [a["id"] for a in waiting] == [row.id]
+
+
 def test_the_api_rejects_and_the_log_shows_rejected() -> None:
     adjust, row = _waiting(HOLD)
 
