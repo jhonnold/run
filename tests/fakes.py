@@ -384,6 +384,18 @@ class FakeProposer:
         return answer
 
 
+class FakeAnsweringProposer(FakeProposer):
+    """Answer each request with `answer`, and record it."""
+
+    def __init__(self, answer: Callable[[ProposalRequest], Proposal]) -> None:
+        super().__init__()
+        self._answer = answer
+
+    def propose(self, request: ProposalRequest) -> Proposal:
+        self.requests.append(request)
+        return self._answer(request)
+
+
 class FakeLiftProposer:
     """Give the answers in order: a lifting session, or an error to raise. Record each request."""
 

@@ -17,6 +17,7 @@ from run_app.managers.plans import (
     NOT_LOGGED_IN,
     BaselineSource,
     PaceZoneSource,
+    Proposer,
     SettingsSource,
     guardrail_context,
     runner_request,
@@ -36,18 +37,27 @@ from run_app.models import (
     TriggerFacts,
     TriggerKind,
 )
-from run_app.plan import MAX_TRIES, merged, split_at, week_of
+from run_app.plan import MAINTENANCE_WEEKS, MAX_TRIES, merged, split_at, week_of
 from run_app.weekly_review import (
+    RolledPlan,
     WeekScore,
     WindowProposal,
     WindowRequest,
     entering_weeks,
     review_key,
     reviewed_monday,
+    roll_failures,
+    rolled,
     week_score,
 )
 
-SCORED = "The weekly review scored the week."
+FIRST_WEEK = "The plan already starts with this week."
+RAN_OUT = (
+    "The maintenance plan ended while the app was off. Code builds a new one from next Monday."
+)
+ROLLED = "Code copied the last week forward at the weekly aim, and dropped the weeks that passed."
+ROLLED_BY_CLAUDE = "Claude gave the new weeks: code's copy of the last week failed the guardrails."
+NO_VALID_WEEK = f"No valid week after {MAX_TRIES} tries. The plan did not change."
 NOTHING_ENTERS = "The detail window already holds every week to the event."
 NO_BASELINE = "Enter your baseline first."
 NO_VALID_WINDOW = f"No valid detail window after {MAX_TRIES} tries. The plan did not change."
@@ -111,6 +121,30 @@ class ReviewStore(Protocol):
         review as applied. Raise `PlanChangedError`, and write nothing, when the plan changed."""
         ...
 
+    def roll(  # noqa: PLR0913 - the row, the plan, the weeks it drops, and the new plan's values
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        by: int,
+        *,
+        added: Proposal,
+        baseline_m: float,
+        reason: str,
+        at: datetime,
+    ) -> Plan:
+        """Replace the active maintenance plan with its weeks after week `by` and the added
+        weeks, and log the review as applied. Raise `PlanChangedError`, and write nothing, when
+        the plan changed."""
+        ...
+
+
+class MaintenanceRestart(Protocol):
+    def start_maintenance(self, weekly_target_m: float) -> PlanBuild: ...
+
+    def run(self, build_id: int) -> None: ...
+
+    def approve(self, plan_id: int) -> Plan: ...
+
 
 class PlanSource(Protocol):
     def active(self) -> Plan | None: ...
@@ -139,6 +173,7 @@ class WeeklyReviewManager:
     def __init__(  # noqa: PLR0913 - a review reads from each of them
         self,
         window: WindowProposer,
+        proposer: Proposer,
         store: ReviewStore,
         plans: PlanSource,
         *,
@@ -147,10 +182,13 @@ class WeeklyReviewManager:
         baseline: BaselineSource,
         zones: PaceZoneSource,
         settings: SettingsSource,
+        restart: MaintenanceRestart,
         local_now: Callable[[], datetime],
         now: Callable[[], datetime],
     ) -> None:
         self._window = window
+        self._proposer = proposer
+        self._restart = restart
         self._store = store
         self._plans = plans
         self._builds = builds
@@ -201,9 +239,90 @@ class WeeklyReviewManager:
 
     def _review(self, review_id: int, plan: Plan, zones: PaceZones, score: WeekScore) -> None:
         if plan.event is None:
-            self._store.finish(review_id, AdjustmentStatus.SKIPPED, SCORED)
+            self._roll(review_id, plan, zones, score.week - 1)
             return
         self._extend(review_id, plan, zones, score)
+
+    def _roll(self, review_id: int, plan: Plan, zones: PaceZones, by: int) -> None:
+        """Code adds a week for each week that passed, as a copy of the last week at its aim. When
+        the copy fails the guardrails, Claude gives the new weeks, 3 tries at most."""
+        if by == 0:
+            self._store.finish(review_id, AdjustmentStatus.SKIPPED, FIRST_WEEK)
+            return
+        template = self._settings.weekly_template()
+        roll = rolled(plan, by, template, zones) if by < MAINTENANCE_WEEKS else None
+        if roll is None:
+            self._store.finish(review_id, AdjustmentStatus.SKIPPED, RAN_OUT)
+            self._start_maintenance(plan)
+            return
+        target = plan.weekly_target_m
+        context = guardrail_context(
+            self._settings, None, roll.starts_on, roll.baseline_m, zones, weekly_target_m=target
+        )
+        if not roll_failures(roll, context):
+            self._apply_roll(review_id, plan, by, roll, ROLLED)
+            return
+        values = effective_values(self._baseline.baseline())
+        if values is None:
+            self._store.finish(review_id, AdjustmentStatus.FAILED, NO_BASELINE)
+            return
+        values = replace(values, weekly_distance_m=roll.baseline_m)
+        runner = runner_request(
+            self._settings, None, roll.starts_on, MAINTENANCE_WEEKS, zones, values
+        )
+        first = MAINTENANCE_WEEKS + 1 - by
+        request = replace(runner, weekly_target_m=target, first_week=first, kept=roll.kept)
+        for _ in range(MAX_TRIES):
+            try:
+                answer = self._proposer.propose(request)
+            except InvalidProposalError as error:
+                failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
+            except (ClaudeNotLoggedInError, ClaudeUnavailableError) as error:
+                self._store.add_try(review_id, ())
+                message = NOT_LOGGED_IN if isinstance(error, ClaudeNotLoggedInError) else str(error)
+                self._store.finish(review_id, AdjustmentStatus.FAILED, message)
+                return
+            else:
+                failures = roll_failures(replace(roll, added=answer), context)
+                if not failures:
+                    self._store.add_try(review_id, ())
+                    self._apply_roll(
+                        review_id, plan, by, replace(roll, added=answer), ROLLED_BY_CLAUDE
+                    )
+                    return
+                request = replace(request, previous=answer)
+            self._store.add_try(review_id, failures)
+            request = replace(request, failures=failures)
+        self._store.finish(review_id, AdjustmentStatus.FAILED, NO_VALID_WEEK)
+
+    def _apply_roll(
+        self, review_id: int, plan: Plan, by: int, roll: RolledPlan, reason: str
+    ) -> None:
+        try:
+            self._store.roll(
+                review_id,
+                plan.id,
+                by,
+                added=roll.added,
+                baseline_m=roll.baseline_m,
+                reason=reason,
+                at=self._now(),
+            )
+        except PlanChangedError:
+            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+
+    def _start_maintenance(self, plan: Plan) -> None:
+        """Build a new maintenance plan at the plan's target, and approve it, with no runner. A
+        build that fails shows on the Plan page, where the runner can try again."""
+        try:
+            build = self._restart.start_maintenance(plan.weekly_target_m or 0)
+            self._restart.run(build.id)
+            built = self._builds.latest()
+            ready = built is not None and built.id == build.id and built.state is BuildState.READY
+            if ready and built is not None and built.plan_id is not None:
+                self._restart.approve(built.plan_id)
+        except Exception:
+            logger.exception("No maintenance plan follows the plan %s", plan.id)
 
     def _extend(self, review_id: int, plan: Plan, zones: PaceZones, score: WeekScore) -> None:
         """Claude gives the sessions of the weeks that enter the detail window, 3 tries at most.

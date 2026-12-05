@@ -15,13 +15,18 @@ from run_app.guardrails import check
 from run_app.lifting import FULL_GYM, suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import NOT_LOGGED_IN
+from run_app.managers.plans import NOT_LOGGED_IN, PlanManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.weekly_review import (
+    FIRST_WEEK,
     NO_BASELINE,
+    NO_VALID_WEEK,
     NO_VALID_WINDOW,
     NOTHING_ENTERS,
     PLAN_CHANGED,
+    RAN_OUT,
+    ROLLED,
+    ROLLED_BY_CLAUDE,
     UNEXPECTED,
     WeeklyReviewManager,
 )
@@ -42,6 +47,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanKind,
+    PlanState,
     Proposal,
     ProposalRequest,
     Result,
@@ -65,6 +71,7 @@ from run_app.plan import (
     with_tune_ups,
 )
 from run_app.weekly_review import (
+    RolledPlan,
     WeekScore,
     WindowProposal,
     WindowRequest,
@@ -79,6 +86,7 @@ from run_app.weekly_review import (
 )
 from tests.fakes import (
     FakeActivityLookup,
+    FakeAnsweringProposer,
     FakeDuringWindowProposer,
     FakePlanBuildStore,
     FakePlanStore,
@@ -702,15 +710,30 @@ class Weekly:
         def today() -> date:
             return self.local_now.date()
 
+        baseline = BaselineManager(FakeActivityLookup(), self.settings, today)
+        zones = PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: NOW)
+        settings = SettingsManager(self.settings)
+        plans = PlanManager(
+            GeneratedProposer(),
+            self.plans,
+            self.builds,
+            baseline=baseline,
+            zones=zones,
+            settings=settings,
+            today=today,
+            now=lambda: NOW,
+        )
         return WeeklyReviewManager(
             self.window,
+            self.proposer,
             self.store,
             self.plans,
             builds=self.builds,
             activities=self.activities,
-            baseline=BaselineManager(FakeActivityLookup(), self.settings, today),
-            zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: NOW),
-            settings=SettingsManager(self.settings),
+            baseline=baseline,
+            zones=zones,
+            settings=settings,
+            restart=plans,
             local_now=lambda: self.local_now,
             now=lambda: NOW,
         )
@@ -1112,3 +1135,158 @@ def test_a_review_with_nothing_to_ask_makes_no_call(
     (row,) = weekly.store.list()
     assert (row.status, row.reason, row.tries, weekly.window.requests) == (status, reason, 0, [])
     assert row.facts is not None
+
+
+# The manager: a maintenance plan rolls forward.
+
+SEED_RESULT = Result(5000, 1200, date(2026, 11, 1), "Park 5K")
+OTHER_DAYS = replace(
+    SEED_TEMPLATE,
+    run_days=frozenset({Weekday.TUESDAY, Weekday.WEDNESDAY, Weekday.FRIDAY, Weekday.SATURDAY}),
+)
+"""The e2e seed's template with Tuesday in place of Monday, as after an edit."""
+
+
+def _maintenance_weekly(
+    engine: Engine | None, template: WeeklyTemplate = SEED_TEMPLATE, local_now: datetime = SUNDAY_2
+) -> tuple[Weekly, Plan]:
+    """The e2e seed's maintenance plan for 25 mi from 20 mi, active, and its weekly review."""
+    stores = _stores(engine)
+    plan = _stored(stores, _built(SEED_TEMPLATE, SEED_ZONES, 20, 25)[0])
+    weekly = Weekly(stores, template=template, result=SEED_RESULT, local_now=local_now)
+    return weekly, plan
+
+
+def _rolled_plan(plan: Plan, by: int) -> RolledPlan:
+    roll = rolled(plan, by, SEED_TEMPLATE, SEED_ZONES)
+    assert roll is not None
+    return roll
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_maintenance_plan_drops_the_week_that_passed_and_adds_one_with_no_call(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    weekly, plan = _maintenance_weekly(migrated_engine if sql else None)
+    roll = _rolled_plan(plan, 1)
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    assert (active.starts_on, [w.number for w in active.weeks]) == (day(2, 0), [1, 2, 3, 4])
+    assert [replace(s, id=None) for s in active.sessions] == [
+        replace(s, id=None) for s in (*roll.kept.sessions, *roll.added.sessions)
+    ]
+    assert weekly.plans.get(plan.id) == replace(plan, state=PlanState.REPLACED)
+    assert weekly.proposer.requests == []
+    (row,) = weekly.store.list()
+    assert (row.status, row.kind, row.reason, row.tries) == (
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        ROLLED,
+        0,
+    )
+    assert len(row.changes) == len(roll.added.sessions)
+
+
+def test_after_downtime_one_review_rolls_the_plan_to_the_latest_week() -> None:
+    weekly, plan = _maintenance_weekly(None, local_now=_at(day(4, 2), 9))
+    roll = _rolled_plan(plan, 2)
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    assert (active.starts_on, [w.number for w in active.weeks]) == (day(3, 0), [1, 2, 3, 4])
+    assert [replace(s, id=None) for s in active.sessions[-len(roll.added.sessions) :]] == list(
+        roll.added.sessions
+    )
+    assert [row.trigger_on for row in weekly.store.list()] == [day(3, 6)]
+
+
+def test_the_review_of_week_1_keeps_the_plan() -> None:
+    weekly, plan = _maintenance_weekly(None, local_now=_at(day(1, 6), 20))
+
+    weekly.manager.review()
+
+    assert weekly.plans.active() == plan
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason) == (AdjustmentStatus.SKIPPED, FIRST_WEEK)
+
+
+def test_claude_gives_the_week_that_code_s_copy_cannot() -> None:
+    weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
+    weekly.proposer = FakeAnsweringProposer(GeneratedProposer().propose)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    (request,) = weekly.proposer.requests
+    roll = _rolled_plan(plan, 1)
+    assert (request.first_week, request.kept, request.starts_on) == (4, roll.kept, day(2, 0))
+    active = weekly.plans.active()
+    assert active is not None
+    assert (active.starts_on, len(active.weeks)) == (day(2, 0), 4)
+    assert {s.on.weekday() for s in active.sessions if s.on >= day(5, 0)} == {1, 2, 4, 5}
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries) == (
+        AdjustmentStatus.APPLIED,
+        ROLLED_BY_CLAUDE,
+        1,
+    )
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_failed_roll_keeps_the_plan_and_is_not_tried_again(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    weekly, plan = _maintenance_weekly(migrated_engine if sql else None, OTHER_DAYS)
+    copy = rolled(plan, 1, OTHER_DAYS, SEED_ZONES)
+    assert copy is not None
+    weekly.proposer = FakeProposer(copy.added, copy.added, copy.added)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+    weekly.restart().review()
+
+    assert weekly.plans.active() == plan
+    assert len(weekly.proposer.requests) == MAX_TRIES
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, NO_VALID_WEEK, 3)
+    assert {f.guardrail for t in row.failures for f in t.failures} == {Guardrail.RUN_DAYS}
+
+
+def test_a_plan_that_ran_out_while_the_app_was_off_is_built_again_and_approved() -> None:
+    weekly, plan = _maintenance_weekly(None, local_now=_at(day(5, 6), 20))
+
+    weekly.manager.review()
+
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason) == (AdjustmentStatus.SKIPPED, RAN_OUT)
+    active = weekly.plans.active()
+    assert active is not None
+    assert (active.kind, active.starts_on, active.weekly_target_m) == (
+        PlanKind.MAINTENANCE,
+        day(6, 0),
+        plan.weekly_target_m,
+    )
+    assert weekly.plans.get(plan.id) == replace(plan, state=PlanState.REPLACED)
+
+
+def test_a_roll_of_a_plan_that_changed_while_claude_answered_writes_nothing() -> None:
+    weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
+    changed: list[Plan] = []
+
+    def answer(request: ProposalRequest) -> Proposal:
+        changed.append(_stored((weekly.builds, weekly.plans, weekly.store), plan))
+        return GeneratedProposer().propose(request)
+
+    weekly.proposer = FakeAnsweringProposer(answer)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    assert weekly.plans.active() == changed[0]
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
