@@ -128,11 +128,11 @@ _Avoid:_ skip, break, time off.
 
 ## Adjustment
 
-A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment waits for your approval.
+A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment shortens a session or makes a hard session easy. It waits for your approval, and you approve or reject it.
 
 ## Proposal
 
-A set of plan changes that Claude returns in a structured form. The guardrails accept or reject each proposal.
+A set of plan changes that Claude returns in a structured form. The guardrails accept or reject each proposal. A proposal that waits for your approval is a waiting proposal.
 
 ## Guardrail
 
