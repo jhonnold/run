@@ -3306,3 +3306,18 @@ a.activity-name:hover {
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   }
 }
+
+/* The sick entry: its card on Today and the Plan page. */
+.sick-card {
+  flex: 1 1 320px;
+  border-left: 3px solid #ff7a93;
+}
+
+.sick-card__title {
+  margin: 0;
+  font-size: 18px;
+}
+
+.today__sick {
+  align-self: flex-start;
+}

@@ -18,6 +18,7 @@ import {
   plansClient,
   predictionsClient,
   settingsClient,
+  sickClient,
   syncClient,
   waitingClient,
 } from "./api";
@@ -36,6 +37,7 @@ import type {
   PredictionsClient,
   RunReviewClient,
   SettingsClient,
+  SickClient,
   SyncClient,
   WaitingClient,
   WeeklyReviewClient,
@@ -53,6 +55,7 @@ import { Activities } from "./pages/Activities";
 import { Adjustments } from "./pages/Adjustments";
 import { Disruptions } from "./pages/Disruptions";
 import { Health } from "./pages/Health";
+import { SickDialog } from "./pages/EntryDialog";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
@@ -60,6 +63,7 @@ import { RunReviewPage } from "./pages/RunReview";
 import { Settings } from "./pages/Settings";
 import { Setup } from "./pages/Setup";
 import { SettingsProvider } from "./settings";
+import { SickProvider } from "./sick";
 import { Today } from "./pages/Today";
 import { DeskNav } from "./shell/DeskNav";
 import { ExpiryBanner } from "./shell/ExpiryBanner";
@@ -91,6 +95,7 @@ interface AppProps {
   waiting?: WaitingClient;
   weeklyReview?: WeeklyReviewClient;
   disruptions?: DisruptionsClient;
+  sick?: SickClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -128,6 +133,7 @@ export function App({
   waiting = waitingClient,
   weeklyReview = fetchWeeklyReview,
   disruptions = disruptionsClient,
+  sick = sickClient,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -151,7 +157,9 @@ export function App({
             <Route
               element={
                 <WaitingProvider client={waiting}>
-                  <Shell hevy={hevy} />
+                  <SickProvider client={sick}>
+                    <Shell hevy={hevy} />
+                  </SickProvider>
                 </WaitingProvider>
               }
             >
@@ -263,6 +271,7 @@ function Shell({ hevy }: { hevy: HevyClient }): ReactElement {
           <Outlet />
         </HevyProvider>
       </main>
+      <SickDialog />
     </div>
   );
 }

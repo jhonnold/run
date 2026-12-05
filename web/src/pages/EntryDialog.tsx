@@ -8,6 +8,7 @@ import type {
   SickRamp,
 } from "../api";
 import { useSettings } from "../settings";
+import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { fromIsoDate, isoDate } from "../weeks";
 import { Frame, useEscape } from "./DecisionDialogs";
@@ -43,6 +44,21 @@ export function EntryDialog({
   ...props
 }: EntryDialogProps): ReactElement {
   return view === "sick" ? <SickView {...props} /> : <WellView {...props} />;
+}
+
+/** The dialog that a page or the phone menu opened, with the limits of the sick entry. */
+export function SickDialog(): ReactElement | null {
+  const { client, sick, view, close, saved } = useSick();
+  if (view === null || sick === null) return null;
+  return (
+    <EntryDialog
+      view={view}
+      client={client}
+      limits={sick.limits}
+      onClose={close}
+      onSaved={saved}
+    />
+  );
 }
 
 type ViewProps = Omit<EntryDialogProps, "view">;

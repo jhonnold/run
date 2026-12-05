@@ -15,6 +15,7 @@ import { useFitness } from "../fitness";
 import { formatDate, formatFullDay, formatMonthDay } from "../format";
 import { useHevy } from "../hevy";
 import { useSettings } from "../settings";
+import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, planWeek } from "../weeks";
@@ -29,6 +30,7 @@ import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
 import { RecoveryCard } from "./RecoveryCard";
+import { SickCard } from "./SickCard";
 import { Skeleton } from "./Skeleton";
 import { TuneUpCard } from "./TuneUpCard";
 import { TuneUpDialog } from "./TuneUpDialog";
@@ -134,7 +136,9 @@ export function Plan({
   // The active plan is on view in place of the new plan that waits.
   const [showActive, setShowActive] = useState(false);
 
-  useEffect(reload, [reload]);
+  // A sick entry logged or ended changes the plan's sessions.
+  const { version: sickVersion } = useSick();
+  useEffect(reload, [reload, sickVersion]);
 
   const active = state.kind === "ready" ? state.plans.active : null;
   const shown =
@@ -185,6 +189,7 @@ export function Plan({
 
   return (
     <>
+      <SickCard />
       {shown === null ? (
         <h1 className="page-title">Plan</h1>
       ) : (
