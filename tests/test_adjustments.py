@@ -228,6 +228,8 @@ def test_only_the_missed_session_of_the_trigger_may_move_and_only_inside_its_wee
 
     assert movable == (tuesday, *movable_sessions(plan, TODAY, _pace(plan)))
     assert tuesday not in movable_sessions(plan, day(1, 6), _missed(plan))
+    # A request has no trigger session: no missed session moves, and the open ones are the same.
+    assert movable_sessions(plan, TODAY, None) == movable_sessions(plan, TODAY, _pace(plan))
 
 
 def test_a_moved_missed_session_is_planned_on_a_later_day_of_its_week() -> None:
@@ -1495,6 +1497,14 @@ _STATUSES = (
         pytest.param(UNDO_ROW, True, id="approved"),
         pytest.param(replace(UNDO_ROW, status=AdjustmentStatus.APPLIED), True, id="applied"),
         *(pytest.param(replace(UNDO_ROW, status=s), False, id=s.value) for s in _STATUSES),
+        # A request's row is undone as any other: only once it applied or was approved.
+        pytest.param(replace(UNDO_ROW, trigger=TriggerKind.REQUEST), True, id="request"),
+        *(
+            pytest.param(
+                replace(UNDO_ROW, trigger=TriggerKind.REQUEST, status=s), False, id=f"request {s}"
+            )
+            for s in (*_STATUSES, AdjustmentStatus.CANCELLED)
+        ),
         pytest.param(replace(UNDO_ROW, undoes_id=7), False, id="an undo"),
         pytest.param(replace(UNDO_ROW, changes=(ADDED,)), False, id="added session"),
         pytest.param(

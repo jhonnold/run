@@ -30,7 +30,7 @@ import { UndoDialog } from "./DecisionDialogs";
 import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
 
 type Filter = "all" | "major" | "minor" | "failed";
-type TriggerFilter = "any" | "session" | "target" | "review";
+type TriggerFilter = "any" | "session" | "target" | "review" | "request";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
@@ -48,7 +48,9 @@ function keeps(
   const kind =
     filter === "all" ||
     (filter === "failed"
-      ? adjustment.status === "failed" || adjustment.status === "rejected"
+      ? adjustment.status === "failed" ||
+        adjustment.status === "rejected" ||
+        adjustment.status === "cancelled"
       : adjustment.kind === filter);
   return (
     kind &&
@@ -64,6 +66,7 @@ const TRIGGER_FILTERS: Record<
   session: ["missed", "partial"],
   target: ["pace", "heart_rate"],
   review: ["weekly_review"],
+  request: ["request"],
 };
 
 /** "Thu Dec 10". */
@@ -95,6 +98,7 @@ function firedText(adjustment: Adjustment): string {
     pace: "Pace off target",
     heart_rate: "Heart rate off target",
     weekly_review: "Weekly review",
+    request: "Your request",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }
@@ -130,6 +134,8 @@ export function factsText(
       return facts.sessions === null || facts.completed === null
         ? null
         : `${String(facts.completed)} of ${String(facts.sessions)} sessions completed · ${shortOf(doneM ?? 0, plannedM, unit)} run`;
+    case "request":
+      return null;
   }
 }
 
@@ -147,6 +153,14 @@ function addedText(adjustment: Adjustment): string {
       return `Added the week of ${day(monday)} (${String(count)} ${sessions})`;
     })
     .join("; ");
+}
+
+/** The reason of an adjustment: for a request, its quoted text first, then Claude's reason or
+ * the failure sentence. Empty parts are left out. */
+function reasonText(adjustment: Adjustment): string[] {
+  const { trigger, note, reason } = adjustment;
+  const quoted = trigger === "request" && note !== null ? `"${note}"` : "";
+  return [quoted, reason].filter((part) => part !== "");
 }
 
 /** "Thu Dec 10 Easy run → Fri Dec 11; Sat Dec 12 Long run 9.9 → 8.9 mi", or "No change". */
@@ -233,7 +247,11 @@ function Row({ adjustment, onUndo }: RowProps): ReactElement {
         <span className="activity-name">
           {changeText(adjustment, distance)}
         </span>
-        <span className="activity-sub">{adjustment.reason}</span>
+        {reasonText(adjustment).map((part) => (
+          <span key={part} className="activity-sub">
+            {part}
+          </span>
+        ))}
         {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </td>
       <td className="num">{adjustment.sessionsChanged}</td>
@@ -260,7 +278,7 @@ function Card({ adjustment, onUndo }: RowProps): ReactElement {
         <span className="activity-sub">
           {triggerText(adjustment)}
           {facts === null ? "" : ` · ${facts}`}
-          {adjustment.reason === "" ? "" : ` · ${adjustment.reason}`}
+          {reasonText(adjustment).map((part) => ` · ${part}`)}
         </span>
         {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </div>
@@ -513,7 +531,8 @@ export function Adjustments({
                 setTrigger(
                   value === "session" ||
                     value === "target" ||
-                    value === "review"
+                    value === "review" ||
+                    value === "request"
                     ? value
                     : "any",
                 );
@@ -523,6 +542,7 @@ export function Adjustments({
               <option value="session">Missed or partial session</option>
               <option value="target">Pace or HR off target</option>
               <option value="review">Weekly review</option>
+              <option value="request">Your request</option>
             </select>
           </div>
         </div>

@@ -590,6 +590,8 @@ class TriggerKind(StrEnum):
     HEART_RATE = "heart_rate"
     WEEKLY_REVIEW = "weekly_review"
     """The weekly review of the week that ended. It has no session."""
+    REQUEST = "request"
+    """The runner asked for an adjustment in plain text."""
 
 
 @dataclass(frozen=True)
@@ -1154,7 +1156,7 @@ class AdjustmentKind(StrEnum):
 
 class AdjustmentStatus(StrEnum):
     """The status of an adjustment in the log. #25 writes running, applied, failed and skipped;
-    #26 adds waiting, approved and rejected, and #28 undone."""
+    #26 adds waiting, approved and rejected, #28 undone, and #30 cancelled."""
 
     RUNNING = "running"
     APPLIED = "applied"
@@ -1164,6 +1166,8 @@ class AdjustmentStatus(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     UNDONE = "undone"
+    CANCELLED = "cancelled"
+    """The runner cancelled the request while Claude drafted."""
 
 
 class MajorRule(StrEnum):

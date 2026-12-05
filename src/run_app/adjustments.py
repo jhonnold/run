@@ -87,21 +87,24 @@ def _open(session: PlanSession, today: date) -> bool:
     return session.run_type is not RunType.RACE
 
 
-def _rescheduled(session: PlanSession, today: date, trigger: Trigger) -> bool:
-    """The trigger's own missed session, when its week has a day after today."""
+def _rescheduled(session: PlanSession, today: date, trigger: Trigger | None) -> bool:
+    """The trigger's own missed session, when its week has a day after today. A request has no
+    trigger session."""
     return (
-        session.state is SessionState.MISSED
+        trigger is not None
+        and session.state is SessionState.MISSED
         and session.id == trigger.session.id
         and _monday(session.on) + timedelta(days=6) > today
     )
 
 
 def movable_sessions(
-    plan: Plan, today: date, trigger: Trigger, held: Collection[int] = frozenset()
+    plan: Plan, today: date, trigger: Trigger | None, held: Collection[int] = frozenset()
 ) -> tuple[PlanSession, ...]:
     """The sessions that an adjustment may move, in date order, runs first on a day. A completed,
     partial or skipped session, a linked or marked one, a race, and every other session before
-    today stay where they are. Of the missed sessions, only the trigger's own may move. The
+    today stay where they are. Of the missed sessions, only the trigger's own may move: with no
+    trigger, a request, none. The
     sessions with an id in `held`, which a waiting proposal changes, stay too."""
     sessions: list[PlanSession] = [*plan.sessions, *plan.lifts]
     return tuple(

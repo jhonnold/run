@@ -1569,6 +1569,33 @@ describe("the adjustments client", () => {
     expect(log.adjustments[0]?.status).toBe(status);
   });
 
+  it("reads a cancelled request with its text and no facts", async () => {
+    serve({
+      adjustments: [
+        {
+          ...failed,
+          trigger: "request",
+          trigger_run_type: null,
+          facts: null,
+          status: "cancelled",
+          note: "Swap Thursday and Friday",
+        },
+      ],
+      calls_7_days: 1,
+      limits,
+      job_on: false,
+    });
+
+    const [row] = (await fetchAdjustments()).adjustments;
+
+    expect([row?.trigger, row?.status, row?.note, row?.facts]).toEqual([
+      "request",
+      "cancelled",
+      "Swap Thursday and Friday",
+      null,
+    ]);
+  });
+
   it.each([
     ["an unknown status", { adjustments: [{ ...failed, status: "done" }] }],
     ["an unknown trigger", { adjustments: [{ ...failed, trigger: "rain" }] }],

@@ -1578,6 +1578,7 @@ export const ADJUSTMENT_STATUSES = [
   "approved",
   "rejected",
   "undone",
+  "cancelled",
 ] as const;
 export type AdjustmentStatus = (typeof ADJUSTMENT_STATUSES)[number];
 
@@ -1587,6 +1588,7 @@ export const TRIGGER_KINDS = [
   "pace",
   "heart_rate",
   "weekly_review",
+  "request",
 ] as const;
 export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 

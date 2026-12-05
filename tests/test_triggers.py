@@ -45,7 +45,12 @@ FLOORS = (100, 130, 151, 165, 178)
 WED = STARTS_ON + timedelta(days=2)
 NOW = datetime.combine(WED + timedelta(days=1), time(7))
 """Thursday 07:00, the morning after Wednesday."""
-MISSED, PARTIAL, PACE, HR, _ = TriggerKind
+MISSED, PARTIAL, PACE, HR = (
+    TriggerKind.MISSED,
+    TriggerKind.PARTIAL,
+    TriggerKind.PACE,
+    TriggerKind.HEART_RATE,
+)
 RepPace = float | tuple[float, float]
 
 

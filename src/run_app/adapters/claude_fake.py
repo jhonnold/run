@@ -328,6 +328,7 @@ def _trigger_name(trigger: Trigger) -> str:
         TriggerKind.PARTIAL: f"partial {run}",
         TriggerKind.PACE: f"{run} off its pace",
         TriggerKind.HEART_RATE: f"{run} with a high heart rate",
+        TriggerKind.REQUEST: "your request",
     }
     return names[trigger.kind]
 

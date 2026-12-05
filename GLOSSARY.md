@@ -202,7 +202,7 @@ _Avoid:_ workout (a workout is what you did in Hevy).
 
 ## Trigger
 
-A condition in code that starts an adjustment. Code checks the triggers before it calls Claude. A trigger fires once for its cause: a missed session, or an activity.
+A condition in code that starts an adjustment. Code checks the triggers before it calls Claude. A trigger fires once for its cause: a missed session, or an activity. A request from you is a trigger too: each request starts one adjustment.
 
 ## Weekly review
 

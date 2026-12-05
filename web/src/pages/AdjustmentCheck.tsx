@@ -23,6 +23,7 @@ const TRIGGER_NAMES: Record<TriggerKind, string> = {
   pace: "Pace off target",
   heart_rate: "Heart rate off target",
   weekly_review: "Weekly review",
+  request: "Your request",
 };
 
 /** Why code did not check the activity, or did not measure one part of it. */
