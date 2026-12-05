@@ -213,6 +213,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
+        disruptions=SqlDisruptionStore(engine),
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
@@ -225,6 +226,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         maintenance=plan_manager,
         today=date.today,
         now=now,
+        disruptions=SqlDisruptionStore(engine),
     )
     app.state.recovery_manager = recovery_manager
     app.state.lift_manager = LiftManager(
@@ -234,6 +236,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
+        disruptions=SqlDisruptionStore(engine),
     )
     review_manager = ReviewManager(
         activities,

@@ -17,6 +17,8 @@ from run_app.errors import (
 from run_app.guardrails import HARD_RUNS, check
 from run_app.links import lift_state, mobility_state
 from run_app.managers.plans import (
+    NO_DISRUPTIONS,
+    DisruptionSource,
     PaceZoneSource,
     SettingsSource,
     gear_names,
@@ -76,6 +78,9 @@ class LiftStore(Protocol):
         ...
 
 
+SKIPPED = "This lifting session is skipped for a disruption."
+
+
 class LiftManager:
     """Change one lifting session: switch its equipment profile, or mark it by hand.
 
@@ -93,6 +98,7 @@ class LiftManager:
         settings: SettingsSource,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        disruptions: DisruptionSource = NO_DISRUPTIONS,
     ) -> None:
         self._proposer = proposer
         self._plans = plans
@@ -100,6 +106,7 @@ class LiftManager:
         self._settings = settings
         self._today = today
         self._now = now
+        self._disruptions = disruptions
 
     def plans(self) -> Plans:
         return Plans(self._plans.active(), self._plans.pending())
@@ -114,6 +121,8 @@ class LiftManager:
         if plan.state not in {PlanState.ACTIVE, PlanState.PENDING}:
             msg = "This lifting session is not in the active or the new plan."
             raise LiftNotChangeableError(msg)
+        if lift.state is SessionState.SKIPPED:
+            raise LiftNotChangeableError(SKIPPED)
         if lift.state is not SessionState.PLANNED:
             msg = "This lifting session is completed. Undo the mark first."
             raise LiftNotChangeableError(msg)
@@ -217,6 +226,7 @@ class LiftManager:
             zones,
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
+            disruptions=self._disruptions.disruptions(),
         )
         before = Counter(check(_proposal(plan, lift), context))
         request = LiftRequest(
@@ -245,7 +255,10 @@ class LiftManager:
                 if not failures:
                     self._plans.add_rebuild(session_id, tries, self._now())
                     # The runner may have marked the session while Claude answered.
-                    if self._find(session_id)[1].state is not SessionState.PLANNED:
+                    state = self._find(session_id)[1].state
+                    if state is SessionState.SKIPPED:
+                        raise LiftNotChangeableError(SKIPPED)
+                    if state is not SessionState.PLANNED:
                         msg = "This lifting session was completed during the rebuild."
                         raise LiftNotChangeableError(msg)
                     self._plans.save_lift(rebuilt)
