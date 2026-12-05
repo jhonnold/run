@@ -1399,6 +1399,8 @@ describe("the adjustments client", () => {
     follows_id: null,
     reject_note: null,
     expires_on: null,
+    undoes_id: null,
+    undoable: true,
   };
   const hardDays = { guardrail: "hard_days", detail: "Hard days.", week: 1 };
   const failed = {
@@ -1459,6 +1461,8 @@ describe("the adjustments client", () => {
       followsId: null,
       rejectNote: null,
       expiresOn: null,
+      undoesId: null,
+      undoable: true,
     });
     expect(changes).toMatchObject([
       {
@@ -1529,6 +1533,27 @@ describe("the adjustments client", () => {
       job_on: true,
     });
     await expect(fetchAdjustments()).rejects.toThrow(AdjustmentsError);
+  });
+
+  it("reads an undo row and the undone adjustment that it puts back", async () => {
+    serve({
+      adjustments: [
+        { ...applied, id: 8, undoes_id: 2, undoable: false },
+        { ...applied, status: "undone", undoable: false },
+      ],
+      calls_7_days: 0,
+      limits,
+      job_on: true,
+    });
+
+    const log = await fetchAdjustments();
+
+    expect(
+      log.adjustments.map((a) => [a.id, a.status, a.undoesId, a.undoable]),
+    ).toEqual([
+      [8, "applied", 2, false],
+      [2, "undone", null, false],
+    ]);
   });
 
   it.each(ADJUSTMENT_STATUSES)("reads the status %s", async (status) => {
@@ -1641,6 +1666,7 @@ describe("the adjustments client", () => {
     note: "Keep the long run",
     follows_id: 1,
     expires_on: "2026-12-10",
+    undoable: false,
   };
 
   it("reads the waiting proposals with their weeks, rules and note", async () => {
@@ -1682,6 +1708,10 @@ describe("the adjustments client", () => {
     ["a reject note that is not text", { reject_note: 1 }],
     ["a row that does not wait", { status: "applied" }],
     ["no expiry", { expires_on: null }],
+    ["an undone id that is not a number", { undoes_id: "2" }],
+    ["no undone id", { undoes_id: undefined }],
+    ["an undoable flag that is not true or false", { undoable: 1 }],
+    ["no undoable flag", { undoable: undefined }],
   ])("fails on a waiting proposal with %s", async (_, change) => {
     serve({ adjustments: [{ ...waiting, ...change }] });
 
@@ -1723,6 +1753,18 @@ describe("the adjustments client", () => {
     await expect(result).rejects.toThrow(DecisionError);
     await expect(result).rejects.toThrow(sentence);
     await expect(waitingClient.reject(3, "x")).rejects.toThrow(sentence);
+    await expect(waitingClient.undo(3)).rejects.toThrow(sentence);
+  });
+
+  it("undoes an adjustment and reads the undo row", async () => {
+    serve({ ...applied, id: 8, undoes_id: 2, undoable: false });
+
+    const undo = await waitingClient.undo(2);
+
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/2/undo", {
+      method: "POST",
+    });
+    expect([undo.id, undo.undoesId, undo.undoable]).toEqual([8, 2, false]);
   });
 
   it("rejects a proposal with the runner's note or none", async () => {
