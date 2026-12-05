@@ -547,8 +547,10 @@ def undo_adjustment(
 
 
 class MoveBody(BaseModel):
-    """The new day of the session: another day of its own week, from today on."""
+    """The session's day as the page showed it, and its new day: another day of its own week,
+    from today on."""
 
+    from_on: date
     on: date
 
 
@@ -579,7 +581,7 @@ def move_session(
     the plans. The log shows the move as "Your change". It never calls Claude. A refusal changes
     nothing and gives the sentence that names the rule or the guardrail."""
     try:
-        manager.move(session_id, body.on)
+        manager.move(session_id, body.from_on, body.on)
         current = plans.plans()
     except MOVE_ERRORS as error:
         raise _move_refused(error) from error

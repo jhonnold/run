@@ -2813,7 +2813,7 @@ def test_the_runner_moves_a_run_off_the_weekly_template_with_no_claude_call_and_
     monday = adjust.before[0].sessions[3]
     assert monday.id == MONDAY_3
 
-    row = adjust.manager.move(MONDAY_3, day(3, 3))
+    row = adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
 
     thursday = replace(monday, on=day(3, 3))
     [plan] = adjust.plans.plans
@@ -2849,6 +2849,10 @@ def _held_monday(adjust: Adjust) -> None:
     adjust.store.wait(held, [AdjustedSession(monday, monday)], (), (), "-")
 
 
+def _monday_moved(adjust: Adjust) -> None:
+    adjust.plans.plans[0] = _session(adjust.plans.plans[0], 3, on=day(3, 1))
+
+
 def _stale_move(_: Adjust) -> Adjust:
     return Adjust(store=FakeStaleMoveStore)
 
@@ -2878,6 +2882,7 @@ def _then(change: Callable[[Adjust], None]) -> Callable[[Adjust], Adjust]:
         pytest.param(_then(_recovered), MONDAY_3, day(3, 3), MOVE_NO_PLAN, id="recovery"),
         pytest.param(_then(_no_plan), MONDAY_3, day(3, 3), MOVE_NO_PLAN, id="no plan"),
         pytest.param(_stale_move, MONDAY_3, day(3, 3), MOVE_STALE, id="changed before the write"),
+        pytest.param(_then(_monday_moved), MONDAY_3, day(3, 3), MOVE_STALE, id="stale page"),
         pytest.param(
             _as_is,
             MONDAY_3,
@@ -2892,24 +2897,27 @@ def _then(change: Callable[[Adjust], None]) -> Callable[[Adjust], Adjust]:
 def test_a_refused_move_by_hand_says_why_and_changes_and_logs_nothing(
     meanwhile: Callable[[Adjust], Adjust], session_id: int, on: date, sentence: str
 ) -> None:
+    shown = Adjust().before[0]
+    # The day of the session as the page showed it, before anything changed.
+    from_on = next((s.on for s in (*shown.sessions, *shown.lifts) if s.id == session_id), on)
     adjust = meanwhile(Adjust())
     plans, log = list(adjust.plans.plans), adjust.store.list()
 
     with pytest.raises(HandMoveRefusedError) as refused:
-        adjust.manager.move(session_id, on)
+        adjust.manager.move(session_id, from_on, on)
 
     assert str(refused.value) == sentence
     assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
     assert adjust.proposer.requests == []
     with pytest.raises(SessionNotFoundError):
-        Adjust().manager.move(999, on)
+        Adjust().manager.move(999, on, on)
 
 
 def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjust() -> None:
     """Every other check compares the plan before and after: the moved session's day breaks the
     run days in both, so it adds nothing."""
     adjust = Adjust(VALID)
-    adjust.manager.move(MONDAY_4, day(4, 3))
+    adjust.manager.move(MONDAY_4, day(4, 0), day(4, 3))
     adjust.manager.check()
     assert {r.trigger: r.status for r in adjust.store.list()} == {
         TriggerKind.HAND_MOVE: AdjustmentStatus.APPLIED,
@@ -2918,7 +2926,7 @@ def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjus
     assert adjust.plans.plans[0].sessions[3].on == day(3, 4)
 
     adjust, row = _waiting(HOLD)
-    adjust.manager.move(MONDAY_4, day(4, 3))
+    adjust.manager.move(MONDAY_4, day(4, 0), day(4, 3))
     assert adjust.manager.approve(row.id).status is AdjustmentStatus.APPROVED
 
 
@@ -2971,7 +2979,7 @@ def test_a_move_by_hand_on_the_database_and_its_undo_and_a_refusal_that_writes_n
     plan = plans.active()
     assert plan is not None
     monday = next(s for s in plan.sessions if s.on == day(3, 0))
-    row = manager.move(monday.id or 0, day(3, 3))
+    row = manager.move(monday.id or 0, monday.on, day(3, 3))
     assert undoable(row)
     assert row.changes == (AdjustedSession(monday, replace(monday, on=day(3, 3))),)
     manager.undo(row.id)
@@ -2981,7 +2989,7 @@ def test_a_move_by_hand_on_the_database_and_its_undo_and_a_refusal_that_writes_n
     before = _stored(migrated_engine, "adjustment")
 
     with pytest.raises(HandMoveRefusedError) as refused:
-        manager.move(session.id or 0, on)
+        manager.move(session.id or 0, session.on, on)
 
     assert str(refused.value) == sentence
     assert _stored(migrated_engine, "adjustment") == before
@@ -3105,21 +3113,31 @@ def test_the_api_moves_a_session_by_hand_with_no_claude_call_and_names_a_refusal
     app = build_app()
     app.dependency_overrides[adjustment_manager] = lambda: manager
 
-    url = "/api/sessions/{}/move".format
+    def post(session_on: date, on: str, from_on: date | None = None) -> tuple[int, object]:
+        body = {"from_on": (from_on or session_on).isoformat(), "on": on}
+        response = client.post(f"/api/sessions/{ids.get(session_on, 999)}/move", json=body)
+        return response.status_code, response.json()
+
     with TestClient(app) as client:
-        hard = client.post(url(ids[day(3, 2)]), json={"on": day(3, 1).isoformat()})
-        other_week = client.post(url(ids[day(3, 5)]), json={"on": day(4, 0).isoformat()})
-        unknown = client.post(url(999), json={"on": day(3, 6).isoformat()})
-        bad_day = client.post(url(ids[day(3, 5)]), json={"on": "Sunday"})
-        moved = client.post(url(ids[day(3, 5)]), json={"on": day(3, 6).isoformat()})
+        hard = post(day(3, 2), day(3, 1).isoformat())
+        other_week = post(day(3, 5), day(4, 0).isoformat())
+        unknown = post(date(2030, 1, 1), day(3, 6).isoformat())
+        bad_day = post(day(3, 5), "Sunday")
+        no_from = client.post(f"/api/sessions/{ids[day(3, 5)]}/move", json={"on": "2026-12-27"})
+        stale = post(day(3, 5), day(3, 6).isoformat(), from_on=day(3, 4))
+        moved = client.post(
+            f"/api/sessions/{ids[day(3, 5)]}/move",
+            json={"from_on": day(3, 5).isoformat(), "on": day(3, 6).isoformat()},
+        )
         log = client.get("/api/adjustments").json()["adjustments"]
 
-    assert (hard.status_code, hard.json()) == (409, {"detail": HARD_DAYS})
+    assert hard == (409, {"detail": HARD_DAYS})
+    assert stale == (409, {"detail": MOVE_STALE})
+    assert no_from.status_code == 422
     sentence = MOVE_PROBLEMS[MoveProblem.OTHER_WEEK]
-    assert (other_week.status_code, other_week.json()) == (409, {"detail": sentence})
-    detail = {"detail": "No such session in the active plan."}
-    assert (unknown.status_code, unknown.json()) == (404, detail)
-    assert bad_day.status_code == 422
+    assert other_week == (409, {"detail": sentence})
+    assert unknown == (404, {"detail": "No such session in the active plan."})
+    assert bad_day[0] == 422
     # The long run moves to Sunday, which is not the long run day.
     assert moved.status_code == 200
     sessions = {s["id"]: s for s in moved.json()["active"]["sessions"]}

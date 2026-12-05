@@ -442,10 +442,12 @@ class AdjustmentManager:
             raise AdjustmentNotFoundError
         return undone
 
-    def move(self, session_id: int, on: date) -> Adjustment:
-        """Move a run or lift of the active plan by hand to the day `on` of its own week, and
-        give the log's row of the move: "Your change", applied and minor. The runner's choice of
-        day skips the weekly template for that session; every other guardrail checks the result.
+    def move(self, session_id: int, from_on: date, on: date) -> Adjustment:
+        """Move a run or lift of the active plan by hand from the day `from_on`, as the page
+        showed it, to the day `on` of its own week, and give the log's row of the move: "Your
+        change", applied and minor. A session that is no longer on `from_on` gives `MOVE_STALE`.
+        The runner's choice of day skips the weekly template for that session; every other
+        guardrail checks the result.
         It calls no Claude and, as `approve`, does not wait for a check: the store's transaction
         checks again.
 
@@ -455,6 +457,9 @@ class AdjustmentManager:
         plan = self._plans.active()
         if plan is None or plan.kind is PlanKind.RECOVERY:
             raise HandMoveRefusedError(MOVE_NO_PLAN)
+        shown = next((s for s in (*plan.sessions, *plan.lifts) if s.id == session_id), None)
+        if shown is not None and shown.on != from_on:
+            raise HandMoveRefusedError(MOVE_STALE)
         try:
             change = hand_move(plan, session_id, on, self._local_now().date())
         except InvalidMoveError as error:
