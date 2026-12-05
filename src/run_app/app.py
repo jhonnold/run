@@ -91,8 +91,10 @@ def _proposer() -> ClaudeProposer | GeneratedProposer:
             return GeneratedProposer()
         case "fake-retry":
             return GeneratedProposer(retry=True)
+        case "fake-slow":
+            return GeneratedProposer(delay_s=3)
         case other:
-            msg = f"RUN_PROPOSER must be claude, fake or fake-retry, not {other}"
+            msg = f"RUN_PROPOSER must be claude, fake, fake-retry or fake-slow, not {other}"
             raise ValueError(msg)
 
 

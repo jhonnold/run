@@ -302,6 +302,15 @@ class AdjustmentManager:
         today = self._local_now().date()
         return tuple(r for r in self._store.active_waiting() if first_changed_day(r) > today)
 
+    def get(self, adjustment_id: int) -> Adjustment:
+        """One adjustment, for the runner's request that the web polls. It never calls Claude.
+
+        Raise `AdjustmentNotFoundError`."""
+        row = self._store.get(adjustment_id)
+        if row is None:
+            raise AdjustmentNotFoundError
+        return row
+
     def approve(self, adjustment_id: int) -> Adjustment:
         """Apply exactly the changes of a waiting proposal, after the runner's approval. It does
         not wait for a check, which holds the lock during calls to Claude: the store's

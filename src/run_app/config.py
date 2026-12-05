@@ -36,7 +36,8 @@ def claude_dir() -> Path:
 
 
 def proposer() -> str:
-    """What proposes plans: `claude`, or `fake` and `fake-retry` for tests, which call no one."""
+    """What proposes plans: `claude`, or `fake`, `fake-retry` and `fake-slow` for tests, which
+    call no one."""
     return os.environ.get("RUN_PROPOSER", "claude")
 
 
