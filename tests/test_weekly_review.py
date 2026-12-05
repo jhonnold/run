@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import product
@@ -8,7 +8,7 @@ from sqlalchemy import Engine
 
 from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReviewStore
-from run_app.adjustments import added_failures
+from run_app.adjustments import added_failures, hand_move
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.guardrail_limits import weekly_aims
 from run_app.guardrails import check
@@ -113,6 +113,7 @@ from tests.plans import (
     design_plan,
     maintenance_context,
     maintenance_plan,
+    run,
 )
 
 
@@ -372,6 +373,63 @@ def test_a_copy_that_another_template_no_longer_allows_breaks_a_guardrail() -> N
     assert [(f.guardrail, f.week) for f in roll_failures(roll, context)] == [
         (Guardrail.RUN_DAYS, 4)
     ]
+
+
+def _moved(plan: Plan, moves: dict[date, date]) -> Plan:
+    """The plan with the sessions of the days in `moves` on their new days, as by hand."""
+    return replace(
+        plan,
+        sessions=tuple(replace(s, on=moves.get(s.on, s.on)) for s in plan.sessions),
+        lifts=tuple(replace(s, on=moves.get(s.on, s.on)) for s in plan.lifts),
+    )
+
+
+def _ids(plan: Plan, days: Collection[date]) -> frozenset[int]:
+    return frozenset(s.id for s in (*plan.sessions, *plan.lifts) if s.on in days and s.id)
+
+
+@pytest.mark.parametrize(
+    ("moved_from", "moved_to", "guardrail"),
+    [
+        pytest.param(day(4, 3), day(4, 4), Guardrail.RUN_DAYS, id="easy run to Friday"),
+        pytest.param(day(4, 6), day(4, 0), Guardrail.RUN_DAYS, id="long run to Monday"),
+        pytest.param(day(4, 1), day(4, 0), Guardrail.LIFTING_DAYS, id="lift to Monday"),
+    ],
+)
+def test_a_roll_puts_the_copy_of_a_session_moved_by_hand_back_on_the_template(
+    moved_from: date, moved_to: date, guardrail: Guardrail
+) -> None:
+    plan = _moved(_maintenance(maintenance_plan()), {moved_from: moved_to})
+    moved = _ids(plan, {moved_to})
+    week3 = _maintenance(maintenance_plan())
+
+    roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES, moved)
+
+    assert roll is not None
+    # The added week sits on the days of the template, as week 3 does.
+    assert [(s.on.weekday(), s.run_type) for s in roll.added.sessions] == [
+        (s.on.weekday(), s.run_type) for s in week3.sessions if week_of(STARTS_ON, s.on) == 3
+    ]
+    assert [lift.on.weekday() for lift in roll.added.lifts] == [
+        lift.on.weekday() for lift in week3.lifts if week_of(STARTS_ON, lift.on) == 3
+    ]
+    assert roll_failures(roll, maintenance_context()) == ()
+    # A session that the log does not hold as moved by hand is copied as it is.
+    copy = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES)
+    assert copy is not None
+    assert {f.guardrail for f in roll_failures(copy, maintenance_context())} >= {guardrail}
+
+
+def test_a_copy_moved_by_hand_stays_when_no_day_of_the_template_is_free() -> None:
+    # Thursday's run went to Friday, and another run took Thursday: no run day is free.
+    plan = _moved(_maintenance(maintenance_plan()), {day(4, 3): day(4, 4)})
+    plan = replace(plan, sessions=(*plan.sessions, run(day(4, 3), RunType.EASY, 2)))
+
+    roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES, _ids(plan, {day(4, 4)}))
+
+    assert roll is not None
+    assert day(5, 4) in {s.on for s in roll.added.sessions}
+    assert Guardrail.RUN_DAYS in {f.guardrail for f in roll_failures(roll, maintenance_context())}
 
 
 def test_a_plan_rolls_by_0_to_3_weeks_and_not_once_every_week_has_passed() -> None:
@@ -1198,6 +1256,32 @@ def test_a_maintenance_plan_drops_the_week_that_passed_and_adds_one_with_no_call
         0,
     )
     assert len(row.changes) == len(roll.added.sessions)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_last_week_with_a_run_moved_by_hand_rolls_with_no_call_on_the_template(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    weekly, plan = _maintenance_weekly(migrated_engine if sql else None)
+    # The runner moves week 4's Wednesday run to Thursday, which is not a run day.
+    wednesday = next(s for s in plan.sessions if s.on == day(4, 2))
+    change = hand_move(plan, wednesday.id or 0, day(4, 3), day(2, 0))
+    at = datetime.combine(day(2, 5), time(9), tzinfo=UTC)
+    weekly.store.move(plan.id, change, "Wednesday to Thursday.", at)
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    assert active.starts_on == day(2, 0)
+    # The moved run stays in its week; its copy in the added week is back on Wednesday.
+    assert day(4, 3) in {s.on for s in active.sessions}
+    assert {s.on.weekday() for s in active.sessions if s.on >= day(5, 0)} == {0, 2, 4, 5}
+    assert weekly.proposer.requests == []
+    rows = [row for row in weekly.store.list() if row.trigger is TriggerKind.WEEKLY_REVIEW]
+    assert [(row.status, row.reason, row.tries) for row in rows] == [
+        (AdjustmentStatus.APPLIED, ROLLED, 0)
+    ]
 
 
 def test_after_downtime_one_review_rolls_the_plan_to_the_latest_week() -> None:

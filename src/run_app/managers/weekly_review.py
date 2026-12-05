@@ -27,6 +27,7 @@ from run_app.managers.plans import (
 )
 from run_app.models import (
     Activity,
+    Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
     BuildState,
@@ -84,6 +85,10 @@ class WindowProposer(Protocol):
 
 class ReviewStore(Protocol):
     def taken(self, keys: Collection[str]) -> frozenset[str]: ...
+
+    def list(self) -> tuple[Adjustment, ...]:
+        """The newest adjustments first."""
+        ...
 
     def open(  # noqa: PLR0913 - the row's trigger, key, plan and time, and its facts by keyword
         self,
@@ -273,7 +278,15 @@ class WeeklyReviewManager:
             self._store.finish(review_id, AdjustmentStatus.SKIPPED, FIRST_WEEK)
             return
         template = self._settings.weekly_template()
-        roll = rolled(plan, by, template, zones) if by < MAINTENANCE_WEEKS else None
+        # The copy of a session that the runner moved by hand goes back to the template's days.
+        moved = {
+            change.after.id
+            for row in self._store.list()
+            if row.plan_id == plan.id and row.trigger is TriggerKind.HAND_MOVE
+            for change in row.changes
+            if change.after is not None and change.after.id is not None
+        }
+        roll = rolled(plan, by, template, zones, moved) if by < MAINTENANCE_WEEKS else None
         if roll is None:
             self._ran_out(review_id, plan)
             return
