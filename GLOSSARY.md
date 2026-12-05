@@ -170,7 +170,11 @@ Your weekly volume and longest run over the last 4 full weeks of runs, and the t
 
 ## Health signal
 
-A daily measurement from Garmin, such as sleep, HRV, resting heart rate, body battery or weight. A health signal is a soft input: it can cause a suggestion but not a plan change.
+A daily measurement from Garmin: sleep, HRV, resting heart rate, body battery, stress, steps, VO2 max, weight or BMI. A day with no measurement has no value, never 0. A health signal is a soft input: it can cause a suggestion but not a plan change.
+
+## Normal range
+
+The middle half of the daily values of one health signal over the last 60 days. The Health page shades it. It is not the baseline.
 
 ## Hard input
 
