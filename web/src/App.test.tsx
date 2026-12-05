@@ -855,6 +855,23 @@ const WAITING: Adjustment = {
   expiresOn: "2026-12-19",
 };
 
+/** A proposal that cuts week 2 of `PLAN` from 28 to 24 mi, and its long run from 9 to 8 mi. */
+const WEEK_2: Adjustment = {
+  ...WAITING,
+  weeks: [
+    {
+      number: 2,
+      volumeBeforeM: 28 * METERS_PER_MILE,
+      volumeAfterM: 24 * METERS_PER_MILE,
+      longRunBeforeM: 9 * METERS_PER_MILE,
+      longRunAfterM: 8 * METERS_PER_MILE,
+    },
+  ],
+};
+
+const WEEK_2_TEXT =
+  " Week 2 has a proposal: 28 to 24 miles, long run 9.0 to 8.0.";
+
 /** A waiting client whose list answers each list in turn, then the last again. */
 function waitingWith(...lists: Adjustment[][]): WaitingClient & {
   approved: number[];
@@ -1620,11 +1637,41 @@ describe("Today", () => {
     }
   });
 
-  it("marks this week in the skeleton chart", async () => {
+  it("marks this week in the skeleton chart, and the weeks that a proposal changes", async () => {
     await sessionOn(1);
     expect(
       screen.getByRole("img", { name: /^Weekly miles across 16 weeks/ }),
     ).toHaveAccessibleName(/ Week 1 is this week\.$/);
+    expect(document.querySelector(".skeleton__col--proposed")).toBeNull();
+    expect(screen.queryByText("Proposal")).toBeNull();
+    cleanup();
+
+    await sessionOn(1, { waiting: waitingWith([WEEK_2]) });
+    const overlay = await screen.findByRole("img", {
+      name: new RegExp(`is this week\\.${WEEK_2_TEXT}$`),
+    });
+    const proposed = overlay.querySelectorAll(".skeleton__col--proposed");
+    expect(proposed).toHaveLength(1);
+    expect(proposed[0]).toHaveTextContent(/^28→242$/);
+    expect(screen.getByText("Proposal")).toBeInTheDocument();
+    cleanup();
+
+    // A cut that reads the same in whole miles shows 1 decimal.
+    const [week2] = WEEK_2.weeks;
+    if (week2 === undefined) throw new Error("No week.");
+    const small = {
+      ...WEEK_2,
+      weeks: [{ ...week2, volumeAfterM: 27.6 * METERS_PER_MILE }],
+    };
+    await sessionOn(1, { waiting: waitingWith([small]) });
+    expect(
+      await screen.findByRole("img", {
+        name: /proposal: 28\.0 to 27\.6 miles/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector(".skeleton__col--proposed"),
+    ).toHaveTextContent(/^28\.0→27\.6/);
     cleanup();
 
     renderAt("/", { plans: plansWith(PLAN_PLANS) });
@@ -2207,6 +2254,35 @@ describe("Plan", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Detail window" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the proposed weeks over the active plan's skeleton, and not over a new plan", async () => {
+    const waiting = waitingWith([WEEK_2]);
+    renderAt("/plan", { plans: plansWith(PLAN_PLANS), waiting });
+    const chart = await screen.findByRole("img", {
+      name: `Weekly miles across 16 weeks, peaking at 42 in week 12.${WEEK_2_TEXT}`,
+    });
+    expect(chart.querySelector(".skeleton__col--proposed")).toHaveTextContent(
+      /^28→242$/,
+    );
+    expect(screen.getByText("Proposal")).toBeInTheDocument();
+    cleanup();
+
+    renderAt("/plan", {
+      plans: plansWith({ active: PLAN_PLANS.active, pending: PLAN }),
+      waiting,
+    });
+    await screen.findByRole("button", { name: "Show the active plan" });
+    expect(
+      screen.getByRole("img", { name: /^Weekly miles/ }),
+    ).not.toHaveAccessibleName(/proposal/);
+    expect(document.querySelector(".skeleton__col--proposed")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show the active plan" }),
+    );
+    expect(
+      await screen.findByRole("img", { name: /has a proposal/ }),
     ).toBeInTheDocument();
   });
 

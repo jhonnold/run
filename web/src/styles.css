@@ -2919,3 +2919,31 @@ a.activity-name:hover {
     grid-column: 1 / -1;
   }
 }
+
+/* A week of the skeleton that a waiting proposal changes, and the legend. */
+
+.skeleton__col--proposed {
+  color: var(--warn);
+}
+
+.skeleton__col--proposed .skeleton__track {
+  outline: 1.5px dashed var(--warn);
+  outline-offset: 1px;
+  border-radius: 3px 3px 0 0;
+}
+
+.skeleton__legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.skeleton__swatch {
+  width: 12px;
+  height: 12px;
+  border: 1.5px dashed var(--warn);
+  border-radius: 3px;
+}

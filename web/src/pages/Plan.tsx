@@ -16,6 +16,7 @@ import { formatDate, formatFullDay } from "../format";
 import { useHevy } from "../hevy";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
+import { useWaiting } from "../waiting";
 import { isoDate } from "../weeks";
 import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
@@ -134,6 +135,8 @@ export function Plan({
   const recovery = shown?.kind === "recovery";
   const eventResult = useEventResult(plans, active?.kind === "recovery");
   const shownEvent = shown?.event ?? null;
+  // The waiting proposals change the active plan: the skeleton shows them over it.
+  const proposed = useWaiting().waiting.flatMap((a) => a.weeks);
   const canAdd = (maintenance || recovery) && pending === null && !running;
   const fitness = useFitness(plans, canAdd);
   // A change to the tune-up races rebuilds the active event plan.
@@ -298,7 +301,11 @@ export function Plan({
         />
       )}
       {shown !== null && !maintenance && !recovery && (
-        <Skeleton plan={shown} unit={units.distance} />
+        <Skeleton
+          plan={shown}
+          unit={units.distance}
+          proposed={shown === active ? proposed : undefined}
+        />
       )}
       {shown !== null && recovery && (
         <>
