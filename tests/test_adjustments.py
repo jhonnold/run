@@ -1497,6 +1497,14 @@ _STATUSES = (
         pytest.param(UNDO_ROW, True, id="approved"),
         pytest.param(replace(UNDO_ROW, status=AdjustmentStatus.APPLIED), True, id="applied"),
         *(pytest.param(replace(UNDO_ROW, status=s), False, id=s.value) for s in _STATUSES),
+        # A request's row is undone as any other: only once it applied or was approved.
+        pytest.param(replace(UNDO_ROW, trigger=TriggerKind.REQUEST), True, id="request"),
+        *(
+            pytest.param(
+                replace(UNDO_ROW, trigger=TriggerKind.REQUEST, status=s), False, id=f"request {s}"
+            )
+            for s in (*_STATUSES, AdjustmentStatus.CANCELLED)
+        ),
         pytest.param(replace(UNDO_ROW, undoes_id=7), False, id="an undo"),
         pytest.param(replace(UNDO_ROW, changes=(ADDED,)), False, id="added session"),
         pytest.param(
