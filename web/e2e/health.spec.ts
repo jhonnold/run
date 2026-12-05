@@ -1,11 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-// The seed stores 120 days of health signals: today's HRV is 57 ms (7-day average 56) and
-// its weight is 78.2 kg with BMI 24.1. HRV has no value 3 days ago. The setup spec switches
-// the units to kilograms for a while, and both specs share one database, so weight matches in
-// pounds or kilograms.
-const WEIGHT =
-  /^Weight(172\.4 lb|78\.2 kg)7-day avg (172\.4|78\.2) · BMI 24\.1$/;
+// `seed_health.py` stores 120 days of health signals: today's HRV is 57 ms (7-day average 56)
+// and its weight is 78.2 kg (172.4 lb) with BMI 24.1. HRV has no value 3 days ago.
+const WEIGHT = "Weight172.4 lb7-day avg 172.4 · BMI 24.1";
 
 test("the Health page shows the seeded signals, and the range changes every chart", async ({
   page,
