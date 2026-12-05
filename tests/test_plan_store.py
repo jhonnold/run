@@ -90,6 +90,7 @@ from run_app.plan import ZONE_OF, merged, week_of
 from run_app.recovery import block_start, recovery_block
 from run_app.weekly_review import RolledPlan, review_key, rolled
 from tests.fakes import (
+    FakeActivityLookup,
     FakeAdjustmentStore,
     FakeDisruptionStore,
     FakePlanBuildStore,
@@ -2334,3 +2335,19 @@ def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_complet
         SessionState.COMPLETED,
         SessionState.SKIPPED,
     ]
+    # When it loses its link, by hand or because the job no longer finds the activity, the
+    # disruption still excuses it: skipped, never missed.
+    links = LinkManager(
+        plans,
+        SqlActivityStore(migrated_engine),
+        today=lambda: day(1, 4),
+        now=lambda: AT,
+        disruptions=store,
+    )
+    links.change(1, None)
+    assert _active(plans).sessions[1].state is SessionState.SKIPPED
+    plans.save_links(plan.id, [linked], [])
+    LinkManager(
+        plans, FakeActivityLookup(), today=lambda: day(1, 4), now=lambda: AT, disruptions=store
+    ).link()
+    assert _active(plans).sessions[1].state is SessionState.SKIPPED
