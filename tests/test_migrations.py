@@ -557,10 +557,10 @@ def test_a_downgrade_drops_the_health_signal_tables(database_path: Path) -> None
 
     with engine.begin() as connection:
         config.attributes["connection"] = connection
-        command.downgrade(config, "0024")
+        command.downgrade(config, "0026")
 
     tables = inspect(engine).get_table_names()
     assert "health_signal_value" not in tables
     assert "health_signal_sync" not in tables
-    assert "tune_up_race" in tables
+    assert "disruption" in tables
     engine.dispose()
