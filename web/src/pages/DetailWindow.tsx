@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ReactElement } from "react";
+import type { DragEvent, ReactElement } from "react";
 
 import type {
   ActivitySession,
@@ -220,18 +220,54 @@ export function DetailWindow({
 }: DetailWindowProps): ReactElement {
   const [moving, setMoving] = useState<MoveSession | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
+  // The session that the runner drags, and why a drop did not move it.
+  const [dragging, setDragging] = useState<MoveSession | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const movable = (session: RunSession | LiftingSession, name: string) =>
+    onMove === undefined ? null : moveSession(session, name, today, held);
+  /** A session that can move by hand drags on the desktop; any other has no drag. */
+  const dragOf = (move: MoveSession | null) =>
+    move === null
+      ? {}
+      : {
+          draggable: true,
+          onDragStart: (event: DragEvent) => {
+            // Firefox starts a drag only with data.
+            event.dataTransfer.setData("text/plain", String(move.id));
+            event.dataTransfer.effectAllowed = "move";
+            setDragging(move);
+            setRefused(null);
+          },
+          onDragEnd: () => {
+            setDragging(null);
+          },
+        };
+  /** Whether the dragged session can drop on the day: its own week, from today on. */
+  const dropsOn = (day: string): boolean =>
+    dragging !== null && moveDays(dragging.on, today).includes(day);
+  const drop = (day: string): void => {
+    const move = dragging;
+    setDragging(null);
+    // The day is checked again: a drop event can come from any drag.
+    if (move === null || onMove === undefined || !dropsOn(day)) return;
+    onMove(move.id, move.on, day).then(
+      () => {
+        setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
+      },
+      (failure: unknown) => {
+        setRefused(
+          failure instanceof Error ? failure.message : "Unknown error.",
+        );
+      },
+    );
+  };
   /** The Move action of a session that can move by hand, else nothing. */
-  const moveButton = (
-    session: RunSession | LiftingSession,
-    name: string,
-  ): ReactElement | null => {
-    const move =
-      onMove === undefined ? null : moveSession(session, name, today, held);
+  const moveButton = (move: MoveSession | null): ReactElement | null => {
     return move === null ? null : (
       <button
         type="button"
         className="button session__move"
-        aria-label={`Move ${name} ${formatShortDate(move.on)}`}
+        aria-label={`Move ${move.name} ${formatShortDate(move.on)}`}
         onClick={() => {
           setMoving(move);
         }}
@@ -269,9 +305,19 @@ export function DetailWindow({
             ? "Recovery block · easy weeks"
             : "Detail window · full sessions"}
       </span>
+      {onMove !== undefined && (
+        <p className="muted detail-hint">
+          Drag a session to move it inside its week
+        </p>
+      )}
       {moved !== null && (
         <p role="status" className="muted">
           {moved}
+        </p>
+      )}
+      {refused !== null && (
+        <p role="alert" className="form-error plan-error">
+          {refused}
         </p>
       )}
       {weeks.map(({ week, days }) => {
@@ -292,7 +338,17 @@ export function DetailWindow({
             </div>
             <ol className="detail-week__days">
               {days.map((day) => (
-                <li key={day} className="detail-day">
+                <li
+                  key={day}
+                  className={`detail-day${dropsOn(day) ? " detail-day--drop" : ""}`}
+                  onDragOver={(event) => {
+                    if (dropsOn(day)) event.preventDefault();
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    drop(day);
+                  }}
+                >
                   <span className="label">{formatShortDate(day)}</span>
                   {!plan.sessions.some((s) => s.on === day) &&
                     !plan.lifts.some((l) => l.on === day) &&
@@ -302,7 +358,11 @@ export function DetailWindow({
                   {sessions
                     .filter((session) => session.on === day)
                     .map((session, index) => (
-                      <div key={index} className="session">
+                      <div
+                        key={index}
+                        className="session"
+                        {...dragOf(movable(session, runName(session)))}
+                      >
                         <span
                           className="session__tag"
                           style={{ color: ZONE_LABELS[session.paceZone][2] }}
@@ -314,14 +374,20 @@ export function DetailWindow({
                           {runDetail(session, zones, unit)}
                         </span>
                         <SessionChip state={session.state} labels="plan" />
-                        {moveButton(session, runName(session))}
+                        {moveButton(movable(session, runName(session)))}
                       </div>
                     ))}
                   {plan.lifts
                     .filter((lift) => lift.on === day)
                     .map((lift) => (
                       // The action sits beside the lift's button: no button inside a button.
-                      <div key={lift.on} className="session-move">
+                      <div
+                        key={lift.on}
+                        className="session-move"
+                        {...dragOf(
+                          movable(lift, lift.description || "Lifting"),
+                        )}
+                      >
                         <button
                           type="button"
                           className="session session--lift"
@@ -335,7 +401,9 @@ export function DetailWindow({
                           <span className="muted">{liftDetail(lift)}</span>
                           <SessionChip state={lift.state} labels="plan" />
                         </button>
-                        {moveButton(lift, lift.description || "Lifting")}
+                        {moveButton(
+                          movable(lift, lift.description || "Lifting"),
+                        )}
                       </div>
                     ))}
                   {plan.mobility

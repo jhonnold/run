@@ -3007,6 +3007,116 @@ describe("a move by hand", () => {
     await screen.findByRole("region", { name: "Week 2" });
     expect(moveNames()).toEqual([]);
   });
+  /** The element of the session whose Move action has the name: the one that drags. */
+  function dragged(name: string): HTMLElement {
+    const move = screen.getByRole("button", { name });
+    const element = move.parentElement;
+    if (element === null) throw new Error("No session.");
+    return element;
+  }
+
+  function dragStart(element: HTMLElement): void {
+    fireEvent.dragStart(element, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+  }
+
+  it("drags Thursday's easy run to Friday, with drop targets on the days of its week alone", async () => {
+    const calls: string[] = [];
+    const plans = plansWith(MOVE_PLANS);
+    renderAt("/plan", {
+      plans: {
+        ...plans,
+        move: (id, fromOn, on) => {
+          calls.push(`${String(id)} ${fromOn} ${on}`);
+          return plans.move(id, fromOn, on);
+        },
+      },
+      now: WEDNESDAY,
+    });
+
+    const week2 = await screen.findByRole("region", { name: "Week 2" });
+    expect(
+      screen.getByText("Drag a session to move it inside its week"),
+    ).toBeInTheDocument();
+    const easy = dragged("Move Easy run Thu 12/10");
+    expect(easy).toHaveAttribute("draggable", "true");
+    dragStart(easy);
+    const days = within(week2).getAllByRole("listitem");
+    expect(days.map((d) => d.classList.contains("detail-day--drop"))).toEqual([
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    const week1 = screen.getByRole("region", { name: "Week 1" });
+    expect(week1.querySelector(".detail-day--drop")).toBeNull();
+    fireEvent.dragOver(days[4] ?? week2);
+    fireEvent.drop(days[4] ?? week2);
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Moved Easy run to Fri 12/11.",
+    );
+    expect(calls).toEqual(["26 2026-12-10 2026-12-11"]);
+    expect(within(week2).getAllByRole("listitem")[4]).toHaveTextContent(
+      "Fri 12/11EASYEasy run",
+    );
+    expect(week2.querySelector(".detail-day--drop")).toBeNull();
+  });
+
+  it("moves nothing on a drop on another week or a past day, and has no drag on a session that cannot move", async () => {
+    const calls: string[] = [];
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS, {
+        move: (id) => {
+          calls.push(String(id));
+          return Promise.resolve(MOVE_PLANS);
+        },
+      }),
+      now: WEDNESDAY,
+    });
+
+    const week1 = await screen.findByRole("region", { name: "Week 1" });
+    const week1Days = within(week1).getAllByRole("listitem");
+    dragStart(dragged("Move Easy run Thu 12/10"));
+    fireEvent.drop(week1Days[4] ?? week1);
+    dragStart(dragged("Move Lift A Thu 12/3"));
+    fireEvent.drop(week1Days[1] ?? week1);
+    // A drop with no drag in progress moves nothing either.
+    fireEvent.drop(week1Days[4] ?? week1);
+
+    expect(calls).toEqual([]);
+    expect(screen.queryByRole("status")).toBeNull();
+    const completed = within(week1Days[5] ?? week1).getByText("Long run");
+    expect(completed.closest("[draggable]")).toBeNull();
+    const race = within(week1Days[6] ?? week1).getByText("Parkrun");
+    expect(race.closest("[draggable]")).toBeNull();
+    const past = within(week1Days[1] ?? week1).getByText("Easy run");
+    expect(past.closest("[draggable]")).toBeNull();
+  });
+
+  it("names the guardrail of a refused drop, and leaves the session on its day", async () => {
+    const sentence =
+      "The move breaks hard days in week 2: Hard sessions on consecutive days up to Tuesday 2026-12-08. Nothing changed.";
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS, {
+        move: () => Promise.reject(new PlansError(sentence)),
+      }),
+      now: WEDNESDAY,
+    });
+
+    const week2 = await screen.findByRole("region", { name: "Week 2" });
+    dragStart(dragged("Move 6 x 800 m Wed 12/9"));
+    const days = within(week2).getAllByRole("listitem");
+    fireEvent.drop(days[1] ?? week2);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(days[2]).toHaveTextContent("6 x 800 m");
+    expect(days[1]).not.toHaveTextContent("6 x 800 m");
+  });
 });
 
 describe("Plan build", () => {
