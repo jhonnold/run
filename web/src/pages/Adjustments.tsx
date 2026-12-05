@@ -326,9 +326,9 @@ function TriggerLimitsCard({
 /** "Next weekly review: Sun, Dec 13 · 8:00 PM", or why the review waits; null when no review
  * will run. */
 function reviewText({ nextAt, waitingForPlan }: WeeklyReview): string | null {
+  if (nextAt === null) return null;
   if (waitingForPlan)
     return "The weekly review waits until you approve or reject the new plan.";
-  if (nextAt === null) return null;
   return `Next weekly review: ${formatDay(isoDate(new Date(nextAt)))} · ${formatClock(nextAt)}`;
 }
 

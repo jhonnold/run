@@ -5118,7 +5118,8 @@ describe("Adjustments", () => {
       // With the job off, no active plan or a recovery block, no review will run.
       renderAt("/adjustments", {
         adjustments: logWith(REVIEW),
-        weeklyReview: () => Promise.resolve({ ...next, nextAt: null }),
+        weeklyReview: () =>
+          Promise.resolve({ nextAt: null, waitingForPlan: true }),
       });
       expect(row(await table(), /Weekly review/)).toBeInTheDocument();
       expect(screen.queryByText(/weekly review:|review waits/)).toBeNull();
