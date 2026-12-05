@@ -801,6 +801,21 @@ def test_an_event_rebuild_asks_for_the_open_weeks_of_the_plan_s_detail_window() 
     assert windows == {3, 4}
 
 
+def test_an_event_moved_before_the_end_of_the_detail_window_caps_the_window() -> None:
+    """The window of the active plan ends at its event, in week 16. The event moves a week
+    earlier, so the rebuild has 15 weeks and its window ends at week 15."""
+    skeleton = Proposal(design_plan().weeks[2:15], (), ())
+    setup = Setup(skeleton, skeleton, skeleton)
+    setup.manager.reject(2)
+    base = setup.plans.plans[0] = replace(setup.plans.plans[0], detail_through=16)
+    setup.today = day(2, 2)
+    earlier = replace(HALF, run_on=HALF.run_on - timedelta(days=7))
+
+    setup.manager.run(setup.builds.start(earlier, NOW, base_plan_id=base.id).id)
+
+    assert (setup.proposer.requests[0].weeks, setup.proposer.requests[0].detail_through) == (15, 15)
+
+
 RACE_A2 = TuneUpRace("Spring 10K", 10_000, day(6, 5))
 
 

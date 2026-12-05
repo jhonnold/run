@@ -545,7 +545,9 @@ class PlanManager:
         weeks = week_count(base.starts_on, event.run_on)
         request = self._runner_request(event, base.starts_on, weeks, zones, values)
         kept = split_at(base, first)[0] if first > 1 else None
-        return replace(request, first_week=first, kept=kept, detail_through=base.detail_through)
+        # An edit that moves the event earlier shortens the plan, and the window with it.
+        window = None if base.detail_through is None else min(base.detail_through, weeks)
+        return replace(request, first_week=first, kept=kept, detail_through=window)
 
     def _maintenance_request(
         self, weekly_target_m: float, base: Plan | None, *, starts_on: date | None = None
