@@ -1,4 +1,5 @@
 import json
+import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -299,17 +300,25 @@ class FakeRouteRecorder:
 
 class FakeLinker:
     """Count the calls, add "link" to the `order` list, if given, and raise the error on each
-    one, if given."""
+    one, if given. With a lock, note at each call whether the lock is held."""
 
-    def __init__(self, error: Exception | None = None, order: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        error: Exception | None = None,
+        order: list[str] | None = None,
+        lock: threading.Lock | None = None,
+    ) -> None:
         self.calls = 0
         self.error = error
         self.order = order
+        self.lock = lock
+        self.held: list[bool] = []
 
     def link(self) -> None:
         self.calls += 1
         if self.order is not None:
             self.order.append("link")
+        self.held.append(self.lock is not None and self.lock.locked())
         if self.error is not None:
             raise self.error
 

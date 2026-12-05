@@ -42,8 +42,8 @@ class _Reader:
     def __init__(self, engine: Engine, hevy: FakeHevyClient | None = None) -> None:
         self.hevy = hevy or FakeHevyClient()
         self.store = SqlHevyStore(engine)
-        self.linker = FakeLinker()
         self.lock = threading.Lock()
+        self.linker = FakeLinker(lock=self.lock)
         self.clock = FakeClock()
         self.manager = HevyWorkoutManager(
             self.hevy,
@@ -82,6 +82,7 @@ def test_the_first_read_starts_at_the_plan_start_then_at_the_cursor_after_every_
     assert reader.store.read_state() == WorkoutRead(since=NOW - OVERLAP, read_at=NOW)
     assert [w.id for w in reader.store.workouts(STARTS_ON)] == ["w1", "w2"]
     assert (reader.linker.calls, restarted.linker.calls) == (1, 1)
+    assert reader.linker.held == [False]  # it links only after the Hevy lock is released
 
 
 def test_with_no_active_plan_the_first_read_goes_back_the_backfill(reader: _Reader) -> None:
