@@ -50,8 +50,10 @@ from run_app.adapters.tables import (
     UnplannedActivityRow,
     WeeklyTemplateRow,
 )
+from run_app.adjustments import undo_blocker, undoable
 from run_app.errors import (
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
@@ -108,6 +110,7 @@ from run_app.models import (
     TriggerFacts,
     TriggerKind,
     TuneUpRace,
+    Undo,
     Units,
     WeekChange,
     Weekday,
@@ -1495,6 +1498,18 @@ LOG_ROWS = 100
 """The newest adjustments that the log shows."""
 
 
+def _past(changes: Sequence[AdjustedSession], today: date) -> bool:
+    """Whether a session of an undo is on a day before today, or would go back to one where it
+    was not missed."""
+    return any(
+        c.before is None
+        or c.after is None
+        or c.before.on < today
+        or (c.after.on < today and c.after.state is not SessionState.MISSED)
+        for c in changes
+    )
+
+
 class SqlAdjustmentStore:
     """Keep the log of adjustments. A cause starts one adjustment at most: its key is unique.
 
@@ -1782,6 +1797,82 @@ class SqlAdjustmentStore:
                 session.flush()
                 return follow_up.id
         except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def undo(self, adjustment_id: int, undo: Undo, reason: str, at: datetime, today: date) -> int:
+        """Put each session of the undo back to its `after`, with its date, state and content,
+        and each week to its value after, log the adjustment as undone, and add the undo's own
+        row, applied, with the trigger and kind of the adjustment, in one transaction. Give the
+        id of the undo's row. Ids, links, manual flags and hand marks stay.
+
+        Raise `AdjustmentNotFoundError`, or `AdjustmentNotUndoableError` when the adjustment
+        cannot be undone (any more). Raise `PlanChangedError`, and write nothing, when its plan is
+        not active, a later adjustment or a waiting proposal changed one of its sessions, a
+        session is on a past day or would go back to one where it was not missed, or a session
+        or week is not as the undo found it.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                _lock(session, adjustment_id)
+                row = session.get(AdjustmentRow, adjustment_id)
+                if row is None:
+                    raise AdjustmentNotFoundError
+                target = _adjustment(row)
+                if not undoable(target):
+                    raise AdjustmentNotUndoableError
+                plan = session.get(PlanRow, row.plan_id)
+                if plan is None or plan.state != PlanState.ACTIVE.value:
+                    raise PlanChangedError
+                query = select(AdjustmentRow).where(
+                    AdjustmentRow.plan_id == plan.id, AdjustmentRow.id != row.id
+                )
+                others = [_adjustment(r) for r in session.scalars(query)]
+                waiting = [r for r in others if r.status is AdjustmentStatus.WAITING]
+                if undo_blocker(target, others, waiting) is not None or _past(undo.changes, today):
+                    raise PlanChangedError
+                weeks = {
+                    w.number: w
+                    for w in session.scalars(
+                        select(PlanWeekRow).where(PlanWeekRow.plan_id == plan.id)
+                    )
+                }
+                week_ids = {number: week.id for number, week in weeks.items()}
+                for change in undo.changes:
+                    _write_change(session, plan, week_ids, change)
+                    if change.after is not None and change.after.id is not None:
+                        back = session.get_one(PlanSessionRow, change.after.id)
+                        back.state = change.after.state.value
+                for change in undo.weeks:
+                    week = weeks.get(change.number)
+                    if week is None or (week.volume_m, week.long_run_m) != (
+                        change.volume_before_m,
+                        change.long_run_before_m,
+                    ):
+                        raise PlanChangedError
+                    week.volume_m = change.volume_after_m
+                    week.long_run_m = change.long_run_after_m
+                row.status = AdjustmentStatus.UNDONE.value
+                undo_row = AdjustmentRow(
+                    at=_to_db(at),
+                    plan_id=row.plan_id,
+                    trigger=row.trigger,
+                    trigger_key=None,
+                    trigger_on=row.trigger_on,
+                    trigger_run_type=row.trigger_run_type,
+                    kind=row.kind,
+                    status=AdjustmentStatus.APPLIED.value,
+                    reason=reason,
+                    tries=0,
+                    failures=[],
+                    changes=[_change_json(change) for change in undo.changes],
+                    weeks=_WEEKS.dump_python(list(undo.weeks), mode="json"),
+                    rules=[],
+                    undoes_id=row.id,
+                )
+                session.add(undo_row)
+                session.flush()
+                return undo_row.id
+        except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
     def abandon_running(self, error: str) -> None:
@@ -2240,6 +2331,7 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         note=row.note,
         follows_id=row.follows_id,
         reject_note=row.reject_note,
+        undoes_id=row.undoes_id,
     )
 
 

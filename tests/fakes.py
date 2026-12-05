@@ -3,8 +3,10 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
+from run_app.adjustments import undo_blocker, undoable
 from run_app.errors import (
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
     GarminKeyRejectedError,
@@ -66,6 +68,7 @@ from run_app.models import (
     Trigger,
     TriggerFacts,
     TriggerKind,
+    Undo,
     Units,
     WeekChange,
     WeeklyTemplate,
@@ -989,6 +992,75 @@ class FakeAdjustmentStore:
             raise AdjustmentNotWaitingError
         return row
 
+    def undo(self, adjustment_id: int, undo: Undo, reason: str, at: datetime, today: date) -> int:
+        """Like the database: every check first, then each session back with its state, each
+        week, the undone row and the undo's own row."""
+        target = self.rows.get(adjustment_id)
+        if target is None:
+            raise AdjustmentNotFoundError
+        if not undoable(target):
+            raise AdjustmentNotUndoableError
+        plan = self._plans.get(target.plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            raise PlanChangedError
+        others = [r for r in self.rows.values() if r.id != target.id]
+        waiting = [r for r in others if r.status is AdjustmentStatus.WAITING]
+        if undo_blocker(target, others, waiting) is not None:
+            raise PlanChangedError
+        back = _undone_sessions(plan, undo, today)
+        weeks = {w.number: w for w in plan.weeks}
+        for week in undo.weeks:
+            now_week = weeks.get(week.number)
+            if now_week is None or (now_week.volume_m, now_week.long_run_m) != (
+                week.volume_before_m,
+                week.long_run_before_m,
+            ):
+                raise PlanChangedError
+            weeks[week.number] = replace(
+                now_week, volume_m=week.volume_after_m, long_run_m=week.long_run_after_m
+            )
+
+        def written[S: RunSession | LiftingSession](s: S) -> S:
+            new = back.get(s.id or 0)
+            if isinstance(s, RunSession) and isinstance(new, RunSession):
+                return replace(
+                    s,
+                    on=new.on,
+                    state=new.state,
+                    run_type=new.run_type,
+                    distance_m=new.distance_m,
+                    pace_zone=new.pace_zone,
+                    description=new.description,
+                )
+            return s if new is None else replace(s, on=new.on, state=new.state)
+
+        self._plans.plans[self._plans.plans.index(plan)] = replace(
+            plan,
+            weeks=tuple(weeks[w.number] for w in plan.weeks),
+            sessions=tuple(written(s) for s in plan.sessions),
+            lifts=tuple(written(s) for s in plan.lifts),
+        )
+        self.rows[adjustment_id] = replace(target, status=AdjustmentStatus.UNDONE)
+        undo_id = len(self.rows) + 1
+        self.rows[undo_id] = Adjustment(
+            undo_id,
+            at,
+            target.plan_id,
+            target.trigger,
+            target.trigger_on,
+            target.trigger_run_type,
+            target.kind,
+            AdjustmentStatus.APPLIED,
+            reason,
+            0,
+            (),
+            tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in undo.changes),
+            weeks=tuple(undo.weeks),
+            undoes_id=adjustment_id,
+        )
+        self._keys[undo_id] = None
+        return undo_id
+
     def abandon_running(self, error: str) -> None:
         for row in list(self.rows.values()):
             if row.status is AdjustmentStatus.RUNNING:
@@ -1205,6 +1277,30 @@ class FakeRacingAdjustmentStore(FakeAdjustmentStore):
 
     def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
         return super().start(trigger, plan_id, at) if self.taken_first else None
+
+
+def _undone_sessions(plan: Plan, undo: Undo, today: date) -> dict[int, RunSession | LiftingSession]:
+    """Each session of the undo by its id, with its after. Like the database, raise
+    `PlanChangedError` when a session is not as the undo found it, or is on a past day or would
+    go back to one where it was not missed."""
+    back: dict[int, RunSession | LiftingSession] = {}
+    for change in undo.changes:
+        before, after = change.before, change.after
+        now = next((s for s in (*plan.sessions, *plan.lifts) if before and s.id == before.id), None)
+        if (
+            now is None
+            or before is None
+            or after is None
+            or before.on < today
+            or (after.on < today and after.state is not SessionState.MISSED)
+            or now.activity is not None
+            or (isinstance(now, LiftingSession) and now.mark is not None)
+            or now.state not in {SessionState.PLANNED, SessionState.MISSED}
+            or _content(now) != before
+        ):
+            raise PlanChangedError
+        back[now.id or 0] = after
+    return back
 
 
 def _content[S: RunSession | LiftingSession](s: S | None) -> S | None:
