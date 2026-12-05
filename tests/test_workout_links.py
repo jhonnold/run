@@ -135,10 +135,18 @@ def test_a_hevy_workout_completes_a_planned_missed_or_skipped_lift_and_its_loss_
     None
 ):
     """AC1. A lift skipped by a recovery block, a disruption or a sick entry comes in skipped:
-    a link completes it, as a Garmin link does. With no link, an excused day is skipped."""
+    a link completes it, as a Garmin link does. When the link goes, an excused day is skipped
+    again; any other past lift is missed, even one stored as skipped before its link: the stored
+    skip is not kept, as with Garmin. The manager's `_excused` skips a disruption's days again."""
     mon = replace(lifting(day(1, 0), 8, "skipped"), state=SessionState.SKIPPED)
-    lifts = [mon, lifting(TUE, 8, "excused"), lifting(WED, 8, "missed"), lifting(day(1, 5), 8)]
-    workouts = [done("w0", day(1, 0), 20), done("w2", WED, 20), done("w5", day(1, 5), 20)]
+    wed = replace(lifting(WED, 16, "skipped wed"), state=SessionState.SKIPPED)
+    lifts = [mon, lifting(TUE, 8, "excused"), lifting(WED, 8, "missed"), wed, lifting(day(1, 5), 8)]
+    workouts = [
+        done("w0", day(1, 0), 20),
+        done("w2", WED, 20),
+        done("w3", WED, 40),
+        done("w5", day(1, 5), 20),
+    ]
 
     found = _linked_states(lifts, workouts)
 
@@ -146,12 +154,14 @@ def test_a_hevy_workout_completes_a_planned_missed_or_skipped_lift_and_its_loss_
         ("skipped", "w0", SessionState.COMPLETED),
         ("excused", None, SessionState.SKIPPED),
         ("missed", "w2", SessionState.COMPLETED),
+        ("skipped wed", "w3", SessionState.COMPLETED),
         ("", "w5", SessionState.COMPLETED),
     ]
     # The workouts are deleted in Hevy: each lift goes back to skipped, missed or planned.
     assert [s.state for s in _linked_states(found, [])] == [
         SessionState.SKIPPED,
         SessionState.SKIPPED,
+        SessionState.MISSED,
         SessionState.MISSED,
         SessionState.PLANNED,
     ]
