@@ -695,7 +695,9 @@ class FakePlanStore:
         """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
 
         The plan is found by its id, not by session ids: a pending plan here keeps the ids of
-        the weeks that it copied."""
+        the weeks that it copied. It does not re-check the Hevy workouts that the lifts link to,
+        as the database's `_workouts_hold` does: that check is tested on SQL only, in
+        `test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold`."""
         plan = self.get(plan_id)
         if plan is None or plan.state is not PlanState.ACTIVE:
             return
