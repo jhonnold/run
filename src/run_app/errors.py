@@ -211,3 +211,12 @@ class RequestRunningError(Exception):
 class AdjustmentNotRunningError(Exception):
     """The adjustment does not run any more, for example a request that the runner cancelled.
     Nothing was written."""
+
+
+class InvalidRequestError(Exception):
+    """The runner's request is blank or longer than the limit. It never holds the text."""
+
+
+class RequestRefusedError(Exception):
+    """The app refuses the runner's request now, with no row and no call to Claude. The message
+    is the plain sentence for the runner, and never holds the request."""

@@ -29,9 +29,11 @@ from run_app.errors import (
     ClaudeUnavailableError,
     InvalidNoteError,
     InvalidProposalError,
+    InvalidRequestError,
     InvalidUndoError,
     PlanChangedError,
     ProposalNotAppliedError,
+    RequestRefusedError,
     UndoRefusedError,
 )
 from run_app.managers.claude import CALLS_WINDOW, CallCounter
@@ -102,6 +104,13 @@ UNDO_PROBLEMS = {
     ),
 }
 BUSY = "Another request was running, so the note started no new proposal. Ask again when it ends."
+REQUEST_MAX = 300
+"""The most characters of the runner's request, as of a note."""
+NO_PLAN = "There is no active plan to adjust."
+RECOVERY = "A recovery block takes no adjustment."
+PENDING = "A new plan waits for your approval. Approve or reject it first."
+BUILDING = "A plan build is running. Ask again when it ends."
+NO_CHANGE = "Claude made no change: {reason}"
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +129,15 @@ class AdjustmentProposer(Protocol):
 class AdjustmentStore(Protocol):
     def start(self, trigger: Trigger, plan_id: int, at: datetime) -> int | None:
         """Store a running adjustment for the trigger's cause. None when the cause has one."""
+        ...
+
+    def start_request(self, plan_id: int, on: date, text: str, at: datetime) -> int:
+        """Store the runner's request as a running adjustment, with the text as its note. Raise
+        `RequestRunningError`, and write nothing, while a request runs."""
+        ...
+
+    def end_running(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
+        """End the adjustment only while it runs. False when it no longer runs."""
         ...
 
     def taken(self, keys: Collection[str]) -> frozenset[str]: ...
@@ -403,11 +421,15 @@ class AdjustmentManager:
         with self._lock:
             try:
                 self._propose_again(follow_up_id)
-            except Exception:
-                logger.exception("The adjustment %s stopped on an unexpected error", follow_up_id)
+            except Exception as error:  # noqa: BLE001 - it never raises, and logs no text
+                _unexpected(follow_up_id, error)
                 self._store.finish(follow_up_id, AdjustmentStatus.FAILED, UNEXPECTED)
 
     def _propose_again(self, follow_up_id: int) -> None:
+        """A follow-up of a request has no trigger session: its prompt shows the root request,
+        then the rejected changes and the note."""
+        today = self._local_now().date()
+        self._sweep(today)
         row = self._store.get(follow_up_id)
         if row is None or row.status is not AdjustmentStatus.RUNNING:
             return
@@ -419,13 +441,81 @@ class AdjustmentManager:
         if zones is None:
             self._store.finish(follow_up_id, AdjustmentStatus.FAILED, NO_ZONES)
             return
-        trigger = _trigger_of(row, plan)
-        if trigger is None:
+        if row.trigger is TriggerKind.REQUEST:
+            trigger, ask = None, self._asked(row)
+            missing = ask is None
+        else:
+            trigger, ask = _trigger_of(row, plan), None
+            missing = trigger is None
+        if missing:
             self._store.finish(follow_up_id, AdjustmentStatus.FAILED, STALE)
             return
         rejected = () if parent is None else parent.changes
+        self._propose(
+            follow_up_id, plan, trigger, zones, today, note=row.note, rejected=rejected, ask=ask
+        )
+
+    def _asked(self, row: Adjustment) -> str | None:
+        """The text of the request that a follow-up answers: the note of the first adjustment
+        of its chain of rejects."""
+        while row.follows_id is not None:
+            parent = self._store.get(row.follows_id)
+            if parent is None:
+                return None
+            row = parent
+        return row.note
+
+    def ask(self, text: str) -> int:
+        """Store the runner's request, cleaned, as a running adjustment, and give its id: run
+        `run_request` with it. It takes no lock and calls no Claude.
+
+        Raise `InvalidRequestError` for a blank text or one over `REQUEST_MAX` characters,
+        `RequestRefusedError` with a sentence when there is no active plan, during a recovery
+        block, while a new plan waits or a build runs, or with no pace zones, and
+        `RequestRunningError` while another request runs. Then no row is stored."""
+        cleaned = clean_request(text)
+        plan, build = self._plans.active(), self._builds.latest()
+        if plan is None:
+            raise RequestRefusedError(NO_PLAN)
+        if plan.kind is PlanKind.RECOVERY:
+            raise RequestRefusedError(RECOVERY)
+        if self._plans.pending() is not None:
+            raise RequestRefusedError(PENDING)
+        if build is not None and build.state is BuildState.RUNNING:
+            raise RequestRefusedError(BUILDING)
+        if self._zones.current() is None:
+            raise RequestRefusedError(NO_ZONES)
+        return self._store.start_request(plan.id, self._local_now().date(), cleaned, self._now())
+
+    def run_request(self, adjustment_id: int) -> None:
+        """Ask Claude for a proposal that answers the runner's request, 3 tries at most, as for
+        a trigger: a minor result applies, a major one waits. It waits for a running check, and
+        runs in the background. It never raises: an error fails the adjustment. The text is
+        never logged."""
+        with self._lock:
+            try:
+                self._run_request(adjustment_id)
+            except Exception as error:  # noqa: BLE001 - it never raises, and logs no text
+                _unexpected(adjustment_id, error)
+                self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+
+    def _run_request(self, adjustment_id: int) -> None:
         today = self._local_now().date()
-        self._propose(follow_up_id, plan, trigger, zones, today, note=row.note, rejected=rejected)
+        self._sweep(today)
+        row = self._store.get(adjustment_id)
+        if row is None or row.status is not AdjustmentStatus.RUNNING:
+            return
+        if row.note is None:
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+            return
+        plan, zones = self._plans.active(), self._zones.current()
+        if plan is None or plan.id != row.plan_id:
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, REPLACED)
+            return
+        if zones is None:
+            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, NO_ZONES)
+            return
+        self._propose(adjustment_id, plan, None, zones, today, ask=row.note)
 
     def _refuse(self, row: Adjustment, reason: str) -> NoReturn:
         """End the waiting proposal as failed, with the reason. Another decision or the sweep may
@@ -574,14 +664,16 @@ class AdjustmentManager:
         self,
         adjustment_id: int,
         plan: Plan,
-        trigger: Trigger,
+        trigger: Trigger | None,
         zones: PaceZones,
         today: date,
         *,
         note: str | None = None,
         rejected: tuple[AdjustedSession, ...] = (),
+        ask: str | None = None,
     ) -> bool:
-        """False when Claude could not answer."""
+        """False when Claude could not answer. With no trigger, the runner's request `ask`: an
+        answer with no change is valid, and skips the adjustment after one call."""
         movable = movable_sessions(plan, today, trigger, self._held(plan))
         if not change_possible(movable, today):
             free = change_possible(movable_sessions(plan, today, trigger), today)
@@ -593,7 +685,7 @@ class AdjustmentManager:
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         unit, template = settings.units().distance, settings.weekly_template()
         request = AdjustmentRequest(
-            plan, trigger, movable, today, unit, template, note=note, rejected=rejected
+            plan, trigger, movable, today, unit, template, note=note, rejected=rejected, ask=ask
         )
         for _ in range(MAX_TRIES):
             try:
@@ -607,6 +699,11 @@ class AdjustmentManager:
                 self._store.finish(adjustment_id, AdjustmentStatus.FAILED, message)
                 return False
             else:
+                if trigger is None and not answer.moves and not answer.edits:
+                    self._store.add_try(adjustment_id, ())
+                    reason = NO_CHANGE.format(reason=answer.reason)
+                    self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, reason)
+                    return True
                 try:
                     after = apply_proposal(plan, movable, answer, today, unit)
                 except InvalidProposalError as error:
@@ -680,17 +777,39 @@ def _undo_reason(undo: Undo) -> str:
     return reason
 
 
+def _one_line(text: str) -> str:
+    """Control and format characters and line breaks become spaces, runs of spaces one, with
+    no space at the ends."""
+    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in text)
+    return " ".join(text.split())
+
+
 def clean_note(note: str | None) -> str | None:
-    """The runner's note as one line: control and format characters and line breaks become
-    spaces, runs of spaces one, with no space at the ends. None for a blank note. Raise
+    """The runner's note as one line (`_one_line`). None for a blank note. Raise
     `InvalidNoteError` when it is longer than `NOTE_MAX`."""
     if note is None:
         return None
-    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in note)
-    text = " ".join(text.split())
+    text = _one_line(note)
     if len(text) > NOTE_MAX:
         raise InvalidNoteError
     return text or None
+
+
+def clean_request(text: str) -> str:
+    """The runner's request as one line (`_one_line`). Raise `InvalidRequestError` when it is
+    blank or longer than `REQUEST_MAX`."""
+    cleaned = _one_line(text)
+    if not cleaned or len(cleaned) > REQUEST_MAX:
+        raise InvalidRequestError
+    return cleaned
+
+
+def _unexpected(adjustment_id: int, error: Exception) -> None:
+    """Log an unexpected error of an adjustment by its id and the error's type only: a message
+    or a traceback could hold the runner's request or note."""
+    logger.error(
+        "The adjustment %s stopped on an unexpected error: %s", adjustment_id, type(error).__name__
+    )
 
 
 def _trigger_of(row: Adjustment, plan: Plan) -> Trigger | None:
