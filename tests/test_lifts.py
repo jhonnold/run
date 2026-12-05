@@ -280,6 +280,14 @@ def test_a_mark_made_while_claude_answers_stays_and_the_switch_is_refused() -> N
     old = setup.before[0].lifts[0]
     assert setup.lift(MONDAY) == replace(old, state=SessionState.COMPLETED, mark=HandMark(40, NOW))
     assert setup.plans.rebuilds == [(MONDAY, 1, NOW)]
+    # A disruption saved meanwhile skips it instead.
+    skipped = Setup(FakeLiftProposer(answer))
+    assert isinstance(skipped.proposer, FakeLiftProposer)
+    lift = replace(skipped.lift(MONDAY), state=SessionState.SKIPPED)
+    skipped.proposer.while_answering = lambda: skipped.plans.save_lift(lift)
+    with pytest.raises(LiftNotChangeableError, match="skipped for a disruption"):
+        skipped.manager.switch_profile(MONDAY, GYM)
+    assert skipped.lift(MONDAY) == lift
 
 
 def test_mark() -> None:

@@ -78,6 +78,9 @@ class LiftStore(Protocol):
         ...
 
 
+SKIPPED = "This lifting session is skipped for a disruption."
+
+
 class LiftManager:
     """Change one lifting session: switch its equipment profile, or mark it by hand.
 
@@ -119,8 +122,7 @@ class LiftManager:
             msg = "This lifting session is not in the active or the new plan."
             raise LiftNotChangeableError(msg)
         if lift.state is SessionState.SKIPPED:
-            msg = "This lifting session is skipped for a disruption."
-            raise LiftNotChangeableError(msg)
+            raise LiftNotChangeableError(SKIPPED)
         if lift.state is not SessionState.PLANNED:
             msg = "This lifting session is completed. Undo the mark first."
             raise LiftNotChangeableError(msg)
@@ -253,7 +255,10 @@ class LiftManager:
                 if not failures:
                     self._plans.add_rebuild(session_id, tries, self._now())
                     # The runner may have marked the session while Claude answered.
-                    if self._find(session_id)[1].state is not SessionState.PLANNED:
+                    state = self._find(session_id)[1].state
+                    if state is SessionState.SKIPPED:
+                        raise LiftNotChangeableError(SKIPPED)
+                    if state is not SessionState.PLANNED:
                         msg = "This lifting session was completed during the rebuild."
                         raise LiftNotChangeableError(msg)
                     self._plans.save_lift(rebuilt)
