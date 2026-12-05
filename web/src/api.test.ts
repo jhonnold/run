@@ -3299,16 +3299,18 @@ describe("sickClient", () => {
     stubFetch(() => Promise.resolve(Response.json(body, { status })));
   }
 
-  it("reads the open entry with no end, and none", async () => {
-    serve({ open, limits });
+  it("reads the open entry with no end, and the one that ended last", async () => {
+    serve({ open, last: null, limits });
     expect(await sickClient.current()).toEqual({
       open: { id: 2, startsOn: "2026-12-07", endsOn: null, days: 3 },
+      last: null,
       limits: { backdateDays: 7, rampDays: 7, rampShare: 0.7 },
     });
     expect(fetch).toHaveBeenCalledWith("/api/sick", undefined);
 
-    serve({ open: null, limits });
-    expect((await sickClient.current()).open).toBeNull();
+    serve({ open: null, last: { ...open, ends_on: "2026-12-09" }, limits });
+    const ended = await sickClient.current();
+    expect([ended.open, ended.last?.endsOn]).toEqual([null, "2026-12-09"]);
   });
 
   it("previews and logs sick, then previews the ramp and is well again", async () => {
@@ -3354,11 +3356,15 @@ describe("sickClient", () => {
   });
 
   it.each([
-    ["an open entry with no days", { open: { ...open, days: null }, limits }],
-    ["no limits", { open: null }],
+    [
+      "an open entry with no days",
+      { open: { ...open, days: null }, last: null, limits },
+    ],
+    ["no last entry", { open: null, limits }],
+    ["no limits", { open: null, last: null }],
     [
       "a limit that is not a number",
-      { open: null, limits: { ...limits, ramp_days: "7" } },
+      { open: null, last: null, limits: { ...limits, ramp_days: "7" } },
     ],
   ])("fails on a state with %s", async (_, body) => {
     serve(body);

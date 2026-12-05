@@ -3662,8 +3662,10 @@ export interface SickLimits {
   rampShare: number;
 }
 
+/** The open sick entry, and the one that ended last: the days of its ramp follow it. */
 export interface SickState {
   open: SickEntry | null;
+  last: SickEntry | null;
   limits: SickLimits;
 }
 
@@ -3719,12 +3721,14 @@ function parseSickEntry(item: unknown): SickEntry {
   throw new SickError(INVALID);
 }
 
-/** The open sick entry, null with none, and the limits. A bad body throws `SickError`. */
+/** The open sick entry and the last ended one, null with none, and the limits. A bad body
+ * throws `SickError`. */
 export function parseSickState(body: unknown): SickState {
   if (
     typeof body === "object" &&
     body !== null &&
     "open" in body &&
+    "last" in body &&
     "limits" in body &&
     typeof body.limits === "object" &&
     body.limits !== null &&
@@ -3737,6 +3741,7 @@ export function parseSickState(body: unknown): SickState {
   ) {
     return {
       open: body.open === null ? null : parseSickEntry(body.open),
+      last: body.last === null ? null : parseSickEntry(body.last),
       limits: {
         backdateDays: body.limits.backdate_days,
         rampDays: body.limits.ramp_days,
