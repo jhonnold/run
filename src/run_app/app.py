@@ -277,7 +277,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.hevy_manager = hevy_manager = HevyManager(
         _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
     )
-    # The recovery job waits for the end of the first Garmin poll, which `polled` marks.
+    # The recovery job and the weekly review wait for the end of the first Garmin poll, which
+    # `polled` marks.
     polled = asyncio.Event() if minutes > 0 else None
     poller = (
         asyncio.create_task(poll_garmin(sync_manager.poll, polled=polled)) if minutes > 0 else None
@@ -305,7 +306,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     # After the adjustment manager failed any review that a restart stopped. The first review
     # runs at startup, so that a Sunday evening that the app missed is caught up.
     reviewer = (
-        asyncio.create_task(review_weekly(weekly_review_manager.review))
+        asyncio.create_task(review_weekly(weekly_review_manager.review, ready=polled))
         if config.weekly_review_job()
         else None
     )

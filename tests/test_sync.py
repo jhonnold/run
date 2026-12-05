@@ -421,9 +421,23 @@ def test_the_poller_marks_the_end_of_each_poll_even_one_that_fails() -> None:
     assert polled.is_set()
 
 
+@pytest.mark.parametrize(
+    ("job", "message"),
+    [
+        (advance_plans, "Advancing the plans failed"),
+        (review_weekly, "The weekly review failed"),
+    ],
+    ids=["recovery", "weekly review"],
+)
 def test_the_recovery_job_waits_for_the_first_poll_then_advances_every_minute_after_any_error(
     caplog: pytest.LogCaptureFixture,
+    job: Callable[
+        [Callable[[], None], Callable[[float], Awaitable[None]], asyncio.Event],
+        Coroutine[None, None, None],
+    ],
+    message: str,
 ) -> None:
+    """The weekly review waits too, so that its score counts the runs synced at startup."""
     ready = asyncio.Event()
     calls: list[bool] = []
     waits: list[float] = []
@@ -439,17 +453,17 @@ def test_the_recovery_job_waits_for_the_first_poll_then_advances_every_minute_af
             raise asyncio.CancelledError
 
     async def poll_then_advance() -> None:
-        job = asyncio.create_task(advance_plans(advance, sleep, ready))
+        task = asyncio.create_task(job(advance, sleep, ready))
         await asyncio.sleep(0.05)
         ready.set()
-        await job
+        await task
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(poll_then_advance())
 
     assert calls == [True, True]
     assert waits == [60, 60]
-    assert "Advancing the plans failed" in caplog.text
+    assert message in caplog.text
 
 
 def test_with_no_garmin_poll_the_recovery_job_advances_at_once() -> None:
