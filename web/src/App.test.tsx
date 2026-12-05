@@ -2890,7 +2890,7 @@ describe("a move by hand", () => {
       .map((button) => button.getAttribute("aria-label") ?? "");
   }
 
-  it("moves Thursday's easy run to Friday with its Move action, and offers the days of its week alone", async () => {
+  it("moves Thursday's easy run to Friday with its Move action, and offers the days of its week with no run", async () => {
     const calls: string[] = [];
     const plans = plansWith(MOVE_PLANS);
     renderAt("/plan", {
@@ -2916,9 +2916,7 @@ describe("a move by hand", () => {
     ).toEqual([
       "Mon 12/7 · Rest",
       "Tue 12/8 · Rest",
-      "Wed 12/9 · 6 x 800 m",
       "Fri 12/11 · Rest",
-      "Sat 12/12 · Long run",
       "Sun 12/13 · Rest",
     ]);
     expect(within(dialog).getByRole("button", { name: "Move" })).toBeDisabled();
@@ -3006,6 +3004,203 @@ describe("a move by hand", () => {
 
     await screen.findByRole("region", { name: "Week 2" });
     expect(moveNames()).toEqual([]);
+  });
+  /** The element of the session whose Move action has the name: the one that drags. */
+  function dragged(name: string): HTMLElement {
+    const move = screen.getByRole("button", { name });
+    const element = move.parentElement;
+    if (element === null) throw new Error("No session.");
+    return element;
+  }
+
+  function dragStart(element: HTMLElement): void {
+    fireEvent.dragStart(element, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+  }
+
+  it("drags Thursday's easy run to Friday, with drop targets on the days of its week with no run", async () => {
+    const calls: string[] = [];
+    const plans = plansWith(MOVE_PLANS);
+    renderAt("/plan", {
+      plans: {
+        ...plans,
+        move: (id, fromOn, on) => {
+          calls.push(`${String(id)} ${fromOn} ${on}`);
+          return plans.move(id, fromOn, on);
+        },
+      },
+      now: WEDNESDAY,
+    });
+
+    const week2 = await screen.findByRole("region", { name: "Week 2" });
+    expect(
+      screen.getByText("Drag a session to move it inside its week"),
+    ).toBeInTheDocument();
+    const easy = dragged("Move Easy run Thu 12/10");
+    expect(easy).toHaveAttribute("draggable", "true");
+    dragStart(easy);
+    const days = within(week2).getAllByRole("listitem");
+    expect(days.map((d) => d.classList.contains("detail-day--drop"))).toEqual([
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+    ]);
+    const week1 = screen.getByRole("region", { name: "Week 1" });
+    expect(week1.querySelector(".detail-day--drop")).toBeNull();
+    fireEvent.dragOver(days[4] ?? week2);
+    fireEvent.drop(days[4] ?? week2);
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Moved Easy run to Fri 12/11.",
+    );
+    expect(calls).toEqual(["26 2026-12-10 2026-12-11"]);
+    expect(within(week2).getAllByRole("listitem")[4]).toHaveTextContent(
+      "Fri 12/11EASYEasy run",
+    );
+    expect(week2.querySelector(".detail-day--drop")).toBeNull();
+  });
+
+  it("moves nothing on a drop on another week or a past day, and has no drag on a session that cannot move", async () => {
+    const calls: string[] = [];
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS, {
+        move: (id) => {
+          calls.push(String(id));
+          return Promise.resolve(MOVE_PLANS);
+        },
+      }),
+      now: WEDNESDAY,
+    });
+
+    const week1 = await screen.findByRole("region", { name: "Week 1" });
+    const week1Days = within(week1).getAllByRole("listitem");
+    dragStart(dragged("Move Easy run Thu 12/10"));
+    fireEvent.drop(week1Days[4] ?? week1);
+    dragStart(dragged("Move Lift A Thu 12/3"));
+    fireEvent.drop(week1Days[1] ?? week1);
+    // A drop with no drag in progress moves nothing either.
+    fireEvent.drop(week1Days[4] ?? week1);
+
+    expect(calls).toEqual([]);
+    expect(screen.queryByRole("status")).toBeNull();
+    const completed = within(week1Days[5] ?? week1).getByText("Long run");
+    expect(completed.closest("[draggable]")).toBeNull();
+    const race = within(week1Days[6] ?? week1).getByText("Parkrun");
+    expect(race.closest("[draggable]")).toBeNull();
+    const past = within(week1Days[1] ?? week1).getByText("Easy run");
+    expect(past.closest("[draggable]")).toBeNull();
+  });
+
+  it("names the guardrail of a refused drop, and leaves the session on its day", async () => {
+    const sentence =
+      "The move breaks hard days in week 2: Hard sessions on consecutive days up to Tuesday 2026-12-08. Nothing changed.";
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS, {
+        move: () => Promise.reject(new PlansError(sentence)),
+      }),
+      now: WEDNESDAY,
+    });
+
+    const week2 = await screen.findByRole("region", { name: "Week 2" });
+    dragStart(dragged("Move 6 x 800 m Wed 12/9"));
+    const days = within(week2).getAllByRole("listitem");
+    fireEvent.drop(days[1] ?? week2);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(days[2]).toHaveTextContent("6 x 800 m");
+    expect(days[1]).not.toHaveTextContent("6 x 800 m");
+  });
+
+  it("after a refusal, the dialog follows the session to its day as read again, or closes and keeps the sentence", async () => {
+    const stale = "The plan changed since the page loaded. Nothing changed.";
+    const calls: string[] = [];
+    // Elsewhere, the easy run went to Friday, and then the runner finished it.
+    let now = MOVE_PLANS;
+    const at = (on: string, state: RunSession["state"]): Plans => ({
+      active: {
+        ...MOVE_PLAN,
+        sessions: MOVE_PLAN.sessions.map((s) =>
+          s.id === 26 ? { ...s, on, state } : s,
+        ),
+      },
+      pending: null,
+    });
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS, {
+        get: () => Promise.resolve(now),
+        move: (id, fromOn, on) => {
+          calls.push(`${String(id)} ${fromOn} ${on}`);
+          return Promise.reject(new PlansError(stale));
+        },
+      }),
+      now: WEDNESDAY,
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Move Easy run Thu 12/10" }),
+    );
+    now = at("2026-12-11", "planned");
+    const dialog = screen.getByRole("dialog", { name: "Move Easy run" });
+    fireEvent.click(within(dialog).getByLabelText("Tue 12/8 · Rest"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(stale);
+    await waitFor(() => {
+      expect(within(dialog).getByText("Fri 12/11")).toBeInTheDocument();
+    });
+    now = at("2026-12-11", "completed");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(stale);
+    expect(calls).toEqual([
+      "26 2026-12-10 2026-12-08",
+      "26 2026-12-11 2026-12-08",
+    ]);
+  });
+
+  it("sends one move at a time: no drag and no Move action while a move is sent", async () => {
+    const calls: string[] = [];
+    let answer = (): void => undefined;
+    const plans = plansWith(MOVE_PLANS);
+    renderAt("/plan", {
+      plans: {
+        ...plans,
+        move: (id, fromOn, on) => {
+          calls.push(`${String(id)} ${on}`);
+          return new Promise<Plans>((resolve) => {
+            answer = () => {
+              resolve(plans.move(id, fromOn, on));
+            };
+          });
+        },
+      },
+      now: WEDNESDAY,
+    });
+
+    const week2 = await screen.findByRole("region", { name: "Week 2" });
+    const days = within(week2).getAllByRole("listitem");
+    const easy = dragged("Move Easy run Thu 12/10");
+    dragStart(easy);
+    fireEvent.drop(days[4] ?? week2);
+    dragStart(easy);
+    fireEvent.drop(days[6] ?? week2);
+
+    expect(calls).toEqual(["26 2026-12-11"]);
+    expect(easy).not.toHaveAttribute("draggable");
+    expect(
+      screen.getByRole("button", { name: "Move Easy run Thu 12/10" }),
+    ).toBeDisabled();
+    answer();
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Moved Easy run to Fri 12/11.",
+    );
   });
 });
 
@@ -5989,7 +6184,7 @@ describe("Adjustments", () => {
     });
   });
 
-  it("shows a move by hand as Your change, under the Any trigger only", async () => {
+  it("shows a move by hand as Your change, with its Undo, under the Any trigger only", async () => {
     const thursday = { ...easy, id: 4, on: "2026-12-10" };
     const HAND: Adjustment = {
       ...APPLIED,
@@ -6002,6 +6197,7 @@ describe("Adjustments", () => {
       reason: "You moved this session from Thu Dec 10 to Fri Dec 11.",
       tries: 0,
       changes: [{ before: thursday, after: { ...thursday, on: "2026-12-11" } }],
+      undoable: true,
     };
     renderAt("/adjustments", { adjustments: logWith(HAND, APPLIED, FAILED) });
 
@@ -6016,8 +6212,11 @@ describe("Adjustments", () => {
       "Your change · Thu Dec 10",
       "Thu Dec 10 Easy run → Fri Dec 11" + HAND.reason,
       "1",
-      "Applied",
+      "AppliedUndo",
     ]);
+    expect(
+      within(hand).getByRole("button", { name: /^Undo/ }),
+    ).toBeInTheDocument();
     for (const option of ["session", "target", "review", "request"]) {
       fireEvent.change(screen.getByLabelText("Trigger"), {
         target: { value: option },

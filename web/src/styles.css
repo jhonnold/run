@@ -3029,3 +3029,21 @@ a.activity-name:hover {
   align-self: flex-start;
   margin-top: 4px;
 }
+
+/* A session drags to another day of its week on the desktop Plan page. */
+
+.session[draggable="true"],
+.session-move[draggable="true"] {
+  cursor: grab;
+}
+
+.detail-day--drop {
+  border-style: dashed;
+  border-color: var(--input-border);
+}
+
+@media (width < 1024px) {
+  .detail-hint {
+    display: none;
+  }
+}
