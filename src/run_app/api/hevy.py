@@ -14,7 +14,14 @@ from run_app.errors import (
     HevyUnavailableError,
     SessionNotFoundError,
 )
-from run_app.hevy import DoneSet, HevyConnection, HevyWorkout, RoutineStatus, WorkoutRead
+from run_app.hevy import (
+    DoneSet,
+    HevyConnection,
+    HevyWorkout,
+    RoutineStatus,
+    WorkoutRead,
+    set_load_kg,
+)
 from run_app.managers.hevy import HevyManager
 from run_app.managers.hevy_workouts import HevyWorkoutManager
 from run_app.models import EquipmentProfile, SessionState
@@ -240,8 +247,10 @@ def _workout(workout: HevyWorkout) -> HevyWorkoutResponse:
 
 
 def _set(done: DoneSet) -> DoneSetResponse:
+    """A done set; its weight is the load per implement, by the one conversion."""
+    weight = None if done.weight_kg is None else set_load_kg(done.weight_kg)
     return DoneSetResponse(
-        kind=done.kind, reps=done.reps, duration_s=done.duration_s, weight_kg=done.weight_kg
+        kind=done.kind, reps=done.reps, duration_s=done.duration_s, weight_kg=weight
     )
 
 
