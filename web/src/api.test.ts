@@ -1630,6 +1630,8 @@ describe("the adjustments client", () => {
     ["no weeks", { weeks: undefined }],
     ["a note that is not text", { note: 5 }],
     ["no follow-up id", { follows_id: undefined }],
+    ["a follow-up id that is not a number", { follows_id: "1" }],
+    ["an expiry that is not text", { expires_on: 5 }],
     ["a reject note that is not text", { reject_note: 1 }],
     ["a row that does not wait", { status: "applied" }],
     ["no expiry", { expires_on: null }],
