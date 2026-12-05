@@ -1388,6 +1388,13 @@ class FakeDisruptionStore:
         return SavedDisruption(saved, rule_id, proposal_id)
 
 
+class FakeChangedDisruptionStore(FakeDisruptionStore):
+    """The plan changes between each read and the save: every save is refused."""
+
+    def save(self, *_: object, **__: object) -> SavedDisruption:
+        raise PlanChangedError
+
+
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):
     """`approve` finds the plan changed, as when a session changes after the manager's check and
     before the store's transaction."""

@@ -23,7 +23,13 @@ from run_app.disruptions import (
 )
 from run_app.errors import DisruptionRefusedError, InvalidDisruptionError
 from run_app.guardrails import HARD_RUNS, session_minutes
-from run_app.managers.disruptions import BUILDING, NO_ZONES, PENDING, DisruptionManager
+from run_app.managers.disruptions import (
+    BUILDING,
+    CHANGED,
+    NO_ZONES,
+    PENDING,
+    DisruptionManager,
+)
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
@@ -36,6 +42,7 @@ from run_app.models import (
     LiftingSession,
     MobilitySession,
     Plan,
+    PlanKind,
     PlanSession,
     PlanState,
     Proposal,
@@ -50,6 +57,7 @@ from run_app.models import (
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
+    FakeChangedDisruptionStore,
     FakeDisruptionStore,
     FakePlanBuildStore,
     FakePlanStore,
@@ -67,6 +75,7 @@ from tests.plans import (
     active,
     day,
     design_plan,
+    maintenance_plan,
     race,
 )
 
@@ -258,11 +267,12 @@ HALF_RESULT = Result(21_097.5, 6300, date(2026, 11, 1), "Half")
 class Disrupt:
     """The design plan active on Friday before week 1, with the runner's settings in miles."""
 
-    def __init__(self, *plans: Plan) -> None:
+    def __init__(self, *plans: Plan, changed: bool = False) -> None:
         self.builds = FakePlanBuildStore()
         self.plans = FakePlanStore(self.builds, *plans)
         self.log = FakeAdjustmentStore(self.plans)
-        self.store = FakeDisruptionStore(self.plans, self.log)
+        store = FakeChangedDisruptionStore if changed else FakeDisruptionStore
+        self.store = store(self.plans, self.log)
         self.results = FakeResultStore(HALF_RESULT)
         settings = FakeSettingsStore()
         settings.template = TEMPLATE
@@ -335,6 +345,17 @@ def _stored(disrupt: Disrupt) -> None:
     disrupt.store.rows[2] = OTHER
 
 
+def _heavy(disrupt: Disrupt) -> None:
+    """A maintenance week 7 mi over its skeleton: its 5.5 mi threshold run is 18% of it. Reduced
+    from Thursday, the week counts from its skeleton, and the run is 23% of it."""
+    plan = replace(active(maintenance_plan()), event=None, kind=PlanKind.MAINTENANCE)
+    miles = {day(1, 2): 5.5, day(1, 6): 13.5}
+    sessions = tuple(
+        replace(s, distance_m=miles[s.on] * MILE_M) if s.on in miles else s for s in plan.sessions
+    )
+    disrupt.plans.plans[0] = replace(plan, sessions=sessions)
+
+
 @pytest.mark.parametrize(
     ("draft", "change", "error", "sentence"),
     [
@@ -344,6 +365,7 @@ def _stored(disrupt: Disrupt) -> None:
         (WEEK_1, _pending, DisruptionRefusedError, PENDING),
         (WEEK_1, _building, DisruptionRefusedError, BUILDING),
         (WEEK_1, _no_zones, DisruptionRefusedError, NO_ZONES),
+        (_d(day(1, 3), day(1, 6)), _heavy, DisruptionRefusedError, "light quality in week 1"),
     ],
 )
 def test_a_disruption_that_cannot_save_stores_and_changes_nothing(
@@ -362,6 +384,13 @@ def test_a_disruption_that_cannot_save_stores_and_changes_nothing(
             attempt(draft)
 
     assert (disrupt.plans.plans, disrupt.store.rows, disrupt.log.list()) == (before, rows, ())
+
+
+def test_a_plan_that_changed_before_the_save_refuses_the_disruption() -> None:
+    disrupt = Disrupt(_plan(), changed=True)
+
+    with pytest.raises(DisruptionRefusedError, match=CHANGED):
+        disrupt.manager.add(WEEK_1)
 
 
 def test_with_no_active_plan_a_disruption_is_stored_and_changes_nothing() -> None:
