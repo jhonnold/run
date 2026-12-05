@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
+from time import tzset
 
 import pytest
 from fastapi.testclient import TestClient
@@ -38,6 +39,7 @@ from run_app.app import build_app
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
@@ -46,6 +48,7 @@ from run_app.errors import (
     InvalidUndoError,
     PlanChangedError,
     ProposalNotAppliedError,
+    UndoRefusedError,
 )
 from run_app.guardrails import check
 from run_app.managers.adjustments import (
@@ -58,6 +61,10 @@ from run_app.managers.adjustments import (
     REPLACED,
     RESTARTED,
     STALE,
+    UNDO_HELD,
+    UNDO_PROBLEMS,
+    UNDO_REPLACED,
+    UNDO_STALE,
     UNEXPECTED,
     AdjustmentManager,
 )
@@ -108,7 +115,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
-from run_app.plan import ZONE_OF, maintenance_weeks
+from run_app.plan import ZONE_OF, maintenance_weeks, week_of
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
@@ -976,7 +983,7 @@ def test_a_minor_adjustment_applies_at_once_and_its_cause_never_calls_again() ->
         1,
         1,
     )
-    assert adjust.manager.log() == AdjustmentLog((row,), 1)
+    assert adjust.manager.log() == AdjustmentLog((row,), 1, plan.id)
 
 
 @pytest.mark.parametrize(
@@ -1122,8 +1129,10 @@ def test_a_major_result_waits_with_its_change_and_never_changes_the_plan() -> No
     assert adjust.manager.waiting() == (row,)
 
 
-def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: Engine) -> None:
-    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+def _sql(engine: Engine, answer: AdjustmentProposal) -> tuple[Adjust, AdjustmentManager]:
+    """`_partial_only` stored and active, and a manager on the stores of the database, with the
+    harness's proposer, settings, pace zones and local time."""
+    builds, plans = SqlPlanBuildStore(engine), SqlPlanStore(engine)
     seed = _partial_only()
     build = builds.start_maintenance(29_000, None, AT)
     builds.add_try(build.id, ())
@@ -1136,38 +1145,49 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
     partial, threshold = plan.sessions[3], plan.sessions[1]
     done = seed.sessions[3].activity
     assert done is not None
-    SqlActivityStore(migrated_engine).upsert([done])
+    SqlActivityStore(engine).upsert([done])
     linked = replace(partial, state=SessionState.PARTIAL, activity=done)
     plans.save_links(plan.id, [linked, replace(threshold, state=SessionState.SKIPPED)], [])
-    store = SqlAdjustmentStore(migrated_engine)
-    adjust = Adjust(HOLD)
-    manager = AdjustmentManager(
+    adjust = Adjust(answer)
+    return adjust, _sql_manager(engine, adjust, done)
+
+
+def _sql_manager(engine: Engine, adjust: Adjust, *done: Activity) -> AdjustmentManager:
+    builds = SqlPlanBuildStore(engine)
+    return AdjustmentManager(
         adjust.proposer,
-        store,
-        plans,
+        SqlAdjustmentStore(engine),
+        SqlPlanStore(engine),
         builds=builds,
         syncs=adjust.syncs,
         reps=adjust.reps,
-        activities=FakeActivityLookup(done),
+        activities=FakeActivityLookup(*done),
         hr_zones=adjust.hr_zones,
         zones=PaceZoneManager(adjust.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
         settings=adjust.settings,
         calls=builds,
-        local_now=lambda: SEED_NOW,
+        local_now=lambda: adjust.local_now,
         now=lambda: AT,
     )
 
-    def rows() -> object:
-        with migrated_engine.connect() as connection:
-            return [
-                connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
-                for table in ("plan", "plan_week", "plan_session", "plan_exercise")
-            ]
 
-    before = rows()
+def _stored(engine: Engine, *tables: str) -> object:
+    with engine.connect() as connection:
+        return [
+            connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
+            for table in ("plan", "plan_week", "plan_session", "plan_exercise", *tables)
+        ]
+
+
+def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: Engine) -> None:
+    adjust, manager = _sql(migrated_engine, HOLD)
+    plan, store = SqlPlanStore(migrated_engine).active(), SqlAdjustmentStore(migrated_engine)
+    assert plan is not None
+    before = _stored(migrated_engine)
+
     manager.check()
 
-    assert rows() == before
+    assert _stored(migrated_engine) == before
     [row] = manager.waiting()
     assert (row.status, row.rules, len(row.changes)) == (
         AdjustmentStatus.WAITING,
@@ -1799,6 +1819,248 @@ def test_a_note_over_the_limit_is_refused_and_the_proposal_waits() -> None:
         adjust.manager.reject(row.id, "x" * 301)
 
     assert adjust.manager.reject(row.id, "x" * 300).follow_up_id is not None
+
+
+def _approved(answer: AdjustmentProposal = MOVE_AND_HOLD) -> tuple[Adjust, Adjustment]:
+    adjust, row = _waiting(answer)
+    return adjust, adjust.manager.approve(row.id)
+
+
+def test_an_undo_puts_back_an_approved_proposal_and_calls_no_claude() -> None:
+    adjust, row = _approved(HOLD)
+    requests = len(adjust.proposer.requests)
+
+    undone = adjust.manager.undo(row.id)
+
+    assert adjust.plans.plans == adjust.before
+    assert (undone.undoes_id, undone.status, undone.kind, undone.trigger, undone.tries) == (
+        row.id,
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MAJOR,
+        row.trigger,
+        0,
+    )
+    assert undone.reason == "Put back 1 session(s) as they were before the adjustment."
+    assert len(adjust.proposer.requests) == requests
+    assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.UNDONE)
+    assert adjust.manager.log() == AdjustmentLog((undone, adjust.store.rows[row.id]), 1, 1)
+
+
+def test_an_undo_leaves_a_long_run_done_since_and_puts_the_rest_back() -> None:
+    adjust, row = _approved()
+    done = SessionState.COMPLETED
+    adjust.plans.plans[0] = _session(adjust.plans.plans[0], 6, state=done, activity=LINK)
+    linked = adjust.plans.plans[0].sessions[6]
+
+    undone = adjust.manager.undo(row.id)
+
+    plan, before = adjust.plans.plans[0], adjust.before[0]
+    assert (plan.sessions[6], plan.sessions[4]) == (linked, before.sessions[4])
+    assert linked.distance_m == 14_400
+    assert undone.reason.endswith(" 1 session(s) done since stay as they are.")
+
+
+def test_a_later_adjustment_of_the_same_session_is_undone_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adjust, row = _approved()
+    friday = adjust.plans.plans[0].sessions[4]
+    # Dec 5 in UTC, still the evening of Dec 4 at the runner's home.
+    at = datetime(2026, 12, 5, 3, tzinfo=UTC)
+    later = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", friday), 1, at)
+    assert later is not None
+    thursday = AdjustedSession(friday, replace(friday, on=day(3, 3)))
+    adjust.store.apply(later, 1, [thursday], AdjustmentKind.MINOR, "-")
+
+    with monkeypatch.context() as local:
+        local.setenv("TZ", "America/Chicago")
+        tzset()
+        with pytest.raises(UndoRefusedError) as refused:
+            adjust.manager.undo(row.id)
+    tzset()
+    sentence = "A later adjustment of Dec 4 changed the same sessions. Undo it first."
+    assert str(refused.value) == sentence
+
+    adjust.manager.undo(later)
+    adjust.manager.undo(row.id)
+    assert adjust.plans.plans == adjust.before
+
+
+def _waiting_on_it(adjust: Adjust) -> None:
+    saturday = adjust.plans.plans[0].sessions[6]
+    held = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", saturday), 1, AT)
+    assert held is not None
+    adjust.store.wait(held, [AdjustedSession(saturday, saturday)], (), (), "-")
+
+
+def _no_monday_runs(adjust: Adjust) -> None:
+    days = SEED_TEMPLATE.run_days - {Weekday.MONDAY}
+    adjust.settings_store.template = replace(SEED_TEMPLATE, run_days=days)
+
+
+def _no_zones(adjust: Adjust) -> None:
+    adjust.results.results.clear()
+
+
+def _stale_in_the_store(adjust: Adjust) -> None:
+    adjust.store.stale_undo = True
+
+
+def _on(when: date) -> Callable[[Adjust], None]:
+    def today(adjust: Adjust) -> None:
+        adjust.local_now = datetime.combine(when, time(7))
+
+    return today
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "sentence"),
+    [
+        pytest.param(_replaced, UNDO_REPLACED, id="another plan"),
+        pytest.param(_waiting_on_it, UNDO_HELD, id="waiting proposal"),
+        pytest.param(_moved_meanwhile, UNDO_STALE, id="moved since"),
+        pytest.param(_stale_in_the_store, UNDO_STALE, id="changed before the write"),
+        pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
+        pytest.param(_on(day(4, 0)), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"),
+        pytest.param(_no_zones, NO_ZONES, id="no zones"),
+        pytest.param(
+            _no_monday_runs,
+            "The undo would break run days in week 3. Nothing changed.",
+            id="guardrail",
+        ),
+    ],
+)
+def test_a_refused_undo_says_why_and_changes_and_logs_nothing(
+    meanwhile: Callable[[Adjust], None], sentence: str
+) -> None:
+    adjust, row = _approved()
+    meanwhile(adjust)
+    plans, log = list(adjust.plans.plans), adjust.store.list()
+    requests = len(adjust.proposer.requests)
+
+    with pytest.raises(UndoRefusedError) as refused:
+        adjust.manager.undo(row.id)
+
+    assert str(refused.value) == sentence
+    assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+    assert len(adjust.proposer.requests) == requests
+
+
+def _harness(change: Callable[[Adjust], None]) -> Callable[[Adjust, Engine], None]:
+    return lambda adjust, _: change(adjust)
+
+
+def _shorter_in_the_database(_: Adjust, engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE plan_session SET distance_m = 12000 WHERE on_date = :on"),
+            {"on": day(3, 5).isoformat()},
+        )
+
+
+def _rolled(_: Adjust, engine: Engine) -> None:
+    """The weekly review rolls the maintenance plan: a new plan holds the kept sessions."""
+    plan = SqlPlanStore(engine).active()
+    assert plan is not None
+    reviews = SqlWeeklyReviewStore(engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-1", plan.id, AT)
+    assert review is not None
+    reviews.roll(review, plan.id, 1, added=Proposal((), ()), baseline_m=0, reason="-", at=AT)
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "sentence"),
+    [
+        pytest.param(_shorter_in_the_database, UNDO_STALE, id="changed since"),
+        pytest.param(_rolled, UNDO_REPLACED, id="rolled"),
+        pytest.param(_harness(_on(day(3, 1))), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
+        pytest.param(
+            _harness(_on(day(4, 0))), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"
+        ),
+        pytest.param(_harness(_no_zones), NO_ZONES, id="no zones"),
+        pytest.param(
+            _harness(_no_monday_runs),
+            "The undo would break run days in week 3. Nothing changed.",
+            id="guardrail",
+        ),
+    ],
+)
+def test_a_refused_undo_writes_no_row_of_the_database(
+    migrated_engine: Engine, meanwhile: Callable[[Adjust, Engine], None], sentence: str
+) -> None:
+    adjust, manager = _sql(migrated_engine, MOVE_AND_HOLD)
+    manager.check()
+    [row] = manager.waiting()
+    manager.approve(row.id)
+    meanwhile(adjust, migrated_engine)
+    before = _stored(migrated_engine, "adjustment")
+
+    with pytest.raises(UndoRefusedError) as refused:
+        manager.undo(row.id)
+
+    assert str(refused.value) == sentence
+    assert _stored(migrated_engine, "adjustment") == before
+
+
+def _extended(engine: Engine) -> tuple[AdjustmentManager, int, Plan]:
+    """Weeks 1 to 3 of the seed plan as the active event plan, with week 3's Monday easy run
+    moved to Friday by an applied adjustment, and then a weekly review that adds week 4's
+    sessions in place. Give a manager on the database, the adjustment's id, and the plan."""
+    builds, plans = SqlPlanBuildStore(engine), SqlPlanStore(engine)
+    build = builds.start(HALF, AT)
+    builds.finish(build.id, BuildState.READY, AT)
+    seed = _seed_plan()
+    fresh = tuple(replace(s, id=None) for s in seed.sessions if week_of(STARTS_ON, s.on) < 4)
+    pending = plans.add_pending(
+        build.id, Proposal(seed.weeks, fresh), STARTS_ON, 0, AT, detail_through=3
+    )
+    plan = plans.approve(pending.id, AT)
+    monday = next(s for s in plan.sessions if s.on == day(3, 0))
+    store = SqlAdjustmentStore(engine)
+    moved = store.start(Trigger(TriggerKind.PACE, "activity:7", monday), plan.id, AT)
+    assert moved is not None
+    friday = AdjustedSession(monday, replace(monday, on=day(3, 4)))
+    store.apply(moved, plan.id, [friday], AdjustmentKind.MINOR, "-")
+    reviews = SqlWeeklyReviewStore(engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-2", plan.id, AT)
+    assert review is not None
+    week_4 = tuple(replace(s, on=s.on + timedelta(weeks=1)) for s in fresh[-3:])
+    reviews.extend(review, plan.id, 3, 4, added=Proposal((), week_4), reason="Week 4.")
+    extended = plans.active()
+    assert extended is not None
+    return _sql_manager(engine, Adjust(VALID)), moved, extended
+
+
+def test_an_undo_after_a_weekly_review_keeps_the_sessions_that_the_review_added(
+    migrated_engine: Engine,
+) -> None:
+    """The review extends the plan in place and touches no session of the adjustment."""
+    manager, moved, extended = _extended(migrated_engine)
+
+    undone = manager.undo(moved)
+
+    after = SqlPlanStore(migrated_engine).active()
+    assert after is not None
+    friday = next(s for s in extended.sessions if s.on == day(3, 4))
+    back = {s.id: s for s in extended.sessions} | {friday.id: replace(friday, on=day(3, 0))}
+    assert {s.id: s for s in after.sessions} == back
+    assert (after.id, after.weeks, after.detail_through) == (extended.id, extended.weeks, 4)
+    assert (undone.undoes_id, len(after.sessions)) == (moved, 9)
+
+
+def test_an_undo_a_rejected_proposal_and_added_sessions_cannot_be_undone() -> None:
+    adjust, row = _approved()
+    undone = adjust.manager.undo(row.id)
+    rejected = _waiting(HOLD)[1]
+    adjust.store.rows[50] = replace(rejected, id=50, status=AdjustmentStatus.REJECTED)
+    added = AdjustedSession(None, run(day(3, 4), RunType.EASY, 3))
+    adjust.store.rows[51] = replace(row, id=51, status=AdjustmentStatus.APPLIED, changes=(added,))
+
+    for adjustment_id in (row.id, undone.id, 50, 51):
+        with pytest.raises(AdjustmentNotUndoableError, match="This adjustment cannot be undone"):
+            adjust.manager.undo(adjustment_id)
+    with pytest.raises(AdjustmentNotFoundError):
+        adjust.manager.undo(999)
 
 
 def _client(adjust: Adjust) -> TestClient:

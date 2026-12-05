@@ -16,17 +16,23 @@ from run_app.adjustments import (
     major_rules,
     movable_sessions,
     replay,
+    undo_blocker,
+    undo_of,
+    undoable,
 )
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
     InvalidNoteError,
     InvalidProposalError,
+    InvalidUndoError,
     PlanChangedError,
     ProposalNotAppliedError,
+    UndoRefusedError,
 )
 from run_app.managers.claude import CALLS_WINDOW, CallCounter
 from run_app.managers.plans import NOT_LOGGED_IN, PaceZoneSource, SettingsSource, guardrail_context
@@ -60,6 +66,8 @@ from run_app.models import (
     SyncHistory,
     Trigger,
     TriggerKind,
+    Undo,
+    UndoProblem,
     WeekChange,
 )
 from run_app.plan import MAX_TRIES
@@ -84,6 +92,15 @@ NOTE_MAX = 300
 """The most characters of the runner's note with a reject."""
 RESTARTED = "The app restarted during the adjustment."
 UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
+UNDO_REPLACED = "Another plan is active since this adjustment. Nothing changed."
+UNDO_HELD = "A waiting proposal holds these sessions. Approve or reject it first."
+UNDO_STALE = "The plan changed since the adjustment. Nothing changed."
+UNDO_PROBLEMS = {
+    UndoProblem.PAST_DAY: "A session would go back to a day that has passed. Nothing changed.",
+    UndoProblem.NOTHING_LEFT: (
+        "Each session of this adjustment is done or its day has passed. Nothing changed."
+    ),
+}
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +185,13 @@ class AdjustmentStore(Protocol):
         `AdjustmentNotWaitingError`. The plan never changes."""
         ...
 
+    def undo(self, adjustment_id: int, undo: Undo, reason: str, at: datetime, today: date) -> int:
+        """Write the undo in place, log the adjustment as undone and add the undo's own row, in
+        one transaction, and give its id. Raise `AdjustmentNotFoundError`,
+        `AdjustmentNotUndoableError`, or `PlanChangedError`, and write nothing, when a check of
+        the undo fails in the transaction."""
+        ...
+
     def list(self) -> tuple[Adjustment, ...]: ...
 
     def by_key(self, key: str) -> Adjustment | None: ...
@@ -244,7 +268,8 @@ class AdjustmentManager:
     def log(self) -> AdjustmentLog:
         """The adjustments, newest first, and the calls to Claude in the last 7 days."""
         calls = self._calls.calls_since(self._now() - CALLS_WINDOW)
-        return AdjustmentLog(self._store.list(), calls)
+        plan = self._plans.active()
+        return AdjustmentLog(self._store.list(), calls, None if plan is None else plan.id)
 
     def waiting(self) -> tuple[Adjustment, ...]:
         """The proposals of the active plan that wait for approval, oldest first, from one
@@ -317,6 +342,57 @@ class AdjustmentManager:
         if rejected is None:
             raise AdjustmentNotFoundError
         return RejectOutcome(rejected, follow_up_id)
+
+    def undo(self, adjustment_id: int) -> Adjustment:
+        """Put the sessions of an applied or approved adjustment back as they were before it,
+        and give the undo's own row. A session done, linked or marked since, or whose day has
+        passed, stays. The guardrails check the result. It calls no Claude and, as `approve`,
+        does not wait for a check: the store's transaction checks again.
+
+        Raise `AdjustmentNotFoundError`, `AdjustmentNotUndoableError`, or `UndoRefusedError`
+        with a sentence for the runner. A refused undo changes nothing and logs nothing."""
+        row = self._store.get(adjustment_id)
+        if row is None:
+            raise AdjustmentNotFoundError
+        if not undoable(row):
+            raise AdjustmentNotUndoableError
+        plan, undo, today = self._undo_of(row)
+        zones = self._zones.current()
+        if zones is None:
+            raise UndoRefusedError(NO_ZONES)
+        before = Proposal(plan.weeks, plan.sessions, plan.lifts)
+        after = replay(plan, undo.changes, undo.weeks)
+        failures = added_failures(before, after, self._context(plan, zones))
+        if failures:
+            raise UndoRefusedError(_undo_breaks(failures[0]))
+        try:
+            undo_id = self._store.undo(row.id, undo, _undo_reason(undo), self._now(), today)
+        except PlanChangedError:
+            raise UndoRefusedError(UNDO_STALE) from None
+        undone = self._store.get(undo_id)
+        if undone is None:
+            raise AdjustmentNotFoundError
+        return undone
+
+    def _undo_of(self, row: Adjustment) -> tuple[Plan, Undo, date]:
+        """The active plan, the undo of the row, and today. Raise `UndoRefusedError` when
+        another plan is active, a later adjustment or a waiting proposal changed the same
+        sessions, or the undo cannot put a session back."""
+        plan = self._plans.active()
+        if plan is None or plan.id != row.plan_id:
+            raise UndoRefusedError(UNDO_REPLACED)
+        later = [r for r in self._store.list() if r.id > row.id]
+        blocker = undo_blocker(row, later, self._store.active_waiting())
+        if blocker is not None:
+            held = blocker.status is AdjustmentStatus.WAITING
+            raise UndoRefusedError(UNDO_HELD if held else _undo_later(blocker))
+        today = self._local_now().date()
+        try:
+            return plan, undo_of(plan, row, today), today
+        except PlanChangedError:
+            raise UndoRefusedError(UNDO_STALE) from None
+        except InvalidUndoError as error:
+            raise UndoRefusedError(UNDO_PROBLEMS[error.problem]) from None
 
     def propose_again(self, follow_up_id: int) -> None:
         """Ask Claude for one new proposal after a reject with a note, 3 tries at most, as for a
@@ -579,6 +655,27 @@ def _breaks(failure: GuardrailFailure) -> str:
     rule = failure.guardrail.replace("_", " ")
     week = "" if failure.week is None else f" in week {failure.week}"
     return f"The plan changed since the proposal, and it now breaks {rule}{week}. Nothing changed."
+
+
+def _undo_breaks(failure: GuardrailFailure) -> str:
+    rule = failure.guardrail.replace("_", " ")
+    week = "" if failure.week is None else f" in week {failure.week}"
+    return f"The undo would break {rule}{week}. Nothing changed."
+
+
+def _undo_later(blocker: Adjustment) -> str:
+    """The day of the later adjustment is its local day, as the log shows it and as the local
+    clock of the manager counts days."""
+    at = blocker.at.astimezone()
+    on = f"{at:%b} {at.day}"
+    return f"A later adjustment of {on} changed the same sessions. Undo it first."
+
+
+def _undo_reason(undo: Undo) -> str:
+    reason = f"Put back {len(undo.changes)} session(s) as they were before the adjustment."
+    if undo.kept:
+        reason += f" {undo.kept} session(s) done since stay as they are."
+    return reason
 
 
 def clean_note(note: str | None) -> str | None:

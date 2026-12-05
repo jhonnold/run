@@ -198,3 +198,7 @@ class AdjustmentNotUndoableError(Exception):
 
     def __init__(self) -> None:
         super().__init__("This adjustment cannot be undone.")
+
+
+class UndoRefusedError(Exception):
+    """The undo changed nothing. The message is the plain sentence for the runner."""
