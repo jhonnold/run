@@ -29,7 +29,9 @@ test("the review drops the week that passed and adds one, with no call to Claude
         const body = (await (await request.get("/api/adjustments")).json()) as {
           adjustments: ReviewRow[];
         };
-        rows = body.adjustments;
+        // A tick near Sunday 20:00 may review a new week: keep the first review's week.
+        const first = body.adjustments.at(-1)?.trigger_on;
+        rows = body.adjustments.filter((row) => row.trigger_on === first);
         return rows.map((row) => [row.trigger, row.status]);
       },
       { timeout: 15_000 },
