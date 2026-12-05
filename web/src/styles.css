@@ -3073,3 +3073,30 @@ a.activity-name:hover {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+
+.disruption-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.disruption-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.disruption-card {
+  flex: 1 1 320px;
+}
+
+.disruption-card__top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.disruption-card__title {
+  margin: 0;
+  font-size: 18px;
+}
