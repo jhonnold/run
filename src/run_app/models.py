@@ -1308,10 +1308,12 @@ class AdjustmentLog:
 
 @dataclass(frozen=True)
 class SavedDisruption:
-    """A saved disruption, and the log row of its rule changes, None with no change."""
+    """A saved disruption, the log row of its rule changes, None with no change, and its running
+    proposal, None with none."""
 
     disruption: Disruption
     rule_row_id: int | None
+    proposal_row_id: int | None
 
 
 @dataclass(frozen=True)

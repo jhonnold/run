@@ -3,8 +3,9 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
+from run_app.adapters.db import WAITING_ENDED
 from run_app.adjustments import run_clash, undo_blocker, undoable
-from run_app.disruptions import overlap
+from run_app.disruptions import inside, overlap
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1312,13 +1313,14 @@ class FakeDisruptionStore:
         self.rows[saved.id or 0] = saved
         return saved
 
-    def save(
+    def save(  # noqa: PLR0913 - as the database store
         self,
         disruption: Disruption,
         plan_id: int,
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
+        propose_key: str | None,
         at: datetime,
     ) -> SavedDisruption:
         """Like the database: every check first, then the row, the sessions and the log."""
@@ -1331,6 +1333,7 @@ class FakeDisruptionStore:
             marked = isinstance(s, LiftingSession) and s.mark is not None
             if s is None or s.activity or marked or _content(s) != c.before or not c.after:
                 raise PlanChangedError
+        old = None if disruption.id is None else self.rows.get(disruption.id)
         saved = self.save_row(disruption, at)
         after = {c.after.id: c.after for c in writes if c.after}
 
@@ -1352,10 +1355,18 @@ class FakeDisruptionStore:
             sessions=tuple(written(s) for s in plan.sessions),
             lifts=tuple(written(s) for s in plan.lifts),
         )
+        log = self._adjustments
+        for row in log.waiting():
+            days = {s.on for c in row.changes for s in (c.before, c.after) if s}
+            ranges = [d for d in (old, saved) if d is not None]
+            if row.plan_id == plan_id and any(inside(d, on) for d in ranges for on in days):
+                log.rows[row.id] = replace(
+                    row, status=AdjustmentStatus.FAILED, reason=WAITING_ENDED
+                )
         rule_id = None
         if writes:
             content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in writes)
-            rule_id = self._adjustments.add(
+            rule_id = log.add(
                 saved,
                 plan_id,
                 at=at,
@@ -1364,7 +1375,18 @@ class FakeDisruptionStore:
                 changes=content,
                 key=None,
             )
-        return SavedDisruption(saved, rule_id)
+        proposal_id = None
+        if propose_key is not None and log.by_key(propose_key) is None:
+            proposal_id = log.add(
+                saved,
+                plan_id,
+                at=at,
+                status=AdjustmentStatus.RUNNING,
+                reason="",
+                changes=(),
+                key=propose_key,
+            )
+        return SavedDisruption(saved, rule_id, proposal_id)
 
 
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):

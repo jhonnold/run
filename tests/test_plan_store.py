@@ -11,6 +11,7 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from run_app.adapters.db import (
+    WAITING_ENDED,
     SqlActivityStore,
     SqlAdjustmentStore,
     SqlDisruptionStore,
@@ -2228,7 +2229,7 @@ def test_a_saved_disruption_writes_its_rule_changes_in_place_and_logs_them(
     d = replace(WEEK_1, mode=mode)
     writes = rule_changes(plan, d, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
 
-    saved = store.save(d, plan.id, writes, "By rule.", at=AT)
+    saved = store.save(d, plan.id, writes, "By rule.", propose_key=None, at=AT)
 
     after = {c.after.id: c.after for c in writes if c.after}
     active = _active(plans)
@@ -2246,7 +2247,7 @@ def test_a_saved_disruption_writes_its_rule_changes_in_place_and_logs_them(
     )
     assert (row.reason, row.disruption_id, row.changes) == ("By rule.", saved.disruption.id, writes)
     assert not undoable(row)
-    assert store.disruptions() == (saved.disruption,)
+    assert (saved.proposal_row_id, store.disruptions()) == (None, (saved.disruption,))
     # The link job after the range leaves each skipped session skipped: never missed.
     activities = SqlActivityStore(migrated_engine)
     LinkManager(plans, activities, today=lambda: day(2, 2), now=lambda: AT).link()
@@ -2302,9 +2303,43 @@ def test_a_refused_disruption_save_writes_nothing(
     before = _all_rows(migrated_engine, stores, store)
 
     with pytest.raises((PlanChangedError, InvalidDisruptionError)):
-        store.save(WEEK_1, plan.id, writes, "By rule.", at=AT)
+        store.save(WEEK_1, plan.id, writes, "By rule.", propose_key="disruption:9:1", at=AT)
 
     assert _all_rows(migrated_engine, stores, store) == before
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_proposal(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    # The waiting proposal makes the interval run of week 2 easy.
+    stores, plan, _, waiting = _waiting(migrated_engine, sql=sql)
+    store = _disruptions(migrated_engine, stores[1], stores[2])
+    week_2 = Disruption(day(2, 0), day(2, 6), reason="Travel")
+    writes = rule_changes(plan, week_2, ZONES, DistanceUnit.MILES, TODAY)
+
+    saved = store.save(week_2, plan.id, writes, "By rule.", propose_key="disruption:1:1", at=AT)
+    again = store.save(
+        replace(saved.disruption, reason="Trip"),
+        plan.id,
+        (),
+        "",
+        propose_key="disruption:1:1",
+        at=AT,
+    )
+
+    ended = stores[2].get(waiting)
+    assert ended is not None
+    assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, WAITING_ENDED)
+    assert (again.rule_row_id, again.proposal_row_id) == (None, None)
+    proposal = stores[2].by_key("disruption:1:1")
+    assert proposal is not None
+    assert (proposal.id, proposal.status, proposal.trigger, proposal.disruption_id) == (
+        saved.proposal_row_id,
+        AdjustmentStatus.RUNNING,
+        TriggerKind.DISRUPTION,
+        saved.disruption.id,
+    )
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
@@ -2318,6 +2353,7 @@ def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_complet
         plan.id,
         rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1),
         "-",
+        propose_key=None,
         at=AT,
     )
     run = _ran(1, day(1, 2), 8000)
