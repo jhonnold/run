@@ -851,6 +851,9 @@ def test_the_review_waits_with_no_row_and_no_call(
     assert (weekly.store.list(), weekly.window.requests, weekly.proposer.requests) == ((), [], [])
     # Only a plan that waits or a build that runs makes the review wait.
     assert weekly.manager.waiting_for_plan() is (cause is _building)
+    # No review will run with no plan or with a recovery block, so there is no next one.
+    no_review = cause in {_no_plan, _recovery_block}
+    assert (weekly.manager.next_review_at() is None) is no_review
 
 
 def test_a_review_that_waits_for_a_plan_runs_once_the_runner_decides() -> None:
