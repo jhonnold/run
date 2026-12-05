@@ -4996,6 +4996,8 @@ describe("Adjustments", () => {
     for (const tile of ["Week 3 · 17.0 → 18.0 mi", "Long run · 8.9 → 9.9 mi"]) {
       expect(within(dialog).getByText(tile)).toBeInTheDocument();
     }
+    // The undo does not work out the chance of the goal: no tile for it.
+    expect(dialog).not.toHaveTextContent("Goal chance");
     expect(
       within(within(dialog).getByRole("list", { name: "Changed sessions" }))
         .getAllByRole("listitem")
@@ -5053,7 +5055,10 @@ describe("Adjustments", () => {
       within(await table()).getByRole("button", { name: /^Undo/ }),
     );
 
-    expect(screen.getByRole("dialog")).toHaveTextContent("Minor adjustment");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Minor adjustment");
+    // No week changes and no goal chance: no tiles, only the changed session.
+    expect(within(dialog).getAllByRole("list")).toHaveLength(1);
   });
 
   // Each sentence that the API can send with a refused undo.

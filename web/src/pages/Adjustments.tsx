@@ -572,7 +572,7 @@ export function Adjustments({
             setUndoing(null);
           }}
         >
-          <WaitingChanges adjustment={reversed(undoing)} />
+          <WaitingChanges adjustment={reversed(undoing)} goal={false} />
         </UndoDialog>
       )}
     </>

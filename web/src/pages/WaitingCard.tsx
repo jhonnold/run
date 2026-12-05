@@ -74,8 +74,13 @@ function rulesText(rules: MajorRule[]): string {
   return `Major: it ${list}.`;
 }
 
-/** The totals that change: each week's volume, the long runs and the chance of the goal. */
-function tiles(adjustment: Adjustment, unit: DistanceUnit): string[] {
+/** The totals that change: each week's volume, the long runs and, with `goal`, the chance of
+ * the goal. */
+function tiles(
+  adjustment: Adjustment,
+  unit: DistanceUnit,
+  goal: boolean,
+): string[] {
   const { weeks, rules } = adjustment;
   const longRuns = weeks.filter((w) => w.longRunBeforeM !== w.longRunAfterM);
   return [
@@ -87,25 +92,33 @@ function tiles(adjustment: Adjustment, unit: DistanceUnit): string[] {
       (w) =>
         `${longRuns.length === 1 ? "Long run" : `Long run, week ${String(w.number)}`} · ${tenths(w.longRunBeforeM, unit)} → ${inUnit(w.longRunAfterM, unit)}`,
     ),
-    `Goal chance · ${rules.includes("goal") ? "may change" : "unchanged"}`,
+    ...(goal
+      ? [`Goal chance · ${rules.includes("goal") ? "may change" : "unchanged"}`]
+      : []),
   ];
 }
 
 /** The totals that change and each changed session day by day (the backend sends them by
- * date): the card and the approve dialog show the same. */
+ * date): the card and the approve dialog show the same. An undo does not work out the chance
+ * of the goal, so its dialog leaves that tile out (`goal={false}`). */
 export function WaitingChanges({
   adjustment,
+  goal = true,
 }: {
   adjustment: Adjustment;
+  goal?: boolean;
 }): ReactElement {
   const unit = useSettings().units.distance;
+  const shown = tiles(adjustment, unit, goal);
   return (
     <>
-      <ul className="waiting-card__tiles">
-        {tiles(adjustment, unit).map((tile) => (
-          <li key={tile}>{tile}</li>
-        ))}
-      </ul>
+      {shown.length > 0 && (
+        <ul className="waiting-card__tiles">
+          {shown.map((tile) => (
+            <li key={tile}>{tile}</li>
+          ))}
+        </ul>
+      )}
       <ul className="waiting-card__changes" aria-label="Changed sessions">
         {adjustment.changes.map((change, index) => (
           <li key={index}>{changeLine(change, unit)}</li>
