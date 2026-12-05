@@ -11509,8 +11509,10 @@ describe("Sick pages", () => {
   it("marks the sessions that sick days skipped, and the runs of the ramp while it lasts", async () => {
     const plans = changeRuns(PLAN_PLANS, {
       "2026-12-01": { state: "skipped" },
+      "2026-12-05": { runType: "race" },
     });
-    // Sick Monday and Tuesday, well again Tuesday: the ramp runs to Tue Dec 8.
+    // Sick Monday and Tuesday, well again Tuesday: the ramp runs to Tue Dec 8. The ramp leaves
+    // a race as it is, so its run is no ramp run.
     const last = { ...SICK, startsOn: "2026-11-30", endsOn: "2026-12-01" };
     renderAt("/plan", {
       plans: plansWith(plans),
@@ -11524,7 +11526,7 @@ describe("Sick pages", () => {
 
     const week1 = await screen.findByRole("region", { name: "Week 1" });
     await waitFor(() => {
-      expect(within(week1).getAllByText("Ramp")).toHaveLength(2);
+      expect(within(week1).getAllByText("Ramp")).toHaveLength(1);
     });
     expect(
       within(week1).getByText("Sick", { selector: ".chip" }),

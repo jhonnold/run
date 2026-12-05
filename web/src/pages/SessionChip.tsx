@@ -30,6 +30,7 @@ interface SessionChipProps {
   /** The day of a plan session: on a sick day a skipped one reads "Sick", and on a day of the
    * ramp after sick a planned run reads "Ramp". */
   on?: string;
+  /** A run that the ramp eases: never a race, which the ramp leaves as it is. */
   run?: boolean;
 }
 

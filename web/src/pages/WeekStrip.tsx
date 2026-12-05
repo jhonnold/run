@@ -131,7 +131,7 @@ export function WeekStrip({
                     state={session.state}
                     labels="plan"
                     on={session.on}
-                    run
+                    run={session.runType !== "race"}
                   />
                 </div>
               ))}
