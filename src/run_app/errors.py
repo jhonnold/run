@@ -178,3 +178,7 @@ class AdjustmentNotWaitingError(Exception):
 
 class ProposalNotAppliedError(Exception):
     """Approve applied nothing. The message is the plain sentence for the runner."""
+
+
+class InvalidNoteError(Exception):
+    """The runner's note with a reject is longer than the limit."""
