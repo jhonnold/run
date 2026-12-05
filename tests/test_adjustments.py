@@ -323,6 +323,16 @@ CHANGES: dict[str, tuple[Change, AdjustmentKind, set[MajorRule]]] = {
         MINOR,
         set(),
     ),
+    "long run moved in its week": (
+        lambda p: _swap(p, replace(p.sessions[SUN], on=day(1, 4))),
+        MINOR,
+        set(),
+    ),
+    "threshold moved in its week": (
+        lambda p: _swap(p, replace(p.sessions[WED], on=day(1, 4))),
+        MINOR,
+        set(),
+    ),
     "removed": (lambda p: replace(p, sessions=p.sessions[1:]), MAJOR_, {VOLUME}),
     "distance": (lambda p: _swap(p, replace(p.sessions[THU], distance_m=1)), MAJOR_, {VOLUME}),
     "easy run 1 m shorter": (_shorter(THU, 1.0), MAJOR_, set()),
@@ -335,6 +345,7 @@ CHANGES: dict[str, tuple[Change, AdjustmentKind, set[MajorRule]]] = {
     "week volume lower": (lambda p: with_week(p, 1, volume_mi=20), MAJOR_, {VOLUME}),
     "long run 1 m shorter": (_long_run(1.0), MAJOR_, set()),
     "long run shorter": (_long_run(1.5), MAJOR_, {VOLUME, LONG_RUN}),
+    "long run session only": (_shorter(SUN, 0, run_type=RunType.EASY), MAJOR_, {LONG_RUN}),
     "skeleton long run": (lambda p: with_week(p, 1, long_run_mi=7), MAJOR_, {LONG_RUN}),
     "skeleton long run 1 m": (
         _first_week(long_run_m=design_plan().weeks[0].long_run_m - 1),
