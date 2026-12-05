@@ -1,11 +1,9 @@
 """Read the health signals from the Garmin Personal API.
 
-The shapes of these responses are ASSUMED: no response was recorded when this was written. Every
-assumed field name is an alias of a private model below. When real responses are recorded, fix
-the aliases here and the fixtures in tests/fixtures/garmin/health; nothing else reads them.
-
-A value key is required, but may be null, so that a renamed field fails the read instead of
-giving no values.
+The private models below follow responses that the runner recorded with the same client library.
+A day with no measurement may send a null or empty block, or no key at all, so each value and
+block is optional and gives no value. The lists and their date keys are required, so a body of
+another shape fails the read.
 """
 
 import json
@@ -34,12 +32,34 @@ GRAMS_PER_KG = 1000
 type _Reading = tuple[date, HealthSignal, float | None]
 
 
+class _HeartRate(BaseModel):
+    resting_value: float | None = Field(None, alias="restingValue")
+
+
+class _BodyBattery(BaseModel):
+    """Garmin sends no body battery at wake time, so the app keeps the day's highest level."""
+
+    max_value: float | None = Field(None, alias="maxValue")
+
+
+class _Stress(BaseModel):
+    avg_level: float | None = Field(None, alias="avgLevel")
+
+
+class _Count(BaseModel):
+    value: float | None = None
+
+
+class _Movement(BaseModel):
+    steps: _Count | None = None
+
+
 class _DailySummary(BaseModel):
     calendar_date: date = Field(alias="calendarDate")
-    resting_heart_rate: float | None = Field(alias="restingHeartRate")
-    body_battery_at_wake: float | None = Field(alias="bodyBatteryAtWakeTime")
-    average_stress_level: float | None = Field(alias="averageStressLevel")
-    total_steps: float | None = Field(alias="totalSteps")
+    heart_rate: _HeartRate | None = Field(None, alias="heartRate")
+    body_battery: _BodyBattery | None = Field(None, alias="bodyBattery")
+    stress: _Stress | None = None
+    movement: _Movement | None = None
 
 
 class _DailySummaries(BaseModel):
@@ -48,7 +68,7 @@ class _DailySummaries(BaseModel):
 
 class _HrvSummary(BaseModel):
     calendar_date: date = Field(alias="calendarDate")
-    last_night_avg: float | None = Field(alias="lastNightAvg")
+    last_night_avg: float | None = Field(None, alias="lastNightAvg")
 
 
 class _HrvSummaries(BaseModel):
@@ -56,31 +76,34 @@ class _HrvSummaries(BaseModel):
 
 
 class _SleepSummary(BaseModel):
-    """The calendar date is the day of waking."""
+    """The calendar date is the day of waking. The sleep time is deep, light and REM sleep: no
+    awake time and no naps."""
 
     calendar_date: date = Field(alias="calendarDate")
-    sleep_time_seconds: float | None = Field(alias="sleepTimeSeconds")
+    sleep_time_seconds: float | None = Field(None, alias="sleepTimeSeconds")
 
 
 class _Vo2Generic(BaseModel):
+    """The whole number that Garmin shows, not `vo2MaxPreciseValue`."""
+
     calendar_date: date = Field(alias="calendarDate")
-    vo2_max_value: float | None = Field(alias="vo2MaxValue")
+    vo2_max_value: float | None = Field(None, alias="vo2MaxValue")
 
 
 class _Vo2Entry(BaseModel):
     """Null on a day with no running VO2 max."""
 
-    generic: _Vo2Generic | None
+    generic: _Vo2Generic | None = None
 
 
 class _Weight(BaseModel):
-    weight_g: float | None = Field(alias="weight")
-    bmi: float | None
+    weight_g: float | None = Field(None, alias="weight")
+    bmi: float | None = None
 
 
 class _WeightSummary(BaseModel):
     summary_date: date = Field(alias="summaryDate")
-    latest_weight: _Weight = Field(alias="latestWeight")
+    latest_weight: _Weight | None = Field(None, alias="latestWeight")
 
 
 class _WeightSummaries(BaseModel):
@@ -93,11 +116,11 @@ _VO2 = TypeAdapter(list[_Vo2Entry])
 
 def _daily_summaries(body: object) -> Iterator[_Reading]:
     for entry in _DailySummaries.model_validate(body).data:
-        day = entry.calendar_date
-        yield day, HealthSignal.RESTING_HR, entry.resting_heart_rate
-        yield day, HealthSignal.BODY_BATTERY, entry.body_battery_at_wake
-        yield day, HealthSignal.STRESS, entry.average_stress_level
-        yield day, HealthSignal.STEPS, entry.total_steps
+        day, steps = entry.calendar_date, entry.movement and entry.movement.steps
+        yield day, HealthSignal.RESTING_HR, entry.heart_rate and entry.heart_rate.resting_value
+        yield day, HealthSignal.BODY_BATTERY, entry.body_battery and entry.body_battery.max_value
+        yield day, HealthSignal.STRESS, entry.stress and entry.stress.avg_level
+        yield day, HealthSignal.STEPS, steps and steps.value
 
 
 def _hrv_summaries(body: object) -> Iterator[_Reading]:
@@ -118,10 +141,10 @@ def _vo2_max(body: object) -> Iterator[_Reading]:
 
 def _weight(body: object) -> Iterator[_Reading]:
     for entry in _WeightSummaries.model_validate(body).daily_weight_summaries:
-        grams = entry.latest_weight.weight_g
-        kg = grams / GRAMS_PER_KG if grams is not None else None
-        yield entry.summary_date, HealthSignal.WEIGHT, kg
-        yield entry.summary_date, HealthSignal.BMI, entry.latest_weight.bmi
+        if (latest := entry.latest_weight) is not None:
+            kg = latest.weight_g / GRAMS_PER_KG if latest.weight_g is not None else None
+            yield entry.summary_date, HealthSignal.WEIGHT, kg
+            yield entry.summary_date, HealthSignal.BMI, latest.bmi
 
 
 def _values(readings: Iterable[_Reading]) -> Iterator[HealthValue]:
