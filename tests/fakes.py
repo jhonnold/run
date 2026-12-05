@@ -1157,6 +1157,14 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
         return new
 
 
+class FakeStaleWeeklyReviewStore(FakeWeeklyReviewStore):
+    """`taken` gives no key, as when another review stores its row between `taken` and `open`."""
+
+    def taken(self, keys: Collection[str]) -> frozenset[str]:
+        del keys
+        return frozenset()
+
+
 class FakeRacingAdjustmentStore(FakeAdjustmentStore):
     """`taken` and `start` disagree, as when another run takes a cause between them. With
     `taken_first`, `taken` gives every key and `start` still starts. Otherwise `taken` gives

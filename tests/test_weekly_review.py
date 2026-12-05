@@ -1,23 +1,32 @@
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import product
 
 import pytest
+from sqlalchemy import Engine
 
 from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReviewStore
 from run_app.adjustments import added_failures
 from run_app.guardrail_limits import weekly_aims
 from run_app.guardrails import check
 from run_app.lifting import FULL_GYM, suggest
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.weekly_review import WeeklyReviewManager
 from run_app.models import (
     Activity,
     ActivityType,
+    AdjustmentStatus,
+    BaselineCorrections,
     BaselineValues,
+    BuildState,
     DistanceUnit,
     Event,
     Guardrail,
     GuardrailContext,
     HandMark,
+    HomeGym,
     PaceZones,
     Plan,
     PlanKind,
@@ -26,6 +35,8 @@ from run_app.models import (
     Result,
     RunType,
     SessionState,
+    TriggerFacts,
+    TriggerKind,
     Weekday,
     WeeklyTemplate,
 )
@@ -51,6 +62,17 @@ from run_app.weekly_review import (
     roll_failures,
     rolled,
     week_score,
+)
+from tests.fakes import (
+    FakeActivityLookup,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeProposer,
+    FakeResultStore,
+    FakeSettingsStore,
+    FakeStaleWeeklyReviewStore,
+    FakeWeeklyReviewStore,
+    FakeWindowProposer,
 )
 from tests.plans import (
     GEAR,
@@ -588,3 +610,254 @@ def test_the_review_refuses_a_long_run_or_a_hard_run_the_day_before_the_event() 
         )
         failures = added_failures(before, _entered(plan, broken, (16,)), review)
         assert [f.guardrail for f in failures] == [guardrail]
+
+
+# The manager: when the review runs.
+
+NOW = datetime(2026, 12, 20, 20, 5, tzinfo=UTC)
+HALF_RESULT = Result(21_097.5, 6300, date(2026, 11, 1), "Half")
+SUNDAY_2 = _at(date(2026, 12, 20), 20, 5)
+"""Sunday 20:05 of week 2, local time."""
+Stores = tuple[
+    SqlPlanBuildStore | FakePlanBuildStore,
+    SqlPlanStore | FakePlanStore,
+    SqlWeeklyReviewStore | FakeWeeklyReviewStore,
+]
+
+
+def _stores(engine: Engine | None) -> Stores:
+    """The database's stores on `engine`, else the fakes."""
+    if engine is not None:
+        return SqlPlanBuildStore(engine), SqlPlanStore(engine), SqlWeeklyReviewStore(engine)
+    builds = FakePlanBuildStore()
+    plans = FakePlanStore(builds)
+    return builds, plans, FakeWeeklyReviewStore(plans)
+
+
+def _stored(stores: Stores, plan: Plan) -> Plan:
+    """The plan, built and approved in the stores, as the active plan."""
+    builds, plans, _ = stores
+    if plan.event is not None:
+        build = builds.start(plan.event, NOW)
+    else:
+        build = builds.start_maintenance(plan.weekly_target_m or 0, None, NOW)
+    builds.finish(build.id, BuildState.READY, NOW)
+    proposal = Proposal(plan.weeks, plan.sessions, plan.lifts)
+    pending = plans.add_pending(
+        build.id,
+        proposal,
+        plan.starts_on,
+        plan.baseline_weekly_m,
+        NOW,
+        detail_through=plan.detail_through,
+    )
+    return plans.approve(pending.id, NOW, proposal)
+
+
+class Weekly:
+    """A weekly review over the stores, with the runner's settings of the plan's build: the
+    template, the home gym, the baseline and the result of the pace zones."""
+
+    def __init__(  # noqa: PLR0913 - the stores, then the runner and the answers by keyword
+        self,
+        stores: Stores,
+        *,
+        template: WeeklyTemplate = TEMPLATE,
+        result: Result | None = HALF_RESULT,
+        windows: Sequence[WindowProposal | Exception] = (),
+        proposals: Sequence[Proposal | Exception] = (),
+        activities: Sequence[Activity] = (),
+        local_now: datetime = SUNDAY_2,
+    ) -> None:
+        self.builds, self.plans, self.store = stores
+        self.window = FakeWindowProposer(*windows)
+        self.proposer = FakeProposer(*proposals)
+        self.settings = FakeSettingsStore()
+        self.settings.template = template
+        self.settings.home_gym = HomeGym(GEAR, ())
+        self.settings.baseline = BaselineCorrections(24 * MILE_M, 5, 10 * MILE_M, 372.8)
+        self.results = FakeResultStore(*([] if result is None else [result]))
+        self.activities = FakeActivityLookup(*activities)
+        self.local_now = local_now
+        self.manager = self.restart()
+
+    def restart(self) -> WeeklyReviewManager:
+        """A new manager on the same stores, as after a restart of the app."""
+
+        def today() -> date:
+            return self.local_now.date()
+
+        return WeeklyReviewManager(
+            self.store,
+            self.plans,
+            builds=self.builds,
+            activities=self.activities,
+            zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: NOW),
+            local_now=lambda: self.local_now,
+            now=lambda: NOW,
+        )
+
+
+def _half_plan() -> Plan:
+    return _event_plan_built(HALF, TEMPLATE, ZONES)[0]
+
+
+class _Unread(FakeActivityLookup):
+    def list(self, since: date | None = None) -> list[Activity]:
+        raise AssertionError(since)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_the_review_runs_one_time_each_week_also_after_a_restart(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine if sql else None)
+    plan = _stored(stores, _half_plan())
+    weekly = Weekly(stores, local_now=_at(day(2, 6), 20))
+
+    weekly.manager.review()
+    weekly.manager.review()
+
+    (row,) = weekly.store.list()
+    assert (row.trigger, row.trigger_on, row.plan_id) == (
+        TriggerKind.WEEKLY_REVIEW,
+        day(2, 6),
+        plan.id,
+    )
+    # A new manager on the same database, up to the next Sunday 19:59: the week has its row,
+    # so the review reads nothing more.
+    weekly.local_now = _at(day(3, 6), 19, 59)
+    weekly.activities = _Unread()
+    weekly.restart().review()
+    assert weekly.store.list() == (row,)
+    weekly.activities = FakeActivityLookup()
+    weekly.local_now = _at(day(3, 6), 20)
+    weekly.restart().review()
+    assert [r.trigger_on for r in weekly.store.list()] == [day(3, 6), day(2, 6)]
+
+
+def test_of_two_reviews_of_one_week_only_the_one_that_stores_its_row_runs() -> None:
+    builds = FakePlanBuildStore()
+    plans = FakePlanStore(builds)
+    stores = (builds, plans, FakeStaleWeeklyReviewStore(plans))
+    _stored(stores, _half_plan())
+    weekly = Weekly(stores)
+    weekly.manager.review()
+    after = (weekly.store.list(), plans.active(), len(weekly.window.requests))
+
+    weekly.restart().review()
+
+    assert (weekly.store.list(), plans.active(), len(weekly.window.requests)) == after
+
+
+@pytest.mark.parametrize(
+    ("local_now", "sunday"),
+    [
+        # Down on Sunday evening: Wednesday's start reviews the week that ended.
+        (_at(day(3, 2), 9), day(2, 6)),
+        # Down for 3 weeks: one review, of the latest week.
+        (_at(day(6, 1), 9), day(5, 6)),
+    ],
+)
+def test_after_downtime_the_next_start_reviews_the_latest_week_once(
+    local_now: datetime, sunday: date
+) -> None:
+    stores = _stores(None)
+    _stored(stores, _half_plan())
+    weekly = Weekly(stores, local_now=local_now)
+
+    weekly.manager.review()
+    weekly.restart().review()
+
+    assert [row.trigger_on for row in weekly.store.list()] == [sunday]
+
+
+def _no_plan(_: Weekly, plans: FakePlanStore) -> None:
+    plans.plans.clear()
+
+
+def _recovery_block(_: Weekly, plans: FakePlanStore) -> None:
+    plans.plans[0] = replace(plans.plans[0], kind=PlanKind.RECOVERY, event=None)
+
+
+def _starts_next_monday(_: Weekly, plans: FakePlanStore) -> None:
+    plans.plans[0] = replace(plans.plans[0], starts_on=day(3, 0))
+
+
+def _no_zones(weekly: Weekly, _: FakePlanStore) -> None:
+    weekly.results.results.clear()
+
+
+def _building(weekly: Weekly, _: FakePlanStore) -> None:
+    weekly.builds.start_maintenance(24 * MILE_M, None, NOW)
+
+
+@pytest.mark.parametrize(
+    "cause", [_no_plan, _recovery_block, _starts_next_monday, _no_zones, _building]
+)
+def test_the_review_waits_with_no_row_and_no_call(
+    cause: Callable[[Weekly, FakePlanStore], None],
+) -> None:
+    builds = FakePlanBuildStore()
+    plans = FakePlanStore(builds)
+    stores = (builds, plans, FakeWeeklyReviewStore(plans))
+    _stored(stores, _half_plan())
+    weekly = Weekly(stores)
+    cause(weekly, plans)
+
+    weekly.manager.review()
+
+    assert (weekly.store.list(), weekly.window.requests, weekly.proposer.requests) == ((), [], [])
+
+
+def test_a_review_that_waits_for_a_plan_runs_once_the_runner_decides() -> None:
+    weekly = Weekly(_stores(None), local_now=_at(day(2, 6), 21))
+    plan = _stored((weekly.builds, weekly.plans, weekly.store), _half_plan())
+    build = weekly.builds.start(HALF, NOW)
+    weekly.builds.finish(build.id, BuildState.READY, NOW)
+    proposal = Proposal(plan.weeks, plan.sessions, plan.lifts)
+    pending = weekly.plans.add_pending(build.id, proposal, STARTS_ON, plan.baseline_weekly_m, NOW)
+
+    weekly.manager.review()
+
+    assert weekly.store.list() == ()
+    # Still waiting after the next Sunday, then rejected: one review, of the latest week.
+    weekly.local_now = _at(day(3, 6), 21)
+    weekly.manager.review()
+    weekly.plans.reject(pending.id)
+    weekly.manager.review()
+    assert [row.trigger_on for row in weekly.store.list()] == [day(3, 6)]
+
+
+def test_the_row_holds_the_score_of_the_week() -> None:
+    plan = _half_plan()
+    runs = [
+        _run(1, _at(day(2, 1), 7), 5),
+        _run(2, _at(day(2, 3), 7), 3),
+        _run(3, _at(day(3, 0), 7), 4),
+    ]
+    weekly = Weekly(_stores(None), activities=runs)
+    _stored((weekly.builds, weekly.plans, weekly.store), plan)
+
+    weekly.manager.review()
+
+    score = week_score(plan, day(2, 0), runs)
+    (row,) = weekly.store.list()
+    assert row.facts == TriggerFacts(
+        score.planned_m, 8 * MILE_M, None, None, score.sessions, score.completed
+    )
+    assert score.done_m == pytest.approx(8 * MILE_M)
+
+
+def test_a_review_running_at_a_restart_fails_and_its_week_is_not_reviewed_again() -> None:
+    weekly = Weekly(_stores(None))
+    plan = _stored((weekly.builds, weekly.plans, weekly.store), _half_plan())
+    key = review_key(day(2, 0))
+    assert weekly.store.open(TriggerKind.WEEKLY_REVIEW, key, plan.id, NOW) is not None
+
+    weekly.store.abandon_running("The app restarted during the adjustment.")
+    weekly.restart().review()
+
+    (row,) = weekly.store.list()
+    assert row.status is AdjustmentStatus.FAILED
+    assert (weekly.window.requests, weekly.proposer.requests) == ([], [])
