@@ -3016,3 +3016,16 @@ a.activity-name:hover {
   flex-direction: column;
   padding: 0 16px 16px;
 }
+
+/* The Move action of a session that can move by hand inside its week. */
+
+.session-move {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session__move {
+  align-self: flex-start;
+  margin-top: 4px;
+}
