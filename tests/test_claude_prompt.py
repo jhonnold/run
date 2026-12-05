@@ -61,6 +61,7 @@ from run_app.models import (
     SessionState,
     Trigger,
     TriggerKind,
+    TuneUpRace,
     Weekday,
     WeightUnit,
 )
@@ -800,6 +801,10 @@ def test_the_window_prompt_gives_the_score_and_the_skeleton_of_the_weeks_to_fill
     assert "Week 5" not in prompt
     # The runs of week 2, for the hard days across the boundary.
     assert "Week 2 stays as it is: Tuesday easy 5.0 mi; Wednesday interval 6.0 mi;" in prompt
+    # The lifts of the week before too, for a heavy legs session before a hard day.
+    assert "Monday lifting Legs + core, heavy legs; Friday lifting Light legs + core." in (
+        window_user_prompt(_window_request((2, 3)))
+    )
     assert "Give sessions and lifting sessions for weeks 3 to 4 only." in prompt
     assert "maximum long run 180 min" in prompt
     assert "the event week" not in prompt
@@ -819,6 +824,13 @@ def test_the_window_prompt_names_the_event_week_and_the_tune_up_races_to_fill() 
     assert "fixed sessions that code places: Winter Half, 13.1 mi on Friday 2027-02-26." in prompt
     # The race of week 1 does not enter.
     assert "City 10K" not in prompt
+    # A Monday race the day after the last week makes a hard Sunday before it fail.
+    monday = TuneUpRace("Monday 5K", 5000, day(13, 0))
+    event = tune_up_context().event
+    assert event is not None
+    event = replace(event, tune_ups=(monday,))
+    prompt = window_user_prompt(replace(races, plan=replace(races.plan, event=event)))
+    assert "code places: Monday 5K, 3.1 mi on Monday 2027-03-01." in prompt
 
 
 def test_a_window_retry_shows_the_previous_answer_and_its_failures() -> None:

@@ -30,6 +30,7 @@ from run_app.guardrail_limits import (
     taper_weeks,
     weekly_aims,
 )
+from run_app.lifting import heavy_legs
 from run_app.models import (
     DistanceUnit,
     Event,
@@ -835,14 +836,23 @@ def _entering(request: WindowRequest, event: Event) -> str:
         for s in plan.sessions
         if week_of(plan.starts_on, s.on) == before
     )
+    lifts = "".join(
+        f"; {lift.on.strftime('%A')} lifting {lift.description}"
+        f"{', heavy legs' if heavy_legs(lift) else ''}"
+        for lift in plan.lifts
+        if week_of(plan.starts_on, lift.on) == before
+    )
+    # A race in the days after the last week makes the hard days before it count too.
+    after = plan.starts_on + timedelta(weeks=request.weeks[-1], days=TUNE_UP_EASY_DAYS)
     races = "; ".join(
         f"{race.name}, {distance_text(race.distance_m, unit)} on {race.run_on.strftime('%A')} "
         f"{race.run_on}"
         for race in event.tune_ups
-        if week_of(plan.starts_on, race.run_on) in request.weeks
+        if week_of(plan.starts_on, race.run_on) >= request.weeks[0] and race.run_on < after
     )
-    return f"{rows}\nWeek {before} stays as it is: {sessions or 'no runs'}." + (
-        f"\nTune-up races in these weeks, fixed sessions that code places: {races}."
+    return f"{rows}\nWeek {before} stays as it is: {sessions or 'no runs'}{lifts}." + (
+        f"\nTune-up races in these weeks or the day after, fixed sessions that code places: "
+        f"{races}."
         if races
         else ""
     )
