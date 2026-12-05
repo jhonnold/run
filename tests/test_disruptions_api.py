@@ -32,11 +32,15 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
     sick = Disruption(date(2026, 12, 1), None, DisruptionMode.SICK, 2, "Cold")
     disrupt.store.rows[2] = sick
     disrupt.store.rows[3] = Disruption(date(2026, 11, 20), date(2026, 11, 25), id=3, reason="Ski")
+    disrupt.store.rows[4] = Disruption(date(2026, 12, 4), date(2026, 12, 4), id=4, reason="Day")
 
     listed = client.get("/api/disruptions").json()
 
     ended = listed["disruptions"].pop(0)
     assert (ended["id"], ended["state"], ended["days"]) == (3, "ended", 6)
+    # A disruption of today alone is current, from its first day to its last.
+    today = listed["disruptions"].pop(1)
+    assert (today["id"], today["state"], today["days"]) == (4, "current", 1)
     assert listed["disruptions"] == [
         {
             "id": 2,
