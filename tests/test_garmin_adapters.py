@@ -29,7 +29,7 @@ from run_app.adapters.garmin import (
 )
 from run_app.adapters.garmin_health import GarminHealthSignalSource
 from run_app.adapters.health_signals_db import SqlHealthSignalStore
-from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
+from run_app.errors import GarminKeyRejectedError, GarminRequestRefusedError, GarminUnavailableError
 from run_app.health_signals import HealthSignal, HealthSyncAttempt, HealthSyncHistory, HealthValue
 from run_app.models import (
     Activity,
@@ -213,9 +213,10 @@ def test_the_file_source_returns_none_when_garmin_has_no_file(
         ((401, "Unauthorized"), GarminKeyRejectedError),
         ((500, "Server error"), GarminUnavailableError),
         ((429, "Too many requests"), GarminUnavailableError),
+        ((400, "Bad request"), GarminRequestRefusedError),
         (requests.ConnectionError("no route"), GarminUnavailableError),
     ],
-    ids=["rejected", "server error", "rate limited", "connection error"],
+    ids=["rejected", "server error", "rate limited", "refused", "connection error"],
 )
 def test_a_failed_download_raises_a_domain_error(
     tmp_path: Path,
