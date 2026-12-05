@@ -15,6 +15,7 @@ from run_app.errors import (
     HevyRateLimitedError,
     HevyRequestRejectedError,
     HevyUnavailableError,
+    HevyUnreachableError,
 )
 from run_app.hevy import (
     FOLDER_TITLE,
@@ -162,12 +163,15 @@ def test_a_template_hevy_refuses_fails_only_its_exercise_and_hevy_out_of_reach_e
     manager = manager_with(migrated_engine, hevy, FakeClock())
 
     failures = manager.ensure_templates(KEY, [_X.SUITCASE_CARRY, _X.GOBLET_SQUAT])
-    hevy.fail["create_template"] = HevyUnavailableError()
-    with pytest.raises(HevyUnavailableError):
+    hevy.fail["create_template"] = HevyUnavailableError()  # a server error
+    server_error = manager.ensure_templates(KEY, [_X.SUITCASE_CARRY])
+    hevy.fail["create_template"] = HevyUnreachableError()
+    with pytest.raises(HevyUnreachableError):
         manager.ensure_templates(KEY, [_X.SUITCASE_CARRY, _X.STEP_UP])
 
     assert failures == {_X.SUITCASE_CARRY: "Hevy refused the exercise Suitcase carry (400)."}
-    assert len(_calls(hevy, "create_template")) == 2
+    assert server_error == {_X.SUITCASE_CARRY: UNREACHABLE}
+    assert len(_calls(hevy, "create_template")) == 3
     assert set(store.templates()) == {_X.GOBLET_SQUAT}
 
 
@@ -360,7 +364,7 @@ def test_hevy_out_of_reach_ends_the_run_at_the_first_update_and_each_slot_keeps_
     plan = approved(migrated_engine)
     manager = manager_with(migrated_engine, hevy, FakeClock())
     manager.send()
-    hevy.fail["update_routine"] = HevyUnavailableError()
+    hevy.fail["update_routine"] = HevyUnreachableError()
     for one in plan.lifts[2:]:
         SqlPlanStore(migrated_engine).save_lift(_heavier(one))
     hevy.calls.clear()
@@ -376,6 +380,36 @@ def test_hevy_out_of_reach_ends_the_run_at_the_first_update_and_each_slot_keeps_
     assert {(routines[s].error, routines[s].retry_at) for s in FUTURE[1:]} == {
         ("Hevy is not reachable.", FakeClock.START + RETRY)
     }
+
+
+class _OneRoutineFails(FakeHevyClient):
+    """Hevy answers every create of the first routine it is sent with a server error."""
+
+    failing: str | None = None
+
+    def create_routine(self, api_key: str, draft: RoutineDraft) -> str:
+        self.failing = self.failing or draft.title
+        if draft.title == self.failing:
+            raise HevyUnavailableError
+        return super().create_routine(api_key, draft)
+
+
+def test_a_routine_that_hevy_always_answers_with_a_server_error_does_not_stop_the_later_ones(
+    migrated_engine: Engine, store: SqlHevyStore
+) -> None:
+    approved(migrated_engine)
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, _OneRoutineFails(), clock)
+
+    manager.send()
+
+    routines = store.routines()
+    assert [routines[s].state for s in FUTURE] == [
+        RoutineState.SENDING,
+        RoutineState.SENT,
+        RoutineState.SENT,
+    ]
+    assert routines[FUTURE[0]].error == UNREACHABLE
 
 
 def test_a_run_sends_no_more_than_the_budgets_and_a_later_run_sends_the_rest(
@@ -548,7 +582,7 @@ def test_hevy_out_of_reach_ends_the_retitles_and_each_one_left_waits(
     clock = FakeClock()
     manager = manager_with(migrated_engine, hevy, clock)
     manager.send()
-    hevy.fail["update_routine"] = HevyUnavailableError()
+    hevy.fail["update_routine"] = HevyUnreachableError()
     approved(migrated_engine, LIFTS[:2])
     hevy.calls.clear()
     manager.send()
