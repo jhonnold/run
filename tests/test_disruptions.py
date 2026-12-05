@@ -1046,9 +1046,9 @@ class Sick:
         self.plans = FakePlanStore(FakePlanBuildStore(), *plans)
         self.log = FakeAdjustmentStore(self.plans)
         self.store = FakeSickStore(self.plans, self.log)
-        settings = FakeSettingsStore()
-        settings.template = TEMPLATE
-        settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
+        self.settings = FakeSettingsStore()
+        self.settings.template = TEMPLATE
+        self.settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
         zones = PaceZoneManager(
             FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: TODAY, lambda: AT
         )
@@ -1056,7 +1056,7 @@ class Sick:
             self.store,
             self.plans,
             zones=zones,
-            settings=SettingsManager(settings),
+            settings=SettingsManager(self.settings),
             today=lambda: self.today,
             now=lambda: AT,
         )
@@ -1141,6 +1141,36 @@ def test_well_again_ends_the_entry_today_and_ramps_back_as_the_preview_showed() 
     assert len(sick.log.list()) == 2
     with pytest.raises(DisruptionNotFoundError):
         sick.manager.well()
+
+
+def test_a_ramp_that_would_break_a_guardrail_ends_the_entry_with_no_ramp() -> None:
+    plan = _plan()
+    # 10 mi of repetitions take 67 min; 7 mi at an easy pace would take 75, over the 70 min limit.
+    rep = RunType.REPETITION
+    sessions = tuple(
+        replace(s, run_type=rep, pace_zone=ZONE_OF[rep], distance_m=10 * MILE_M)
+        if s.on == day(2, 2)
+        else s
+        for s in plan.sessions
+    )
+    sick = Sick(replace(plan, sessions=sessions, baseline_weekly_m=40 * MILE_M))
+    sick.settings.template = replace(TEMPLATE, max_session_min=70)
+    sick.manager.start(day(1, 0))
+    before = sick.plans.plans[0].sessions
+
+    preview = sick.manager.ramp()
+    well = sick.manager.well()
+
+    # The runner can still mark well again: the entry ends, and the next days stay as they were.
+    assert (well.ramp, well.entry.ends_on, sick.manager.current()) == (preview, SICK_DAY, None)
+    assert (well.ramp.changes, well.ramp.refused) == (
+        (),
+        "The ramp would break session length in week 2, so well again eases no run.",
+    )
+    assert [s for s in sick.plans.plans[0].sessions if s.on > SICK_DAY] == [
+        s for s in before if s.on > SICK_DAY
+    ]
+    assert len(sick.log.list()) == 1
 
 
 @pytest.mark.parametrize(

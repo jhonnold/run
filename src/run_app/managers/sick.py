@@ -29,7 +29,7 @@ from run_app.sick import (
 )
 
 SICK_BREAKS = "Logging sick would break {rule}{week}. Nothing changed."
-RAMP_BREAKS = "The ramp would break {rule}{week}. Nothing changed."
+RAMP_BREAKS = "The ramp would break {rule}{week}, so well again eases no run."
 SICK_CHANGED = "The plan changed meanwhile. Nothing changed. Try again."
 
 logger = logging.getLogger(__name__)
@@ -175,10 +175,11 @@ class SickManager:
     def well(self) -> WellAgain:
         """End the open sick entry today, and write the ramp, in one transaction. There is no
         ramp in a recovery block, which is a ramp already, with no active plan or no pace zones,
-        or with no open run in the next days.
+        or with no open run in the next days. When the ramp would break a guardrail, there is no
+        ramp either, and `Ramp.refused` says why.
 
         Raise `DisruptionNotFoundError` with no open entry, and `DisruptionRefusedError` when the
-        ramp would break a guardrail or the plan changed meanwhile."""
+        plan changed meanwhile."""
         entry, today = self._open(), self._today()
         plan, ramp = self._ramp(entry, today)
         ended = replace(entry, ends_on=today)
@@ -212,7 +213,12 @@ class SickManager:
         others = as_of([d for d in self._store.disruptions() if d.id != entry.id], today)
         unit = self._settings.units().distance
         ramp = ramp_changes(plan, ended, others, unit, today)
-        self._check(plan, ramp.changes, (*others, ended), RAMP_BREAKS)
+        try:
+            self._check(plan, ramp.changes, (*others, ended), RAMP_BREAKS)
+        except DisruptionRefusedError as error:
+            # The runner can always mark well again: the entry ends with no ramp.
+            logger.warning("Well again writes no ramp: %s", error)
+            return plan, Ramp((), ramp.level_m, 0.0, refused=str(error))
         return plan, ramp
 
     def _check(

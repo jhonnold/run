@@ -84,11 +84,13 @@ def sick_changes(plan: Plan, entry: Disruption, today: date) -> tuple[AdjustedSe
 @dataclass(frozen=True)
 class Ramp:
     """The changes of the ramp after a sick entry, the volume of the week before it, and what
-    the runs of the ramp days add up to after the changes. Distances in meters."""
+    the runs of the ramp days add up to after the changes. Distances in meters. `refused` holds
+    the sentence when the ramp would break a guardrail, and then there is no change."""
 
     changes: tuple[AdjustedSession, ...]
     level_m: float
     ramp_m: float
+    refused: str = ""
 
 
 def ramp_level(plan: Plan, entry: Disruption) -> float:
