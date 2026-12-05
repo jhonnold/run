@@ -1667,6 +1667,8 @@ export interface Adjustment {
   undoesId: number | null;
   /** Whether the runner can undo it now: only the log sets it, on a row of the active plan. */
   undoable: boolean;
+  /** The disruption of a disruption row, while it exists, or null. */
+  disruption: DisruptionSummary | null;
 }
 
 /** The limits of the triggers. A pace limit is in s/km. */
@@ -1677,6 +1679,10 @@ export interface TriggerLimits {
   easyFastLimitSPerKm: number;
   repLimitSPerKm: number;
   hrLimitBpm: number;
+  /** Claude proposes the weeks near a disruption of this many days or more, */
+  disruptionProposalMinDays: number;
+  /** this many weeks each side of it. */
+  disruptionNearbyWeeks: number;
 }
 
 /** The last 100 adjustments, newest first, the calls to Claude in the last 7 days, the limits,
@@ -1849,7 +1855,8 @@ function parseAdjustment(item: unknown): Adjustment {
     "undoes_id" in item &&
     isNumberOrNull(item.undoes_id) &&
     "undoable" in item &&
-    typeof item.undoable === "boolean"
+    typeof item.undoable === "boolean" &&
+    "disruption" in item
   ) {
     return {
       id: item.id,
@@ -1873,6 +1880,10 @@ function parseAdjustment(item: unknown): Adjustment {
       expiresOn: item.expires_on,
       undoesId: item.undoes_id,
       undoable: item.undoable,
+      disruption:
+        item.disruption === null
+          ? null
+          : parseDisruptionSummary(item.disruption, AdjustmentsError),
     };
   }
   throw new AdjustmentsError(INVALID);
@@ -1893,7 +1904,11 @@ function parseTriggerLimits(item: unknown): TriggerLimits {
     "rep_limit_s_per_km" in item &&
     typeof item.rep_limit_s_per_km === "number" &&
     "hr_limit_bpm" in item &&
-    typeof item.hr_limit_bpm === "number"
+    typeof item.hr_limit_bpm === "number" &&
+    "disruption_proposal_min_days" in item &&
+    typeof item.disruption_proposal_min_days === "number" &&
+    "disruption_nearby_weeks" in item &&
+    typeof item.disruption_nearby_weeks === "number"
   ) {
     return {
       lateUploadHour: item.late_upload_hour,
@@ -1902,6 +1917,8 @@ function parseTriggerLimits(item: unknown): TriggerLimits {
       easyFastLimitSPerKm: item.easy_fast_limit_s_per_km,
       repLimitSPerKm: item.rep_limit_s_per_km,
       hrLimitBpm: item.hr_limit_bpm,
+      disruptionProposalMinDays: item.disruption_proposal_min_days,
+      disruptionNearbyWeeks: item.disruption_nearby_weeks,
     };
   }
   throw new AdjustmentsError(INVALID);
@@ -3288,4 +3305,43 @@ async function changeMobility(
       { method },
     ),
   );
+}
+
+/** The modes of a disruption. The runner adds reduced and off; a sick entry is its own. */
+export const DISRUPTION_MODES = ["reduced", "off", "sick"] as const;
+export type DisruptionMode = (typeof DISRUPTION_MODES)[number];
+
+/** A disruption as a log row or a card names it. A range with no end has a null `endsOn`. */
+export interface DisruptionSummary {
+  /** ISO dates. */
+  startsOn: string;
+  endsOn: string | null;
+  mode: DisruptionMode;
+  reason: string;
+}
+
+function parseDisruptionSummary(
+  item: unknown,
+  Failure: new (message: string) => Error,
+): DisruptionSummary {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "starts_on" in item &&
+    typeof item.starts_on === "string" &&
+    "ends_on" in item &&
+    isNullableString(item.ends_on) &&
+    "mode" in item &&
+    isOneOf(DISRUPTION_MODES, item.mode) &&
+    "reason" in item &&
+    typeof item.reason === "string"
+  ) {
+    return {
+      startsOn: item.starts_on,
+      endsOn: item.ends_on,
+      mode: item.mode,
+      reason: item.reason,
+    };
+  }
+  throw new Failure(INVALID);
 }

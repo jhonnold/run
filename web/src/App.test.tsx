@@ -819,6 +819,8 @@ const TRIGGER_LIMITS: TriggerLimits = {
   easyFastLimitSPerKm: 15,
   repLimitSPerKm: 10,
   hrLimitBpm: 5,
+  disruptionProposalMinDays: 4,
+  disruptionNearbyWeeks: 1,
 };
 
 function logWith(...adjustments: Adjustment[]): AdjustmentsClient {
@@ -880,6 +882,7 @@ const WAITING: Adjustment = {
   expiresOn: "2026-12-19",
   undoesId: null,
   undoable: false,
+  disruption: null,
 };
 
 /** A proposal that cuts week 2 of `PLAN` from 28 to 24 mi, and its long run from 9 to 8 mi. */
@@ -4632,6 +4635,7 @@ describe("Adjustments", () => {
     expiresOn: null,
     undoesId: null,
     undoable: false,
+    disruption: null,
   };
   const FAILED: Adjustment = {
     ...APPLIED,
@@ -5356,6 +5360,14 @@ describe("Adjustments", () => {
   });
 
   it("shows a proposal that may change the goal, with the note it answers", async () => {
+    const lift: ActivitySession = {
+      ...LONG_RUN,
+      id: 11,
+      on: "2026-12-24",
+      kind: "lift",
+      runType: null,
+      distanceM: null,
+    };
     const threshold: ActivitySession = {
       ...LONG_RUN,
       id: 9,
@@ -5387,6 +5399,7 @@ describe("Adjustments", () => {
             description: "",
           },
         },
+        { before: lift, after: { ...lift, state: "skipped" } },
       ],
       weeks: [],
       rules: ["goal"],
@@ -5413,6 +5426,7 @@ describe("Adjustments", () => {
       "Wed Dec 16 Hill reps 5.0 mi → Thu Dec 17 Easy run 5.0 mi",
       "Sat Dec 19 Long run → Sun Dec 20",
       "Wed Dec 23 Hill reps 5.0 mi → Easy run 5.0 mi",
+      "Thu Dec 24 Lifting → Skipped",
     ]);
   });
 
@@ -5611,7 +5625,28 @@ describe("Adjustments", () => {
       "Reps of a hard sessiontogether more than 16 s/mi off their zone, either way",
       "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 2",
       "Sessions that countthe last 7 days",
+      "Disruption of 4 days or moreClaude proposes the weeks near it (1 week each side)",
     ]);
+  });
+
+  it("says weeks for more than one week near a disruption", async () => {
+    const limits = { ...TRIGGER_LIMITS, disruptionNearbyWeeks: 2 };
+    renderAt("/adjustments", {
+      adjustments: () =>
+        Promise.resolve({
+          adjustments: [],
+          calls7Days: 3,
+          limits,
+          jobOn: true,
+        }),
+    });
+
+    const card = await screen.findByRole("region", { name: "Trigger limits" });
+    expect(
+      within(card).getByText(
+        "Claude proposes the weeks near it (2 weeks each side)",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("says when no trigger has fired yet", async () => {

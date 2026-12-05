@@ -35,8 +35,9 @@ function distance(session: ActivitySession, unit: DistanceUnit): string {
 }
 
 /** One changed session: "Thu Dec 10 Easy run → Fri Dec 11" for a move, "Sat Dec 19 Long run
- * 9.9 → 8.9 mi" for a shorter run, and "Wed Dec 16 Hill reps 5.0 mi → Easy run 5.0 mi" for a
- * hard session made easy. */
+ * 9.9 → 8.9 mi" for a shorter run, "Wed Dec 16 Hill reps 5.0 mi → Easy run 5.0 mi" for a
+ * hard session made easy, and "Tue Dec 15 Lifting session → Skipped" for a skipped one. The
+ * change lists of other pages reuse it. */
 export function changeLine(
   { before, after }: AdjustmentChange,
   unit: DistanceUnit,
@@ -45,6 +46,9 @@ export function changeLine(
     before === null ? "New" : `${day(before.on)} ${sessionName(before)}`;
   if (before === null || after === null) {
     return `${from} → ${after === null ? "removed" : day(after.on)}`;
+  }
+  if (after.state === "skipped" && before.state !== "skipped") {
+    return `${from} → Skipped`;
   }
   const sameKind = sessionName(before) === sessionName(after);
   if (sameKind && before.distanceM === after.distanceM) {
