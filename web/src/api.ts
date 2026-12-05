@@ -3311,6 +3311,9 @@ async function changeMobility(
 export const DISRUPTION_MODES = ["reduced", "off", "sick"] as const;
 export type DisruptionMode = (typeof DISRUPTION_MODES)[number];
 
+const DISRUPTION_STATES = ["upcoming", "current", "ended"] as const;
+export type DisruptionState = (typeof DISRUPTION_STATES)[number];
+
 /** A disruption as a log row or a card names it. A range with no end has a null `endsOn`. */
 export interface DisruptionSummary {
   /** ISO dates. */
@@ -3318,6 +3321,81 @@ export interface DisruptionSummary {
   endsOn: string | null;
   mode: DisruptionMode;
   reason: string;
+}
+
+/** A disruption on the page: its days (to today with no end), where today is, what its rules
+ * changed, and its newest proposal for the weeks near it: poll a running one by its id. */
+export interface Disruption extends DisruptionSummary {
+  id: number;
+  revision: number;
+  days: number;
+  state: DisruptionState;
+  shortened: number;
+  skipped: number;
+  proposal: AdjustmentCheck["adjustment"];
+}
+
+/** The limits of a disruption, from the backend. */
+export interface DisruptionLimits {
+  maxDays: number;
+  maxAheadDays: number;
+  reasonMax: number;
+  reducedRunMaxMin: number;
+  proposalMinDays: number;
+  nearbyWeeks: number;
+}
+
+export interface DisruptionList {
+  disruptions: Disruption[];
+  limits: DisruptionLimits;
+}
+
+/** What the runner enters: ISO dates, a mode and a reason. */
+export interface DisruptionDraft {
+  startsOn: string;
+  endsOn: string;
+  mode: Exclude<DisruptionMode, "sick">;
+  reason: string;
+}
+
+/** What a save would change, the sessions in the range that stay, whether Claude would then
+ * propose the weeks near it, and whether the range holds no session yet. */
+export interface DisruptionPreview {
+  changes: AdjustmentChange[];
+  kept: ActivitySession[];
+  proposes: boolean;
+  empty: boolean;
+}
+
+/** A saved disruption, its rule row and its running proposal, or null. */
+export interface SavedDisruption {
+  id: number;
+  revision: number;
+  ruleRowId: number | null;
+  proposalId: number | null;
+}
+
+/** The sessions that a delete put back, and those that stay. */
+export interface DeletedDisruption {
+  restored: number;
+  kept: number;
+}
+
+export interface DisruptionsClient {
+  list: () => Promise<DisruptionList>;
+  /** With `editingId`, the preview of an edit of that disruption. */
+  preview: (
+    draft: DisruptionDraft,
+    editingId: number | null,
+  ) => Promise<DisruptionPreview>;
+  add: (draft: DisruptionDraft) => Promise<SavedDisruption>;
+  edit: (id: number, draft: DisruptionDraft) => Promise<SavedDisruption>;
+  remove: (id: number) => Promise<DeletedDisruption>;
+}
+
+/** A refused or failed disruption request. The message is the backend's sentence. */
+export class DisruptionError extends Error {
+  override name = "DisruptionError";
 }
 
 function parseDisruptionSummary(
@@ -3345,3 +3423,214 @@ function parseDisruptionSummary(
   }
   throw new Failure(INVALID);
 }
+
+function parseDisruption(item: unknown): Disruption {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    typeof item.id === "number" &&
+    "revision" in item &&
+    typeof item.revision === "number" &&
+    "days" in item &&
+    typeof item.days === "number" &&
+    "state" in item &&
+    isOneOf(DISRUPTION_STATES, item.state) &&
+    "shortened" in item &&
+    typeof item.shortened === "number" &&
+    "skipped" in item &&
+    typeof item.skipped === "number" &&
+    "proposal" in item
+  ) {
+    let proposal: Disruption["proposal"];
+    try {
+      proposal = parseAdjustmentRef(item.proposal);
+    } catch {
+      throw new DisruptionError(INVALID);
+    }
+    return {
+      ...parseDisruptionSummary(item, DisruptionError),
+      id: item.id,
+      revision: item.revision,
+      days: item.days,
+      state: item.state,
+      shortened: item.shortened,
+      skipped: item.skipped,
+      proposal,
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseDisruptionLimits(item: unknown): DisruptionLimits {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "max_days" in item &&
+    typeof item.max_days === "number" &&
+    "max_ahead_days" in item &&
+    typeof item.max_ahead_days === "number" &&
+    "reason_max" in item &&
+    typeof item.reason_max === "number" &&
+    "reduced_run_max_min" in item &&
+    typeof item.reduced_run_max_min === "number" &&
+    "proposal_min_days" in item &&
+    typeof item.proposal_min_days === "number" &&
+    "nearby_weeks" in item &&
+    typeof item.nearby_weeks === "number"
+  ) {
+    return {
+      maxDays: item.max_days,
+      maxAheadDays: item.max_ahead_days,
+      reasonMax: item.reason_max,
+      reducedRunMaxMin: item.reduced_run_max_min,
+      proposalMinDays: item.proposal_min_days,
+      nearbyWeeks: item.nearby_weeks,
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+/** The disruptions and their limits. A bad body throws `DisruptionError`. */
+export function parseDisruptionList(body: unknown): DisruptionList {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "disruptions" in body &&
+    Array.isArray(body.disruptions) &&
+    "limits" in body
+  ) {
+    return {
+      disruptions: body.disruptions.map(parseDisruption),
+      limits: parseDisruptionLimits(body.limits),
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseDisruptionSession(item: unknown): ActivitySession {
+  const session = parseActivitySession(item, DisruptionError);
+  if (session === null) throw new DisruptionError(INVALID);
+  return session;
+}
+
+/** A preview. A bad body throws `DisruptionError`. */
+export function parseDisruptionPreview(body: unknown): DisruptionPreview {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "changes" in body &&
+    Array.isArray(body.changes) &&
+    "kept" in body &&
+    Array.isArray(body.kept) &&
+    "proposes" in body &&
+    typeof body.proposes === "boolean" &&
+    "empty" in body &&
+    typeof body.empty === "boolean"
+  ) {
+    const changes = body.changes.map((change: unknown) => {
+      if (
+        typeof change === "object" &&
+        change !== null &&
+        "before" in change &&
+        "after" in change
+      ) {
+        return {
+          before: parseDisruptionSession(change.before),
+          after: parseDisruptionSession(change.after),
+        };
+      }
+      throw new DisruptionError(INVALID);
+    });
+    return {
+      changes,
+      kept: body.kept.map(parseDisruptionSession),
+      proposes: body.proposes,
+      empty: body.empty,
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseSavedDisruption(body: unknown): SavedDisruption {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "id" in body &&
+    typeof body.id === "number" &&
+    "revision" in body &&
+    typeof body.revision === "number" &&
+    "rule_row_id" in body &&
+    isNumberOrNull(body.rule_row_id) &&
+    "proposal_id" in body &&
+    isNumberOrNull(body.proposal_id)
+  ) {
+    return {
+      id: body.id,
+      revision: body.revision,
+      ruleRowId: body.rule_row_id,
+      proposalId: body.proposal_id,
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseDeletedDisruption(body: unknown): DeletedDisruption {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "restored" in body &&
+    typeof body.restored === "number" &&
+    "kept" in body &&
+    typeof body.kept === "number"
+  ) {
+    return { restored: body.restored, kept: body.kept };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function draftBody(draft: DisruptionDraft): object {
+  return {
+    starts_on: draft.startsOn,
+    ends_on: draft.endsOn,
+    mode: draft.mode,
+    reason: draft.reason,
+  };
+}
+
+const DISRUPTIONS = "/api/disruptions";
+
+export const disruptionsClient: DisruptionsClient = {
+  list: async () =>
+    parseDisruptionList(await requestJson(DISRUPTIONS, DisruptionError)),
+  preview: async (draft, editingId) =>
+    parseDisruptionPreview(
+      await requestJson(
+        `${DISRUPTIONS}/preview`,
+        DisruptionError,
+        sendJson("POST", { ...draftBody(draft), editing_id: editingId }),
+      ),
+    ),
+  add: async (draft) =>
+    parseSavedDisruption(
+      await requestJson(
+        DISRUPTIONS,
+        DisruptionError,
+        sendJson("POST", draftBody(draft)),
+      ),
+    ),
+  edit: async (id, draft) =>
+    parseSavedDisruption(
+      await requestJson(
+        `${DISRUPTIONS}/${String(id)}`,
+        DisruptionError,
+        sendJson("PUT", draftBody(draft)),
+      ),
+    ),
+  remove: async (id) =>
+    parseDeletedDisruption(
+      await requestJson(`${DISRUPTIONS}/${String(id)}`, DisruptionError, {
+        method: "DELETE",
+      }),
+    ),
+};
