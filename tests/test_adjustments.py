@@ -76,6 +76,7 @@ from run_app.models import (
     HeartRateCheck,
     HeartRateZones,
     MajorRule,
+    MobilitySession,
     NoCheck,
     PaceZone,
     PaceZoneName,
@@ -1262,9 +1263,17 @@ def test_a_replay_of_a_plan_that_changed_meanwhile_is_refused(meanwhile: Plan) -
         replay(meanwhile, changes, weeks)
 
 
+MOBILITY = (
+    MobilitySession(day(3, 1), 20, "Mobility", id=901),
+    MobilitySession(day(3, 3), 20, "Mobility", id=902),
+)
+"""Mobility sessions after today, which no adjustment moves, changes or holds."""
+
+
 def _waiting(*answers: AdjustmentProposal) -> tuple[Adjust, Adjustment]:
-    """The partial long run of the seed plan, with a major answer that waits."""
-    adjust = Adjust(*answers, plans=FakePlanStore(FakePlanBuildStore(), _partial_only()))
+    """The partial long run of the seed plan, with mobility, and a major answer that waits."""
+    plan = replace(_partial_only(), mobility=MOBILITY)
+    adjust = Adjust(*answers, plans=FakePlanStore(FakePlanBuildStore(), plan))
     adjust.manager.check()
     [row] = adjust.manager.waiting()
     return adjust, row
@@ -1286,13 +1295,15 @@ def test_approve_applies_exactly_the_changes_that_the_proposal_shows() -> None:
     assert plan.weeks[2] == replace(
         before.weeks[2], volume_m=week.volume_after_m, long_run_m=week.long_run_after_m
     )
-    assert (plan.weeks[:2], plan.weeks[3:], plan.lifts) == (
+    assert (plan.weeks[:2], plan.weeks[3:], plan.lifts, plan.mobility) == (
         before.weeks[:2],
         before.weeks[3:],
         before.lifts,
+        MOBILITY,
     )
     assert approved == replace(row, status=AdjustmentStatus.APPROVED)
-    assert len(adjust.proposer.requests) == 1
+    [request] = adjust.proposer.requests
+    assert not {s.id for s in request.movable} & {901, 902}
     with pytest.raises(AdjustmentNotWaitingError):
         adjust.manager.approve(row.id)
     with pytest.raises(AdjustmentNotFoundError):
