@@ -249,6 +249,12 @@ class GuardrailLimitsBody(BaseModel):
     weekly_target_match: float
     light_quality_share_max: float
     maintenance_lifts: int
+    disruption_max_days: int
+    disruption_max_ahead_days: int
+    disruption_reason_max: int
+    disruption_proposal_min_days: int
+    """Claude proposes the weeks near a disruption of this many days or more."""
+    disruption_nearby_weeks: int
 
 
 class TargetBody(BaseModel):
@@ -591,6 +597,11 @@ def get_guardrails() -> GuardrailLimitsBody:
         weekly_target_match=guardrail_limits.WEEKLY_TARGET_MATCH,
         light_quality_share_max=guardrail_limits.LIGHT_QUALITY_SHARE_MAX,
         maintenance_lifts=guardrail_limits.MAINTENANCE_LIFTS,
+        disruption_max_days=guardrail_limits.DISRUPTION_MAX_DAYS,
+        disruption_max_ahead_days=guardrail_limits.DISRUPTION_MAX_AHEAD_DAYS,
+        disruption_reason_max=guardrail_limits.DISRUPTION_REASON_MAX,
+        disruption_proposal_min_days=guardrail_limits.DISRUPTION_PROPOSAL_MIN_DAYS,
+        disruption_nearby_weeks=guardrail_limits.DISRUPTION_NEARBY_WEEKS,
     )
 
 

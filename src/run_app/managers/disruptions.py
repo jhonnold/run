@@ -3,13 +3,14 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Protocol
 
-from run_app.adjustments import added_failures, change_possible, movable_sessions
+from run_app.adjustments import added_failures, change_possible, movable_sessions, run_clash
 from run_app.disruptions import (
     ENDED,
     SICK,
     check_draft,
     kept_in_range,
     nearby,
+    planned_again,
     proposes,
     restore_changes,
     rule_changes,
@@ -26,6 +27,8 @@ from run_app.models import (
     Disruption,
     DisruptionMode,
     DisruptionPreview,
+    DisruptionState,
+    DisruptionSummary,
     PaceZones,
     Plan,
     PlanBuild,
@@ -33,12 +36,14 @@ from run_app.models import (
     PlanSession,
     Proposal,
     SavedDisruption,
+    SessionState,
 )
 
 PENDING = "A new plan waits for your approval. Approve or reject it first."
 BUILDING = "A plan build is running. Try again when it ends."
 NO_ZONES = "Log a race or time trial first. Your pace zones come from it."
 CHANGED = "The plan changed while you edited. Nothing changed. Try again."
+RESTORE_RUN_ON_RUN = "A run would go back to {day}, which has another run now. Nothing changed."
 BREAKS = "The disruption would break {rule}{week}. Nothing changed."
 RESTORE_BREAKS = "Putting the sessions back would break {rule}{week}. Nothing changed."
 HAS_STARTED = "This disruption has started. Move its end date to end it early."
@@ -73,6 +78,10 @@ class DisruptionStore(Protocol):
 
     def rule_rows(self, disruption_id: int) -> tuple[Adjustment, ...]:
         """The applied log rows of its rule changes."""
+        ...
+
+    def proposal_of(self, disruption_id: int) -> Adjustment | None:
+        """Its newest proposal row."""
         ...
 
     def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
@@ -140,6 +149,12 @@ class DisruptionManager:
     def list(self) -> tuple[Disruption, ...]:
         return self._store.disruptions()
 
+    def summaries(self) -> tuple[DisruptionSummary, ...]:
+        """Each disruption, by start date, with its state, its counts and its newest proposal:
+        the page reads them, and polls a running proposal through the adjustment log."""
+        today = self._today()
+        return tuple(_summary(d, today, self._store) for d in self._store.disruptions())
+
     def preview(self, draft: Disruption, editing_id: int | None = None) -> DisruptionPreview:
         """Each change that `add`, or `edit` of `editing_id`, would make, and the sessions in the
         range that stay. An edit shows each session from as it is now to as the new rules leave
@@ -189,6 +204,7 @@ class DisruptionManager:
             plan, rows, stored, today, rolled_from=self._rolled_from(plan)
         )
         others = [d for d in self._store.disruptions() if d.id != disruption_id]
+        _no_run_on_run(plan, restored)
         self._check(plan, zones, restored, others, RESTORE_BREAKS, own=None)
         try:
             self._store.delete(disruption_id, plan.id, restored)
@@ -295,6 +311,7 @@ class DisruptionManager:
             for s in sorted((*final.sessions, *final.lifts), key=lambda s: s.on)
             if s != now[s.id]
         )
+        _no_run_on_run(plan, writes)
         self._check(plan, zones, writes, others, BREAKS, own=cleaned)
         kept = kept_in_range(base, cleaned, today)
         return _Ruled(plan, cleaned, moved, final, writes, logged, kept)
@@ -342,6 +359,21 @@ class DisruptionManager:
             raise DisruptionRefusedError(sentence.format(rule=rule, week=week))
 
 
+def _summary(d: Disruption, today: date, store: DisruptionStore) -> DisruptionSummary:
+    ends_on = today if d.ends_on is None else d.ends_on
+    state = DisruptionState.CURRENT
+    if today < d.starts_on:
+        state = DisruptionState.UPCOMING
+    elif ends_on < today:
+        state = DisruptionState.ENDED
+    after = [c.after for row in store.rule_rows(d.id or 0) for c in row.changes if c.after]
+    skipped = sum(s.state is SessionState.SKIPPED for s in after)
+    days = (ends_on - d.starts_on).days + 1
+    return DisruptionSummary(
+        d, days, state, len(after) - skipped, skipped, store.proposal_of(d.id or 0)
+    )
+
+
 BY_HAND = frozenset({DisruptionMode.REDUCED, DisruptionMode.OFF})
 """The modes that the runner adds, edits and deletes on the Disruptions page."""
 
@@ -369,3 +401,11 @@ def _written[P: (Plan, Proposal)](plan: P, changes: Sequence[AdjustedSession]) -
         sessions=tuple(at(s) for s in plan.sessions),
         lifts=tuple(at(s) for s in plan.lifts),
     )
+
+
+def _no_run_on_run(plan: Plan, writes: Sequence[AdjustedSession]) -> None:
+    """Refuse a restore that puts a skipped run back on a day with another run now."""
+    for change in planned_again(writes):
+        if change.after is not None and run_clash(plan, (change,)):
+            on = change.after.on
+            raise DisruptionRefusedError(RESTORE_RUN_ON_RUN.format(day=f"{on:%a %b} {on.day}"))

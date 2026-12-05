@@ -45,7 +45,10 @@ from run_app.errors import (
     SessionNotFoundError,
 )
 from run_app.managers.adjustments import BUSY
+from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.links import LinkManager
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityType,
@@ -84,8 +87,10 @@ from run_app.models import (
     TriggerFacts,
     TriggerKind,
     Undo,
+    Units,
     WeekChange,
     Weekday,
+    WeightUnit,
 )
 from run_app.plan import ZONE_OF, merged, week_of
 from run_app.recovery import block_start, recovery_block
@@ -96,6 +101,8 @@ from tests.fakes import (
     FakeDisruptionStore,
     FakePlanBuildStore,
     FakePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
     FakeWeeklyReviewStore,
     a_run,
     a_strength,
@@ -107,12 +114,14 @@ from tests.plans import (
     RACE_A,
     RACE_B,
     STARTS_ON,
+    TEMPLATE,
     ZONES,
     day,
     design_plan,
     maintenance_plan,
     race,
 )
+from tests.test_disruptions import HALF_RESULT
 
 if TYPE_CHECKING:
     from run_app.managers.plans import PlanBuildStore
@@ -2534,3 +2543,45 @@ def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_complet
         plans, FakeActivityLookup(), today=lambda: day(1, 4), now=lambda: AT, disruptions=store
     ).link()
     assert _active(plans).sessions[1].state is SessionState.SKIPPED
+
+
+def test_an_edit_of_a_started_disruption_never_writes_its_past_days(
+    migrated_engine: Engine,
+) -> None:
+    (builds, plans, _), store, plan = _disrupted(migrated_engine, sql=True)
+    settings = FakeSettingsStore()
+    settings.template, settings.units = TEMPLATE, Units(DistanceUnit.MILES, WeightUnit.POUNDS)
+    today = [BEFORE_WEEK_1]
+    manager = DisruptionManager(
+        store,
+        plans,
+        builds=builds,
+        zones=PaceZoneManager(
+            FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: BEFORE_WEEK_1, lambda: AT
+        ),
+        settings=SettingsManager(settings),
+        today=lambda: today[0],
+        now=lambda: AT,
+    )
+    saved = manager.add(WEEK_1)
+    # On Thursday: Tuesday's reduced run is linked, Wednesday's was missed.
+    today[0] = day(1, 3)
+    run = _ran(1, day(1, 1), 7000)
+    SqlActivityStore(migrated_engine).upsert([run])
+    tuesday, wednesday = _active(plans).sessions[:2]
+    ran = replace(tuesday, state=SessionState.COMPLETED, activity=run)
+    plans.save_links(plan.id, [ran, replace(wednesday, state=SessionState.MISSED)], [])
+    past = "SELECT * FROM plan_session WHERE on_date < '2026-12-10' ORDER BY id"
+    with migrated_engine.connect() as connection:
+        before = connection.execute(text(past)).all()
+
+    manager.edit(1, replace(saved.disruption, ends_on=day(1, 3)))
+    manager.edit(1, replace(saved.disruption, ends_on=day(1, 3), mode=DisruptionMode.OFF))
+
+    with migrated_engine.connect() as connection:
+        assert connection.execute(text(past)).all() == before
+    assert [s.state for s in _active(plans).sessions[:3]] == [
+        SessionState.COMPLETED,
+        SessionState.MISSED,
+        SessionState.SKIPPED,
+    ]

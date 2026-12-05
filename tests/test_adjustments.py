@@ -4090,6 +4090,19 @@ def test_only_the_sessions_of_the_weeks_near_a_disruption_are_movable() -> None:
     assert {s.on for s in request.movable} == {day(3, 0), day(3, 2), day(3, 5)}
 
 
+def test_an_error_near_a_disruption_fails_the_row_and_the_rule_changes_stay() -> None:
+    adjust = Adjust(RuntimeError("bug"))
+    saved = _saved(adjust)
+    ruled = list(adjust.plans.plans)
+
+    adjust.manager.propose_near_disruption(saved.proposal_row_id or 0)
+
+    failed = adjust.store.get(saved.proposal_row_id or 0)
+    assert failed is not None
+    assert (failed.status, failed.reason) == (AdjustmentStatus.FAILED, UNEXPECTED)
+    assert adjust.plans.plans == ruled
+
+
 def test_a_rejected_proposal_near_a_disruption_leaves_the_rule_changes() -> None:
     adjust = Adjust(_fake(lambda: adjust), _monday_to_friday(lambda: adjust))
     saved = _saved(adjust)

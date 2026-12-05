@@ -889,6 +889,7 @@ def test_the_guardrail_values(client: TestClient) -> None:
     assert limits["long_run_share_max"] == pytest.approx(1 / 3)
     assert limits["taper_weeks"][1] == {"max_distance_m": 21_100, "weeks": 3}
     assert (limits["weekly_target_match"], limits["light_quality_share_max"]) == (0.1, 0.2)
+    assert (limits["disruption_max_days"], limits["disruption_proposal_min_days"]) == (28, 4)
     assert limits["maintenance_lifts"] == MAINTENANCE_LIFTS
 
 
