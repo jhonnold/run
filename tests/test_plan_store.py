@@ -1505,6 +1505,31 @@ def test_a_weekly_review_extends_a_window_stored_as_2_as_the_default_window(
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_weekly_review_leaves_a_waiting_proposal_and_its_sessions_as_they_were(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _review_stores(migrated_engine, sql=sql)
+    plan, review = _reviewed(migrated_engine, stores)
+    reviews = stores[2]
+    adjustment = reviews.start(MISSED, plan.id, AT)
+    assert adjustment is not None
+    reviews.wait(adjustment, *_shorter_long_run(plan, SessionMove(2, Weekday.FRIDAY)), REASON)
+    waiting = reviews.waiting()
+
+    reviews.extend(review, plan.id, None, 4, added=_week_3_and_4(), reason="Weeks 3 and 4.")
+
+    assert reviews.waiting() == waiting
+    held = {s.id for c in waiting[0].changes for s in (c.before, c.after) if s is not None}
+    after = _active(stores[1])
+    assert [s for s in after.sessions if s.id in held] == [s for s in plan.sessions if s.id in held]
+    # The window moved to week 4, and the proposal still applies.
+    reviews.approve(adjustment)
+    approved = reviews.get(adjustment)
+    assert approved is not None
+    assert approved.status is AdjustmentStatus.APPROVED
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_a_weekly_review_extends_no_maintenance_plan(migrated_engine: Engine, *, sql: bool) -> None:
     """A maintenance plan with empty weeks 3 and 4: only an event plan has a window that slides."""
     builds, plans, reviews = _review_stores(migrated_engine, sql=sql)
