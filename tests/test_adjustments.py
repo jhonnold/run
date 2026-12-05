@@ -1461,6 +1461,28 @@ def test_a_reject_with_a_note_starts_one_new_proposal_that_reads_the_note() -> N
     assert len(adjust.store.list()) == 3
 
 
+def test_a_minor_new_proposal_after_a_reject_applies_at_once() -> None:
+    moved = AdjustmentProposal((SessionMove(1, FRI),), "Moved instead.")
+    adjust, row = _waiting(HOLD, moved)
+
+    follow_up = adjust.manager.reject(row.id, "Do not cut it").follow_up_id
+    assert follow_up is not None
+    adjust.manager.propose_again(follow_up)
+
+    new = adjust.store.get(follow_up)
+    assert new is not None
+    assert (new.status, new.kind, new.reason, new.follows_id) == (
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        "Moved instead.",
+        row.id,
+    )
+    assert adjust.manager.waiting() == ()
+    assert adjust.plans.plans != adjust.before
+    [change] = new.changes
+    assert change.after in adjust.plans.plans[0].sessions
+
+
 def test_a_note_cannot_make_a_change_that_code_refuses() -> None:
     longer = AdjustmentProposal((), "As asked.", (SessionEdit(3, 16e3 + 20 * MILE_M),))
     adjust, row = _waiting(HOLD, longer, longer, longer)
