@@ -83,5 +83,13 @@ describe("HealthChart", () => {
     expect(
       screen.getByRole("img", { name: "Weight · kg over 2 days" }),
     ).toBeInTheDocument();
+
+    render(
+      <HealthChart signal="body_battery" series={series(74, 81)} unit="kg" />,
+    );
+
+    expect(
+      screen.getByRole("img", { name: "Body battery · highest over 2 days" }),
+    ).toBeInTheDocument();
   });
 });

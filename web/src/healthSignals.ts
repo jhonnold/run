@@ -39,7 +39,7 @@ export const CHART_LABELS: Record<ChartSignal, string> = {
   hrv: "HRV · ms",
   resting_hr: "Resting HR · bpm",
   sleep: "Sleep · hours",
-  body_battery: "Body battery at wake",
+  body_battery: "Body battery · highest",
   stress: "Stress · daily avg",
   steps: "Steps",
   vo2_max: "VO2 max",
