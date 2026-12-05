@@ -17,7 +17,7 @@ import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
-import { triggerText } from "./Adjustments";
+import { waitingTitle } from "./Adjustments";
 import { useBuild } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
@@ -173,7 +173,7 @@ export function Today({
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {/* The proposal that expires first, beside today's session on a desk. */}
-      {plan !== null && <WaitingCards titleOf={triggerText} max={1} />}
+      {plan !== null && <WaitingCards titleOf={waitingTitle} max={1} />}
       {plan !== null && (
         <TodaySession plan={plan} zones={zones} unit={units.distance} />
       )}

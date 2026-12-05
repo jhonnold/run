@@ -90,6 +90,17 @@ export function triggerText(adjustment: Adjustment): string {
   return adjustment.undoesId === null ? text : `Undo · ${text}`;
 }
 
+/** The title of a waiting proposal: "Disruption added: Mon Dec 14 to Fri Dec 18, Travel
+ * (reduced)" for one near a disruption, else what fired. */
+export function waitingTitle(adjustment: Adjustment): string {
+  const { disruption } = adjustment;
+  if (adjustment.trigger !== "disruption" || disruption === null) {
+    return triggerText(adjustment);
+  }
+  const end = disruption.endsOn === null ? "" : ` to ${day(disruption.endsOn)}`;
+  return `Disruption added: ${day(disruption.startsOn)}${end}, ${disruption.reason} (${disruption.mode})`;
+}
+
 function firedText(adjustment: Adjustment): string {
   const { trigger, triggerOn, triggerRunType } = adjustment;
   const run =
@@ -562,7 +573,7 @@ export function Adjustments({
         />
       )}
 
-      <WaitingCards titleOf={triggerText} />
+      <WaitingCards titleOf={waitingTitle} />
 
       <section aria-label="Adjustment log" className="card card--flush">
         <div className="toolbar adjustment-toolbar">

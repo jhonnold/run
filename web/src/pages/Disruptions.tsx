@@ -1,13 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
-import type { Disruption, DisruptionList, DisruptionsClient } from "../api";
+import type {
+  DeletedDisruption,
+  Disruption,
+  DisruptionList,
+  DisruptionsClient,
+} from "../api";
 import { formatDay, formatMonthDay } from "../format";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
-import { DisruptionDialog } from "./DisruptionDialog";
+import { DeleteDisruptionDialog, DisruptionDialog } from "./DisruptionDialog";
 import { waitingCardId } from "./WaitingCard";
 
 /** How often the page reads the disruptions while Claude drafts a proposal for one. */
@@ -106,12 +111,22 @@ function proposalText({ proposal }: Disruption): ReactNode {
   }
 }
 
+/** "Deleted: 4 sessions came back as they were, 1 changed since stays as before." */
+function deletedText({ restored, kept }: DeletedDisruption): string {
+  const back = `${String(restored)} ${restored === 1 ? "session" : "sessions"} came back as they were`;
+  return kept === 0
+    ? `Deleted: ${back}.`
+    : `Deleted: ${back}, ${String(kept)} changed since ${kept === 1 ? "stays" : "stay"} as before.`;
+}
+
 function DisruptionCard({
   disruption,
   today,
+  actions,
 }: {
   disruption: Disruption;
   today: string;
+  actions: ReactNode;
 }): ReactElement {
   const mode = MODE_NAMES[disruption.mode];
   const status = proposalText(disruption);
@@ -134,6 +149,7 @@ function DisruptionCard({
         {changedText(disruption)}.
       </p>
       {status !== null && <p role="status">{status}</p>}
+      <div className="disruption-actions">{actions}</div>
     </section>
   );
 }
@@ -254,7 +270,18 @@ export function Disruptions({
   const [version, setVersion] = useState(0);
   const [params, setParams] = useSearchParams();
   const [clicked, setClicked] = useState(false);
+  const waitId = useId();
   const adding = clicked || params.get("add") === "1";
+  const [changing, setChanging] = useState<{
+    kind: "edit" | "delete";
+    disruption: Disruption;
+  } | null>(null);
+  const [deleted, setDeleted] = useState<DeletedDisruption | null>(null);
+  const changed = (): void => {
+    setChanging(null);
+    setVersion((v) => v + 1);
+    refresh();
+  };
 
   useEffect(() => {
     let active = true;
@@ -306,12 +333,21 @@ export function Disruptions({
           <button
             type="button"
             className="button button--primary"
+            disabled={state.kind !== "ready"}
+            aria-describedby={state.kind === "ready" ? undefined : waitId}
             onClick={() => {
               setClicked(true);
             }}
           >
             Add disruption
           </button>
+          {state.kind !== "ready" && (
+            <span id={waitId} className="hint">
+              {state.kind === "loading"
+                ? "Loading the disruptions."
+                : "The list did not load. Reload the page to add a disruption."}
+            </span>
+          )}
         </div>
       </header>
       {state.kind === "error" && (
@@ -330,7 +366,40 @@ export function Disruptions({
           {/* Other hard inputs (a sick entry, a niggle) put their cards first in this row. */}
           <div className="disruption-cards">
             {open.map((d) => (
-              <DisruptionCard key={d.id} disruption={d} today={today} />
+              <DisruptionCard
+                key={d.id}
+                disruption={d}
+                today={today}
+                actions={
+                  // A sick entry changes from its own entry, not here.
+                  d.mode !== "sick" && (
+                    <>
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() => {
+                          setDeleted(null);
+                          setChanging({ kind: "edit", disruption: d });
+                        }}
+                      >
+                        Edit
+                      </button>
+                      {d.state === "upcoming" && (
+                        <button
+                          type="button"
+                          className="button button--danger"
+                          onClick={() => {
+                            setDeleted(null);
+                            setChanging({ kind: "delete", disruption: d });
+                          }}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </>
+                  )
+                }
+              />
             ))}
             {open.length === 0 && (
               <section className="card" aria-label="Upcoming disruption">
@@ -339,6 +408,11 @@ export function Disruptions({
               </section>
             )}
           </div>
+          {deleted !== null && (
+            <p role="status" className="card waiting-asked">
+              {deletedText(deleted)}
+            </p>
+          )}
           <Timeline disruptions={all} today={today} />
           <History rows={ended.map(historyRow)} />
           {adding && (
@@ -355,6 +429,30 @@ export function Disruptions({
                 setParams({}, { replace: true });
                 setVersion((v) => v + 1);
                 refresh();
+              }}
+            />
+          )}
+          {changing?.kind === "edit" && (
+            <DisruptionDialog
+              client={client}
+              limits={state.list.limits}
+              editing={changing.disruption}
+              onClose={() => {
+                setChanging(null);
+              }}
+              onSaved={changed}
+            />
+          )}
+          {changing?.kind === "delete" && (
+            <DeleteDisruptionDialog
+              client={client}
+              disruption={changing.disruption}
+              onClose={() => {
+                setChanging(null);
+              }}
+              onDeleted={(result) => {
+                setDeleted(result);
+                changed();
               }}
             />
           )}
