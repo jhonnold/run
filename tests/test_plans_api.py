@@ -1,4 +1,5 @@
 import json
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Generator, Iterator, Mapping
 from contextlib import contextmanager
@@ -84,6 +85,7 @@ from run_app.plan import (
     with_tune_ups,
 )
 from run_app.recovery import block_start, recovery_block
+from run_app.weekly_review import reviewed_monday
 from tests.fakes import a_run, a_strength
 from tests.plans import (
     GEAR,
@@ -808,6 +810,44 @@ def test_the_app_fails_an_adjustment_that_a_restart_stopped_and_starts_none_itse
 
     [row] = store.list()
     assert (row.status, row.reason) == (AdjustmentStatus.FAILED, RESTARTED)
+
+
+def test_the_app_reviews_the_latest_week_at_startup_one_time_when_the_job_is_on(
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan starts on the Monday of the latest Sunday 20:00 of the real clock."""
+    monday = reviewed_monday(datetime.now())  # noqa: DTZ005 - the review's local time
+    shift = monday - STARTS_ON
+    plan = design_plan()
+    started = Proposal(
+        tuple(replace(w, starts_on=w.starts_on + shift) for w in plan.weeks),
+        tuple(replace(s, on=s.on + shift) for s in plan.sessions),
+        tuple(replace(s, on=s.on + shift) for s in plan.lifts),
+    )
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    plans = SqlPlanStore(migrated_engine)
+    plans.approve(plans.add_pending(build.id, started, monday, 24 * MILE_M, NOW).id, NOW)
+    SqlResultStore(migrated_engine).save(RESULT, NOW)
+    store = SqlAdjustmentStore(migrated_engine)
+
+    def reviews() -> list[date | None]:
+        """The week of each finished review."""
+        rows = [a for a in store.list() if a.trigger is TriggerKind.WEEKLY_REVIEW]
+        return [a.trigger_on for a in rows if a.status is not AdjustmentStatus.RUNNING]
+
+    # Tests turn the weekly review job off.
+    with TestClient(build_app()):
+        pass
+    assert reviews() == []
+    monkeypatch.setenv("RUN_WEEKLY_REVIEW_JOB", "1")
+    for _ in range(2):
+        with TestClient(build_app()):
+            for _ in range(100):
+                if reviews():
+                    break
+                time.sleep(0.05)
+
+    assert reviews() == [monday + timedelta(days=6)]
 
 
 def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(

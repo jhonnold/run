@@ -80,3 +80,9 @@ def recovery_job() -> bool:
     """Whether the app starts the recovery block and the maintenance plan after it on its own,
     checked every minute. Tests turn it off with `0`."""
     return os.environ.get("RUN_RECOVERY_JOB", "1") != "0"
+
+
+def weekly_review_job() -> bool:
+    """Whether the app runs the weekly review each Sunday at 20:00 and at the next start. Tests
+    turn it off with `0`."""
+    return os.environ.get("RUN_WEEKLY_REVIEW_JOB", "1") != "0"

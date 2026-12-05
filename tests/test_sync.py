@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -25,11 +26,13 @@ from run_app.managers.poller import (
     ADJUST_SECONDS,
     CHECK_SECONDS,
     LINK_SECONDS,
+    REVIEW_SECONDS,
     adjust_plan,
     advance_plans,
     link_sessions,
     poll_garmin,
     poll_hevy,
+    review_weekly,
 )
 from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
 from run_app.models import (
@@ -373,9 +376,23 @@ def test_the_hevy_send_keeps_running_after_any_error(caplog: pytest.LogCaptureFi
     assert "The Hevy send failed" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("job", "seconds", "message"),
+    [
+        (adjust_plan, ADJUST_SECONDS, "Checking the triggers failed"),
+        (review_weekly, REVIEW_SECONDS, "The weekly review failed"),
+    ],
+    ids=["adjustment", "weekly review"],
+)
 def test_the_adjustment_job_checks_first_and_keeps_checking_after_any_error(
     caplog: pytest.LogCaptureFixture,
+    job: Callable[
+        [Callable[[], None], Callable[[float], Awaitable[None]]], Coroutine[None, None, None]
+    ],
+    seconds: int,
+    message: str,
 ) -> None:
+    """The weekly review job runs the same way: first at startup, then every minute."""
     checker = FakeLinker(RuntimeError("a bug"))
     waits: list[float] = []
 
@@ -385,11 +402,11 @@ def test_the_adjustment_job_checks_first_and_keeps_checking_after_any_error(
             raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(adjust_plan(checker.link, sleep))
+        asyncio.run(job(checker.link, sleep))
 
     assert checker.calls == 2
-    assert waits == [ADJUST_SECONDS] * 2
-    assert caplog.messages == ["Checking the triggers failed"] * 2
+    assert waits == [seconds] * 2
+    assert caplog.messages == [message] * 2
 
 
 def test_the_poller_marks_the_end_of_each_poll_even_one_that_fails() -> None:
@@ -448,14 +465,26 @@ def test_with_no_garmin_poll_the_recovery_job_advances_at_once() -> None:
     assert calls == ["advance"]
 
 
+@pytest.mark.parametrize(
+    ("name", "switch"),
+    [
+        ("RUN_RECOVERY_JOB", config.recovery_job),
+        ("RUN_WEEKLY_REVIEW_JOB", config.weekly_review_job),
+    ],
+)
 @pytest.mark.parametrize(("value", "on"), [(None, True), ("1", True), ("0", False)])
 def test_the_recovery_job_is_on_unless_turned_off(
-    monkeypatch: pytest.MonkeyPatch, value: str | None, *, on: bool
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    switch: Callable[[], bool],
+    value: str | None,
+    *,
+    on: bool,
 ) -> None:
-    """Tests turn it off."""
-    assert not config.recovery_job()
-    monkeypatch.delenv("RUN_RECOVERY_JOB")
+    """Tests turn it off, and the weekly review job too."""
+    assert not switch()
+    monkeypatch.delenv(name)
     if value is not None:
-        monkeypatch.setenv("RUN_RECOVERY_JOB", value)
+        monkeypatch.setenv(name, value)
 
-    assert config.recovery_job() is on
+    assert switch() is on
