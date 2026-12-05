@@ -90,6 +90,7 @@ class GeneratedProposer:
     `weekly_target`, in week 4.
 
     The detail window runs to `request.detail_through` for a rebuild of a plan that stores one.
+    In it, the event week has easy runs before the event day only, and no lift on or after it.
     """
 
     def __init__(self, *, retry: bool = False) -> None:
@@ -104,9 +105,20 @@ class GeneratedProposer:
         broken = max(last, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
         races = event.tune_ups
-        sessions = [s for week in weeks[:last] for s in _sessions(request, week, races)]
+        sessions = [
+            s
+            for week in weeks[:last]
+            for s in (
+                _event_week(request, week, event)
+                if week.number == request.weeks
+                else _sessions(request, week, races)
+            )
+        ]
         hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}
-        race_days = {race.run_on for race in races}
+        # No lift on a race day, nor on or after the event day.
+        race_days = {race.run_on for race in races} | {
+            event.run_on + timedelta(days=n) for n in range(7)
+        }
         lifts = [
             _lifts(request, week, hard_or_long, race_days if week.number <= last else ())
             for week in weeks
@@ -303,6 +315,23 @@ def _sessions(
     if long_m:
         runs.append(RunSession(long_day, RunType.LONG, long_m, ZONE_OF[RunType.LONG]))
     return sorted(runs, key=lambda s: s.on)
+
+
+def _event_week(request: ProposalRequest, week: SkeletonWeek, event: Event) -> list[RunSession]:
+    """Easy runs on the run days before the event day. They share the week's volume less the
+    event, each within the session length; none when the event fills the week."""
+    days = [
+        on
+        for on in (week.starts_on + timedelta(days=n) for n in range(7))
+        if on < event.run_on and list(Weekday)[on.weekday()] in request.template.run_days
+    ]
+    left = week.volume_m - event.distance_m
+    if not days or left <= 0:
+        return []
+    each = min(
+        left / len(days), _meters(request, request.template.max_session_min, PaceZoneName.EASY)
+    )
+    return [RunSession(on, RunType.EASY, each, ZONE_OF[RunType.EASY]) for on in days]
 
 
 def _maintenance(request: ProposalRequest, *, broken: bool) -> Proposal:
