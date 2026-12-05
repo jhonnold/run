@@ -1577,13 +1577,17 @@ def test_the_weeks_that_a_review_adds_get_the_limits_of_an_open_niggle(path: str
     assert not [s for s in added if breaks(s, from_today((ACHILLES_7,), day(2, 6)), zones)]
 
 
-def _disrupted_meanwhile(weekly: Weekly, off: Disruption) -> None:
-    weekly.disruptions.rows.append(off)
+def _disrupted_meanwhile(weekly: Weekly, off: Disruption, *, niggle: bool = False) -> None:
+    if niggle:
+        weekly.niggles.rows.append(ACHILLES_7)
+    else:
+        weekly.disruptions.rows.append(off)
 
 
+@pytest.mark.parametrize("niggle", [False, True], ids=["disruption", "niggle"])
 @pytest.mark.parametrize("path", ["extend", "roll"])
 def test_a_disruption_saved_while_claude_answers_fails_the_review_and_writes_nothing(
-    path: str,
+    path: str, *, niggle: bool
 ) -> None:
     if path == "extend":
         stores = _stores(None)
@@ -1591,14 +1595,14 @@ def test_a_disruption_saved_while_claude_answers_fails_the_review_and_writes_not
         weekly = Weekly(stores)
         off = Disruption(day(3, 1), day(3, 3), DisruptionMode.OFF, 1, "Travel")
         weekly.window = FakeDuringWindowProposer(
-            lambda: _disrupted_meanwhile(weekly, off), _answer((3, 4))
+            lambda: _disrupted_meanwhile(weekly, off, niggle=niggle), _answer((3, 4))
         )
     else:
         weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
         off = Disruption(day(5, 1), day(5, 2), DisruptionMode.OFF, 1, "Travel")
 
         def answer(request: ProposalRequest) -> Proposal:
-            _disrupted_meanwhile(weekly, off)
+            _disrupted_meanwhile(weekly, off, niggle=niggle)
             return GeneratedProposer().propose(request)
 
         weekly.proposer = FakeAnsweringProposer(answer)
