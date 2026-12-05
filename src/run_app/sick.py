@@ -28,6 +28,7 @@ from run_app.units import meters_per
 FUTURE_START = "Pick a start date up to today."
 OLD_START = f"Pick a start date in the last {SICK_BACKDATE_DAYS} days."
 OPEN = "You are sick since {on}. Mark well again first."
+WELL_TODAY = "You marked well again today. Log sick again from tomorrow."
 
 RAMP_RUN = "Easy, to ramp back after sick"
 """The description of a hard session that the ramp made an easy run."""
@@ -45,13 +46,16 @@ def open_entry(disruptions: Sequence[Disruption]) -> Disruption | None:
 def check_sick(starts_on: date, others: Sequence[Disruption], today: date) -> Disruption:
     """The new sick entry from `starts_on`, open, with no reason. `others` holds the stored
     disruptions. Raise `InvalidDisruptionError` with the sentence of the first problem, and its
-    subclass `DisruptionOverlapError` when it overlaps an ended sick entry."""
+    subclass `DisruptionOverlapError` when it overlaps an ended sick entry, with its own sentence
+    for one that ended today."""
     if starts_on > today:
         raise InvalidDisruptionError(FUTURE_START)
     if starts_on < today - timedelta(days=SICK_BACKDATE_DAYS):
         raise InvalidDisruptionError(OLD_START)
     if (sick := open_entry(others)) is not None:
         raise InvalidDisruptionError(OPEN.format(on=f"{sick.starts_on:%b} {sick.starts_on.day}"))
+    if any(d.mode is DisruptionMode.SICK and d.ends_on == today for d in others):
+        raise DisruptionOverlapError(WELL_TODAY)
     entry = Disruption(starts_on, None, DisruptionMode.SICK)
     if (problem := overlap(entry, others)) is not None:
         raise DisruptionOverlapError(problem)

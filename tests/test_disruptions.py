@@ -78,6 +78,7 @@ from run_app.sick import (
     FUTURE_START,
     OLD_START,
     RAMP_RUN,
+    WELL_TODAY,
     check_sick,
     ramp_changes,
     ramp_reason,
@@ -854,6 +855,8 @@ OPEN = Disruption(day(1, 0), None, SICK_MODE, 3)
         (day(0, 1), (), OLD_START),
         (day(0, 2), (OPEN,), "You are sick since Dec 7. Mark well again first."),
         (day(1, 1), (replace(OPEN, starts_on=day(0, 4), ends_on=day(1, 1)),), "Dec 4 to Dec 8."),
+        # Well again by mistake: the entry that ended today cannot open again.
+        (day(1, 1), (replace(OPEN, ends_on=SICK_DAY),), WELL_TODAY),
         (day(0, 2), (replace(OPEN, starts_on=day(0, 1), ends_on=day(0, 1)),), None),
         (SICK_DAY, (STARTED, WEEK_1, OTHER), None),
     ],
@@ -868,7 +871,8 @@ def test_a_sick_entry_starts_up_to_7_days_back_and_one_is_open_at_most(
     with pytest.raises(InvalidDisruptionError, match=sentence) as raised:
         check_sick(starts_on, others, SICK_DAY)
     # An overlap with an ended sick entry is an overlap, as the store says it.
-    assert isinstance(raised.value, DisruptionOverlapError) == sentence.endswith("Dec 8.")
+    overlaps = sentence.endswith("Dec 8.") or sentence == WELL_TODAY
+    assert isinstance(raised.value, DisruptionOverlapError) == overlaps
 
 
 def test_two_open_sick_entries_overlap_and_an_open_one_ends_today_as_of_today() -> None:
