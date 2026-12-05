@@ -183,7 +183,11 @@ export function RejectDialog({
 
   return (
     <Frame title="Reject this change?" close={close}>
-      <p className="muted">The plan stays as it was.</p>
+      <p className="muted">
+        {adjustment.trigger === "disruption"
+          ? "The rule changes in the range stay. Only Claude's changes to the weeks near it go."
+          : "The plan stays as it was."}
+      </p>
       <div className="field">
         <label htmlFor={`${id}-note`}>
           Why? (optional, sent with a new request)

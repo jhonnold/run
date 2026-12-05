@@ -62,6 +62,16 @@ export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
         >
           Ask for an adjustment
         </button>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            onClose();
+            void navigate("/disruptions?add=1");
+          }}
+        >
+          Add a disruption
+        </button>
       </div>
     </div>
   );

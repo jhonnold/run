@@ -10648,4 +10648,119 @@ describe("Disruptions", () => {
     expect(list).toHaveBeenCalledTimes(3);
     expect(refresh).toHaveBeenCalledTimes(reads + 1);
   });
+
+  it("edits an active disruption but deletes only one that has not started, and leaves a sick entry alone", async () => {
+    let listed = [
+      ACTIVE,
+      TRAVEL,
+      {
+        ...TRAVEL,
+        id: 9,
+        mode: "sick" as const,
+        startsOn: "2027-01-04",
+        endsOn: null,
+      },
+    ];
+    const remove = vi.fn(() => {
+      listed = [ACTIVE];
+      return Promise.resolve({ restored: 3, kept: 1 });
+    });
+    const list = vi.fn(() =>
+      Promise.resolve({ disruptions: listed, limits: DISRUPTION_LIMITS }),
+    );
+    renderAt("/disruptions", {
+      disruptions: disruptionsWith([], { list, remove }),
+    });
+
+    const active = await screen.findByRole("region", {
+      name: "Active disruption",
+    });
+    const cards = screen.getAllByRole("region", {
+      name: "Upcoming disruption",
+    });
+    expect(cards).toHaveLength(2);
+    const [upcoming, sick] = cards as [HTMLElement, HTMLElement];
+    expect(
+      within(active)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Edit"]);
+    expect(
+      within(upcoming)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Edit", "Delete"]);
+    expect(within(sick).queryAllByRole("button")).toEqual([]);
+    expect(sick).toHaveTextContent("since Mon Jan 4");
+
+    fireEvent.click(within(active).getByRole("button", { name: "Edit" }));
+    const edit = screen.getByRole("dialog", { name: "Edit the disruption" });
+    expect(within(edit).getByLabelText("From")).toBeDisabled();
+    expect(within(edit).getByRole("radio", { name: /Off/ })).toBeChecked();
+    fireEvent.click(within(edit).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(upcoming).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Delete this disruption?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(
+      await screen.findByText(
+        "Deleted: 3 sessions came back as they were, 1 changed since stays as before.",
+      ),
+    ).toBeVisible();
+    expect(remove).toHaveBeenCalledWith(7);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText(/Travel/)).toBeNull();
+    });
+  });
+
+  it("opens the dialog from the phone menu", async () => {
+    renderAt("/");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a disruption" }));
+
+    expect(
+      await screen.findByRole("dialog", { name: "Add a disruption" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Disruptions" }),
+    ).toBeVisible();
+  });
+
+  it("titles the waiting proposal near a disruption by it, and says on reject that the rule changes stay", async () => {
+    const near: Adjustment = {
+      ...WAITING,
+      trigger: "disruption",
+      triggerOn: "2026-12-14",
+      triggerRunType: null,
+      facts: null,
+      disruption: {
+        startsOn: "2026-12-14",
+        endsOn: "2026-12-18",
+        mode: "reduced",
+        reason: "Travel",
+      },
+    };
+    renderAt("/adjustments", { waiting: waitingWith([near]) });
+
+    const card = await screen.findByRole("region", {
+      name: "Adjustment waiting for approval",
+    });
+    expect(
+      within(card).getByRole("heading", {
+        name: "Disruption added: Mon Dec 14 to Fri Dec 18, Travel (reduced)",
+      }),
+    ).toBeVisible();
+    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
+
+    expect(
+      screen.getByRole("dialog", { name: "Reject this change?" }),
+    ).toHaveTextContent(
+      "The rule changes in the range stay. Only Claude's changes to the weeks near it go.",
+    );
+  });
 });
