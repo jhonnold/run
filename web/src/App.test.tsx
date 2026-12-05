@@ -11087,3 +11087,133 @@ describe("Health page", () => {
     expect(screen.queryAllByRole("img")).toHaveLength(0);
   });
 });
+
+describe("Health strip", () => {
+  it.each([
+    ["no plan", NO_PLANS, "Today"],
+    ["an active plan", PLAN_PLANS, "Spring Half"],
+  ])(
+    "shows the latest health signals on Today with %s",
+    async (_, plans, title) => {
+      const calls: number[] = [];
+      renderAt("/", {
+        plans: plansWith(plans),
+        healthSignals: healthSignalsWith({}, calls),
+      });
+
+      const strip = await screen.findByRole("region", {
+        name: "Health signals",
+      });
+      expect(
+        await screen.findByRole("heading", { level: 1, name: title }),
+      ).toBeInTheDocument();
+      expect(strip).toHaveTextContent("Health signals · last 14 days");
+      expect(within(strip).getAllByRole("listitem")).toHaveLength(6);
+      expect(tile(strip, "Weight")).toHaveTextContent(
+        "Weight172.4 lb7-day avg 172.4 · BMI 24.1",
+      );
+      expect(calls).toEqual([14]);
+
+      fireEvent.click(
+        within(strip).getByRole("link", { name: "All health signals" }),
+      );
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Health" }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("shows weight in kilograms when the runner set them", async () => {
+    renderAt("/", {
+      healthSignals: healthSignalsWith(),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    const strip = await screen.findByRole("region", { name: "Health signals" });
+    await waitFor(() => {
+      expect(within(tile(strip, "Weight")).getByText("kg")).toBeInTheDocument();
+    });
+    expect(within(tile(strip, "Weight")).getByText("78.2")).toBeInTheDocument();
+  });
+
+  it("breaks a line at a day with no value, and shows — with no value in 7 days", async () => {
+    renderAt("/", {
+      healthSignals: healthSignalsWith({
+        values: { hrv: null },
+        gaps: { resting_hr: [5], weight: [1, 3, 5, 7, 9, 11, 13] },
+      }),
+    });
+
+    const strip = await screen.findByRole("region", { name: "Health signals" });
+    expect(tile(strip, "HRV")).toHaveTextContent("HRV—No value in 7 days");
+    const line = tile(strip, "Resting HR").querySelector("path");
+    expect(line?.getAttribute("d")?.match(/M/g)).toHaveLength(2);
+    // A weight every other day has no line, so each value is a dot.
+    const [, dots] = tile(strip, "Weight").querySelectorAll("path");
+    expect(dots?.getAttribute("d")?.match(/M/g)).toHaveLength(7);
+  });
+
+  it("says when no health signals have synced yet, and when a read failed, with no alert", async () => {
+    renderAt("/", {
+      healthSignals: healthSignalsWith({
+        values: NO_HEALTH_VALUES,
+        sync: { state: "never", lastSyncedAt: null, error: null },
+      }),
+    });
+
+    const strip = await screen.findByRole("region", { name: "Health signals" });
+    expect(strip).toHaveTextContent(
+      "No health signals yet. They appear after the next Garmin sync.",
+    );
+    expect(within(strip).queryAllByRole("listitem")).toHaveLength(0);
+    cleanup();
+
+    renderAt("/", {
+      healthSignals: healthSignalsWith({
+        sync: {
+          state: "failed",
+          lastSyncedAt: "2026-11-23T12:00:00Z",
+          error: "Garmin rejected the key (401).",
+        },
+      }),
+    });
+
+    const failed = await screen.findByRole("region", {
+      name: "Health signals",
+    });
+    expect(failed).toHaveTextContent(
+      "Health signals could not sync: Garmin rejected the key (401). Last synced Mon, Nov 23.",
+    );
+    expect(within(failed).getAllByRole("listitem")).toHaveLength(6);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("leaves the rest of Today as it is while loading and when the request fails", async () => {
+    renderAt("/");
+
+    expect(
+      await screen.findByRole("region", { name: "No active plan" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Health signals" }),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    let failed = false;
+    renderAt("/", {
+      healthSignals: () => {
+        failed = true;
+        return Promise.reject(new HealthSignalsError("Not reachable."));
+      },
+    });
+
+    expect(
+      await screen.findByRole("region", { name: "No active plan" }),
+    ).toBeInTheDocument();
+    expect(failed).toBe(true);
+    expect(
+      screen.queryByRole("region", { name: "Health signals" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Not reachable.")).not.toBeInTheDocument();
+  });
+});

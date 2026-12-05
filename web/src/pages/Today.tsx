@@ -11,6 +11,7 @@ import type {
   PlansClient,
   PredictionsClient,
 } from "../api";
+import type { HealthSignalsClient } from "../healthSignalsApi";
 import { useFitness } from "../fitness";
 import { formatDay, formatFullDay } from "../format";
 import { useSettings } from "../settings";
@@ -21,6 +22,7 @@ import { waitingTitle } from "./Adjustments";
 import { useBuild } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
+import { HealthStrip } from "./HealthStrip";
 import { LatestActivity, RecentActivities } from "./LatestActivity";
 import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
@@ -42,6 +44,7 @@ interface TodayProps {
   predictions: PredictionsClient;
   paceZones: PaceZonesClient;
   activities: ActivitiesClient;
+  healthSignals: HealthSignalsClient;
 }
 
 /**
@@ -72,6 +75,7 @@ export function Today({
   predictions,
   paceZones,
   activities,
+  healthSignals,
 }: TodayProps): ReactElement {
   const { now, state: sync } = useSync();
   const { units } = useSettings();
@@ -257,6 +261,7 @@ export function Today({
           }}
         />
       )}
+      <HealthStrip client={healthSignals} />
     </div>
   );
 }
