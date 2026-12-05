@@ -395,6 +395,28 @@ class AdjustmentRow(Base):
     """The runner's note with the reject of this adjustment."""
     undoes_id: Mapped[int | None]
     """On an undo row, the adjustment that it puts back. Not a foreign key, as `follows_id`."""
+    disruption_id: Mapped[int | None]
+    """The disruption whose rule changes or proposal the row holds. Not a foreign key: the row
+    stays after a delete of the disruption."""
+
+
+class DisruptionRow(Base):
+    """A disruption that the runner added. A sick entry has no end date. `revision` grows with
+    each change of the dates or the mode. Times are UTC with no offset."""
+
+    __tablename__ = "disruption"
+    __table_args__ = (
+        CheckConstraint("mode IN ('reduced', 'off', 'sick')", name="ck_disruption_mode"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    starts_on: Mapped[date]
+    ends_on: Mapped[date | None]
+    mode: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int]
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
 
 
 class LiftRebuildRow(Base):

@@ -84,6 +84,12 @@ def _range(d: Disruption) -> str:
     return f"{_day(d.starts_on)} to {_day(d.ends_on)}"
 
 
+def overlap(draft: Disruption, others: Sequence[Disruption]) -> str | None:
+    """The sentence for the first of `others` that the draft overlaps. None with none."""
+    other = next((o for o in others if _overlap(draft, o)), None)
+    return None if other is None else OVERLAP.format(range=_range(other))
+
+
 def _overlap(a: Disruption, b: Disruption) -> bool:
     return (a.ends_on is None or b.starts_on <= a.ends_on) and (
         b.ends_on is None or a.starts_on <= b.ends_on
@@ -145,11 +151,9 @@ def _dates(draft: Disruption, editing: Disruption | None, today: date) -> str | 
 
 def _clash(draft: Disruption, others: Sequence[Disruption], event: Event | None) -> str | None:
     """The first other disruption, tune-up race or goal event day in the range."""
-    for other in others:
-        if _overlap(draft, other):
-            return OVERLAP.format(range=_range(other))
-    if event is None:
-        return None
+    problem = overlap(draft, others)
+    if problem is not None or event is None:
+        return problem
     for race in event.tune_ups:
         if inside(draft, race.run_on):
             return TUNE_UP.format(name=race.name, on=_day(race.run_on))

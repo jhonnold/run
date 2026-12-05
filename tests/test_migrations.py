@@ -502,3 +502,33 @@ def test_a_downgrade_to_0023_drops_the_undo_and_keeps_the_rows(database_path: Pa
     assert reasons == ["Cut.", "Put back."]
     assert "undoes_id" not in {c["name"] for c in inspect(engine).get_columns("adjustment")}
     engine.dispose()
+
+
+def test_a_downgrade_to_0024_drops_the_disruptions_and_keeps_the_rows(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0025",
+        """
+        INSERT INTO disruption (starts_on, ends_on, mode, reason, revision, created_at, updated_at)
+            VALUES ('2026-12-14', '2026-12-18', 'reduced', 'Travel', 1, '2026-12-05 18:00:00',
+            '2026-12-05 18:00:00');
+        INSERT INTO adjustment (at, plan_id, trigger, status, reason, tries, failures, changes,
+            disruption_id)
+            VALUES ('2026-12-05 18:00:00', 1, 'disruption', 'applied', 'By rule.', 0, '[]', '[]',
+            1);
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0024")
+        reasons = connection.execute(text("SELECT reason FROM adjustment")).scalars().all()
+
+    assert reasons == ["By rule."]
+    tables = inspect(engine)
+    assert "disruption" not in tables.get_table_names()
+    assert "disruption_id" not in {c["name"] for c in tables.get_columns("adjustment")}
+    engine.dispose()

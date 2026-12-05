@@ -236,3 +236,7 @@ class HandMoveRefusedError(Exception):
 
 class InvalidDisruptionError(Exception):
     """The disruption cannot be saved. The message is the plain sentence for the runner."""
+
+
+class DisruptionNotFoundError(Exception):
+    """No disruption has the id."""
