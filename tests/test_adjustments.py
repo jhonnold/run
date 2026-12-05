@@ -52,6 +52,7 @@ from run_app.errors import (
 )
 from run_app.guardrails import check
 from run_app.managers.adjustments import (
+    BUSY,
     EXPIRED,
     HELD,
     NO_VALID,
@@ -1253,7 +1254,7 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
     with pytest.raises(AdjustmentNotWaitingError):
         store.approve(row.id)
     with pytest.raises(AdjustmentNotWaitingError):
-        store.reject(row.id, "Again", AT)
+        store.reject(row.id, "Again", AT, BUSY)
 
 
 def test_no_other_adjustment_changes_the_sessions_of_a_waiting_proposal() -> None:

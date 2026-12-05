@@ -101,6 +101,7 @@ UNDO_PROBLEMS = {
         "Each session of this adjustment is done or its day has passed. Nothing changed."
     ),
 }
+BUSY = "Another request was running, so the note started no new proposal. Ask again when it ends."
 
 logger = logging.getLogger(__name__)
 
@@ -179,9 +180,10 @@ class AdjustmentStore(Protocol):
         waits."""
         ...
 
-    def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
+    def reject(self, adjustment_id: int, note: str | None, at: datetime, busy: str) -> int | None:
         """Log a waiting adjustment as rejected with the note, and with a note start the one
-        adjustment that answers it, running. Give its id. Raise `AdjustmentNotFoundError` or
+        adjustment that answers it, running. Give its id. While a request runs, the follow-up of
+        a request is skipped at once, with `busy`. Raise `AdjustmentNotFoundError` or
         `AdjustmentNotWaitingError`. The plan never changes."""
         ...
 
@@ -337,7 +339,7 @@ class AdjustmentManager:
             self._refuse(row, REPLACED)
         if first_changed_day(row) <= self._local_now().date():
             self._refuse(row, EXPIRED)
-        follow_up_id = self._store.reject(adjustment_id, cleaned, self._now())
+        follow_up_id = self._store.reject(adjustment_id, cleaned, self._now(), BUSY)
         rejected = self._store.get(adjustment_id)
         if rejected is None:
             raise AdjustmentNotFoundError
