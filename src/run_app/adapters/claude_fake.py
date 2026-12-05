@@ -100,6 +100,10 @@ class GeneratedProposer:
 
     The detail window runs to `request.detail_through` for a rebuild of a plan that stores one.
     In it, the event week has easy runs before the event day only, and no lift on or after it.
+
+    An adjustment moves an easy run, or holds the long run progression after a partial long run.
+    A runner's request reads its text: "nothing" gives no change, "less" shortens a long run (a
+    major adjustment), and any other text moves an easy run (a minor one).
     """
 
     def __init__(self, *, retry: bool = False) -> None:
@@ -178,10 +182,23 @@ class GeneratedProposer:
         try is the valid one.
 
         After a partial long run it holds the long run progression instead: see `_hold`.
+
+        A request, with no trigger, reads its text, "nothing" first: with "nothing" it gives no
+        move and no edit; with "less" it shortens the first long run after today, as `_hold`;
+        any other text moves an easy run as above.
         """
         first = self._retry and request.previous is None and not request.failures
         trigger = request.trigger
-        if trigger.kind is TriggerKind.PARTIAL and trigger.session.run_type is RunType.LONG:
+        ask = (request.ask or "").lower()
+        if trigger is None and "nothing" in ask:
+            return AdjustmentProposal((), "No allowed change answers your request.")
+        if trigger is None and "less" in ask:
+            return _hold(request, first=first, why="after your request, for less load")
+        if (
+            trigger is not None
+            and trigger.kind is TriggerKind.PARTIAL
+            and trigger.session.run_type is RunType.LONG
+        ):
             return _hold(request, first=first)
         run_dates = {s.on for s in request.plan.sessions}
         for number, session in enumerate(request.movable, start=1):
@@ -298,22 +315,26 @@ def _window_weeks(weeks: Sequence[int]) -> str:
     return f"week {weeks[0]}" if len(weeks) == 1 else f"weeks {weeks[0]} to {weeks[-1]}"
 
 
-def _hold(request: AdjustmentRequest, *, first: bool) -> AdjustmentProposal:
+def _hold(
+    request: AdjustmentRequest,
+    *,
+    first: bool,
+    why: str = "after the partial long run, to hold the long run progression",
+) -> AdjustmentProposal:
     """Shorten the first long run after today, other than the partial one, by a tenth: a major
     adjustment that waits for approval. With `retry`, the first try makes it a tenth longer,
     which code refuses."""
+    trigger = request.trigger
+    exclude = None if trigger is None else trigger.session.id
     for number, session in enumerate(request.movable, start=1):
         if (
             isinstance(session, RunSession)
             and session.run_type is RunType.LONG
             and session.on > request.today
-            and session.id != request.trigger.session.id
+            and session.id != exclude
         ):
             share = 1 + HOLD_SHARE if first else 1 - HOLD_SHARE
-            reason = (
-                f"Shortened {session.on:%A %b} {session.on.day}'s long run by a tenth after the "
-                "partial long run, to hold the long run progression."
-            )
+            reason = f"Shortened {session.on:%A %b} {session.on.day}'s long run by a tenth {why}."
             return AdjustmentProposal(
                 (), reason, (SessionEdit(number, session.distance_m * share),)
             )
@@ -321,7 +342,9 @@ def _hold(request: AdjustmentRequest, *, first: bool) -> AdjustmentProposal:
     raise InvalidProposalError(msg)
 
 
-def _trigger_name(trigger: Trigger) -> str:
+def _trigger_name(trigger: Trigger | None) -> str:
+    if trigger is None:
+        return "your request"
     run = f"{trigger.session.run_type} run"
     names = {
         TriggerKind.MISSED: f"missed {run}",
