@@ -735,6 +735,47 @@ def test_the_fake_with_no_free_run_day_has_no_answer() -> None:
         GeneratedProposer().propose_adjustment(request)
 
 
+def _ask(text: str) -> tuple[Plan, AdjustmentRequest]:
+    """The runner's request on the seed plan: no trigger, so no missed session may move."""
+    plan = _seed_plan()
+    movable = movable_sessions(plan, SEED_TODAY, None)
+    request = AdjustmentRequest(plan, None, movable, SEED_TODAY, MILES, SEED_TEMPLATE, ask=text)
+    return plan, request
+
+
+def test_the_fake_answers_a_request_with_a_move_an_edit_or_no_change() -> None:
+    seed = replace(maintenance_context(), template=SEED_TEMPLATE)
+    plan, swap = _ask("Swap Thursday and Friday")
+    moved = apply_proposal(
+        plan, swap.movable, GeneratedProposer().propose_adjustment(swap), SEED_TODAY, MILES
+    )
+
+    assert changed_sessions(plan, moved) == (
+        AdjustedSession(plan.sessions[3], replace(plan.sessions[3], on=day(3, 4))),
+    )
+    assert added_failures(_proposal(plan), moved, seed) == ()
+    assert classify(plan, moved) is AdjustmentKind.MINOR
+
+    _, less = _ask("Less load this week")
+    answer = GeneratedProposer().propose_adjustment(less)
+    shorter = apply_proposal(plan, less.movable, answer, SEED_TODAY, MILES)
+
+    saturday = plan.sessions[5]
+    assert answer.reason == (
+        "Shortened Saturday Dec 26's long run by a tenth after your request, for less load."
+    )
+    assert changed_sessions(plan, shorter) == (
+        AdjustedSession(saturday, replace(saturday, distance_m=pytest.approx(14_400))),
+    )
+    assert added_failures(_proposal(plan), shorter, seed) == ()
+    assert classify(plan, shorter) is AdjustmentKind.MAJOR
+
+    # "Nothing" comes first, so "Nothing less" gives no change.
+    _, nothing = _ask("Nothing less, add a 20 mile run")
+    empty = GeneratedProposer().propose_adjustment(nothing)
+    assert (empty.moves, empty.edits) == ((), ())
+
+
 def _seed_plan_with_partial() -> Plan:
     """The seed plan with a 20 km long run the day before `SEED_TODAY`, linked to a 15 km
     activity: a partial long run, as in the e2e seed. Its weeks follow the sessions."""
@@ -967,6 +1008,7 @@ def test_a_minor_adjustment_applies_at_once_and_its_cause_never_calls_again() ->
     adjust.manager.check()
 
     [request] = adjust.proposer.requests
+    assert request.trigger is not None
     assert (request.trigger.kind, request.trigger.session.on) == (TriggerKind.MISSED, day(1, 2))
     assert request.movable[0] == monday
     [plan] = adjust.plans.plans
@@ -1114,6 +1156,7 @@ def test_a_major_result_waits_with_its_change_and_never_changes_the_plan() -> No
     adjust.manager.check()
 
     [request] = adjust.proposer.requests
+    assert request.trigger is not None
     assert request.trigger.kind is TriggerKind.PARTIAL
     assert adjust.plans.plans == adjust.before
     row = adjust.row()
@@ -1714,6 +1757,8 @@ def test_a_reject_with_a_note_starts_one_new_proposal_that_reads_the_note() -> N
     assert outcome.rejected.reject_note == note
     first, request = adjust.proposer.requests
     assert (request.note, request.rejected) == (note, row.changes)
+    assert request.trigger is not None
+    assert first.trigger is not None
     assert request.trigger.session == first.trigger.session
     assert request.trigger.check == first.trigger.check
     assert request.trigger.check is not None
@@ -2338,6 +2383,8 @@ def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> No
     adjust.manager.check()
 
     first, second = adjust.proposer.requests
+    assert first.trigger is not None
+    assert second.trigger is not None
     assert (first.trigger.session.on, second.trigger.session.on) == (day(1, 2), day(1, 5))
     assert second.plan.sessions[3].on == day(3, 4)
     assert [s.on for s in adjust.plans.plans[0].sessions[3::3]] == [day(3, 4), day(4, 4)]
@@ -2391,6 +2438,7 @@ def test_a_linked_run_far_from_target_fires_and_only_a_hard_session_reads_its_re
 
     [request] = adjust.proposer.requests
     trigger = request.trigger
+    assert trigger is not None
     assert (trigger.kind, trigger.key, trigger.session.on) == (
         TriggerKind.PACE,
         "activity:2",
