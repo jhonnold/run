@@ -8779,12 +8779,16 @@ function hevyWith(
     review = () => Promise.reject(new Error("No lifting session page here.")),
     sendAgain = () =>
       Promise.resolve({ connected: connection.connected, routines: [] }),
+    link = {},
   }: {
     connect?: HevyClient["connect"];
     routines?: RoutineStatus[] | (() => RoutineStatus[]);
     get?: HevyClient["get"];
     review?: HevyClient["review"];
     sendAgain?: HevyClient["sendAgain"];
+    link?: Partial<
+      Pick<HevyClient, "linkChoices" | "linkPreview" | "saveLink">
+    >;
   } = {},
 ): HevyClient & { routineCalls: () => number; keys: string[]; sent: number[] } {
   let calls = 0;
@@ -8808,6 +8812,10 @@ function hevyWith(
       sent.push(sessionId);
       return sendAgain(sessionId);
     },
+    linkChoices: () => Promise.reject(new Error("No Hevy link here.")),
+    linkPreview: () => Promise.reject(new Error("No Hevy link here.")),
+    saveLink: () => Promise.reject(new Error("No Hevy link here.")),
+    ...link,
     routineCalls: () => calls,
     keys,
     sent,

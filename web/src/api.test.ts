@@ -3216,6 +3216,95 @@ describe("the Hevy client", () => {
     await expect(hevyClient.sendAgain(11)).rejects.toThrow(detail);
     await expect(hevyClient.sendAgain(11)).rejects.toBeInstanceOf(HevyError);
   });
+
+  const LIFT = {
+    id: 12,
+    on: "2026-12-03",
+    kind: "lift",
+    run_type: null,
+    description: "Lift A",
+    distance_m: null,
+    state: "completed",
+    manual_link: false,
+  };
+
+  it("reads the choices of a Hevy workout's link as an activity's", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          week_starts_on: "2026-11-30",
+          current_session_id: 12,
+          sessions: [{ session: LIFT, activity_name: "RUN · Lift A" }],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const choices = await hevyClient.linkChoices("a b");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/hevy/workouts/a%20b/link",
+      undefined,
+    );
+    expect(choices.currentSessionId).toBe(12);
+    expect(choices.sessions[0]?.activityName).toBe("RUN · Lift A");
+  });
+
+  it("previews and saves a link of a Hevy workout, its moves first", async () => {
+    const body = {
+      workouts: [{ id: "w-1", title: "RUN · Lift A", session: LIFT }],
+      activities: [],
+      sessions: [{ before: "planned", session: LIFT, activity_name: null }],
+    };
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(body)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const preview = await hevyClient.linkPreview("w-1", 12);
+    const removed = await hevyClient.linkPreview("w-1", null);
+    const saved = await hevyClient.saveLink("w-1", null);
+
+    expect(fetchMock.mock.calls).toEqual([
+      ["/api/hevy/workouts/w-1/link/preview?session_id=12", undefined],
+      ["/api/hevy/workouts/w-1/link/preview", undefined],
+      [
+        "/api/hevy/workouts/w-1/link",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: null }),
+        },
+      ],
+    ]);
+    expect(preview.workouts).toEqual([
+      {
+        id: "w-1",
+        title: "RUN · Lift A",
+        session: {
+          id: 12,
+          on: "2026-12-03",
+          kind: "lift",
+          runType: null,
+          description: "Lift A",
+          distanceM: null,
+          state: "completed",
+          manualLink: false,
+        },
+      },
+    ]);
+    expect(preview.sessions.map((c) => c.before)).toEqual(["planned"]);
+    expect([removed, saved]).toEqual([preview, preview]);
+  });
+
+  it.each([
+    { activities: [], sessions: [] },
+    { workouts: [{ id: 1 }], activities: [], sessions: [] },
+  ])("fails a link preview with a bad body", async (body) => {
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    await expect(hevyClient.linkPreview("w-1", 12)).rejects.toThrow(
+      "The backend returned an invalid response.",
+    );
+  });
 });
 
 describe("disruptionsClient", () => {

@@ -789,7 +789,7 @@ function parseLinkChoice(item: unknown): LinkChoice {
   throw new LinkError(INVALID);
 }
 
-function parseLinkChoices(body: unknown): LinkChoices {
+export function parseLinkChoices(body: unknown): LinkChoices {
   if (
     typeof body === "object" &&
     body !== null &&
@@ -847,7 +847,7 @@ function parseSessionChange(item: unknown): SessionChange {
   throw new LinkError(INVALID);
 }
 
-function parseLinkPreview(body: unknown): LinkPreview {
+export function parseLinkPreview(body: unknown): LinkPreview {
   if (
     typeof body === "object" &&
     body !== null &&
