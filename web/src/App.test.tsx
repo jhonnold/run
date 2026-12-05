@@ -10550,9 +10550,11 @@ describe("Disruptions", () => {
     ).toBeVisible();
     // The page reads the waiting proposals again, so Today and the badge show this one.
     await waitFor(() => {
-      expect(refresh.mock.calls.length).toBeGreaterThan(reads);
+      expect(refresh).toHaveBeenCalledTimes(reads + 1);
     });
+    // Once nothing runs, the page reads neither list again.
     await act(() => vi.advanceTimersByTimeAsync(4000));
     expect(list).toHaveBeenCalledTimes(3);
+    expect(refresh).toHaveBeenCalledTimes(reads + 1);
   });
 });
