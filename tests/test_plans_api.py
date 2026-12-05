@@ -739,7 +739,8 @@ def test_each_session_has_its_linked_activity(client: TestClient, migrated_engin
     SqlActivityStore(migrated_engine).upsert([run, strength])
     build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
     plans = SqlPlanStore(migrated_engine)
-    plan = plans.approve(plans.add_pending(build.id, design_plan(), STARTS_ON, 0, NOW).id, NOW)
+    pending = plans.add_pending(build.id, design_plan(), STARTS_ON, 0, NOW, detail_through=4)
+    plan = plans.approve(pending.id, NOW)
     session, lift = plan.sessions[0], plan.lifts[0]
     plans.save_links(
         plan.id,
@@ -751,6 +752,8 @@ def test_each_session_has_its_linked_activity(client: TestClient, migrated_engin
 
     first_run, *runs = active["sessions"]
     first_lift, *lifts = active["lifts"]
+    # The plan sends the window it stores, not the default of its kind.
+    assert active["detail_through"] == 4
     assert (first_run["state"], first_run["activity"]) == (
         "partial",
         {"garmin_id": 31, "name": "Easy run", "distance_m": 6470.0, "duration_s": 2227.0},
