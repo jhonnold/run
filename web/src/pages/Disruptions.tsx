@@ -9,10 +9,12 @@ import type {
   DisruptionsClient,
 } from "../api";
 import { formatDay, formatMonthDay } from "../format";
+import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
 import { DeleteDisruptionDialog, DisruptionDialog } from "./DisruptionDialog";
+import { SickCard } from "./SickCard";
 import { waitingCardId } from "./WaitingCard";
 
 /** How often the page reads the disruptions while Claude drafts a proposal for one. */
@@ -204,7 +206,7 @@ function Timeline({
                 width: `${String((Math.max(end - start, 1) / span) * 100)}%`,
               }}
             >
-              {d.reason}
+              {d.reason || MODE_NAMES[d.mode]}
             </span>
           );
         })}
@@ -227,12 +229,16 @@ export interface HistoryRow {
 }
 
 function historyRow(d: Disruption): HistoryRow {
+  // A sick entry has no reason, and its rule rows count the ramp too: its days say it.
+  const sick = d.mode === "sick";
   return {
     key: `disruption-${String(d.id)}`,
     kind: MODE_NAMES[d.mode],
     dates: datesText(d),
-    detail: d.reason,
-    changed: changedText(d),
+    detail: sick ? "Sick entry" : d.reason,
+    changed: sick
+      ? `${String(d.days)} ${d.days === 1 ? "day" : "days"}`
+      : changedText(d),
   };
 }
 
@@ -266,6 +272,7 @@ export function Disruptions({
 }): ReactElement {
   const today = isoDate(useSync().now);
   const { refresh } = useWaiting();
+  const { sick, version: sickVersion, open: openEntry } = useSick();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [version, setVersion] = useState(0);
   const [params, setParams] = useSearchParams();
@@ -303,7 +310,7 @@ export function Disruptions({
     return () => {
       active = false;
     };
-  }, [client, version]);
+  }, [client, version, sickVersion]);
 
   // While Claude drafts a proposal, read the list again; at its end, read the proposals that wait.
   const all = state.kind === "ready" ? state.list.disruptions : [];
@@ -319,7 +326,8 @@ export function Disruptions({
     };
   }, [drafting, refresh]);
 
-  const open = all.filter((d) => d.state !== "ended");
+  // The open sick entry shows as its own card.
+  const open = all.filter((d) => d.state !== "ended" && d.mode !== "sick");
   const ended = all.filter((d) => d.state === "ended").reverse();
   return (
     <>
@@ -330,6 +338,17 @@ export function Disruptions({
         </div>
         {/* Room for the entries of other hard inputs, such as a sick entry or a niggle. */}
         <div className="disruption-actions">
+          {sick !== null && sick.open === null && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                openEntry("sick");
+              }}
+            >
+              Log sick
+            </button>
+          )}
           <button
             type="button"
             className="button button--primary"
@@ -366,43 +385,41 @@ export function Disruptions({
           </p>
           {/* Other hard inputs (a sick entry, a niggle) put their cards first in this row. */}
           <div className="disruption-cards">
+            <SickCard />
             {open.map((d) => (
               <DisruptionCard
                 key={d.id}
                 disruption={d}
                 today={today}
                 actions={
-                  // A sick entry changes from its own entry, not here.
-                  d.mode !== "sick" && (
-                    <>
+                  <>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => {
+                        setDeleted(null);
+                        setChanging({ kind: "edit", disruption: d });
+                      }}
+                    >
+                      Edit
+                    </button>
+                    {d.state === "upcoming" && (
                       <button
                         type="button"
-                        className="button"
+                        className="button button--danger"
                         onClick={() => {
                           setDeleted(null);
-                          setChanging({ kind: "edit", disruption: d });
+                          setChanging({ kind: "delete", disruption: d });
                         }}
                       >
-                        Edit
+                        Delete
                       </button>
-                      {d.state === "upcoming" && (
-                        <button
-                          type="button"
-                          className="button button--danger"
-                          onClick={() => {
-                            setDeleted(null);
-                            setChanging({ kind: "delete", disruption: d });
-                          }}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </>
-                  )
+                    )}
+                  </>
                 }
               />
             ))}
-            {open.length === 0 && (
+            {open.length === 0 && (sick?.open ?? null) === null && (
               <section className="card" aria-label="Upcoming disruption">
                 <span className="label">Upcoming</span>
                 <p className="muted">No disruption is active or upcoming.</p>

@@ -401,7 +401,12 @@ export function DetailWindow({
                         <span className="muted">
                           {runDetail(session, zones, unit)}
                         </span>
-                        <SessionChip state={session.state} labels="plan" />
+                        <SessionChip
+                          state={session.state}
+                          labels="plan"
+                          on={session.on}
+                          run={session.runType !== "race"}
+                        />
                         {moveButton(movable(session, runName(session)))}
                       </div>
                     ))}
@@ -427,7 +432,11 @@ export function DetailWindow({
                           <span className="session__tag">LIFT</span>
                           <b>{lift.description || "Lifting"}</b>
                           <span className="muted">{liftDetail(lift)}</span>
-                          <SessionChip state={lift.state} labels="plan" />
+                          <SessionChip
+                            state={lift.state}
+                            labels="plan"
+                            on={lift.on}
+                          />
                         </button>
                         {moveButton(
                           movable(lift, lift.description || "Lifting"),

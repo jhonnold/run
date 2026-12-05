@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from "react-router";
 
 import { NAV_ENTRIES } from "../nav";
 import { useEscape } from "../pages/DecisionDialogs";
+import { useSick } from "../sick";
 import { WaitingBadge } from "../waiting";
 import { Icon } from "./Icon";
 import { PHONE_MENU_ID } from "./PhoneHeader";
@@ -13,6 +14,7 @@ interface PhoneMenuProps {
 
 export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
   const navigate = useNavigate();
+  const { sick, open } = useSick();
   useEscape(onClose);
 
   return (
@@ -64,6 +66,18 @@ export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
         >
           Add a disruption
         </button>
+        {sick !== null && (
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              onClose();
+              open(sick.open === null ? "sick" : "well");
+            }}
+          >
+            {sick.open === null ? "Log sick" : "I'm well again"}
+          </button>
+        )}
       </div>
     </div>
   );

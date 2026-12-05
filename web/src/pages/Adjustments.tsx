@@ -115,7 +115,7 @@ function firedText(adjustment: Adjustment): string {
     weekly_review: "Weekly review",
     request: "Your request",
     hand_move: "Your change",
-    disruption: "Disruption",
+    disruption: adjustment.disruption?.mode === "sick" ? "Sick" : "Disruption",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }

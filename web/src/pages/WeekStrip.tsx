@@ -127,7 +127,12 @@ export function WeekStrip({
                   <span className="muted">
                     {runDetail(session, zones, unit)}
                   </span>
-                  <SessionChip state={session.state} labels="plan" />
+                  <SessionChip
+                    state={session.state}
+                    labels="plan"
+                    on={session.on}
+                    run={session.runType !== "race"}
+                  />
                 </div>
               ))}
               {lifts.map((lift) => (
@@ -135,7 +140,7 @@ export function WeekStrip({
                   <span className="session__tag">LIFT</span>
                   <b>{lift.description || "Lifting"}</b>
                   <span className="muted">{liftDetail(lift)}</span>
-                  <SessionChip state={lift.state} labels="plan" />
+                  <SessionChip state={lift.state} labels="plan" on={lift.on} />
                 </div>
               ))}
               {mobility.map((item) => (
