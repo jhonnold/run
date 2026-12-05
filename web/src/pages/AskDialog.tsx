@@ -1,9 +1,11 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { Adjustment } from "../api";
+import type { Adjustment, AdjustmentStatus } from "../api";
+import { useSettings } from "../settings";
 import { useWaiting } from "../waiting";
 import { Frame, useEscape } from "./DecisionDialogs";
+import { WaitingChanges, changeLine, waitingCardId } from "./WaitingCard";
 
 /** The longest request that the backend takes. */
 export const REQUEST_MAX = 300;
@@ -19,26 +21,46 @@ function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : "Unknown error.";
 }
 
+/** The title and the first line of each end of a request. */
+const ENDS: Partial<Record<AdjustmentStatus, [string, string]>> = {
+  applied: ["Applied", "Applied. The plan has the change."],
+  waiting: ["Proposal ready", "Major adjustment · waits for your approval"],
+  skipped: ["No change", "No allowed change answers this."],
+  failed: ["No proposal", "Claude made no proposal. Nothing changed."],
+  cancelled: ["Cancelled", "Cancelled. Nothing changed."],
+};
+
 type Phase =
   | { kind: "compose" }
   | { kind: "drafting"; id: number; text: string }
   | { kind: "ended"; adjustment: Adjustment };
 
 interface AskDialogProps {
-  onClose: () => void;
+  /** A request that runs already: the dialog opens on it. */
+  running: Adjustment | null;
+  /** Close the dialog. `drafting` says whether the request still runs. */
+  onClose: (drafting: boolean) => void;
 }
 
 /** Ask for an adjustment in plain text, watch Claude draft it, and cancel it. Closing the
  * dialog while Claude drafts does not cancel the request. */
-export function AskDialog({ onClose }: AskDialogProps): ReactElement {
+export function AskDialog({ running, onClose }: AskDialogProps): ReactElement {
   const id = useId();
   const { ask, get, cancel, refresh } = useWaiting();
   const [text, setText] = useState("");
-  const [phase, setPhase] = useState<Phase>({ kind: "compose" });
+  const [phase, setPhase] = useState<Phase>(
+    running === null
+      ? { kind: "compose" }
+      : { kind: "drafting", id: running.id, text: running.note ?? "" },
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // While a request or a cancel is sent, the dialog stays open to show a refusal.
-  const close = saving ? NOTHING : onClose;
+  const close = saving
+    ? NOTHING
+    : () => {
+        onClose(phase.kind === "drafting");
+      };
   useEscape(close);
 
   // Read the running request every 2 s until it ends. A failed read reads again.
@@ -131,14 +153,51 @@ export function AskDialog({ onClose }: AskDialogProps): ReactElement {
   }
 
   if (phase.kind === "ended") {
+    const { adjustment } = phase;
+    const [title, line] = ENDS[adjustment.status] ?? [
+      "Request ended",
+      "See the adjustment log.",
+    ];
+    const again =
+      adjustment.status === "skipped" || adjustment.status === "failed";
     return (
-      <Frame label={label} title="Request ended" close={close}>
-        <p role="status">{phase.adjustment.reason}</p>
-        <p className="muted">See the adjustment log.</p>
+      <Frame label={label} title={title} close={close}>
+        <div role="status" className="ask-drafting">
+          <p className="ask-drafting__line">{line}</p>
+          {adjustment.status !== "cancelled" && (
+            <p className="muted">{adjustment.reason}</p>
+          )}
+        </div>
+        <Changes adjustment={adjustment} />
         <div className="dialog__actions">
-          <button type="button" className="button" onClick={close}>
-            Done
-          </button>
+          {again && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setText(adjustment.note ?? text);
+                setPhase({ kind: "compose" });
+              }}
+            >
+              Try again
+            </button>
+          )}
+          {adjustment.status === "waiting" ? (
+            // The card of the proposal, on this page, has its Approve and Reject.
+            <a
+              className="button button--primary"
+              href={`#${waitingCardId(adjustment.id)}`}
+              onClick={() => {
+                onClose(false);
+              }}
+            >
+              Go to the proposal
+            </a>
+          ) : (
+            <button type="button" className="button" onClick={close}>
+              Done
+            </button>
+          )}
         </div>
       </Frame>
     );
@@ -199,5 +258,26 @@ export function AskDialog({ onClose }: AskDialogProps): ReactElement {
         </button>
       </div>
     </Frame>
+  );
+}
+
+/** What a request changed: the changed sessions of an applied one, and the totals and the
+ * sessions of a waiting one, as its card shows them. */
+function Changes({
+  adjustment,
+}: {
+  adjustment: Adjustment;
+}): ReactElement | null {
+  const unit = useSettings().units.distance;
+  if (adjustment.status === "waiting") {
+    return <WaitingChanges adjustment={adjustment} />;
+  }
+  if (adjustment.changes.length === 0) return null;
+  return (
+    <ul className="waiting-card__changes" aria-label="Changed sessions">
+      {adjustment.changes.map((change, index) => (
+        <li key={index}>{changeLine(change, unit)}</li>
+      ))}
+    </ul>
   );
 }

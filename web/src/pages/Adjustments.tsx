@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
+import { useSearchParams } from "react-router";
 
 import type {
   Adjustment,
@@ -480,7 +481,13 @@ export function Adjustments({
 
   const shown = all.filter((a) => keeps(filter, trigger, a));
 
-  const [asking, setAsking] = useState(false);
+  // The dialog to ask for an adjustment, from the header or from the phone menu's `?ask=1`.
+  const [params, setParams] = useSearchParams();
+  const [clicked, setClicked] = useState(false);
+  const asking = clicked || params.get("ask") === "1";
+  const [drafting, setDrafting] = useState(false);
+  const request =
+    all.find((a) => a.trigger === "request" && a.status === "running") ?? null;
 
   return (
     <>
@@ -505,17 +512,25 @@ export function Adjustments({
           type="button"
           className="button button--primary"
           onClick={() => {
-            setAsking(true);
+            setClicked(true);
           }}
         >
           Ask for an adjustment
         </button>
       </header>
 
+      {drafting && request !== null && !asking && (
+        <p role="status" className="card waiting-asked">
+          Claude is still drafting your request. The result shows in the log.
+        </p>
+      )}
       {asking && (
         <AskDialog
-          onClose={() => {
-            setAsking(false);
+          running={request}
+          onClose={(stillDrafting) => {
+            setClicked(false);
+            setParams({}, { replace: true });
+            setDrafting(stillDrafting);
           }}
         />
       )}

@@ -5537,11 +5537,9 @@ describe("Adjustments", () => {
       fireEvent.click(
         within(drafting).getByRole("button", { name: "Cancel request" }),
       );
-      const ended = await screen.findByRole("dialog", {
-        name: "Request ended",
-      });
+      const ended = await screen.findByRole("dialog", { name: "Cancelled" });
       expect(within(ended).getByRole("status")).toHaveTextContent(
-        "You cancelled the request. Nothing changed.",
+        "Cancelled. Nothing changed.",
       );
       expect(cancel).toHaveBeenCalledWith(12);
       await act(() => vi.advanceTimersByTimeAsync(4000));
@@ -5587,12 +5585,133 @@ describe("Adjustments", () => {
       await screen.findByRole("dialog", { name: "Working on it" });
       await act(() => vi.advanceTimersByTimeAsync(4000));
 
-      const ended = await screen.findByRole("dialog", {
-        name: "Request ended",
-      });
-      expect(within(ended).getByRole("status")).toHaveTextContent(sentence);
+      const ended = await screen.findByRole("dialog", { name: "No proposal" });
+      expect(within(ended).getByRole("status")).toHaveTextContent(
+        `Claude made no proposal. Nothing changed.${sentence}`,
+      );
       // The send and the end each read the log again.
       expect(read).toHaveBeenCalledTimes(3);
+
+      // Try again goes back to the request, with its text.
+      fireEvent.click(within(ended).getByRole("button", { name: "Try again" }));
+      const again = screen.getByRole("dialog", {
+        name: "Ask for an adjustment",
+      });
+      expect(within(again).getByRole("textbox")).toHaveValue(SWAP);
+    });
+
+    async function ended(row: Adjustment, title: string): Promise<HTMLElement> {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const waiting = {
+        ...waitingWith([], [row]),
+        get: () => Promise.resolve(row),
+      };
+      renderAt("/adjustments", { waiting });
+      const dialog = await openAsk();
+      type(dialog, SWAP);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+      await screen.findByRole("dialog", { name: "Working on it" });
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      return screen.findByRole("dialog", { name: title });
+    }
+
+    it("shows what an applied request changed", async () => {
+      const dialog = await ended(
+        { ...REQUEST, id: 12, reason: "Moved Thursday's easy run to Friday." },
+        "Applied",
+      );
+
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        "Applied. The plan has the change.Moved Thursday's easy run to Friday.",
+      );
+      expect(
+        within(dialog).getByRole("list", { name: "Changed sessions" }),
+      ).toHaveTextContent("Thu Dec 3 Easy run → Fri Dec 4");
+      expect(
+        within(dialog).queryByRole("button", { name: "Try again" }),
+      ).toBeNull();
+    });
+
+    it("shows a major result and leads to its waiting card", async () => {
+      const row: Adjustment = {
+        ...WAITING,
+        id: 12,
+        trigger: "request",
+        note: SWAP,
+      };
+      const dialog = await ended(row, "Proposal ready");
+
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        `Major adjustment · waits for your approval${WAITING.reason}`,
+      );
+      expect(dialog).toHaveTextContent("Long run · 9.9 → 8.9 mi");
+      // The card of the waiting proposal shows after the end, with its Approve and Reject.
+      const card = await screen.findByRole("region", {
+        name: "Adjustment waiting for approval",
+      });
+      const link = within(dialog).getByRole("link", {
+        name: "Go to the proposal",
+      });
+      expect(link).toHaveAttribute("href", "#waiting-12");
+      expect(card).toHaveAttribute("id", "waiting-12");
+      fireEvent.click(link);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        within(card).getByRole("button", { name: "Approve" }),
+      ).toBeInTheDocument();
+    });
+
+    it("says when no allowed change answers a request", async () => {
+      const reason = "Claude made no change: Code cannot add a session.";
+      const dialog = await ended(
+        { ...CANCELLED, id: 12, status: "skipped", reason },
+        "No change",
+      );
+
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        `No allowed change answers this.${reason}`,
+      );
+      expect(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      ).toBeInTheDocument();
+    });
+
+    it("opens on a running request, and Escape closes it without a cancel", async () => {
+      const waiting = waitingWith([]);
+      renderAt("/adjustments", { adjustments: logWith(ASKED), waiting });
+      await table();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ask for an adjustment" }),
+      );
+      const dialog = screen.getByRole("dialog", { name: "Working on it" });
+      expect(dialog).toHaveTextContent(`Read: “${SWAP}”`);
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(waiting.cancelled).toEqual([]);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Claude is still drafting your request. The result shows in the log.",
+      );
+    });
+
+    it("opens from the phone menu on the Adjustments page", async () => {
+      renderAt("/");
+
+      fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ask for an adjustment" }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Ask for an adjustment" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Adjustments" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Menu" }),
+      ).not.toBeInTheDocument();
     });
   });
 });
