@@ -1544,6 +1544,33 @@ def test_one_request_runs_at_a_time_and_a_cancelled_one_stays_cancelled(
     assert adjustments.start_request(plan.id, TODAY, "Less load", AT) not in {first, None}
 
 
+def test_requests_sent_at_once_store_one(migrated_engine: Engine) -> None:
+    """Two tabs or a double click: the write lock lets one request through and refuses the rest."""
+    stores = _stores(migrated_engine, sql=True)
+    plan, _ = _linked_and_marked(migrated_engine, stores)
+    adjustments, tabs = stores[2], 8
+    barrier = threading.Barrier(tabs, timeout=5)
+    ids: list[int] = []
+    errors: list[Exception] = []
+
+    def send() -> None:
+        barrier.wait()
+        try:
+            ids.append(adjustments.start_request(plan.id, TODAY, "Less load", AT))
+        except Exception as error:  # noqa: BLE001 - the test counts each refusal
+            errors.append(error)
+
+    threads = [threading.Thread(target=send) for _ in range(tabs)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(ids) == 1
+    assert [type(error) for error in errors] == [RequestRunningError] * (tabs - 1)
+    assert [row.id for row in adjustments.list()] == ids
+
+
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_a_waiting_adjustment_ends_once(migrated_engine: Engine, *, sql: bool) -> None:
     stores, _, _, adjustment = _waiting(migrated_engine, sql=sql)
