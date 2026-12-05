@@ -1319,6 +1319,8 @@ def test_claude_gives_the_week_that_code_s_copy_cannot() -> None:
     weekly, plan = _maintenance_weekly(None, OTHER_DAYS)
     weekly.proposer = FakeAnsweringProposer(GeneratedProposer().propose)
     weekly.manager = weekly.restart()
+    off = Disruption(day(5, 1), day(5, 2), DisruptionMode.OFF, 1, "Travel")
+    weekly.disruptions.rows.append(off)
 
     weekly.manager.review()
 
@@ -1335,6 +1337,8 @@ def test_claude_gives_the_week_that_code_s_copy_cannot() -> None:
         ROLLED_BY_CLAUDE,
         1,
     )
+    # Code applies the rules of the disruption to Claude's week.
+    assert [s.state for s in active.sessions if inside(off, s.on)] == [SessionState.SKIPPED] * 2
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
@@ -1475,3 +1479,4 @@ def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() ->
     }
     assert {s.run_type for s in week_5 if inside(reduced, s.on)} == {RunType.EASY}
     assert all((session_minutes(s, SEED_ZONES) or 0) <= 30 for s in week_5 if inside(reduced, s.on))
+
