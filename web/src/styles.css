@@ -2973,3 +2973,40 @@ a.activity-name:hover {
   background: transparent;
   color: var(--muted);
 }
+
+/* Ask for an adjustment */
+
+.ask-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ask-drafting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ask-drafting p {
+  margin: 0;
+}
+
+.ask-drafting__line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+}
+
+.ask-spinner {
+  flex: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: spin 0.9s linear infinite;
+}

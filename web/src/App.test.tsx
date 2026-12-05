@@ -5475,6 +5475,126 @@ describe("Adjustments", () => {
       expect(screen.queryByText(/Next weekly review/)).toBeNull();
     });
   });
+
+  describe("ask for an adjustment", () => {
+    const SWAP = "Swap Thursday and Friday";
+    const ASKED: Adjustment = {
+      ...REQUEST,
+      id: 12,
+      kind: null,
+      status: "running",
+      reason: "",
+      tries: 0,
+      sessionsChanged: 0,
+      changes: [],
+    };
+
+    async function openAsk(): Promise<HTMLElement> {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Ask for an adjustment" }),
+      );
+      return screen.getByRole("dialog", { name: "Ask for an adjustment" });
+    }
+
+    function type(dialog: HTMLElement, text: string): void {
+      fireEvent.change(
+        within(dialog).getByRole("textbox", { name: "What should change?" }),
+        { target: { value: text } },
+      );
+    }
+
+    it("sends the request, shows Claude drafting, and cancels it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.fn(() => Promise.resolve(ASKED));
+      const cancel = vi.fn(() =>
+        Promise.resolve({ ...CANCELLED, id: 12 } satisfies Adjustment),
+      );
+      const waiting = { ...waitingWith([]), get, cancel };
+      renderAt("/adjustments", { waiting });
+
+      const dialog = await openAsk();
+      const send = within(dialog).getByRole("button", { name: "Send" });
+      expect(send).toBeDisabled();
+      expect(within(dialog).getByRole("textbox")).toHaveAttribute(
+        "maxLength",
+        "300",
+      );
+      type(dialog, SWAP);
+      expect(within(dialog).getByText("24 of 300 characters")).toBeVisible();
+      fireEvent.click(send);
+
+      const drafting = await screen.findByRole("dialog", {
+        name: "Working on it",
+      });
+      expect(within(drafting).getByRole("status")).toHaveTextContent(
+        `Claude is drafting a proposal. This can take a few minutes.Read: “${SWAP}”`,
+      );
+      expect(waiting.asked).toEqual([SWAP]);
+      // It reads the request every 2 s while it runs.
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(get.mock.calls).toEqual([[12], [12]]);
+
+      fireEvent.click(
+        within(drafting).getByRole("button", { name: "Cancel request" }),
+      );
+      const ended = await screen.findByRole("dialog", {
+        name: "Request ended",
+      });
+      expect(within(ended).getByRole("status")).toHaveTextContent(
+        "You cancelled the request. Nothing changed.",
+      );
+      expect(cancel).toHaveBeenCalledWith(12);
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(get).toHaveBeenCalledTimes(2);
+      fireEvent.click(within(ended).getByRole("button", { name: "Done" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("shows a refusal, and the request stays to send again", async () => {
+      const sentence = "A plan build is running. Ask again when it ends.";
+      const ask = vi.fn(() => Promise.reject(new DecisionError(sentence)));
+      renderAt("/adjustments", { waiting: { ...waitingWith([]), ask } });
+
+      const dialog = await openAsk();
+      type(dialog, SWAP);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        sentence,
+      );
+      expect(within(dialog).getByRole("textbox")).toHaveValue(SWAP);
+      expect(
+        within(dialog).getByRole("button", { name: "Send" }),
+      ).toBeEnabled();
+    });
+
+    it("keeps reading after a failed read, and shows how the request ended", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const sentence = "Claude is not logged in. Log in under Settings.";
+      const get = vi
+        .fn<WaitingClient["get"]>()
+        .mockRejectedValueOnce(new AdjustmentsError("Down."))
+        .mockResolvedValue({ ...ASKED, status: "failed", reason: sentence });
+      const read = vi.fn(logWith());
+      renderAt("/adjustments", {
+        adjustments: read,
+        waiting: { ...waitingWith([]), get },
+      });
+
+      const dialog = await openAsk();
+      type(dialog, SWAP);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+      await screen.findByRole("dialog", { name: "Working on it" });
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+
+      const ended = await screen.findByRole("dialog", {
+        name: "Request ended",
+      });
+      expect(within(ended).getByRole("status")).toHaveTextContent(sentence);
+      // The send and the end each read the log again.
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+  });
 });
 
 const STEP_7 = "What are you training for?";

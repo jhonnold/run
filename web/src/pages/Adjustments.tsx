@@ -25,6 +25,7 @@ import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
 import { REFRESH_MS, useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
+import { AskDialog } from "./AskDialog";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
 import { UndoDialog } from "./DecisionDialogs";
 import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
@@ -479,6 +480,8 @@ export function Adjustments({
 
   const shown = all.filter((a) => keeps(filter, trigger, a));
 
+  const [asking, setAsking] = useState(false);
+
   return (
     <>
       <header className="page-header">
@@ -498,7 +501,24 @@ export function Adjustments({
             <p className="muted">{reviewText(review)}</p>
           )}
         </div>
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={() => {
+            setAsking(true);
+          }}
+        >
+          Ask for an adjustment
+        </button>
       </header>
+
+      {asking && (
+        <AskDialog
+          onClose={() => {
+            setAsking(false);
+          }}
+        />
+      )}
 
       <WaitingCards titleOf={triggerText} />
 
