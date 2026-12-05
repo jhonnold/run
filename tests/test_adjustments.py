@@ -53,6 +53,7 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    HandMoveRefusedError,
     InvalidMoveError,
     InvalidNoteError,
     InvalidProposalError,
@@ -72,6 +73,10 @@ from run_app.managers.adjustments import (
     CANCELLED_TEXT,
     EXPIRED,
     HELD,
+    MOVE_HELD,
+    MOVE_NO_PLAN,
+    MOVE_PROBLEMS,
+    MOVE_STALE,
     NO_PLAN,
     NO_VALID,
     NO_ZONES,
@@ -156,6 +161,7 @@ from tests.fakes import (
     FakeResultStore,
     FakeSettingsStore,
     FakeStaleAdjustmentStore,
+    FakeStaleMoveStore,
     FakeSyncHistory,
 )
 from tests.plans import (
@@ -2690,6 +2696,194 @@ def test_the_request_text_and_the_note_are_never_logged(caplog: pytest.LogCaptur
     assert caplog.text.count("stopped on an unexpected error: RuntimeError") == 2
     assert marker not in caplog.text
     assert "7f3a" not in caplog.text
+
+
+MONDAY_3, WEDNESDAY_3, MONDAY_4 = 4, 5, 7
+"""The ids of week 3's Monday easy run and Wednesday threshold run, and week 4's Monday easy run,
+in the seed plan. Thursday is not a run day."""
+HARD_DAYS = (
+    "The move breaks hard days in week 3: Hard sessions on consecutive days up to Tuesday "
+    "2026-12-22. Nothing changed."
+)
+
+
+def test_the_runner_moves_a_run_off_the_weekly_template_with_no_claude_call_and_undoes_it() -> None:
+    adjust = Adjust()
+    monday = adjust.before[0].sessions[3]
+    assert monday.id == MONDAY_3
+
+    row = adjust.manager.move(MONDAY_3, day(3, 3))
+
+    thursday = replace(monday, on=day(3, 3))
+    [plan] = adjust.plans.plans
+    assert plan == _session(adjust.before[0], 3, on=day(3, 3))
+    assert (row.trigger, row.status, row.kind, row.tries, row.trigger_on, row.reason) == (
+        TriggerKind.HAND_MOVE,
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        0,
+        day(3, 0),
+        "You moved this session from Mon Dec 21 to Thu Dec 24.",
+    )
+    assert row.changes == (AdjustedSession(monday, thursday),)
+    assert adjust.manager.log() == AdjustmentLog((row,), 0, plan.id)
+    # The runner can undo it, and the session goes back to its day.
+    assert undoable(row)
+    undone = adjust.manager.undo(row.id)
+    assert adjust.plans.plans == adjust.before
+    assert (undone.trigger, undone.undoes_id, undone.tries) == (TriggerKind.HAND_MOVE, row.id, 0)
+    assert (adjust.proposer.requests, adjust.store.calls) == ([], 0)
+
+
+def _interval_monday(adjust: Adjust) -> None:
+    interval = RunType.INTERVAL
+    plan = _session(adjust.plans.plans[0], 3, run_type=interval, pace_zone=ZONE_OF[interval])
+    adjust.plans.plans[0] = plan
+
+
+def _held_monday(adjust: Adjust) -> None:
+    monday = adjust.plans.plans[0].sessions[3]
+    held = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", monday), 1, AT)
+    assert held is not None
+    adjust.store.wait(held, [AdjustedSession(monday, monday)], (), (), "-")
+
+
+def _stale_move(_: Adjust) -> Adjust:
+    return Adjust(store=FakeStaleMoveStore)
+
+
+def _as_is(adjust: Adjust) -> Adjust:
+    return adjust
+
+
+def _recovered(adjust: Adjust) -> None:
+    _recovery(adjust.plans)
+
+
+def _then(change: Callable[[Adjust], None]) -> Callable[[Adjust], Adjust]:
+    def changed(adjust: Adjust) -> Adjust:
+        change(adjust)
+        return adjust
+
+    return changed
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "session_id", "on", "sentence"),
+    [
+        pytest.param(_then(_interval_monday), WEDNESDAY_3, day(3, 1), HARD_DAYS, id="hard days"),
+        pytest.param(_then(_held_monday), MONDAY_3, day(3, 3), MOVE_HELD, id="held"),
+        pytest.param(_then(_no_zones), MONDAY_3, day(3, 3), NO_ZONES, id="no zones"),
+        pytest.param(_then(_recovered), MONDAY_3, day(3, 3), MOVE_NO_PLAN, id="recovery"),
+        pytest.param(_then(_no_plan), MONDAY_3, day(3, 3), MOVE_NO_PLAN, id="no plan"),
+        pytest.param(_stale_move, MONDAY_3, day(3, 3), MOVE_STALE, id="changed before the write"),
+        pytest.param(
+            _as_is,
+            MONDAY_3,
+            day(4, 3),
+            MOVE_PROBLEMS[MoveProblem.OTHER_WEEK],
+            id="other week",
+        ),
+        pytest.param(_as_is, MONDAY_3, day(3, 2), "Wednesday already has a run.", id="on a run"),
+        pytest.param(_as_is, 1, day(1, 4), MOVE_PROBLEMS[MoveProblem.DONE], id="missed"),
+    ],
+)
+def test_a_refused_move_by_hand_says_why_and_changes_and_logs_nothing(
+    meanwhile: Callable[[Adjust], Adjust], session_id: int, on: date, sentence: str
+) -> None:
+    adjust = meanwhile(Adjust())
+    plans, log = list(adjust.plans.plans), adjust.store.list()
+
+    with pytest.raises(HandMoveRefusedError) as refused:
+        adjust.manager.move(session_id, on)
+
+    assert str(refused.value) == sentence
+    assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+    assert adjust.proposer.requests == []
+    with pytest.raises(SessionNotFoundError):
+        Adjust().manager.move(999, on)
+
+
+def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjust() -> None:
+    """Every other check compares the plan before and after: the moved session's day breaks the
+    run days in both, so it adds nothing."""
+    adjust = Adjust(VALID)
+    adjust.manager.move(MONDAY_4, day(4, 3))
+    adjust.manager.check()
+    assert {r.trigger: r.status for r in adjust.store.list()} == {
+        TriggerKind.HAND_MOVE: AdjustmentStatus.APPLIED,
+        TriggerKind.MISSED: AdjustmentStatus.APPLIED,
+    }
+    assert adjust.plans.plans[0].sessions[3].on == day(3, 4)
+
+    adjust, row = _waiting(HOLD)
+    adjust.manager.move(MONDAY_4, day(4, 3))
+    assert adjust.manager.approve(row.id).status is AdjustmentStatus.APPROVED
+
+
+def _interval_monday_in_the_database(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE plan_session SET run_type = 'interval', pace_zone = :zone "
+                "WHERE on_date = :on"
+            ),
+            {"zone": ZONE_OF[RunType.INTERVAL].value, "on": day(3, 0).isoformat()},
+        )
+
+
+def _as_stored(_: Engine) -> None:
+    pass
+
+
+def _held_in_the_database(engine: Engine) -> None:
+    plan = SqlPlanStore(engine).active()
+    assert plan is not None
+    monday = next(s for s in plan.sessions if s.on == day(3, 0))
+    store = SqlAdjustmentStore(engine)
+    held = store.start(Trigger(TriggerKind.PACE, "activity:7", monday), plan.id, AT)
+    assert held is not None
+    store.wait(held, [AdjustedSession(monday, monday)], (), (), "-")
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "moved", "on", "sentence"),
+    [
+        pytest.param(
+            _interval_monday_in_the_database, day(3, 2), day(3, 1), HARD_DAYS, id="hard days"
+        ),
+        pytest.param(_held_in_the_database, day(3, 0), day(3, 3), MOVE_HELD, id="held"),
+        pytest.param(
+            _as_stored, day(3, 0), day(3, 5), "Saturday already has a run.", id="on a run"
+        ),
+    ],
+)
+def test_a_move_by_hand_on_the_database_and_its_undo_and_a_refusal_that_writes_no_row(
+    migrated_engine: Engine,
+    meanwhile: Callable[[Engine], None],
+    moved: date,
+    on: date,
+    sentence: str,
+) -> None:
+    _, manager = _sql(migrated_engine, VALID)
+    plans = SqlPlanStore(migrated_engine)
+    plan = plans.active()
+    assert plan is not None
+    monday = next(s for s in plan.sessions if s.on == day(3, 0))
+    row = manager.move(monday.id or 0, day(3, 3))
+    assert undoable(row)
+    assert row.changes == (AdjustedSession(monday, replace(monday, on=day(3, 3))),)
+    manager.undo(row.id)
+    assert plans.active() == plan
+    meanwhile(migrated_engine)
+    session = next(s for s in (plans.active() or plan).sessions if s.on == moved)
+    before = _stored(migrated_engine, "adjustment")
+
+    with pytest.raises(HandMoveRefusedError) as refused:
+        manager.move(session.id or 0, on)
+
+    assert str(refused.value) == sentence
+    assert _stored(migrated_engine, "adjustment") == before
 
 
 def _client(adjust: Adjust) -> TestClient:

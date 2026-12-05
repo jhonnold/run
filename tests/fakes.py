@@ -1226,6 +1226,15 @@ class FakeAdjustmentStore:
         return move_id
 
 
+class FakeStaleMoveStore(FakeAdjustmentStore):
+    """`move` finds the plan changed, as when a session changes after the manager's check and
+    before the store's transaction."""
+
+    def move(self, plan_id: int, change: AdjustedSession, reason: str, at: datetime) -> int:
+        del plan_id, change, reason, at
+        raise PlanChangedError
+
+
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):
     """`approve` finds the plan changed, as when a session changes after the manager's check and
     before the store's transaction."""
