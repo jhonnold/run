@@ -193,7 +193,7 @@ def test_the_newest_event_of_a_workout_wins_and_a_deleted_one_is_not_listed(
 
 
 def test_the_workouts_start_from_a_day_and_a_body_that_no_longer_reads_is_skipped(
-    migrated_engine: Engine,
+    migrated_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
     store = _connected(migrated_engine)
     early = a_workout("w0", START - timedelta(days=2), 40)
@@ -202,6 +202,7 @@ def test_the_workouts_start_from_a_day_and_a_body_that_no_longer_reads_is_skippe
         connection.execute(text("UPDATE hevy_workout SET body = '{}' WHERE workout_id = 'w2'"))
 
     assert [w.id for w in store.workouts(date(2026, 12, 8))] == ["w1"]
+    assert "The stored Hevy workout w2 no longer reads; it is skipped" in caplog.messages
     assert [w.id for w in store.workouts(date(2026, 12, 6))] == ["w0", "w1"]
 
 

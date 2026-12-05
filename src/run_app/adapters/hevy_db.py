@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 
@@ -26,6 +27,8 @@ from run_app.hevy import (
     StoredHevyKey,
 )
 from run_app.models import ExerciseKey
+
+logger = logging.getLogger(__name__)
 
 _DRAFT = TypeAdapter(RoutineDraft)
 
@@ -282,9 +285,9 @@ class SqlHevyStore:
 
     def workouts(self, since: date) -> list[HevyWorkout]:
         """The workouts not deleted that started from `since` on, UTC, by start. A stored body
-        that no longer reads is skipped."""
+        that no longer reads is skipped with a warning that names its Hevy id."""
         query = (
-            select(HevyWorkoutRow)
+            select(HevyWorkoutRow.workout_id, HevyWorkoutRow.body)
             .where(
                 HevyWorkoutRow.deleted_at.is_(None),
                 HevyWorkoutRow.started_at >= datetime.combine(since, time()),
@@ -293,15 +296,17 @@ class SqlHevyStore:
         )
         try:
             with Session(self._engine) as session:
-                bodies = [row.body for row in session.scalars(query)]
+                bodies = [(row.workout_id, row.body) for row in session.execute(query)]
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         found: list[HevyWorkout] = []
-        for body in bodies:
+        for workout_id, body in bodies:
             try:
                 found.append(parse_workout(body))
             except HevyUnavailableError:
-                continue
+                logger.warning(
+                    "The stored Hevy workout %s no longer reads; it is skipped", workout_id
+                )
         return found
 
     def unplanned_workouts(self) -> frozenset[str]:
