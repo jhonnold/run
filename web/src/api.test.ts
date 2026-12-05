@@ -1535,6 +1535,25 @@ describe("the adjustments client", () => {
     await expect(fetchAdjustments()).rejects.toThrow(AdjustmentsError);
   });
 
+  it("reads a move by hand, with no facts and no call to Claude", async () => {
+    serve({
+      adjustments: [
+        { ...applied, trigger: "hand_move", facts: null, tries: 0 },
+      ],
+      calls_7_days: 0,
+      limits,
+      job_on: true,
+    });
+
+    const [row] = (await fetchAdjustments()).adjustments;
+
+    expect([row?.trigger, row?.facts, row?.tries]).toEqual([
+      "hand_move",
+      null,
+      0,
+    ]);
+  });
+
   it("reads an undo row and the undone adjustment that it puts back", async () => {
     serve({
       adjustments: [

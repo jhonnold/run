@@ -52,7 +52,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 ### Adjustments
 
-25. As the runner, I get minor adjustments with no approval step.
+25. As the runner, I get minor adjustments with no approval step, and I move a session to another day of its week by hand.
 26. As the runner, I approve or reject each major adjustment before it applies.
 27. As the runner, I see a log of every adjustment with its reason, and I undo an adjustment from it.
 28. As the runner, I ask for an adjustment in plain text, for example a request for less load.
@@ -122,7 +122,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - no session that breaks a disruption, a sick entry or a niggle entry
 - The guardrail values live in one module in code. The Plan page shows them.
 - Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.
-- Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions, apart from fixed sessions.
+- Structure rules sit next to the guardrails: the sessions follow the weekly template, lifting sessions are only on the lifting days, and only the detail window has sessions, apart from fixed sessions. A move by hand is exempt from the run days, lifting days and long run day for the session that it moves.
 - A plan build runs in the background. The app polls it for its state.
 - An event plan has a skeleton for every week and full sessions for the detail window only. Each weekly review adds full sessions for the weeks that enter the detail window, so that it covers the 2 weeks after the review. Claude proposes them in one call with 3 tries at most, and the guardrails check them. They apply with no approval. The review never changes the skeleton.
 - The event week has sessions only before the event day. The event counts as its long run, and its runs and the event together are at most the week's volume plus 10%.
@@ -161,6 +161,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - a change to the event or the goal
 - Code checks the triggers after each sync and each morning at 06:00. Each cause, a missed session or an activity, starts one adjustment at most, with 3 tries at most. Only sessions of the last 7 days count.
 - A minor adjustment moves sessions to other days of their own week. It keeps each session's type and distance, and it applies at once. Pace targets follow the pace zones, which code updates from the most recent result with no adjustment. When you approve a pending rebuild, the weeks that have started come from the active plan as it is then, so a move in the current week stays, and the rebuild replaces a move in a later week.
+- You can move a session by hand to another day of its own week, from today on: drag it on the desktop Plan page, or use its Move action on the phone. Only a planned session can move. A tune-up race, a session before today, a session that a waiting proposal holds and the sessions of a recovery block cannot. Your move may put the session on a day that the weekly template does not use. Every guardrail still checks the result, and a move may not break a guardrail in a week where the plan kept it before. A valid move applies at once, with no approval and no Claude call. The log shows it as a minor adjustment with the trigger "Your change", a trigger in the log only, and you can undo it. A move that breaks a guardrail does not apply, and the page names the guardrail.
 - Claude may also shorten a run session after today, or make a hard session an easy run. It never makes a session longer or harder, and it does not remove or add sessions. Code sets the pace zone. The volume and long run of that week's skeleton follow the sessions.
 - Code classifies each proposal. A proposal that only moves sessions inside their week is minor. Any other proposal is major. It changes weekly volume (the run distance of a week), the long run progression (the distance of a long run), or the chance of the goal (a hard session gets shorter or easy, or a change falls in a taper week or the event week). The Adjustments page and the card say which.
 - A major adjustment waits for your approval and does not change the plan. Today and the Adjustments page show it with the changed sessions day by day, and the skeleton chart shows the proposed weeks. The Adjustments entry shows the number of waiting proposals.

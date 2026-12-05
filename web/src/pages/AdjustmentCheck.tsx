@@ -24,6 +24,7 @@ const TRIGGER_NAMES: Record<TriggerKind, string> = {
   heart_rate: "Heart rate off target",
   weekly_review: "Weekly review",
   request: "Your request",
+  hand_move: "Your change",
 };
 
 /** Why code did not check the activity, or did not measure one part of it. */

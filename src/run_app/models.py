@@ -592,6 +592,9 @@ class TriggerKind(StrEnum):
     """The weekly review of the week that ended. It has no session."""
     REQUEST = "request"
     """The runner asked for an adjustment in plain text."""
+    HAND_MOVE = "hand_move"
+    """Your change: a move of a session by hand. It is a trigger in the log only and never calls
+    Claude."""
 
 
 @dataclass(frozen=True)
