@@ -16,6 +16,7 @@ from run_app.adapters.db import (
     SqlDisruptionStore,
     SqlPlanBuildStore,
     SqlPlanStore,
+    SqlSickStore,
     SqlWeeklyReviewStore,
 )
 from run_app.adapters.tables import AdjustmentRow, PlanExerciseRow, PlanSessionRow, PlanWeekRow
@@ -94,6 +95,7 @@ from run_app.models import (
 )
 from run_app.plan import ZONE_OF, merged, week_of
 from run_app.recovery import block_start, recovery_block
+from run_app.sick import ramp_changes, sick_changes
 from run_app.weekly_review import RolledPlan, review_key, rolled
 from tests.fakes import (
     FakeActivityLookup,
@@ -103,6 +105,7 @@ from tests.fakes import (
     FakePlanStore,
     FakeResultStore,
     FakeSettingsStore,
+    FakeSickStore,
     FakeWeeklyReviewStore,
     a_run,
     a_strength,
@@ -2585,3 +2588,114 @@ def test_an_edit_of_a_started_disruption_never_writes_its_past_days(
         SessionState.MISSED,
         SessionState.SKIPPED,
     ]
+
+
+SICK = Disruption(day(1, 0), None, DisruptionMode.SICK)
+"""Sick since Monday of week 1: Monday's lift, and Tuesday's and Wednesday's runs by today."""
+
+
+def _sick(engine: Engine, *, sql: bool) -> tuple[Stores, SqlSickStore | FakeSickStore, Plan]:
+    """The active design plan, and its sick store."""
+    stores = _stores(engine, sql=sql)
+    builds, plans, adjustments = stores
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, design_plan())
+    if isinstance(plans, FakePlanStore) and isinstance(adjustments, FakeAdjustmentStore):
+        return stores, FakeSickStore(plans, adjustments), plan
+    return stores, SqlSickStore(engine), plan
+
+
+def _waits(stores: Stores, plan: Plan, session: RunSession, key: str) -> int:
+    """A waiting proposal that holds the session."""
+    row = stores[2].start(replace(MISSED, key=key), plan.id, AT)
+    assert row is not None
+    stores[2].wait(row, [AdjustedSession(session, session)], (), (), "")
+    return row
+
+
+def _status(stores: Stores, adjustment_id: int) -> AdjustmentStatus:
+    row = stores[2].get(adjustment_id)
+    assert row is not None
+    return row.status
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_sick_entry_skips_its_days_and_ends_with_its_ramp_in_one_write_each(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, plan = _sick(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    sick_day = _waits(stores, plan, plan.sessions[0], "missed:a")
+    ramp_day = _waits(stores, plan, plan.sessions[5], "missed:b")
+    skips = sick_changes(plan, SICK, TODAY)
+
+    started = store.start_sick(SICK, plan.id, skips, "Sick.", today=TODAY, at=AT)
+
+    entry = replace(SICK, id=1)
+    assert (started.disruption, store.open_sick()) == (entry, entry)
+    skipped = {
+        s.id
+        for s in (*_active(plans).sessions, *_active(plans).lifts)
+        if s.state is SessionState.SKIPPED
+    }
+    assert skipped == {1, 2, 11}
+    (row,) = [r for r in adjustments.list() if r.id == started.rule_row_id]
+    assert (row.reason, row.disruption_id, row.changes, undoable(row)) == ("Sick.", 1, skips, False)
+    # A waiting proposal with a sick day ends; one of next week waits on.
+    assert (_status(stores, sick_day), _status(stores, ramp_day)) == (
+        AdjustmentStatus.FAILED,
+        AdjustmentStatus.WAITING,
+    )
+    # AC5: a second open entry is refused, and writes nothing.
+    before = _all_rows(migrated_engine, stores, store)
+    with pytest.raises(InvalidDisruptionError, match="Dec 7 on"):
+        store.start_sick(replace(SICK, starts_on=TODAY), None, (), "", today=TODAY, at=AT)
+    assert _all_rows(migrated_engine, stores, store) == before
+
+    # Thursday comes: its run is skipped, and a link snapshot read before keeps it skipped.
+    plan = _active(plans)
+    thursday = sick_changes(plan, entry, day(1, 3))
+    assert store.skip_sick(1, plan.id, thursday, "Sick.", today=day(1, 3), at=AT) is not None
+    plans.save_links(plan.id, [plan.sessions[2]], [])
+    assert _active(plans).sessions[2].state is SessionState.SKIPPED
+
+    # Well again on Thursday: the ramp eases the next 7 days, and the waiting proposal ends.
+    plan = _active(plans)
+    ramp = ramp_changes(plan, replace(entry, ends_on=day(1, 3)), (), DistanceUnit.MILES, day(1, 3))
+    ended = store.end_sick(1, plan.id, ramp.changes, "Well.", today=day(1, 3), at=AT)
+
+    assert ended.disruption == replace(entry, ends_on=day(1, 3), revision=2)
+    assert (store.open_sick(), _status(stores, ramp_day)) == (None, AdjustmentStatus.FAILED)
+    after = {c.after.id: c.after for c in ramp.changes if c.after}
+    assert [s for s in _active(plans).sessions if s.id in after] == list(after.values())
+    # An ended entry is never skipped or ended again: nothing is written.
+    before = _all_rows(migrated_engine, stores, store)
+    with pytest.raises(PlanChangedError):
+        store.skip_sick(1, plan.id, (), "", today=day(1, 4), at=AT)
+    with pytest.raises(PlanChangedError):
+        store.end_sick(1, None, (), "", today=day(1, 4), at=AT)
+    assert _all_rows(migrated_engine, stores, store) == before
+
+
+def _sick_meanwhile(_: Engine, __: Stores, ___: Plan, store: object) -> None:
+    assert isinstance(store, SqlSickStore | FakeSickStore)
+    store.start_sick(replace(SICK, starts_on=TODAY), None, (), "", today=TODAY, at=AT)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize("meanwhile", [_linked, _another_plan, _sick_meanwhile])
+def test_a_refused_sick_entry_writes_nothing(
+    migrated_engine: Engine,
+    *,
+    sql: bool,
+    meanwhile: Callable[[Engine, Stores, Plan, object], None],
+) -> None:
+    stores, store, plan = _sick(migrated_engine, sql=sql)
+    skips = sick_changes(plan, SICK, TODAY)
+    meanwhile(migrated_engine, stores, plan, store)
+    before = _all_rows(migrated_engine, stores, store)
+
+    with pytest.raises((PlanChangedError, InvalidDisruptionError)):
+        store.start_sick(SICK, plan.id, skips, "Sick.", today=TODAY, at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
