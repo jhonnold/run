@@ -143,7 +143,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 ### Links
 
-- The app links an activity to the session with the same date and type and the nearest distance or duration. The date is the local date where the activity started. A run links to a run session and a strength activity to a lifting session. Each activity links to one session at most, and each session to one activity at most.
+- The app links an activity to the session with the same date and type and the nearest distance or duration. The date is the local date where the activity started. A run links to a run session and a strength activity to a lifting session. Each activity links to one session at most. A run session links to one activity at most. A lifting session links to one Garmin strength activity and one Hevy workout at most, and they complete it one time.
 - A session becomes partial when its activity covers less than 80% of the planned distance. It becomes missed when its day ends with no activity and no hand mark. An activity that syncs later completes it.
 - Every session of week 1 of a recovery block is optional: with no activity or hand mark, it becomes skipped, not missed, after its day.
 - After each sync, and every minute, code links the activities of the active plan again from the start, so links and states survive a restart and a late upload. Completed sessions and their links stay when the plan is rebuilt.
@@ -210,8 +210,12 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - The app matches each exercise to a Hevy exercise template by name. When Hevy has none, it makes a custom template.
   - Hevy cannot delete a routine. A removed session's routine is renamed "not in the plan" and reused for a later session.
   - The app sends at most 30 new routines and 15 updates in 5 minutes, below Hevy's limits of 40 and 20. A failed send shows its reason and retries after 5 minutes.
-  - The app reads completed Hevy workouts by polling. Hevy webhooks need a public address, so the app does not use them.
-- When Garmin and Hevy both record the same lifting session, the app counts it one time.
+  - About every 30 minutes, the app reads the completed Hevy workouts since its last read, with their edits and deletions. Hevy webhooks need a public address, so the app does not use them. A failed read changes nothing and shows its reason in Settings.
+  - A Hevy workout links to the lifting session of its routine when it falls in the same plan week. Otherwise it links as a strength activity does: same date, nearest duration. Its date is the server's local date of its start. A deleted workout loses its link.
+  - When a Hevy workout and a Garmin strength activity of the same time both record a lifting session, both link to it, and the session counts one time.
+  - The lifting session page shows the planned and the done sets of each exercise.
+  - When every planned set of an exercise was done at its planned load, the later planned lifting sessions with the same exercise and equipment profile never hold a lower load for it. Code raises the load of an exercise, with no adjustment and no Claude call, as it updates the pace zones. It never lowers one.
+  - Send again now sends the routine of a lifting session at once.
 
 ## Testing decisions
 

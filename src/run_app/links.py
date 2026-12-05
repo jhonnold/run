@@ -10,6 +10,8 @@ A manual link, which the runner set by hand, takes priority: its session keeps i
 neither takes part in the matching. An activity whose link the runner removed takes no
 automatic link; the session that it left is free for another activity of its day.
 
+A lifting session can also link to one Hevy workout, which `workout_links` links first.
+
 A session with no activity and no hand mark is missed after its day, unless a day up to
 `excused_through` excuses it: the first week of a recovery block is optional, so its sessions
 become skipped. A mobility session links to no activity: only a hand mark completes it.
@@ -58,8 +60,9 @@ def run_state(run: RunSession, today: date, excused_through: date | None = None)
 def lift_state(
     lift: LiftingSession, today: date, excused_through: date | None = None
 ) -> SessionState:
-    """Completed when linked or marked by hand. Otherwise as `run_state`."""
-    if lift.activity is not None or lift.mark is not None:
+    """Completed when linked to an activity or a Hevy workout, or marked by hand. Otherwise as
+    `run_state`."""
+    if lift.activity is not None or lift.mark is not None or lift.hevy_workout_id is not None:
         return SessionState.COMPLETED
     return _unlinked(lift.state, lift.on, today, excused_through)
 
@@ -250,9 +253,12 @@ def link_preview(
     return LinkPreview(tuple(moves), tuple(changes))
 
 
-def link_key(s: PlanSession) -> tuple[int | None, SessionState, bool]:
+def link_key(s: PlanSession) -> tuple[int | None, SessionState, bool, str | None, bool]:
     """What a recompute or a change of link stores for a session."""
-    return (None if s.activity is None else s.activity.garmin_id, s.state, s.manual_link)
+    garmin_id = None if s.activity is None else s.activity.garmin_id
+    if isinstance(s, LiftingSession):
+        return (garmin_id, s.state, s.manual_link, s.hevy_workout_id, s.hevy_manual_link)
+    return (garmin_id, s.state, s.manual_link, None, False)
 
 
 def _positions(sessions: Sequence[PlanSession]) -> dict[int, int]:
