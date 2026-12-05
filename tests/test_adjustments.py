@@ -993,6 +993,7 @@ class Adjust:
         reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
         store: Callable[[FakePlanStore], FakeAdjustmentStore] = FakeAdjustmentStore,
+        now: datetime = AT,
     ) -> None:
         self.proposer = FakeAdjustmentProposer(*answers)
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
@@ -1022,7 +1023,7 @@ class Adjust:
             settings=self.settings,
             calls=self.store,
             local_now=lambda: self.local_now,
-            now=lambda: AT,
+            now=lambda: now,
         )
 
     def row(self) -> Adjustment:
@@ -2911,6 +2912,18 @@ def test_a_refused_move_by_hand_says_why_and_changes_and_logs_nothing(
     assert adjust.proposer.requests == []
     with pytest.raises(SessionNotFoundError):
         Adjust().manager.move(999, on, on)
+
+
+def test_a_move_by_hand_counts_today_at_the_runner_s_home_not_in_utc() -> None:
+    """At 23:30 on Tuesday at home it is Wednesday in UTC: Tuesday is still today."""
+    tuesday = datetime.combine(day(3, 1), time(23, 30))
+    adjust = Adjust(local_now=tuesday, now=datetime(2026, 12, 23, 5, 30, tzinfo=UTC))
+
+    assert adjust.manager.move(WEDNESDAY_3, day(3, 2), day(3, 1)).changes[0].after == replace(
+        adjust.before[0].sessions[4], on=day(3, 1)
+    )
+    with pytest.raises(HandMoveRefusedError, match=MOVE_PROBLEMS[MoveProblem.PAST_DAY]):
+        adjust.manager.move(WEDNESDAY_3, day(3, 1), day(3, 0))
 
 
 def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjust() -> None:
