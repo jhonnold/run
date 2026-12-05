@@ -1395,6 +1395,16 @@ class FakeChangedDisruptionStore(FakeDisruptionStore):
         raise PlanChangedError
 
 
+class FakeDisruptions:
+    """Give the disruptions in `rows`, for a manager that only reads them."""
+
+    def __init__(self, *rows: Disruption) -> None:
+        self.rows = list(rows)
+
+    def disruptions(self) -> tuple[Disruption, ...]:
+        return tuple(self.rows)
+
+
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):
     """`approve` finds the plan changed, as when a session changes after the manager's check and
     before the store's transaction."""

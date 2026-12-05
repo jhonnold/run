@@ -169,6 +169,7 @@ def _weekly_review_manager(  # noqa: PLR0913 - a review reads from each of them
         restart=plans,
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
+        disruptions=SqlDisruptionStore(engine),
     )
 
 
