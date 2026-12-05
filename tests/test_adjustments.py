@@ -15,6 +15,7 @@ from run_app.adapters.db import (
     SqlAdjustmentStore,
     SqlPlanBuildStore,
     SqlPlanStore,
+    SqlWeeklyReviewStore,
 )
 from run_app.adjustments import (
     added_failures,
@@ -1168,6 +1169,21 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
         {VOLUME, LONG_RUN},
         1,
     )
+    # The weekly review rolls the plan: the proposal ends at the next check, with no call.
+    reviews = SqlWeeklyReviewStore(migrated_engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-1", plan.id, AT)
+    assert review is not None
+    reviews.roll(review, plan.id, 1, added=Proposal((), ()), baseline_m=0, reason="-", at=AT)
+    calls = len(adjust.proposer.requests)
+    manager.check()
+    ended = store.get(row.id)
+    assert ended is not None
+    assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, REPLACED)
+    assert len(adjust.proposer.requests) == calls
+    with pytest.raises(AdjustmentNotWaitingError):
+        store.approve(row.id)
+    with pytest.raises(AdjustmentNotWaitingError):
+        store.reject(row.id, "Again", AT)
 
 
 def test_no_other_adjustment_changes_the_sessions_of_a_waiting_proposal() -> None:
