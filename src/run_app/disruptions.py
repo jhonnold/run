@@ -15,6 +15,7 @@ from run_app.guardrail_limits import (
     DISRUPTION_PROPOSAL_MIN_DAYS,
     DISRUPTION_REASON_MAX,
     REDUCED_RUN_MAX_MIN,
+    SICK_RAMP_DAYS,
 )
 from run_app.models import (
     AdjustedSession,
@@ -99,11 +100,21 @@ def nearby[S: RunSession | LiftingSession](
     )
 
 
+def eased_until(disruption: Disruption) -> date | None:
+    """The last day that the disruption eases: its end, or for a sick entry the last day of the
+    ramp after it. None while a sick entry is open."""
+    ends_on = disruption.ends_on
+    if ends_on is None or not _sick(disruption):
+        return ends_on
+    return ends_on + timedelta(days=SICK_RAMP_DAYS)
+
+
 def disrupted_week(starts_on: date, disruptions: Sequence[Disruption], number: int) -> bool:
-    """Whether week `number` of a plan that starts on `starts_on` has a day in a disruption."""
+    """Whether week `number` of a plan that starts on `starts_on` has a day in a disruption, or
+    in the ramp after a sick entry (`eased_until`)."""
     monday = starts_on + timedelta(weeks=number - 1)
     week = Disruption(monday, monday + timedelta(days=6))
-    return any(_overlap(week, d) for d in disruptions)
+    return any(_overlap(week, replace(d, ends_on=eased_until(d))) for d in disruptions)
 
 
 def clean_reason(reason: str) -> str:
@@ -145,7 +156,8 @@ def as_of(disruptions: Sequence[Disruption], today: date) -> tuple[Disruption, .
     """The disruptions with an open sick entry ending today: its later days are not sick yet.
     Every guardrail and manager reads them so, while the store keeps the open end."""
     return tuple(
-        replace(d, ends_on=today) if _sick(d) and d.ends_on is None else d for d in disruptions
+        replace(d, ends_on=today, still_open=True) if _sick(d) and d.ends_on is None else d
+        for d in disruptions
     )
 
 

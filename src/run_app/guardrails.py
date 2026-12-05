@@ -18,6 +18,7 @@ from run_app.guardrail_limits import (
     MAX_HARD_DAYS_IN_A_ROW,
     MINUTES_PER_SET,
     REDUCED_RUN_MAX_MIN,
+    SICK_RAMP_SHARE,
     START_VOLUME_MIN,
     TAPER_WEEK_MAX,
     TUNE_UP_EASY_DAYS,
@@ -49,6 +50,7 @@ from run_app.models import (
     Weekday,
 )
 from run_app.plan import plan_weeks, week_count, week_of, window_end
+from run_app.sick import ramp_runs, week_before
 
 HARD_RUNS = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 """The run types of a hard session. A long run is not a hard session."""
@@ -260,6 +262,9 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
         for session in proposal.sessions:
             if not inside(disruption, session.on) or session.state is not SessionState.PLANNED:
                 continue
+            # A race on a sick day is a fixed session: the runner decides.
+            if session.run_type is RunType.RACE and disruption.mode is DisruptionMode.SICK:
+                continue
             minutes = session_minutes(session, context.zones)
             if disruption.mode != DisruptionMode.REDUCED:
                 detail = f"A session on {session.on} is in the {disruption.mode} disruption."
@@ -275,6 +280,39 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
             failures.append(
                 GuardrailFailure(
                     Guardrail.DISRUPTIONS, detail, week_of(context.starts_on, session.on)
+                )
+            )
+    return [*failures, *_ramps(proposal, context)]
+
+
+def _ramps(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """The ramp after an ended sick entry holds easy runs only, and they add up to at most
+    `SICK_RAMP_SHARE` of the week before the entry, as well again wrote it. A sick entry that is
+    still open has no ramp yet."""
+    failures: list[GuardrailFailure] = []
+    for ended in context.disruptions:
+        if ended.mode is not DisruptionMode.SICK or ended.still_open or ended.ends_on is None:
+            continue
+        others = [d for d in context.disruptions if d is not ended]
+        runs = ramp_runs(proposal.sessions, ended, others)
+        failures.extend(
+            GuardrailFailure(
+                Guardrail.DISRUPTIONS,
+                f"The run on {s.on} is in the ramp after sick: only easy runs.",
+                week_of(context.starts_on, s.on),
+            )
+            for s in runs
+            if s.run_type in HARD_RUNS
+        )
+        level = week_before(proposal.weeks, context.starts_on, context.baseline_weekly_m, ended)
+        first = ended.ends_on + timedelta(days=1)
+        if level > 0 and sum(s.distance_m for s in runs) > SICK_RAMP_SHARE * level + 1:
+            failures.append(
+                GuardrailFailure(
+                    Guardrail.DISRUPTIONS,
+                    f"The runs of the ramp after sick from {first} add up to more than "
+                    f"{SICK_RAMP_SHARE:.0%} of the week before it.",
+                    week_of(context.starts_on, first),
                 )
             )
     return failures
@@ -574,8 +612,12 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
                     number,
                 )
             )
+        # The ramp after a sick entry shortens the long run of its week: never longer, then.
+        sick = [d for d in context.disruptions if d.mode is DisruptionMode.SICK]
+        eased = disrupted_week(context.starts_on, sick, number)
         if any(
             _off_by(s.distance_m, week.long_run_m, LONG_RUN_MATCH)
+            and not (s.distance_m < week.long_run_m and eased)
             for s in sessions
             if s.run_type == RunType.LONG
         ):
@@ -788,7 +830,9 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
 def _disrupted(context: GuardrailContext, number: int) -> bool:
     """Whether week `number` has a day in a disruption. The rules of a disruption skip and
     shorten its sessions, so such a week may hold less than its skeleton: less volume, no hard
-    session and no long run. It may never hold more, and every other rule applies to it."""
+    session, and no long run (a shorter one only in a week of a sick entry or its ramp). It may
+    never hold more, and every other rule applies to it. The ramp after a sick entry counts as
+    its days."""
     return disrupted_week(context.starts_on, context.disruptions, number)
 
 
