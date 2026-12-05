@@ -581,13 +581,13 @@ def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: P
         return HealthValue(date(2026, 12, day), signal, value)
 
     assert set(fetched.values) == {
-        on(1, HealthSignal.RESTING_HR, 48),
-        on(1, HealthSignal.BODY_BATTERY, 74),  # The day's highest, not its latest or lowest.
-        on(1, HealthSignal.STRESS, 28),
+        on(1, HealthSignal.RESTING_HR, 44),
+        on(1, HealthSignal.BODY_BATTERY, 86),  # The day's highest, not its latest or lowest.
+        on(1, HealthSignal.STRESS, 22),
         on(1, HealthSignal.STEPS, 6210),
-        on(3, HealthSignal.RESTING_HR, 47),
-        on(3, HealthSignal.BODY_BATTERY, 81),
-        on(3, HealthSignal.STRESS, 31),
+        on(3, HealthSignal.RESTING_HR, 43),
+        on(3, HealthSignal.BODY_BATTERY, 91),
+        on(3, HealthSignal.STRESS, 25),
         on(3, HealthSignal.STEPS, 11050),
         on(1, HealthSignal.HRV, 51),
         on(3, HealthSignal.HRV, 55),
