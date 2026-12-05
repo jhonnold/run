@@ -1029,6 +1029,26 @@ def test_a_failed_review_leaves_the_plan_as_it_was_and_is_not_tried_again(
         assert row.failures[0].failures[0].guardrail is Guardrail.PROPOSAL_SHAPE
 
 
+def test_a_hard_day_across_the_first_entering_week_is_a_failed_try() -> None:
+    """A threshold run on Sunday of week 2, the reviewed week, then Claude's threshold run on
+    Monday of week 3: hard days in a row. The second answer passes."""
+    plan = _half_plan()
+    sunday = next(s for s in plan.sessions if s.on == day(2, 6))
+    hard = replace(sunday, run_type=RunType.THRESHOLD)
+    plan = replace(plan, sessions=tuple(hard if s is sunday else s for s in plan.sessions))
+    answer = _answer((3, 4))
+    first, *rest = _by_day(answer)
+    monday = replace(first, on=day(3, 0), run_type=RunType.THRESHOLD)
+    weekly = Weekly(_stores(None), windows=[replace(answer, sessions=(monday, *rest)), answer])
+    _stored((weekly.builds, weekly.plans, weekly.store), plan)
+
+    weekly.manager.review()
+
+    (row,) = weekly.store.list()
+    assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 2)
+    assert Guardrail.HARD_DAYS in {f.guardrail for f in row.failures[0].failures}
+
+
 def test_the_review_after_a_failed_one_adds_every_week_that_has_not_entered() -> None:
     stores = _stores(None)
     _stored(stores, _half_plan())
