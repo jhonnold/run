@@ -8,6 +8,7 @@ from run_app.disruptions import (
     PROPOSAL_ENDED,
     REMOVED,
     WAITING_ENDED,
+    eased_until,
     inside,
     overlap,
     planned_again,
@@ -52,6 +53,7 @@ from run_app.models import (
     BuildTry,
     ClaudeLogin,
     Disruption,
+    DisruptionMode,
     Event,
     EventResult,
     ExerciseKey,
@@ -1466,6 +1468,107 @@ class FakeChangedDisruptionStore(FakeDisruptionStore):
 
     def delete(self, *_: object, **__: object) -> None:
         raise PlanChangedError
+
+
+class FakeSickStore(FakeDisruptionStore):
+    """Keep the sick entries as the database does: every check first, then the row, the
+    sessions and the log."""
+
+    def open_sick(self) -> Disruption | None:
+        sick = DisruptionMode.SICK
+        return next((d for d in self.disruptions() if d.mode is sick and not d.ends_on), None)
+
+    def start_sick(  # noqa: PLR0913 - as the database store
+        self,
+        entry: Disruption,
+        plan_id: int | None,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> SavedDisruption:
+        problem = overlap(entry, list(self.rows.values()))
+        if problem is not None:
+            raise DisruptionOverlapError(problem)
+        if plan_id is not None:
+            self._write(plan_id, writes)
+        saved = self.save_row(entry, at)
+        if plan_id is None:
+            return SavedDisruption(saved, None, None)
+        ends = replace(saved, ends_on=today)
+        return SavedDisruption(
+            saved, self._log(saved, plan_id, writes, ends=ends, reason=reason, at=at), None
+        )
+
+    def skip_sick(  # noqa: PLR0913 - as the database store
+        self,
+        disruption_id: int,
+        plan_id: int,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> int | None:
+        entry = self._open(disruption_id)
+        self._write(plan_id, writes)
+        return self._log(
+            entry, plan_id, writes, ends=replace(entry, ends_on=today), reason=reason, at=at
+        )
+
+    def end_sick(  # noqa: PLR0913 - as the database store
+        self,
+        disruption_id: int,
+        plan_id: int | None,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> SavedDisruption:
+        entry = self._open(disruption_id)
+        if plan_id is not None:
+            self._write(plan_id, writes)
+        ended = self.save_row(replace(entry, ends_on=today), at)
+        if plan_id is None:
+            return SavedDisruption(ended, None, None)
+        eased = replace(ended, ends_on=eased_until(ended))
+        return SavedDisruption(
+            ended, self._log(ended, plan_id, writes, ends=eased, reason=reason, at=at), None
+        )
+
+    def _open(self, disruption_id: int) -> Disruption:
+        entry = self.rows.get(disruption_id)
+        if entry is None or entry.mode is not DisruptionMode.SICK or entry.ends_on is not None:
+            raise PlanChangedError
+        return entry
+
+    def _log(  # noqa: PLR0913 - the rule row, as the database writes it
+        self,
+        entry: Disruption,
+        plan_id: int,
+        writes: Sequence[AdjustedSession],
+        *,
+        ends: Disruption,
+        reason: str,
+        at: datetime,
+    ) -> int | None:
+        """End each waiting proposal with a day in `ends`, and add the rule row."""
+        log = self._adjustments
+        for row in log.waiting():
+            days = {s.on for c in row.changes for s in (c.before, c.after) if s}
+            if row.plan_id == plan_id and any(inside(ends, on) for on in days):
+                log.rows[row.id] = replace(
+                    row, status=AdjustmentStatus.FAILED, reason=WAITING_ENDED
+                )
+        if not writes:
+            return None
+        content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in writes)
+        applied = AdjustmentStatus.APPLIED
+        return log.add(
+            entry, plan_id, at=at, status=applied, reason=reason, changes=content, key=None
+        )
 
 
 class FakeDisruptions:

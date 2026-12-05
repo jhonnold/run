@@ -57,6 +57,7 @@ from run_app.disruptions import (
     PROPOSAL_ENDED,
     REMOVED,
     WAITING_ENDED,
+    eased_until,
     inside,
     overlap,
     planned_again,
@@ -1824,6 +1825,134 @@ def _disruption(row: DisruptionRow) -> Disruption:
     return Disruption(
         row.starts_on, row.ends_on, DisruptionMode(row.mode), row.id, row.reason, row.revision
     )
+
+
+class SqlSickStore(SqlDisruptionStore):
+    """Keep the sick entries: disruptions in sick mode, open with no end date until the runner is
+    well again. Each write is one transaction after the write lock, and checks again that the
+    entry is open, so that one entry is open at most and an ended one is never skipped again."""
+
+    def open_sick(self) -> Disruption | None:
+        """The open sick entry. None with none."""
+        query = select(DisruptionRow).where(
+            DisruptionRow.mode == DisruptionMode.SICK.value, DisruptionRow.ends_on.is_(None)
+        )
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+                return None if row is None else _disruption(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def start_sick(  # noqa: PLR0913 - the entry, its plan and writes, the log row and the time
+        self,
+        entry: Disruption,
+        plan_id: int | None,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> SavedDisruption:
+        """Store the new open sick entry, and with a plan its skips of the days so far, each
+        waiting proposal with a day in them ended, and their applied rule row. Raise
+        `DisruptionOverlapError` when another sick entry is open or overlaps it, and
+        `PlanChangedError` as `save`. Then nothing is written."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                saved = _disruption(_save_disruption(session, entry, at))
+                rule_id = None
+                if plan_id is not None:
+                    ended = [replace(saved, ends_on=today)]
+                    rule_id = _write_rules(
+                        session, plan_id, saved, writes, ends=ended, reason=reason, at=at
+                    )
+                return SavedDisruption(saved, rule_id, None)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def skip_sick(  # noqa: PLR0913 - the entry, its plan and writes, the log row and the time
+        self,
+        disruption_id: int,
+        plan_id: int,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> int | None:
+        """Write the skips of a day of the open sick entry as `start_sick` does, and give the id
+        of their rule row. Raise `PlanChangedError`, and write nothing, when the entry is not
+        open any more, or as `save`."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                entry = _open_sick(session, disruption_id)
+                ended = [replace(entry, ends_on=today)]
+                return _write_rules(
+                    session, plan_id, entry, writes, ends=ended, reason=reason, at=at
+                )
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def end_sick(  # noqa: PLR0913 - the entry, its plan and writes, the log row and the time
+        self,
+        disruption_id: int,
+        plan_id: int | None,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> SavedDisruption:
+        """End the open sick entry today, and with a plan write the ramp, end each waiting
+        proposal with a day in the entry or its ramp, and add their rule row. Raise
+        `PlanChangedError`, and write nothing, when the entry is not open any more, or as
+        `save`."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                entry = _open_sick(session, disruption_id)
+                ended = _disruption(_save_disruption(session, replace(entry, ends_on=today), at))
+                rule_id = None
+                if plan_id is not None:
+                    eased = [replace(ended, ends_on=eased_until(ended))]
+                    rule_id = _write_rules(
+                        session, plan_id, ended, writes, ends=eased, reason=reason, at=at
+                    )
+                return SavedDisruption(ended, rule_id, None)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+
+def _open_sick(session: Session, disruption_id: int) -> Disruption:
+    """The open sick entry with the id, after the write lock. Raise `PlanChangedError` when it
+    is gone or has ended."""
+    session.execute(update(DisruptionRow).values(id=DisruptionRow.id))
+    row = session.get(DisruptionRow, disruption_id)
+    if row is None or row.mode != DisruptionMode.SICK.value or row.ends_on is not None:
+        raise PlanChangedError
+    return _disruption(row)
+
+
+def _write_rules(  # noqa: PLR0913 - the plan, the entry, its writes, the ranges, reason and time
+    session: Session,
+    plan_id: int,
+    d: Disruption,
+    writes: Sequence[AdjustedSession],
+    *,
+    ends: Sequence[Disruption],
+    reason: str,
+    at: datetime,
+) -> int | None:
+    """Write the rule changes of the disruption to the active plan, end each waiting proposal
+    with a day in `ends`, and add their applied rule row. Raise `PlanChangedError` as `save`."""
+    session.execute(update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state))
+    plan = session.get(PlanRow, plan_id)
+    if plan is None or plan.state != PlanState.ACTIVE.value:
+        raise PlanChangedError
+    for change in writes:
+        _set_session(session, plan, change)
+    _end_waiting(session, plan_id, ends)
+    return _rule_row(session, plan_id, d, writes, reason=reason, at=at)
 
 
 class SqlAdjustmentStore:
