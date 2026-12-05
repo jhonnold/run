@@ -66,6 +66,16 @@ export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
         >
           Add a disruption
         </button>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            onClose();
+            open({ niggle: null });
+          }}
+        >
+          Log a niggle
+        </button>
         {sick !== null && (
           <button
             type="button"

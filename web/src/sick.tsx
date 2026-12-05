@@ -129,3 +129,18 @@ export function useSickDay(on: string | undefined): SickDay {
   const value = useContext(SickContext);
   return value === null || on === undefined ? null : value.dayOf(on);
 }
+
+/** Whether the ramp after the last sick entry eased the run `id`, while the ramp lasts; false
+ * outside a `SickProvider`. A run that the ramp left as it is reads no "Ramp". */
+export function useRampEased(
+  id: number | null | undefined,
+  on: string | undefined,
+): boolean {
+  const value = useContext(SickContext);
+  if (value === null || on === undefined || id === null || id === undefined)
+    return false;
+  return (
+    value.dayOf(on) === "ramp" &&
+    (value.sick?.last?.eased.includes(id) ?? false)
+  );
+}

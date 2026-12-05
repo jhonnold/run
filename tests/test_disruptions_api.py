@@ -223,7 +223,8 @@ def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again
 
     # Monday's lift, Tuesday's run and today's threshold run are skipped, as the preview showed.
     assert [c["after"]["state"] for c in preview["changes"]] == ["skipped"] * 3
-    entry = {"id": 1, "starts_on": "2026-12-07", "ends_on": None, "days": 3}
+    none: list[int] = []
+    entry = {"id": 1, "starts_on": "2026-12-07", "ends_on": None, "days": 3, "eased": none}
     assert (started.status_code, started.json()) == (201, entry)
     assert client.get("/api/sick").json() == {"open": entry, "last": None, "limits": limits}
     # The open entry is in the disruptions list too, with no end.
@@ -238,9 +239,12 @@ def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again
     assert (len(ramp["changes"]), ramp["level_m"]) == (5, pytest.approx(24 * MILE_M))
     assert ramp["ramp_m"] < 0.7 * ramp["level_m"]
     assert ramp["changes"][0]["after"]["run_type"] == "easy"
-    assert well == {"sick": {**entry, "ends_on": "2026-12-09"}, "changed": 5, "refused": None}
+    # The ended entry names the runs that its ramp eased: the Plan page marks only those.
+    eased = sorted(c["after"]["id"] for c in ramp["changes"] if c["after"]["state"] == "planned")
+    assert eased
+    ended = {**entry, "ends_on": "2026-12-09", "eased": eased}
+    assert well == {"sick": ended, "changed": 5, "refused": None}
     assert ramp["refused"] is None
-    ended = {**entry, "ends_on": "2026-12-09"}
     assert client.get("/api/sick").json() == {"open": None, "last": ended, "limits": limits}
     assert client.get("/api/sick/ramp").status_code == 404
     assert client.post("/api/sick/well").json() == {"detail": NOT_SICK}
@@ -296,6 +300,10 @@ class _NoRamp:
 
     def days(self, entry: Disruption) -> int:
         return (entry.ends_on - entry.starts_on).days + 1 if entry.ends_on else 0
+
+    def eased(self, entry: Disruption) -> frozenset[int]:
+        del entry
+        return frozenset()
 
 
 def test_a_refused_ramp_gives_its_sentence_before_and_after_well_again() -> None:

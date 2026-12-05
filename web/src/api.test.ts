@@ -3533,7 +3533,13 @@ describe("sickClient", () => {
     state: "planned",
     manual_link: false,
   };
-  const open = { id: 2, starts_on: "2026-12-07", ends_on: null, days: 3 };
+  const open = {
+    id: 2,
+    starts_on: "2026-12-07",
+    ends_on: null,
+    days: 3,
+    eased: [],
+  };
   const limits = { backdate_days: 7, ramp_days: 7, ramp_share: 0.7 };
   const post = (body?: object): RequestInit =>
     body === undefined
@@ -3551,7 +3557,13 @@ describe("sickClient", () => {
   it("reads the open entry with no end, and the one that ended last", async () => {
     serve({ open, last: null, limits });
     expect(await sickClient.current()).toEqual({
-      open: { id: 2, startsOn: "2026-12-07", endsOn: null, days: 3 },
+      open: {
+        id: 2,
+        startsOn: "2026-12-07",
+        endsOn: null,
+        days: 3,
+        eased: [],
+      },
       last: null,
       limits: { backdateDays: 7, rampDays: 7, rampShare: 0.7 },
     });
@@ -3601,7 +3613,13 @@ describe("sickClient", () => {
     const refused = "The ramp would break session length.";
     serve({ sick: { ...open, ends_on: "2026-12-09" }, changed: 0, refused });
     expect(await sickClient.well()).toEqual({
-      sick: { id: 2, startsOn: "2026-12-07", endsOn: "2026-12-09", days: 3 },
+      sick: {
+        id: 2,
+        startsOn: "2026-12-07",
+        endsOn: "2026-12-09",
+        days: 3,
+        eased: [],
+      },
       changed: 0,
       refused,
     });

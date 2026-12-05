@@ -28,6 +28,7 @@ import { LatestActivity, RecentActivities } from "./LatestActivity";
 import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
 import { blockEnd, blockWhere } from "./RecoveryCard";
+import { NiggleCards, useNiggles } from "./NiggleCard";
 import { SickCard } from "./SickCard";
 import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
@@ -197,6 +198,7 @@ export function Today({
         </section>
       )}
       <SickCard />
+      <TodayNiggles />
       {sick !== null && sick.open === null && (
         <button
           type="button"
@@ -278,4 +280,9 @@ export function Today({
       <HealthStrip client={healthSignals} />
     </div>
   );
+}
+
+/** The open niggles, with their actions. */
+function TodayNiggles(): ReactElement | null {
+  return <NiggleCards niggles={useNiggles()} />;
 }

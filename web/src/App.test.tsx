@@ -121,6 +121,7 @@ import { WaitingProvider, useWaiting } from "./waiting";
 import { useEscape } from "./pages/DecisionDialogs";
 import { EntryDialog } from "./pages/EntryDialog";
 import { NiggleDialog } from "./pages/NiggleDialog";
+import { PHONE_MENU_ID } from "./shell/PhoneHeader";
 import type { NiggleView } from "./pages/NiggleDialog";
 import {
   DeleteDisruptionDialog,
@@ -1068,6 +1069,7 @@ const SICK: SickEntry = {
   startsOn: "2026-11-27",
   endsOn: null,
   days: 3,
+  eased: [],
 };
 
 /** A sick client with no open entry by default. `start` opens one, `well` ends it. */
@@ -1082,7 +1084,7 @@ function sickWith(
       Promise.resolve({ open: entry.open, last: null, limits: SICK_LIMITS }),
     preview: () => Promise.resolve([]),
     start: (startsOn) => {
-      entry.open = { id: 9, startsOn, endsOn: null, days: 1 };
+      entry.open = { id: 9, startsOn, endsOn: null, days: 1, eased: [] };
       return Promise.resolve(entry.open);
     },
     ramp: () =>
@@ -12403,11 +12405,17 @@ describe("Sick pages", () => {
   it("marks the sessions that sick days skipped, and the runs of the ramp while it lasts", async () => {
     const plans = changeRuns(PLAN_PLANS, {
       "2026-12-01": { state: "skipped" },
-      "2026-12-05": { runType: "race" },
+      "2026-12-02": { id: 21 },
+      "2026-12-05": { id: 22 },
     });
-    // Sick Monday and Tuesday, well again Tuesday: the ramp runs to Tue Dec 8. The ramp leaves
-    // a race as it is, so its run is no ramp run.
-    const last = { ...SICK, startsOn: "2026-11-30", endsOn: "2026-12-01" };
+    // Sick Monday and Tuesday, well again Tuesday: the ramp runs to Tue Dec 8. It eased
+    // Wednesday's run only: Saturday's long run, which it left as it was, is no ramp run.
+    const last = {
+      ...SICK,
+      startsOn: "2026-11-30",
+      endsOn: "2026-12-01",
+      eased: [21],
+    };
     renderAt("/plan", {
       plans: plansWith(plans),
       sick: {
@@ -12666,5 +12674,120 @@ describe("Niggle entry", () => {
       expect(onSaved).toHaveBeenCalledTimes(1);
     });
     expect(resolve).toHaveBeenCalledWith(4);
+  });
+});
+
+describe("Niggles on the Disruptions page", () => {
+  const open: Niggle = {
+    id: 4,
+    name: "Left Achilles",
+    bodyPart: "achilles",
+    side: "left",
+    severity: 3,
+    startsOn: "2026-11-25",
+    resolvedOn: null,
+    days: 3,
+    limits: ["No hills and no strides", "Long run at most 75 min"],
+  };
+  const resolved: Niggle = {
+    ...open,
+    id: 2,
+    name: "Right knee",
+    bodyPart: "knee",
+    side: "right",
+    severity: 2,
+    startsOn: "2026-11-10",
+    resolvedOn: "2026-11-14",
+    days: 5,
+  };
+
+  it("shows each open niggle with its day count and limits, updates and resolves it without a reload", async () => {
+    const rows = [open, resolved];
+    const client = nigglesWith(rows, {
+      list: () =>
+        Promise.resolve({ niggles: [...rows], limits: NIGGLE_LIMITS }),
+      preview: () =>
+        Promise.resolve({ limits: [], changes: [], kept: [], empty: true }),
+      update: (_, severity) => {
+        rows[0] = { ...open, severity, limits: ["No hard session"] };
+        return Promise.resolve({ niggle: rows[0], ruleRowId: 9 });
+      },
+      resolve: () => {
+        rows[0] = { ...open, severity: 7, resolvedOn: "2026-11-27" };
+        return Promise.resolve(rows[0]);
+      },
+    });
+    renderAt("/disruptions", {
+      niggles: client,
+      disruptions: disruptionsWith([]),
+    });
+
+    const card = await screen.findByRole("region", {
+      name: "Left Achilles niggle",
+    });
+    expect(card).toHaveTextContent("Niggle · Day 3");
+    expect(card).toHaveTextContent("Left Achilles · 3 of 10");
+    expect(card).toHaveTextContent("Long run at most 75 min");
+    const history = screen.getByRole("region", { name: "History" });
+    expect(history).toHaveTextContent("Right knee, 2 of 10");
+    expect(history).toHaveTextContent("5 days");
+
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Update severity" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Severity: 3 of 10"), {
+      target: { value: "7" },
+    });
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: "Save" }),
+      ).toBeEnabled();
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: "Left Achilles niggle" }),
+      ).toHaveTextContent("Left Achilles · 7 of 10");
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark resolved" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Mark resolved",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Left Achilles niggle" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent(
+      "Left Achilles, 7 of 10",
+    );
+  });
+
+  it("logs a niggle from the Disruptions page and from the phone menu", async () => {
+    renderAt("/disruptions", { disruptions: disruptionsWith([]) });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Log a niggle" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Log a niggle" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    const menu = document.getElementById(PHONE_MENU_ID);
+    expect(menu).not.toBeNull();
+    fireEvent.click(
+      within(menu ?? document.body).getByRole("button", {
+        name: "Log a niggle",
+      }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Log a niggle" }),
+    ).toBeInTheDocument();
   });
 });

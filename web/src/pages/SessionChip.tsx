@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
 import type { ListedActivity, SessionState } from "../api";
-import { useSickDay } from "../sick";
+import { useRampEased, useSickDay } from "../sick";
 
 /**
  * The chip text of each session state: "plan" on the Plan and Today pages, "activity" on the
@@ -30,8 +30,8 @@ interface SessionChipProps {
   /** The day of a plan session: on a sick day a skipped one reads "Sick", and on a day of the
    * ramp after sick a planned run reads "Ramp". */
   on?: string;
-  /** A run that the ramp eases: never a race, which the ramp leaves as it is. */
-  run?: boolean;
+  /** The id of a run: it reads "Ramp" only when the ramp after sick eased it. */
+  id?: number | null;
 }
 
 /**
@@ -55,13 +55,14 @@ export function SessionChip({
   state,
   labels,
   on,
-  run = false,
+  id,
 }: SessionChipProps): ReactElement | null {
   const day = useSickDay(on);
+  const eased = useRampEased(id, on);
   if (state === "skipped" && day === "sick") {
     return <span className="chip chip--skipped">Sick</span>;
   }
-  if (state === "planned" && run && day === "ramp") {
+  if (state === "planned" && eased) {
     return <span className="chip chip--ramp">Ramp</span>;
   }
   const label = LABELS[labels][state];
