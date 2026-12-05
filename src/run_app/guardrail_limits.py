@@ -72,6 +72,16 @@ DISRUPTION_PROPOSAL_MIN_DAYS = 4
 DISRUPTION_NEARBY_WEEKS = 1
 """The weeks near a disruption: this many before its first week and after its last week."""
 
+SICK_BACKDATE_DAYS = 7
+"""A sick entry starts today or at most this many days before."""
+
+SICK_RAMP_DAYS = 7
+"""After a sick entry, the ramp eases this many days: easy runs only."""
+
+SICK_RAMP_SHARE = 0.7
+"""The runs of the ramp add up to at most this share of the volume of the week before the sick
+entry."""
+
 
 def taper_weeks(distance_m: float) -> int:
     """The taper weeks for an event of `distance_m`, the event week included."""

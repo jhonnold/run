@@ -220,6 +220,13 @@ def test_the_score_counts_the_sessions_completed_and_every_run_of_the_week() -> 
         sessions=tuple(replace(s, state=states.get(s.on, s.state)) for s in plan.sessions),
         lifts=(replace(plan.lifts[0], state=SessionState.COMPLETED), *plan.lifts[1:]),
     )
+    # A skipped run and lift, of a sick day for example, count neither as planned nor as missed.
+    skipped = SessionState.SKIPPED
+    plan = replace(
+        plan,
+        sessions=(*plan.sessions, replace(plan.sessions[0], on=day(1, 4), state=skipped, id=90)),
+        lifts=(*plan.lifts, replace(plan.lifts[1], on=day(1, 2), state=skipped, id=91)),
+    )
     activities = [
         _run(1, _at(day(1, 1), 7), 5),
         _run(2, _at(day(1, 2), 7), 3),

@@ -50,7 +50,8 @@ class WeekScore:
 
     `sessions` counts its run sessions, tune-up races included, and its lifting sessions, and
     `completed` those that are completed. `planned_m` is the distance of its run sessions, and
-    `done_m` the distance of every run activity of the week, unplanned runs included.
+    `done_m` the distance of every run activity of the week, unplanned runs included. A skipped
+    session counts in none of them.
     """
 
     week: int
@@ -117,10 +118,15 @@ def entering_weeks(plan: Plan, week: int) -> range:
 
 
 def week_score(plan: Plan, monday: date, activities: Sequence[Activity]) -> WeekScore:
-    """The score of the plan week from `monday`. An activity counts on its local date."""
+    """The score of the plan week from `monday`. An activity counts on its local date. A
+    skipped session counts neither as planned nor as done."""
     week = week_of(plan.starts_on, monday)
-    runs = [s for s in plan.sessions if week_of(plan.starts_on, s.on) == week]
-    lifts = [lift for lift in plan.lifts if week_of(plan.starts_on, lift.on) == week]
+
+    def counts(s: RunSession | LiftingSession) -> bool:
+        return week_of(plan.starts_on, s.on) == week and s.state is not SessionState.SKIPPED
+
+    runs = [s for s in plan.sessions if counts(s)]
+    lifts = [lift for lift in plan.lifts if counts(lift)]
     done = (
         a.distance_m or 0.0
         for a in activities

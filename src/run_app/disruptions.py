@@ -127,9 +127,26 @@ def _range(d: Disruption) -> str:
 
 
 def overlap(draft: Disruption, others: Sequence[Disruption]) -> str | None:
-    """The sentence for the first of `others` that the draft overlaps. None with none."""
-    other = next((o for o in others if _overlap(draft, o)), None)
+    """The sentence for the first of `others` that the draft overlaps. None with none. A sick
+    entry may overlap a disruption of another mode, and wins on its days: you fall ill on a
+    trip. Two sick entries never overlap."""
+    other = next(
+        (o for o in others if _overlap(draft, o) and _sick(draft) is _sick(o)),
+        None,
+    )
     return None if other is None else OVERLAP.format(range=_range(other))
+
+
+def _sick(d: Disruption) -> bool:
+    return d.mode is DisruptionMode.SICK
+
+
+def as_of(disruptions: Sequence[Disruption], today: date) -> tuple[Disruption, ...]:
+    """The disruptions with an open sick entry ending today: its later days are not sick yet.
+    Every guardrail and manager reads them so, while the store keeps the open end."""
+    return tuple(
+        replace(d, ends_on=today) if _sick(d) and d.ends_on is None else d for d in disruptions
+    )
 
 
 def _overlap(a: Disruption, b: Disruption) -> bool:
@@ -300,8 +317,11 @@ def apply_rules(
     """The proposal with the rules of each disruption applied to its sessions in a range: for a
     build, a recovery block or the weeks that a weekly review adds. The skeleton stays."""
 
+    # A sick entry wins on its days.
+    ordered = sorted(disruptions, key=lambda d: not _sick(d))
+
     def at[S: RunSession | LiftingSession](s: S) -> S:
-        d = next((d for d in disruptions if inside(d, s.on)), None)
+        d = next((d for d in ordered if inside(d, s.on)), None)
         return s if d is None or not _rulable(s) else ruled(s, d, zones, unit)
 
     return replace(

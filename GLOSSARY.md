@@ -122,9 +122,13 @@ A date range in which normal training is not possible. A disruption has one mode
 
 - Reduced: no lifting, and each run is short and easy. This is the default.
 - Off: no sessions.
-- Sick: no sessions, with no fixed end date. The plan returns with a gentle ramp.
+- Sick: no sessions from its start to the day you are well again, with no fixed end date. Code skips each day's sessions when the day comes. The plan returns with a ramp.
 
 _Avoid:_ skip, break, time off.
+
+## Ramp
+
+The 7 days after a sick entry: easy runs only, at most 70% of the volume of the week before it.
 
 ## Adjustment
 

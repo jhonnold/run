@@ -17,15 +17,18 @@ from run_app.disruptions import (
     TOO_FAR,
     TOO_LONG,
     apply_rules,
+    as_of,
     check_draft,
     disrupted_week,
     inside,
     kept_in_range,
+    overlap,
     restore_changes,
     rule_changes,
 )
 from run_app.errors import (
     DisruptionNotFoundError,
+    DisruptionOverlapError,
     DisruptionRefusedError,
     InvalidDisruptionError,
 )
@@ -69,6 +72,7 @@ from run_app.models import (
 )
 from run_app.plan import ZONE_OF, maintenance_weeks
 from run_app.recovery import recovery_block
+from run_app.sick import FUTURE_START, OLD_START, check_sick, sick_changes
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
@@ -156,11 +160,10 @@ def test_a_valid_draft_gets_a_one_line_reason_and_may_last_28_days() -> None:
     cleaned = check_draft(replace(draft, reason=" Work\ttrip\n to Ohio "), (), None, TODAY)
 
     assert cleaned == replace(draft, reason="Work trip to Ohio")
-    # Ending a started disruption yesterday ends it now. An open sick entry overlaps any later day.
+    # Ending a started disruption yesterday ends it now. A sick entry may overlap a disruption.
     yesterday = replace(STARTED, ends_on=date(2026, 12, 3))
     assert check_draft(yesterday, (), None, TODAY, editing=STARTED) == yesterday
-    with pytest.raises(InvalidDisruptionError, match="Nov 1 on"):
-        check_draft(draft, (sick,), None, TODAY)
+    assert check_draft(draft, (sick,), None, TODAY) == draft
 
 
 def _plan() -> Plan:
@@ -822,3 +825,90 @@ def test_a_refused_edit_or_delete_changes_nothing(change: Callable[[Disrupt], No
     del disrupt.store.rows[2]
 
     assert (disrupt.plans.plans, disrupt.store.rows, disrupt.log.list()) == before
+
+
+SICK_DAY = day(1, 2)
+"""Wednesday of week 1, the third day of a sick entry from Monday."""
+OPEN = Disruption(day(1, 0), None, SICK_MODE, 3)
+
+
+@pytest.mark.parametrize(
+    ("starts_on", "others", "sentence"),
+    [
+        (day(1, 3), (), FUTURE_START),
+        (day(0, 1), (), OLD_START),
+        (day(0, 2), (OPEN,), "You are sick since Dec 7. Mark well again first."),
+        (day(1, 1), (replace(OPEN, starts_on=day(0, 4), ends_on=day(1, 1)),), "Dec 4 to Dec 8."),
+        (day(0, 2), (replace(OPEN, starts_on=day(0, 1), ends_on=day(0, 1)),), None),
+        (SICK_DAY, (STARTED, WEEK_1, OTHER), None),
+    ],
+)
+def test_a_sick_entry_starts_up_to_7_days_back_and_one_is_open_at_most(
+    starts_on: date, others: tuple[Disruption, ...], sentence: str | None
+) -> None:
+    if sentence is None:
+        # It may overlap a disruption of another mode, started or not.
+        assert check_sick(starts_on, others, SICK_DAY) == Disruption(starts_on, None, SICK_MODE)
+        return
+    with pytest.raises(InvalidDisruptionError, match=sentence) as raised:
+        check_sick(starts_on, others, SICK_DAY)
+    # An overlap with an ended sick entry is an overlap, as the store says it.
+    assert isinstance(raised.value, DisruptionOverlapError) == sentence.endswith("Dec 8.")
+
+
+def test_two_open_sick_entries_overlap_and_an_open_one_ends_today_as_of_today() -> None:
+    later = replace(OPEN, id=4, starts_on=day(3, 0))
+    ended = replace(OPEN, id=5, starts_on=day(0, 0), ends_on=day(0, 2))
+
+    # AC5: the store checks the overlap again when it saves.
+    assert overlap(later, (OPEN,)) == "This range overlaps the disruption of Dec 7 on."
+    assert as_of((ended, OPEN, OTHER), SICK_DAY) == (ended, replace(OPEN, ends_on=SICK_DAY), OTHER)
+
+
+def test_a_sick_entry_wins_over_a_reduced_range_on_its_days() -> None:
+    plan = _plan()
+    proposal = Proposal(plan.weeks, plan.sessions, plan.lifts)
+    sick = replace(OPEN, ends_on=SICK_DAY)
+
+    ruled = apply_rules(proposal, (WEEK_1, sick), ZONES, DistanceUnit.MILES)
+
+    states = {s.on: s.state for s in ruled.sessions if s.on <= day(1, 3)}
+    assert states == {
+        day(1, 1): SessionState.SKIPPED,
+        day(1, 2): SessionState.SKIPPED,
+        day(1, 3): SessionState.PLANNED,
+    }
+    # From Thursday on, the reduced range rules: the run is short and easy.
+    assert ruled.sessions[2].description == REDUCED_RUN
+
+
+def test_each_sick_day_skips_its_open_sessions_and_later_days_stay_planned() -> None:
+    plan = _plan()
+    # Tuesday's run is missed since, Monday's lift has a hand mark, and Wednesday holds a linked
+    # run and a race besides the threshold run of today.
+    missed = replace(plan.sessions[0], state=SessionState.MISSED)
+    marked = replace(
+        plan.lifts[0],
+        state=SessionState.COMPLETED,
+        mark=HandMark(30, datetime(2026, 12, 7, 18, tzinfo=UTC)),
+    )
+    linked = replace(plan.sessions[2], id=98, on=SICK_DAY, activity=a_run(1, 8))
+    on_race = replace(race(RACE_A), on=SICK_DAY, id=99)
+    plan = replace(
+        plan,
+        sessions=(missed, plan.sessions[1], linked, on_race, *plan.sessions[2:]),
+        lifts=(marked, plan.lifts[1]),
+        mobility=(MobilitySession(SICK_DAY, 20, id=100),),
+    )
+
+    pairs = sick_changes(plan, OPEN, SICK_DAY)
+
+    # AC1 and AC3: Tuesday's missed run and today's threshold run are skipped, as they are.
+    skipped = SessionState.SKIPPED
+    assert pairs == tuple(
+        AdjustedSession(s, replace(s, state=skipped)) for s in (missed, plan.sessions[1])
+    )
+    # AC2: Thursday stays planned until its day; an ended entry skips no later day.
+    assert [c.before.id for c in sick_changes(plan, OPEN, day(1, 3)) if c.before] == [1, 2, 3]
+    ended = replace(OPEN, ends_on=day(1, 1))
+    assert [c.before.id for c in sick_changes(plan, ended, day(1, 3)) if c.before] == [1]
