@@ -254,8 +254,12 @@ def test_hills_and_strides_are_read_as_words_of_the_description() -> None:
         easy = run(day(1, 1), RunType.EASY, 3, description)
         return breaks(easy, [niggle], ZONES) is not None
 
-    assert all(map(broken, ["Uphill strides", "6 x 1 min hills", "Downhill and STRIDE"]))
-    assert not any(map(broken, ["Easy, chill pace", "Phillips loop", NIGGLE_RUN]))
+    # A word counts with its stem and an up or down before it, never inside another word.
+    assert all(
+        map(broken, ["Uphill strides", "6 x 1 min hills", "Downhill repeats", "Hilly route"])
+    )
+    assert all(map(broken, ["Downhill and STRIDE", "Striding drills"]))
+    assert not any(map(broken, ["Easy, chill pace", "Phillips loop", "Hill-free", NIGGLE_RUN]))
 
 
 def test_a_niggle_eases_no_session_that_a_disruption_or_the_ramp_eased_already() -> None:

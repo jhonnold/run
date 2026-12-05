@@ -47,7 +47,9 @@ RESOLVED = "This niggle is resolved. It can no longer change."
 NIGGLE_RUN = "Flat and even, for the niggle"
 """The description of a run that a niggle changed: it holds no word of `NIGGLE_WORDS`."""
 
-_WORDS = re.compile(rf"\b(?:up|down)?(?:{'|'.join(NIGGLE_WORDS)})s?\b", re.IGNORECASE)
+_STEMS = "|".join(w.removesuffix("e") for w in NIGGLE_WORDS)
+_WORDS = re.compile(rf"\b(?:up|down)?(?:{_STEMS})\w*+(?!-free)", re.IGNORECASE)
+"""A word of `NIGGLE_WORDS` by its stem ("Hilly", "Striding", "Downhill"), and not "hill-free"."""
 _HARD = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 
 _PARTS = {BodyPart.ACHILLES: "Achilles"}
