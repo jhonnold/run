@@ -1324,6 +1324,20 @@ class Undo:
     kept: int
 
 
+class MoveProblem(StrEnum):
+    """Why a session cannot move by hand to the day: it is a race; it is done, missed, linked or
+    marked; its day or the new day is before today; the new day is in another plan week or is
+    its own day; or a run would join another run on the new day."""
+
+    RACE = "race"
+    DONE = "done"
+    PAST_SESSION = "past_session"
+    PAST_DAY = "past_day"
+    OTHER_WEEK = "other_week"
+    SAME_DAY = "same_day"
+    RUN_ON_RUN = "run_on_run"
+
+
 class NoCheck(StrEnum):
     """Why code did not check an activity for a trigger, or did not measure its pace or its heart
     rate."""

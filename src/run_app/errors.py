@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from run_app.models import GuardrailFailure, UndoProblem
+from run_app.models import GuardrailFailure, MoveProblem, UndoProblem
 
 
 class DatabaseUnavailableError(Exception):
@@ -220,3 +220,11 @@ class InvalidRequestError(Exception):
 class RequestRefusedError(Exception):
     """The app refuses the runner's request now, with no row and no call to Claude. The message
     is the plain sentence for the runner, and never holds the request."""
+
+
+class InvalidMoveError(Exception):
+    """The session cannot move by hand to the day. `problem` says why."""
+
+    def __init__(self, problem: MoveProblem) -> None:
+        super().__init__(problem.value)
+        self.problem = problem

@@ -27,9 +27,12 @@ from run_app.adjustments import (
     changed_sessions,
     changed_weeks,
     classify,
+    hand_context,
+    hand_move,
     major_rules,
     movable_sessions,
     move_possible,
+    moved_plan,
     replay,
     undo_blocker,
     undo_of,
@@ -50,6 +53,7 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    InvalidMoveError,
     InvalidNoteError,
     InvalidProposalError,
     InvalidRequestError,
@@ -58,6 +62,7 @@ from run_app.errors import (
     ProposalNotAppliedError,
     RequestRefusedError,
     RequestRunningError,
+    SessionNotFoundError,
     UndoRefusedError,
 )
 from run_app.guardrails import check
@@ -104,12 +109,14 @@ from run_app.models import (
     BuildState,
     DistanceUnit,
     Guardrail,
+    GuardrailContext,
     GuardrailFailure,
     HandMark,
     HeartRateCheck,
     HeartRateZones,
     MajorRule,
     MobilitySession,
+    MoveProblem,
     NoCheck,
     PaceZone,
     PaceZoneName,
@@ -163,6 +170,8 @@ from tests.plans import (
     design_plan,
     maintenance_context,
     run,
+    tune_up_context,
+    tune_up_plan,
     with_week,
 )
 
@@ -354,6 +363,92 @@ def test_a_session_that_a_waiting_proposal_changes_is_held() -> None:
     movable = movable_sessions(plan, TODAY, _pace(plan), held={thursday.id or 0})
 
     assert movable == tuple(s for s in movable_sessions(plan, TODAY, _pace(plan)) if s != thursday)
+
+
+def _by_hand(
+    plan: Plan,
+    session_id: int,
+    on: date,
+    today: date = TODAY,
+    rules: GuardrailContext | None = None,
+) -> tuple[AdjustedSession, set[Guardrail], set[Guardrail]]:
+    """The move by hand, and the guardrails that it adds with the hand's context and with the
+    plain one."""
+    rules = rules or context()
+    change = hand_move(plan, session_id, on, today)
+    before, after = _proposal(plan), moved_plan(plan, change)
+    assert classify(plan, after) is AdjustmentKind.MINOR
+    assert changed_sessions(plan, after) == (change,)
+    hand = added_failures(before, after, hand_context(rules, change))
+    return change, {f.guardrail for f in hand}, {f.guardrail for f in check(after, rules)}
+
+
+def test_a_move_by_hand_may_leave_the_weekly_template_for_the_moved_session_only() -> None:
+    plan = _plan()
+    thursday, long_run, friday_lift = plan.sessions[THU], plan.sessions[4], plan.lifts[1]
+
+    change, hand, plain = _by_hand(plan, thursday.id or 0, day(1, 4))
+    assert change == AdjustedSession(thursday, replace(thursday, on=day(1, 4)))
+    assert (hand, Guardrail.RUN_DAYS in plain) == (set(), True)
+    # A long run on another day: that day is its long run day for the check.
+    assert _by_hand(plan, long_run.id or 0, day(1, 4))[1] == set()
+    assert {Guardrail.RUN_DAYS, Guardrail.LONG_RUN_DAY} <= _by_hand(
+        plan, long_run.id or 0, day(1, 4)
+    )[2]
+    assert _by_hand(plan, friday_lift.id or 0, day(1, 3))[1] == set()
+    # One lift a day still holds.
+    two = replace(plan, lifts=(replace(plan.lifts[0], on=day(1, 3)), friday_lift))
+    assert _by_hand(two, friday_lift.id or 0, day(1, 3))[1] == {Guardrail.LIFTING_DAYS}
+
+
+def test_a_move_by_hand_still_breaks_every_guardrail_of_the_specification() -> None:
+    saturday = _session(_plan(), 3, run_type=RunType.THRESHOLD)
+    hard = _session(saturday, THU, on=day(1, 4))
+    assert _by_hand(hard, 4, day(1, 3))[1] == {Guardrail.HARD_DAYS}
+
+    plan = _plan()
+    assert _by_hand(plan, 11, day(1, 1), today=day(1, 0))[1] == {Guardrail.HEAVY_LEGS}
+
+    races = _session(_plan(tune_up_plan()), 3, on=day(1, 4))
+    assert _by_hand(races, 2, day(1, 5), rules=tune_up_context())[1] == {Guardrail.TUNE_UP}
+
+
+@pytest.mark.parametrize(
+    ("session_id", "on", "problem"),
+    [
+        pytest.param(99, day(2, 3), MoveProblem.RACE, id="race"),
+        pytest.param(2, day(1, 4), MoveProblem.DONE, id="completed"),
+        pytest.param(4, day(1, 4), MoveProblem.DONE, id="skipped"),
+        pytest.param(1, day(1, 4), MoveProblem.DONE, id="missed"),
+        pytest.param(12, day(1, 3), MoveProblem.DONE, id="marked"),
+        pytest.param(11, day(1, 3), MoveProblem.PAST_SESSION, id="past session"),
+        pytest.param(3, day(1, 1), MoveProblem.PAST_DAY, id="past day"),
+        pytest.param(3, day(2, 0), MoveProblem.OTHER_WEEK, id="next week"),
+        pytest.param(3, day(1, 3), MoveProblem.SAME_DAY, id="own day"),
+        pytest.param(3, day(1, 5), MoveProblem.RUN_ON_RUN, id="on a skipped run"),
+        pytest.param(3, day(1, 6), MoveProblem.RUN_ON_RUN, id="on the long run"),
+        pytest.param(3, TODAY, MoveProblem.RUN_ON_RUN, id="on today's run"),
+    ],
+)
+def test_a_move_by_hand_that_breaks_a_rule_of_moves_is_refused(
+    session_id: int, on: date, problem: MoveProblem
+) -> None:
+    plan = _week_1(_plan())
+
+    with pytest.raises(InvalidMoveError) as refused:
+        hand_move(plan, session_id, on, TODAY)
+
+    assert refused.value.problem is problem
+
+
+def test_a_move_by_hand_may_start_or_end_today_and_needs_a_run_or_lift_of_the_plan() -> None:
+    plan = replace(_plan(), mobility=MOBILITY)
+
+    assert hand_move(plan, 2, day(1, 4), TODAY).after == replace(plan.sessions[1], on=day(1, 4))
+    assert hand_move(plan, 12, TODAY, TODAY).after == replace(plan.lifts[1], on=TODAY)
+    for unknown in (999, MOBILITY[0].id or 0):
+        with pytest.raises(SessionNotFoundError):
+            hand_move(plan, unknown, day(1, 4), TODAY)
 
 
 def _edited(*edits: SessionEdit, moves: tuple[SessionMove, ...] = ()) -> tuple[Plan, Proposal]:
