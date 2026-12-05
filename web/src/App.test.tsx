@@ -22,6 +22,7 @@ import {
   PaceZonesError,
   PlansError,
   SettingsError,
+  SickError,
   WeeklyReviewError,
 } from "./api";
 import type {
@@ -75,6 +76,9 @@ import type {
   SessionActivity,
   RunReviewClient,
   SettingsClient,
+  SickClient,
+  SickEntry,
+  SickLimits,
   SyncClient,
   SyncStatus,
   TriggerLimits,
@@ -100,6 +104,8 @@ import { SettingsProvider } from "./settings";
 import { SyncProvider, useSync } from "./sync";
 import { WaitingProvider, useWaiting } from "./waiting";
 import { useEscape } from "./pages/DecisionDialogs";
+import { EntryDialog } from "./pages/EntryDialog";
+import type { EntryView } from "./pages/EntryDialog";
 import {
   DeleteDisruptionDialog,
   DisruptionDialog,
@@ -1023,6 +1029,45 @@ function disruptionsWith(
     add: () => Promise.resolve(saved),
     edit: () => Promise.resolve(saved),
     remove: () => Promise.resolve({ restored: 0, kept: 0 }),
+    ...calls,
+  };
+}
+
+const SICK_LIMITS: SickLimits = {
+  backdateDays: 7,
+  rampDays: 7,
+  rampShare: 0.7,
+};
+
+/** Sick since Fri Nov 27: NOW is Sun Nov 29, its day 3. */
+const SICK: SickEntry = {
+  id: 9,
+  startsOn: "2026-11-27",
+  endsOn: null,
+  days: 3,
+};
+
+/** A sick client with no open entry by default. `start` opens one, `well` ends it. */
+function sickWith(
+  open: SickEntry | null = null,
+  calls: Partial<SickClient> = {},
+): SickClient & { entry: { open: SickEntry | null } } {
+  const entry = { open };
+  return {
+    entry,
+    current: () =>
+      Promise.resolve({ open: entry.open, last: null, limits: SICK_LIMITS }),
+    preview: () => Promise.resolve([]),
+    start: (startsOn) => {
+      entry.open = { id: 9, startsOn, endsOn: null, days: 1 };
+      return Promise.resolve(entry.open);
+    },
+    ramp: () => Promise.resolve({ levelM: 0, rampM: 0, changes: [] }),
+    well: () => {
+      const sick = { ...(entry.open ?? SICK), endsOn: isoDate(NOW) };
+      entry.open = null;
+      return Promise.resolve({ sick, changed: 0 });
+    },
     ...calls,
   };
 }
@@ -11215,5 +11260,113 @@ describe("Health strip", () => {
       screen.queryByRole("region", { name: "Health signals" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("Not reachable.")).not.toBeInTheDocument();
+  });
+});
+
+describe("Sick entry dialog", () => {
+  const easy: ActivitySession = {
+    id: 3,
+    on: "2026-11-29",
+    kind: "run",
+    runType: "easy",
+    description: "",
+    distanceM: 5 * METERS_PER_MILE,
+    state: "planned",
+    manualLink: false,
+  };
+
+  function renderEntry(
+    view: EntryView,
+    client: SickClient,
+  ): { onClose: () => void; onSaved: () => void } {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    render(
+      <SettingsProvider client={settingsWith()}>
+        <SyncProvider client={syncWith(NEVER_SYNCED)} clock={() => NOW}>
+          <EntryDialog
+            view={view}
+            client={client}
+            limits={SICK_LIMITS}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
+        </SyncProvider>
+      </SettingsProvider>,
+    );
+    return { onClose, onSaved };
+  }
+
+  it("shows what logging sick skips, checks the start date, and saves it", async () => {
+    const previews: string[] = [];
+    const sick = sickWith(null, {
+      preview: (startsOn) => {
+        previews.push(startsOn);
+        return Promise.resolve([
+          { before: easy, after: { ...easy, state: "skipped" } },
+        ]);
+      },
+    });
+    const { onSaved } = renderEntry("sick", sick);
+
+    const dialog = screen.getByRole("dialog", { name: "I'm sick" });
+    const since = within(dialog).getByLabelText("Sick since");
+    expect(since).toHaveValue("2026-11-29");
+    expect(since).toHaveAttribute("min", "2026-11-22");
+    expect(
+      await within(dialog).findByRole("list", { name: "Session changes" }),
+    ).toHaveTextContent("Sun Nov 29 Easy run → Skipped");
+    expect(dialog).toHaveTextContent(
+      "Today's sessions are skipped now, and each later day's when it comes. Later sessions stay planned.",
+    );
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    fireEvent.change(since, { target: { value: "2026-11-20" } });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Pick a start date in the last 7 days.",
+    );
+    expect(save).toBeDisabled();
+    fireEvent.change(since, { target: { value: "2026-11-30" } });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Pick a start date up to today.",
+    );
+    fireEvent.change(since, { target: { value: "2026-11-27" } });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    expect(previews).toEqual(["2026-11-29", "2026-11-27"]);
+    expect(sick.entry.open?.startsOn).toBe("2026-11-27");
+  });
+
+  it("shows the backend's refusal to log sick, and stays open while it saves", async () => {
+    const sentence = "You are sick since Nov 27. Mark well again first.";
+    let refuse: (error: Error) => void = () => undefined;
+    const { onClose, onSaved } = renderEntry(
+      "sick",
+      sickWith(null, {
+        start: () =>
+          new Promise((_, reject) => {
+            refuse = reject;
+          }),
+      }),
+    );
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+
+    fireEvent.click(save);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    refuse(new SickError(sentence));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(onSaved).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
