@@ -1382,6 +1382,8 @@ describe("the adjustments client", () => {
         fired: true,
       },
       heart_rate: null,
+      sessions: null,
+      completed: null,
     },
     status: "applied",
     reason: "Moved Thursday's easy run to Friday.",
@@ -1401,7 +1403,14 @@ describe("the adjustments client", () => {
     ...applied,
     id: 1,
     kind: null,
-    facts: { planned_m: 8000, done_m: null, pace: null, heart_rate: null },
+    facts: {
+      planned_m: 8000,
+      done_m: null,
+      pace: null,
+      heart_rate: null,
+      sessions: null,
+      completed: null,
+    },
     status: "failed",
     changes: [],
     failures: [{ number: 1, failures: [hardDays] }],
@@ -1468,6 +1477,8 @@ describe("the adjustments client", () => {
         fired: true,
       },
       heartRate: null,
+      sessions: null,
+      completed: null,
     });
     // A failed row has no kind and the guardrails of each failed try.
     const second = log.adjustments[1];
@@ -1482,6 +1493,40 @@ describe("the adjustments client", () => {
       repLimitSPerKm: 10,
       hrLimitBpm: 5,
     });
+  });
+
+  it("reads a weekly review with the score of its week", async () => {
+    const review = {
+      ...applied,
+      trigger: "weekly_review",
+      trigger_on: "2026-12-13",
+      trigger_run_type: null,
+      facts: {
+        planned_m: 35405,
+        done_m: 29290,
+        pace: null,
+        heart_rate: null,
+        sessions: 6,
+        completed: 4,
+      },
+      changes: [{ before: null, after: { ...session, on: "2026-12-21" } }],
+    };
+    serve({ adjustments: [review], calls_7_days: 1, limits, job_on: true });
+
+    const [row] = (await fetchAdjustments()).adjustments;
+
+    expect([row?.trigger, row?.facts?.sessions, row?.facts?.completed]).toEqual(
+      ["weekly_review", 6, 4],
+    );
+    // The facts of every row hold the two counts, null or not.
+    const old = { ...review.facts, sessions: undefined };
+    serve({
+      adjustments: [{ ...review, facts: old }],
+      calls_7_days: 1,
+      limits,
+      job_on: true,
+    });
+    await expect(fetchAdjustments()).rejects.toThrow(AdjustmentsError);
   });
 
   it.each(ADJUSTMENT_STATUSES)("reads the status %s", async (status) => {

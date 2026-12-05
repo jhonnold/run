@@ -63,12 +63,15 @@ class HeartRateFactsBody(BaseModel):
 
 
 class TriggerFactsBody(BaseModel):
-    """What the trigger measured, in SI units: the web shows it in the runner's unit."""
+    """What the trigger measured, in SI units: the web shows it in the runner's unit. A weekly
+    review has the sessions of the week and the completed ones; other triggers have null."""
 
     planned_m: float
     done_m: float | None
     pace: PaceFactsBody | None
     heart_rate: HeartRateFactsBody | None
+    sessions: int | None
+    completed: int | None
 
 
 class WeekChangeBody(BaseModel):
@@ -274,6 +277,8 @@ def _facts(facts: TriggerFacts) -> TriggerFactsBody:
         done_m=facts.done_m,
         pace=_pace(facts.pace),
         heart_rate=_heart_rate(facts.heart_rate),
+        sessions=facts.sessions,
+        completed=facts.completed,
     )
 
 
