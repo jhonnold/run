@@ -209,7 +209,11 @@ export function DisruptionDialog({
           </label>
         ))}
       </fieldset>
-      <section className="disruption-preview" aria-label="Preview">
+      <section
+        className="disruption-preview"
+        role="status"
+        aria-label="Preview"
+      >
         <span className="label">Preview</span>
         {preview === null ? (
           <p className="muted">

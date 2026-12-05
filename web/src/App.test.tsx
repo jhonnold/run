@@ -10231,6 +10231,21 @@ describe("Disruption dialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("shows a refused preview and does not save", async () => {
+    const sentence = "This range overlaps the disruption of Dec 13 to Dec 14.";
+    const preview = vi.fn(() => Promise.reject(new DisruptionError(sentence)));
+    renderDialog(disruptionsWith([], { preview }));
+    enter("From", "2026-12-14");
+    enter("To", "2026-12-18");
+    enter("Reason", "Travel");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(
+      screen.getByRole("button", { name: "Add disruption" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("status", { name: "Preview" })).toBeVisible();
+  });
+
   it("edits a started disruption: its start date stays, and the mode and end change", async () => {
     const edit = vi.fn(() =>
       Promise.resolve({ id: 7, revision: 2, ruleRowId: 32, proposalId: null }),
