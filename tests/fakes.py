@@ -1497,7 +1497,9 @@ class FakeDisruptionStore:
                     description=new.description,
                 )
             if isinstance(s, LiftingSession) and isinstance(new, LiftingSession):
-                return replace(s, state=new.state, exercises=new.exercises)
+                return replace(
+                    s, state=new.state, exercises=new.exercises, description=new.description
+                )
             return s if new is None else replace(s, state=new.state)
 
         self._plans.plans[self._plans.plans.index(plan)] = replace(

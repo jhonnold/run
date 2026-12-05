@@ -1815,8 +1815,9 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
         row.pace_zone = after.pace_zone.value
         row.description = after.description
     elif isinstance(before, LiftingSession) and after.exercises != before.exercises:
-        # A niggle removes exercises. The new rows take the positions of the old ones, as in
-        # `save_lift`, so the old ones go first.
+        # A niggle removes exercises and says so in the description. The new rows take the
+        # positions of the old ones, as in `save_lift`, so the old ones go first.
+        row.description = after.description
         session.execute(delete(PlanExerciseRow).where(PlanExerciseRow.session_id == row.id))
         session.flush()
         session.add_all(_exercise_rows(row.id, after))
