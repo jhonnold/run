@@ -52,7 +52,7 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.adjustments import undo_blocker, undoable
-from run_app.disruptions import overlap
+from run_app.disruptions import WAITING_ENDED, inside, overlap
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1560,18 +1560,21 @@ class SqlDisruptionStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
-    def save(
+    def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
         self,
         disruption: Disruption,
         plan_id: int,
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
+        propose_key: str | None,
         at: datetime,
     ) -> SavedDisruption:
         """Save the disruption and its rule changes in one transaction, after the write lock:
         the row as `save_row`; each session of `writes` in place to its after, with its state
-        and a run's content; and the applied rule row with `writes`, when there are any.
+        and a run's content; each waiting proposal of the plan with a day in the old or the new
+        range ended as failed; the applied rule row with `writes`, when there are any; and with
+        `propose_key`, its running proposal row, unless a row has that key.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not active, or a session is
         not exactly its before any more, or is linked or marked."""
@@ -1583,11 +1586,16 @@ class SqlDisruptionStore:
                 plan = session.get(PlanRow, plan_id)
                 if plan is None or plan.state != PlanState.ACTIVE.value:
                     raise PlanChangedError
+                old = None if disruption.id is None else session.get(DisruptionRow, disruption.id)
+                ranges = [] if old is None else [_disruption(old)]
                 saved = _disruption(_save_disruption(session, disruption, at))
                 for change in writes:
                     _set_session(session, plan, change)
+                _end_waiting(session, plan_id, [*ranges, saved])
                 rule_id = _rule_row(session, plan_id, saved, writes, reason=reason, at=at)
-                return SavedDisruption(saved, rule_id)
+                key = propose_key
+                proposal_id = None if key is None else _proposal(session, plan_id, saved, key, at)
+                return SavedDisruption(saved, rule_id, proposal_id)
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
@@ -1614,6 +1622,18 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
         row.distance_m = after.distance_m
         row.pace_zone = after.pace_zone.value
         row.description = after.description
+
+
+def _end_waiting(session: Session, plan_id: int, ranges: Sequence[Disruption]) -> None:
+    query = select(AdjustmentRow).where(
+        AdjustmentRow.plan_id == plan_id,
+        AdjustmentRow.status == AdjustmentStatus.WAITING.value,
+    )
+    for row in session.scalars(query):
+        days = {s.on for c in _adjustment(row).changes for s in (c.before, c.after) if s}
+        if any(inside(d, on) for d in ranges for on in days):
+            row.status = AdjustmentStatus.FAILED.value
+            row.reason = WAITING_ENDED
 
 
 def _disruption_row(plan_id: int, d: Disruption, at: datetime) -> AdjustmentRow:
@@ -1648,6 +1668,19 @@ def _rule_row(  # noqa: PLR0913 - the row's plan, disruption, changes, reason an
     row.reason = reason
     row.changes = [_change_json(change) for change in writes]
     row.rules = []
+    session.add(row)
+    session.flush()
+    return row.id
+
+
+def _proposal(session: Session, plan_id: int, d: Disruption, key: str, at: datetime) -> int | None:
+    """The running proposal row of the disruption. None when a row has the key: a double
+    submit starts one."""
+    if session.scalars(select(AdjustmentRow.id).where(AdjustmentRow.trigger_key == key)).first():
+        return None
+    row = _disruption_row(plan_id, d, at)
+    row.trigger_key = key
+    row.status = AdjustmentStatus.RUNNING.value
     session.add(row)
     session.flush()
     return row.id

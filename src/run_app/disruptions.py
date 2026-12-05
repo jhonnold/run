@@ -50,6 +50,9 @@ GOAL_EVENT = "The goal event is on {on}. Pick dates before it."
 REDUCED_RUN = "Short and easy for the disruption"
 """The description of a run that a reduced disruption made short and easy."""
 
+WAITING_ENDED = "A disruption changed these sessions. Nothing changed."
+"""The reason of a waiting proposal that a saved disruption ended."""
+
 
 def inside(disruption: Disruption, on: date) -> bool:
     """Whether the day is in the range. A range with no end date is open."""
