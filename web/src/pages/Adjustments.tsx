@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
+import { useSearchParams } from "react-router";
 
 import type {
   Adjustment,
@@ -25,7 +26,7 @@ import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
 import { REFRESH_MS, useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
-import { AskDialog } from "./AskDialog";
+import { ASK_POLL_MS, AskDialog } from "./AskDialog";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
 import { UndoDialog } from "./DecisionDialogs";
 import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
@@ -423,7 +424,7 @@ export function Adjustments({
 }): ReactElement {
   const id = useId();
   const sync = useSync();
-  const { revision } = useWaiting();
+  const { revision, get, refresh } = useWaiting();
   const [state, setState] = useState<LogState>({ kind: "loading" });
   const [filter, setFilter] = useState<Filter>("all");
   const [trigger, setTrigger] = useState<TriggerFilter>("any");
@@ -480,7 +481,29 @@ export function Adjustments({
 
   const shown = all.filter((a) => keeps(filter, trigger, a));
 
-  const [asking, setAsking] = useState(false);
+  // The dialog to ask for an adjustment, from the header or from the phone menu's `?ask=1`.
+  const [params, setParams] = useSearchParams();
+  const [clicked, setClicked] = useState(false);
+  const asking = clicked || params.get("ask") === "1";
+  const [drafting, setDrafting] = useState(false);
+  const request =
+    all.find((a) => a.trigger === "request" && a.status === "running") ?? null;
+  // With the dialog closed, read the request still drafting, and refresh the pages at its end.
+  const watched = drafting && !asking ? (request?.id ?? null) : null;
+  useEffect(() => {
+    if (watched === null) return;
+    const timer = setInterval(() => {
+      get(watched).then(
+        (a) => {
+          if (a.status !== "running") refresh();
+        },
+        () => undefined,
+      );
+    }, ASK_POLL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [watched, get, refresh]);
 
   return (
     <>
@@ -505,17 +528,26 @@ export function Adjustments({
           type="button"
           className="button button--primary"
           onClick={() => {
-            setAsking(true);
+            setClicked(true);
           }}
         >
           Ask for an adjustment
         </button>
       </header>
 
-      {asking && (
+      {drafting && request !== null && !asking && (
+        <p role="status" className="card waiting-asked">
+          Claude is still drafting your request. The result shows in the log.
+        </p>
+      )}
+      {/* Once the log is read, so that a running request opens as it runs. */}
+      {asking && state.kind !== "loading" && (
         <AskDialog
-          onClose={() => {
-            setAsking(false);
+          running={request}
+          onClose={(stillDrafting) => {
+            setClicked(false);
+            setParams({}, { replace: true });
+            setDrafting(stillDrafting);
           }}
         />
       )}

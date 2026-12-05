@@ -136,6 +136,11 @@ interface WaitingCardProps {
   onReject: () => void;
 }
 
+/** The id of the card of a waiting proposal, for a link to it. */
+export function waitingCardId(id: number): string {
+  return `waiting-${String(id)}`;
+}
+
 /** A major adjustment that waits for the runner: what fired, Claude's reason, why it is major,
  * the note it answers, the changes, when it expires, and the buttons to decide. */
 export function WaitingCard({
@@ -147,6 +152,7 @@ export function WaitingCard({
   const since = formatMonthDay(isoDate(new Date(adjustment.at)));
   return (
     <section
+      id={waitingCardId(adjustment.id)}
       className="card waiting-card"
       aria-label="Adjustment waiting for approval"
     >

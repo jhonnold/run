@@ -908,7 +908,12 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
     },
     reject: (id, note) => {
       rejected.push([id, note]);
-      const row: Adjustment = { ...WAITING, id, status: "rejected" };
+      const row: Adjustment = {
+        ...WAITING,
+        id,
+        status: "rejected",
+        rejectNote: note,
+      };
       // A note starts a new proposal, as on the backend.
       return Promise.resolve({
         rejected: row,
@@ -5537,11 +5542,9 @@ describe("Adjustments", () => {
       fireEvent.click(
         within(drafting).getByRole("button", { name: "Cancel request" }),
       );
-      const ended = await screen.findByRole("dialog", {
-        name: "Request ended",
-      });
+      const ended = await screen.findByRole("dialog", { name: "Cancelled" });
       expect(within(ended).getByRole("status")).toHaveTextContent(
-        "You cancelled the request. Nothing changed.",
+        "Cancelled. Nothing changed.",
       );
       expect(cancel).toHaveBeenCalledWith(12);
       await act(() => vi.advanceTimersByTimeAsync(4000));
@@ -5587,12 +5590,233 @@ describe("Adjustments", () => {
       await screen.findByRole("dialog", { name: "Working on it" });
       await act(() => vi.advanceTimersByTimeAsync(4000));
 
-      const ended = await screen.findByRole("dialog", {
-        name: "Request ended",
-      });
-      expect(within(ended).getByRole("status")).toHaveTextContent(sentence);
+      const ended = await screen.findByRole("dialog", { name: "No proposal" });
+      expect(within(ended).getByRole("status")).toHaveTextContent(
+        `Claude made no proposal. Nothing changed.${sentence}`,
+      );
       // The send and the end each read the log again.
       expect(read).toHaveBeenCalledTimes(3);
+
+      // Try again goes back to the request, with its text.
+      fireEvent.click(within(ended).getByRole("button", { name: "Try again" }));
+      const again = screen.getByRole("dialog", {
+        name: "Ask for an adjustment",
+      });
+      expect(within(again).getByRole("textbox")).toHaveValue(SWAP);
+    });
+
+    async function ended(
+      row: Adjustment,
+      title: string,
+      client: WaitingClient = waitingWith([], [row]),
+      adjustments: AdjustmentsClient = logWith(),
+    ): Promise<HTMLElement> {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.fn<WaitingClient["get"]>().mockResolvedValueOnce(row);
+      const waiting = { ...client, get: get.mockImplementation(client.get) };
+      renderAt("/adjustments", { waiting, adjustments });
+      const dialog = await openAsk();
+      type(dialog, SWAP);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+      await screen.findByRole("dialog", { name: "Working on it" });
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      return screen.findByRole("dialog", { name: title });
+    }
+
+    it("shows what an applied request changed", async () => {
+      const dialog = await ended(
+        { ...REQUEST, id: 12, reason: "Moved Thursday's easy run to Friday." },
+        "Applied",
+      );
+
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        "Applied. The plan has the change.Moved Thursday's easy run to Friday.",
+      );
+      expect(
+        within(dialog).getByRole("list", { name: "Changed sessions" }),
+      ).toHaveTextContent("Thu Dec 3 Easy run → Fri Dec 4");
+      expect(
+        within(dialog).queryByRole("button", { name: "Try again" }),
+      ).toBeNull();
+    });
+
+    it("shows a major result and leads to its waiting card", async () => {
+      const row: Adjustment = {
+        ...WAITING,
+        id: 12,
+        trigger: "request",
+        note: SWAP,
+      };
+      const dialog = await ended(row, "Proposal ready");
+
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        `Major adjustment · waits for your approval${WAITING.reason}`,
+      );
+      expect(dialog).toHaveTextContent("Long run · 9.9 → 8.9 mi");
+      // The card of the waiting proposal shows after the end, with its Approve and Reject.
+      const card = await screen.findByRole("region", {
+        name: "Adjustment waiting for approval",
+      });
+      const link = within(dialog).getByRole("link", {
+        name: "Go to the proposal",
+      });
+      expect(link).toHaveAttribute("href", "#waiting-12");
+      expect(card).toHaveAttribute("id", "waiting-12");
+      fireEvent.click(link);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        within(card).getByRole("button", { name: "Approve" }),
+      ).toBeInTheDocument();
+    });
+
+    const MAJOR: Adjustment = {
+      ...WAITING,
+      id: 12,
+      trigger: "request",
+      note: SWAP,
+    };
+
+    it("approves a major result in the dialog, and the pages read again", async () => {
+      const waiting = waitingWith([], [MAJOR], []);
+      const read = vi.fn(logWith());
+      const dialog = await ended(MAJOR, "Proposal ready", waiting, read);
+      const calls = read.mock.calls.length;
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Approve and apply" }),
+      );
+      const approve = screen.getByRole("dialog", {
+        name: "Approve and apply this change?",
+      });
+      expect(approve).toHaveTextContent("Long run · 9.9 → 8.9 mi");
+      fireEvent.click(
+        within(approve).getByRole("button", { name: "Approve and apply" }),
+      );
+
+      const approved = await screen.findByRole("dialog", { name: "Approved" });
+      expect(within(approved).getByRole("status")).toHaveTextContent(
+        "Approved. The plan has the changes.",
+      );
+      expect(waiting.approved).toEqual([12]);
+      // The log is read again after the decision ends, which may come after the dialog's line.
+      await waitFor(() => {
+        expect(read.mock.calls.length).toBeGreaterThan(calls);
+      });
+    });
+
+    it("shows a refusal of an approval, and the result stays to decide", async () => {
+      const sentence = "The plan changed since the proposal. Nothing changed.";
+      const waiting = {
+        ...waitingWith([], [MAJOR]),
+        approve: () => Promise.reject(new DecisionError(sentence)),
+      };
+      const dialog = await ended(MAJOR, "Proposal ready", waiting);
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Approve and apply" }),
+      );
+      const approve = screen.getByRole("dialog", {
+        name: "Approve and apply this change?",
+      });
+      fireEvent.click(
+        within(approve).getByRole("button", { name: "Approve and apply" }),
+      );
+
+      expect(await within(approve).findByRole("alert")).toHaveTextContent(
+        sentence,
+      );
+      fireEvent.click(within(approve).getByRole("button", { name: "Cancel" }));
+      expect(
+        screen.getByRole("dialog", { name: "Proposal ready" }),
+      ).toBeInTheDocument();
+    });
+
+    it("rejects a major result in the dialog, and follows the new proposal of the note", async () => {
+      const waiting = waitingWith([], [MAJOR]);
+      const dialog = await ended(MAJOR, "Proposal ready", waiting);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+      const reject = screen.getByRole("dialog", {
+        name: "Reject this change?",
+      });
+      fireEvent.change(within(reject).getByRole("textbox"), {
+        target: { value: "Not Saturday" },
+      });
+      fireEvent.click(within(reject).getByRole("button", { name: "Reject" }));
+
+      const drafting = await screen.findByRole("dialog", {
+        name: "Working on it",
+      });
+      expect(waiting.rejected).toEqual([[12, "Not Saturday"]]);
+      expect(drafting).toHaveTextContent("Read: “Not Saturday”");
+    });
+
+    it("says when no allowed change answers a request", async () => {
+      const reason = "Claude made no change: Code cannot add a session.";
+      const dialog = await ended(
+        { ...CANCELLED, id: 12, status: "skipped", reason },
+        "No change",
+      );
+
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        `No allowed change answers this.${reason}`,
+      );
+      expect(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      ).toBeInTheDocument();
+    });
+
+    it("opens on a running request, and Escape closes it without a cancel", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.fn(() => Promise.resolve(ASKED));
+      const waiting = { ...waitingWith([]), get };
+      const read = vi.fn<AdjustmentsClient>(logWith(ASKED));
+      renderAt("/adjustments", { adjustments: read, waiting });
+      await table();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ask for an adjustment" }),
+      );
+      const dialog = screen.getByRole("dialog", { name: "Working on it" });
+      expect(dialog).toHaveTextContent(`Read: “${SWAP}”`);
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(waiting.cancelled).toEqual([]);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Claude is still drafting your request. The result shows in the log.",
+      );
+
+      // The page reads the request every 2 s, and refreshes once it ends.
+      get.mockResolvedValue({ ...ASKED, status: "applied" });
+      read.mockImplementation(logWith({ ...ASKED, status: "applied" }));
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(get).toHaveBeenCalledWith(12);
+      await waitFor(() => {
+        expect(screen.queryByText(/still drafting/)).toBeNull();
+      });
+    });
+
+    it("opens from the phone menu on the Adjustments page, on a running request", async () => {
+      renderAt("/", { adjustments: logWith(ASKED) });
+
+      fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Ask for an adjustment" }),
+      );
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Working on it",
+      });
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel request" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Adjustments" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Menu" }),
+      ).not.toBeInTheDocument();
     });
   });
 });

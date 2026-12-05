@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { ReactElement } from "react";
-import { NavLink } from "react-router";
+import { NavLink, useNavigate } from "react-router";
 
 import { NAV_ENTRIES } from "../nav";
 import { WaitingBadge } from "../waiting";
@@ -12,6 +12,7 @@ interface PhoneMenuProps {
 }
 
 export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
+  const navigate = useNavigate();
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent): void {
       if (event.key === "Escape") onClose();
@@ -50,6 +51,18 @@ export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
           </NavLink>
         ))}
       </nav>
+      <div className="phone-menu__actions">
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={() => {
+            onClose();
+            void navigate("/adjustments?ask=1");
+          }}
+        >
+          Ask for an adjustment
+        </button>
+      </div>
     </div>
   );
 }
