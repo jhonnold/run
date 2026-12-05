@@ -79,6 +79,7 @@ from run_app.managers.adjustments import (
     UNDO_REPLACED,
     UNDO_STALE,
     UNEXPECTED,
+    WAITS,
     AdjustmentManager,
     clean_request,
 )
@@ -2451,6 +2452,14 @@ def test_only_a_running_request_can_be_cancelled() -> None:
     with pytest.raises(AdjustmentNotFoundError):
         adjust.manager.cancel(999)
     assert adjust.store.get(row.id) == row
+    # A proposal that waits is rejected, not cancelled; the follow-up of its note can be.
+    adjust = Adjust(HOLD)
+    waiting = _asked(adjust, LESS)
+    with pytest.raises(RequestRefusedError, match=WAITS):
+        adjust.manager.cancel(waiting.id)
+    follow_up = adjust.manager.reject(waiting.id, "Not Saturday").follow_up_id
+    assert follow_up is not None
+    assert adjust.manager.cancel(follow_up).status is AdjustmentStatus.CANCELLED
 
 
 def test_a_restart_fails_a_running_request_and_the_next_one_starts() -> None:

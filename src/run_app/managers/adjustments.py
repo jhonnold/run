@@ -114,6 +114,7 @@ BUILDING = "A plan build is running. Ask again when it ends."
 NO_CHANGE = "Claude made no change: {reason}"
 CANCELLED_TEXT = "You cancelled the request. Nothing changed."
 NOT_A_REQUEST = "Only a request can be cancelled."
+WAITS = "The proposal waits for your approval. Reject it if you do not want it."
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +509,8 @@ class AdjustmentManager:
         discarded: the store writes nothing to a cancelled row, and no next try starts.
 
         Raise `AdjustmentNotFoundError`, `RequestRefusedError` for an adjustment that is not a
-        request, and `AdjustmentNotRunningError` for a request that has ended."""
+        request or a proposal that waits for approval, and `AdjustmentNotRunningError` for a
+        request that has ended."""
         row = self._store.get(adjustment_id)
         if row is None:
             raise AdjustmentNotFoundError
@@ -516,6 +518,9 @@ class AdjustmentManager:
             raise RequestRefusedError(NOT_A_REQUEST)
         cancelled = AdjustmentStatus.CANCELLED
         if not self._store.end_running(adjustment_id, cancelled, CANCELLED_TEXT):
+            ended = self._store.get(adjustment_id)
+            if ended is not None and ended.status is AdjustmentStatus.WAITING:
+                raise RequestRefusedError(WAITS)
             raise AdjustmentNotRunningError
         ended = self._store.get(adjustment_id)
         return replace(row, status=cancelled, reason=CANCELLED_TEXT) if ended is None else ended
