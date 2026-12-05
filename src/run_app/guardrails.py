@@ -655,13 +655,12 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
     for number in _window(context):
         week = skeleton.get(number)
         sets = _lift_sets(proposal, context, number)
-        # An open niggle removes exercises: the week may hold fewer sets by those sets only. A
-        # copy of such a week after the niggle is resolved holds its skeleton again.
+        # A niggle removes exercises: the week may hold fewer sets by those sets only.
         removed = sum(
             ruled_out_sets(lift, context.niggles)
             for lift in proposal.lifts
             if week_of(context.starts_on, lift.on) == number
-        ) * niggled_week(context.starts_on, context.niggles, number)
+        )
         fewer = (
             week is not None
             and sets < week.lift_sets
