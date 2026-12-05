@@ -5849,11 +5849,11 @@ describe("Adjustments", () => {
       "1",
       "Applied",
     ]);
-    for (const option of ["session", "target"]) {
+    for (const option of ["session", "target", "review", "request"]) {
       fireEvent.change(screen.getByLabelText("Trigger"), {
         target: { value: option },
       });
-      expect(within(await table()).queryByText(/Your change/)).toBeNull();
+      expect(screen.queryByText(/Your change/)).toBeNull();
     }
   });
 });
