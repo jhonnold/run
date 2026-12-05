@@ -18,6 +18,7 @@ import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import { weekDays } from "../weeks";
 import { RUN_TYPES, inUnit } from "./DetailWindow";
+import { useEscape } from "./DecisionDialogs";
 
 const NOTHING = (): void => undefined;
 
@@ -208,15 +209,7 @@ export function ChangeLinkDialog({
   const changes =
     current !== null && current.activities.length + current.sessions.length > 0;
 
-  useEffect(() => {
-    function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") close();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [close]);
+  useEscape(close);
 
   useEffect(() => {
     if (start === "remove") return;

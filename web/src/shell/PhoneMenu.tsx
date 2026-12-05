@@ -1,8 +1,8 @@
-import { useEffect } from "react";
 import type { ReactElement } from "react";
 import { NavLink, useNavigate } from "react-router";
 
 import { NAV_ENTRIES } from "../nav";
+import { useEscape } from "../pages/DecisionDialogs";
 import { WaitingBadge } from "../waiting";
 import { Icon } from "./Icon";
 import { PHONE_MENU_ID } from "./PhoneHeader";
@@ -13,15 +13,7 @@ interface PhoneMenuProps {
 
 export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
   const navigate = useNavigate();
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent): void {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [onClose]);
+  useEscape(onClose);
 
   return (
     <div id={PHONE_MENU_ID} className="phone-menu">
