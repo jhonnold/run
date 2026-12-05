@@ -1586,6 +1586,7 @@ export const TRIGGER_KINDS = [
   "partial",
   "pace",
   "heart_rate",
+  "weekly_review",
 ] as const;
 export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 
@@ -1624,6 +1625,9 @@ export interface TriggerFacts {
   doneM: number | null;
   pace: PaceFacts | null;
   heartRate: HeartRateFacts | null;
+  /** The sessions of the week that a weekly review scored, and the completed ones. */
+  sessions: number | null;
+  completed: number | null;
 }
 
 /** One row of the adjustment log. `kind` is null with no result; `failures` lists failed tries. */
@@ -1749,13 +1753,19 @@ function parseTriggerFacts(item: unknown): TriggerFacts | null {
     "done_m" in item &&
     isNumberOrNull(item.done_m) &&
     "pace" in item &&
-    "heart_rate" in item
+    "heart_rate" in item &&
+    "sessions" in item &&
+    isNumberOrNull(item.sessions) &&
+    "completed" in item &&
+    isNumberOrNull(item.completed)
   ) {
     return {
       plannedM: item.planned_m,
       doneM: item.done_m,
       pace: parsePaceFacts(item.pace),
       heartRate: parseHeartRateFacts(item.heart_rate),
+      sessions: item.sessions,
+      completed: item.completed,
     };
   }
   throw new AdjustmentsError(INVALID);

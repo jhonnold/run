@@ -833,7 +833,14 @@ const WAITING: Adjustment = {
   trigger: "partial",
   triggerOn: "2026-12-02",
   triggerRunType: "long",
-  facts: { plannedM: 20_000, doneM: 15_000, pace: null, heartRate: null },
+  facts: {
+    plannedM: 20_000,
+    doneM: 15_000,
+    pace: null,
+    heartRate: null,
+    sessions: null,
+    completed: null,
+  },
   status: "waiting",
   reason: "Shortened Saturday's long run by a tenth to hold the progression.",
   tries: 1,
@@ -4140,7 +4147,14 @@ describe("Adjustments", () => {
     trigger: "missed",
     triggerOn: "2026-12-02",
     triggerRunType: "threshold",
-    facts: { plannedM: 8046.72, doneM: null, pace: null, heartRate: null },
+    facts: {
+      plannedM: 8046.72,
+      doneM: null,
+      pace: null,
+      heartRate: null,
+      sessions: null,
+      completed: null,
+    },
     status: "applied",
     reason:
       "Moved Thursday's easy run to Friday after the missed threshold run.",
@@ -4174,6 +4188,8 @@ describe("Adjustments", () => {
         limitBpm: 5,
         fired: true,
       },
+      sessions: null,
+      completed: null,
     },
     status: "failed",
     reason: "No valid adjustment after 3 tries.",
@@ -4211,6 +4227,8 @@ describe("Adjustments", () => {
         fired: true,
       },
       heartRate: null,
+      sessions: null,
+      completed: null,
     },
     status: "running",
     reason: "",
@@ -4235,6 +4253,8 @@ describe("Adjustments", () => {
         fired: true,
       },
       heartRate: null,
+      sessions: null,
+      completed: null,
     },
     status: "rejected",
     reason: "You rejected the change.",
@@ -4244,7 +4264,14 @@ describe("Adjustments", () => {
     id: 5,
     kind: null,
     trigger: "partial",
-    facts: { plannedM: 8046.72, doneM: 4828.03, pace: null, heartRate: null },
+    facts: {
+      plannedM: 8046.72,
+      doneM: 4828.03,
+      pace: null,
+      heartRate: null,
+      sessions: null,
+      completed: null,
+    },
     status: "skipped",
     reason: "No session can move to a later day of its week.",
     tries: 0,
@@ -4935,6 +4962,94 @@ describe("Adjustments", () => {
       "The adjustment log could not load.",
     );
     expect(nav("Main")).toBeInTheDocument();
+  });
+
+  describe("weekly review", () => {
+    const added = [21, 22, 23, 25, 26, 27].map((date) => ({
+      before: null,
+      after: { ...easy, on: `2026-12-${String(date)}` },
+    }));
+    const REVIEW: Adjustment = {
+      ...APPLIED,
+      id: 6,
+      at: "2026-12-14T02:00:00Z",
+      trigger: "weekly_review",
+      triggerOn: "2026-12-13",
+      triggerRunType: null,
+      facts: {
+        plannedM: 22 * 1609.344,
+        doneM: 18.2 * 1609.344,
+        pace: null,
+        heartRate: null,
+        sessions: 6,
+        completed: 4,
+      },
+      reason: "Added the sessions of week 3: 4 runs and 2 lifting sessions.",
+      sessionsChanged: 6,
+      changes: added,
+    };
+    const FAILED_REVIEW: Adjustment = {
+      ...REVIEW,
+      id: 7,
+      kind: null,
+      status: "failed",
+      reason: "No valid detail window after 3 tries. The plan did not change.",
+      tries: 3,
+      sessionsChanged: 0,
+      changes: [],
+      failures: FAILED.failures,
+    };
+
+    it("shows an applied review with the score of its week and the week it added", async () => {
+      renderAt("/adjustments", { adjustments: logWith(REVIEW) });
+
+      const review = row(await table(), /Weekly review/);
+      expect(
+        within(review)
+          .getAllByRole("cell")
+          .slice(1)
+          .map((cell) => cell.textContent),
+      ).toEqual([
+        "MINOR",
+        "Weekly review · Sun Dec 13" +
+          "4 of 6 sessions completed · 18.2 of 22.0 mi run",
+        "Added the week of Mon Dec 21 (6 sessions)" + REVIEW.reason,
+        "6",
+        "Applied",
+      ]);
+    });
+
+    it("shows a failed review with no kind and its details", async () => {
+      renderAt("/adjustments", { adjustments: logWith(FAILED_REVIEW) });
+
+      const failed = row(await table(), /Weekly review/);
+      expect(within(failed).getAllByRole("cell")[1]).toHaveTextContent("—");
+      expect(within(failed).getByText("No change")).toBeInTheDocument();
+      expect(within(failed).getByText("Details")).toBeInTheDocument();
+    });
+
+    it("keeps reviews under their own trigger option only", async () => {
+      renderAt("/adjustments", {
+        adjustments: logWith(REVIEW, RUNNING, APPLIED),
+      });
+      const names = async (): Promise<(string | undefined)[]> =>
+        within(await table())
+          .getAllByRole("row")
+          .slice(1)
+          .map(
+            (tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0],
+          );
+      await table();
+
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "review" },
+      });
+      expect(await names()).toEqual(["Weekly review"]);
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "target" },
+      });
+      expect(await names()).toEqual(["Pace off target"]);
+    });
   });
 });
 

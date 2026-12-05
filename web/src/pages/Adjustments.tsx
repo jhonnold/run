@@ -8,6 +8,7 @@ import type {
   AdjustmentsClient,
   DistanceUnit,
   TriggerFacts,
+  TriggerKind,
   TriggerLimits,
 } from "../api";
 import {
@@ -21,12 +22,12 @@ import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
 import { REFRESH_MS, useWaiting } from "../waiting";
-import { isoDate } from "../weeks";
+import { fromIsoDate, isoDate, weekStart } from "../weeks";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
 import { WaitingCards, changeLine } from "./WaitingCard";
 
 type Filter = "all" | "major" | "minor" | "failed";
-type TriggerFilter = "any" | "session" | "target";
+type TriggerFilter = "any" | "session" | "target" | "review";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
@@ -46,10 +47,21 @@ function keeps(
     (filter === "failed"
       ? adjustment.status === "failed" || adjustment.status === "rejected"
       : adjustment.kind === filter);
-  const session =
-    adjustment.trigger === "missed" || adjustment.trigger === "partial";
-  return kind && (trigger === "any" || (trigger === "session") === session);
+  return (
+    kind &&
+    (trigger === "any" || TRIGGER_FILTERS[trigger].includes(adjustment.trigger))
+  );
 }
+
+/** The trigger kinds that each option of the Trigger filter keeps. */
+const TRIGGER_FILTERS: Record<
+  Exclude<TriggerFilter, "any">,
+  readonly TriggerKind[]
+> = {
+  session: ["missed", "partial"],
+  target: ["pace", "heart_rate"],
+  review: ["weekly_review"],
+};
 
 /** "Thu Dec 10". */
 function day(on: string): string {
@@ -73,6 +85,7 @@ export function triggerText(adjustment: Adjustment): string {
     partial: `Partial ${run}`,
     pace: "Pace off target",
     heart_rate: "Heart rate off target",
+    weekly_review: "Weekly review",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }
@@ -104,12 +117,33 @@ export function factsText(
       return heartRate === null
         ? null
         : `Average heart rate ${String(heartRate.averageBpm)} bpm, ${String(heartRate.overBpm)} over the top of zone 2 (${String(heartRate.ceilingBpm)}; limit ${String(heartRate.limitBpm)})`;
+    case "weekly_review":
+      return facts.sessions === null || facts.completed === null
+        ? null
+        : `${String(facts.completed)} of ${String(facts.sessions)} sessions completed · ${shortOf(doneM ?? 0, plannedM, unit)} run`;
   }
+}
+
+/** "Added the week of Mon Dec 21 (6 sessions)", one phrase a week, joined by "; ". */
+function addedText(adjustment: Adjustment): string {
+  const weeks = new Map<string, number>();
+  for (const { after } of adjustment.changes) {
+    if (after === null) continue;
+    const monday = isoDate(weekStart(fromIsoDate(after.on)));
+    weeks.set(monday, (weeks.get(monday) ?? 0) + 1);
+  }
+  return [...weeks]
+    .map(([monday, count]) => {
+      const sessions = count === 1 ? "session" : "sessions";
+      return `Added the week of ${day(monday)} (${String(count)} ${sessions})`;
+    })
+    .join("; ");
 }
 
 /** "Thu Dec 10 Easy run → Fri Dec 11; Sat Dec 12 Long run 9.9 → 8.9 mi", or "No change". */
 function changeText(adjustment: Adjustment, unit: DistanceUnit): string {
   if (adjustment.changes.length === 0) return "No change";
+  if (adjustment.trigger === "weekly_review") return addedText(adjustment);
   return adjustment.changes.map((c) => changeLine(c, unit)).join("; ");
 }
 
@@ -385,13 +419,18 @@ export function Adjustments({
               onChange={(event) => {
                 const value = event.target.value;
                 setTrigger(
-                  value === "session" || value === "target" ? value : "any",
+                  value === "session" ||
+                    value === "target" ||
+                    value === "review"
+                    ? value
+                    : "any",
                 );
               }}
             >
               <option value="any">Any</option>
               <option value="session">Missed or partial session</option>
               <option value="target">Pace or HR off target</option>
+              <option value="review">Weekly review</option>
             </select>
           </div>
         </div>

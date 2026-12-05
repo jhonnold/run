@@ -588,6 +588,8 @@ class TriggerKind(StrEnum):
     PARTIAL = "partial"
     PACE = "pace"
     HEART_RATE = "heart_rate"
+    WEEKLY_REVIEW = "weekly_review"
+    """The weekly review of the week that ended. It has no session."""
 
 
 @dataclass(frozen=True)
@@ -672,6 +674,10 @@ class TriggerFacts:
     done_m: float | None
     pace: PaceCheck | None
     heart_rate: HeartRateCheck | None
+    sessions: int | None = None
+    """The sessions of the week that a weekly review scored, and the completed ones. The planned
+    and done distances are then those of the week."""
+    completed: int | None = None
 
 
 @dataclass(frozen=True)

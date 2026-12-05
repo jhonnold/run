@@ -61,11 +61,20 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     thursday = plan.sessions[2]
     moved = AdjustedSession(thursday, replace(thursday, on=day(1, 4)))
     store.apply(applied, plan.id, [moved], AdjustmentKind.MINOR, REASON)
+    # The old row as a weekly review, whose facts hold the counts of its week.
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE adjustment SET trigger = 'weekly_review', trigger_facts = "
+                "json_set(trigger_facts, '$.sessions', 6, '$.completed', 4) WHERE id = :id"
+            ),
+            {"id": old},
+        )
 
     with TestClient(build_app()) as client:
         body = client.get("/api/adjustments").json()
 
-    first, second, _ = body["adjustments"]
+    first, second, review = body["adjustments"]
     assert first == {
         "id": applied,
         "at": later.isoformat().replace("+00:00", "Z"),
@@ -78,6 +87,8 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
             "done_m": None,
             "pace": None,
             "heart_rate": None,
+            "sessions": None,
+            "completed": None,
         },
         "status": "applied",
         "reason": REASON,
@@ -130,6 +141,8 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
         "number": 3,
         "failures": [{"guardrail": "hard_days", "detail": days.detail, "week": 1}],
     }
+    assert review["trigger"] == "weekly_review"
+    assert (review["facts"]["sessions"], review["facts"]["completed"]) == (6, 4)
     # The calls of the last 7 days, the build's included: the number that Settings shows.
     assert body["calls_7_days"] == 5
     assert body["limits"] == {
