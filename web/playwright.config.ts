@@ -73,6 +73,9 @@ function hevyServer() {
 // The adjust spec has its own server and database, with the adjustment job on: a missed
 // threshold run in its plan fires a trigger at startup.
 const ADJUST_PORT = 8128;
+// The major spec has its own server and database, with the adjustment job on: a partial long
+// run in its plan gives a proposal that waits for approval at startup.
+const MAJOR_PORT = 8132;
 
 // The recovery spec has its own server and database: an event plan whose goal event was
 // yesterday. Its recovery job is on, and off in the other servers.
@@ -99,6 +102,7 @@ export default defineConfig({
         "hevy.spec.ts",
         "adjust.spec.ts",
         "recovery.spec.ts",
+        "major.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -132,6 +136,11 @@ export default defineConfig({
       testMatch: "recovery.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(RECOVERY_PORT)}` },
     },
+    {
+      name: "major",
+      testMatch: "major.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(MAJOR_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -143,5 +152,9 @@ export default defineConfig({
     hevyServer(),
     server(ADJUST_PORT, "fake", "seed_adjust.py"),
     recoveryServer(),
+    server(MAJOR_PORT, "fake", "seed_major.py", {
+      RUN_ADJUST_JOB: "1",
+      RUN_RECOVERY_JOB: "0",
+    }),
   ],
 });
