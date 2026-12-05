@@ -38,6 +38,7 @@ from run_app.app import build_app
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
@@ -46,6 +47,7 @@ from run_app.errors import (
     InvalidUndoError,
     PlanChangedError,
     ProposalNotAppliedError,
+    UndoRefusedError,
 )
 from run_app.guardrails import check
 from run_app.managers.adjustments import (
@@ -58,6 +60,10 @@ from run_app.managers.adjustments import (
     REPLACED,
     RESTARTED,
     STALE,
+    UNDO_HELD,
+    UNDO_PROBLEMS,
+    UNDO_REPLACED,
+    UNDO_STALE,
     UNEXPECTED,
     AdjustmentManager,
 )
@@ -976,7 +982,7 @@ def test_a_minor_adjustment_applies_at_once_and_its_cause_never_calls_again() ->
         1,
         1,
     )
-    assert adjust.manager.log() == AdjustmentLog((row,), 1)
+    assert adjust.manager.log() == AdjustmentLog((row,), 1, plan.id)
 
 
 @pytest.mark.parametrize(
@@ -1799,6 +1805,133 @@ def test_a_note_over_the_limit_is_refused_and_the_proposal_waits() -> None:
         adjust.manager.reject(row.id, "x" * 301)
 
     assert adjust.manager.reject(row.id, "x" * 300).follow_up_id is not None
+
+
+def _approved(answer: AdjustmentProposal = MOVE_AND_HOLD) -> tuple[Adjust, Adjustment]:
+    adjust, row = _waiting(answer)
+    return adjust, adjust.manager.approve(row.id)
+
+
+def test_an_undo_puts_back_an_approved_proposal_and_calls_no_claude() -> None:
+    adjust, row = _approved(HOLD)
+    requests = len(adjust.proposer.requests)
+
+    undone = adjust.manager.undo(row.id)
+
+    assert adjust.plans.plans == adjust.before
+    assert (undone.undoes_id, undone.status, undone.kind, undone.trigger, undone.tries) == (
+        row.id,
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MAJOR,
+        row.trigger,
+        0,
+    )
+    assert undone.reason == "Put back 1 session(s) as they were before the adjustment."
+    assert len(adjust.proposer.requests) == requests
+    assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.UNDONE)
+    assert adjust.manager.log() == AdjustmentLog((undone, adjust.store.rows[row.id]), 1, 1)
+
+
+def test_an_undo_leaves_a_long_run_done_since_and_puts_the_rest_back() -> None:
+    adjust, row = _approved()
+    done = SessionState.COMPLETED
+    adjust.plans.plans[0] = _session(adjust.plans.plans[0], 6, state=done, activity=LINK)
+    linked = adjust.plans.plans[0].sessions[6]
+
+    undone = adjust.manager.undo(row.id)
+
+    plan, before = adjust.plans.plans[0], adjust.before[0]
+    assert (plan.sessions[6], plan.sessions[4]) == (linked, before.sessions[4])
+    assert linked.distance_m == 14_400
+    assert undone.reason.endswith(" 1 session(s) done since stay as they are.")
+
+
+def test_a_later_adjustment_of_the_same_session_is_undone_first() -> None:
+    adjust, row = _approved()
+    friday = adjust.plans.plans[0].sessions[4]
+    later = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", friday), 1, AT)
+    assert later is not None
+    thursday = AdjustedSession(friday, replace(friday, on=day(3, 3)))
+    adjust.store.apply(later, 1, [thursday], AdjustmentKind.MINOR, "-")
+
+    with pytest.raises(UndoRefusedError) as refused:
+        adjust.manager.undo(row.id)
+    sentence = "A later adjustment of Dec 4 changed the same sessions. Undo it first."
+    assert str(refused.value) == sentence
+
+    adjust.manager.undo(later)
+    adjust.manager.undo(row.id)
+    assert adjust.plans.plans == adjust.before
+
+
+def _waiting_on_it(adjust: Adjust) -> None:
+    saturday = adjust.plans.plans[0].sessions[6]
+    held = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", saturday), 1, AT)
+    assert held is not None
+    adjust.store.wait(held, [AdjustedSession(saturday, saturday)], (), (), "-")
+
+
+def _no_monday_runs(adjust: Adjust) -> None:
+    days = SEED_TEMPLATE.run_days - {Weekday.MONDAY}
+    adjust.settings_store.template = replace(SEED_TEMPLATE, run_days=days)
+
+
+def _no_zones(adjust: Adjust) -> None:
+    adjust.results.results.clear()
+
+
+def _on(when: date) -> Callable[[Adjust], None]:
+    def today(adjust: Adjust) -> None:
+        adjust.local_now = datetime.combine(when, time(7))
+
+    return today
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "sentence"),
+    [
+        pytest.param(_replaced, UNDO_REPLACED, id="another plan"),
+        pytest.param(_waiting_on_it, UNDO_HELD, id="waiting proposal"),
+        pytest.param(_moved_meanwhile, UNDO_STALE, id="moved since"),
+        pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
+        pytest.param(_on(day(4, 0)), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"),
+        pytest.param(_no_zones, NO_ZONES, id="no zones"),
+        pytest.param(
+            _no_monday_runs,
+            "The undo would break run days in week 3. Nothing changed.",
+            id="guardrail",
+        ),
+    ],
+)
+def test_a_refused_undo_says_why_and_changes_and_logs_nothing(
+    meanwhile: Callable[[Adjust], None], sentence: str
+) -> None:
+    adjust, row = _approved()
+    meanwhile(adjust)
+    plans, log = list(adjust.plans.plans), adjust.store.list()
+    requests = len(adjust.proposer.requests)
+
+    with pytest.raises(UndoRefusedError) as refused:
+        adjust.manager.undo(row.id)
+
+    assert str(refused.value) == sentence
+    assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+    assert len(adjust.proposer.requests) == requests
+
+
+def test_an_undo_a_rejected_proposal_and_added_sessions_cannot_be_undone() -> None:
+    adjust, row = _approved()
+    undone = adjust.manager.undo(row.id)
+    rejected = _waiting(HOLD)[1]
+    adjust.store.rows[50] = replace(rejected, id=50, status=AdjustmentStatus.REJECTED)
+    added = AdjustedSession(None, run(day(3, 4), RunType.EASY, 3))
+    adjust.store.rows[51] = replace(row, id=51, status=AdjustmentStatus.APPLIED, changes=(added,))
+
+    for adjustment_id in (row.id, undone.id, 50, 51):
+        with pytest.raises(AdjustmentNotUndoableError, match="This adjustment cannot be undone"):
+            adjust.manager.undo(adjustment_id)
+    with pytest.raises(AdjustmentNotFoundError):
+        adjust.manager.undo(999)
 
 
 def _client(adjust: Adjust) -> TestClient:
