@@ -49,6 +49,7 @@ from run_app.models import (
     SkeletonWeek,
     Weekday,
 )
+from run_app.niggles import breaks, niggled_week
 from run_app.plan import plan_weeks, week_count, week_of, window_end
 from run_app.sick import ramp_runs, week_before
 
@@ -282,7 +283,17 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
                     Guardrail.DISRUPTIONS, detail, week_of(context.starts_on, session.on)
                 )
             )
-    return [*failures, *_ramps(proposal, context)]
+    return [*failures, *_ramps(proposal, context), *_niggles(proposal, context)]
+
+
+def _niggles(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Each planned session from the start of an open niggle holds its limits (`breaks`). A
+    race, and a done, linked or marked session, is the runner's to decide."""
+    return [
+        GuardrailFailure(Guardrail.DISRUPTIONS, detail, week_of(context.starts_on, s.on))
+        for s in (*proposal.sessions, *proposal.lifts)
+        if (detail := breaks(s, context.niggles, context.zones)) is not None
+    ]
 
 
 def _ramps(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -602,7 +613,7 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
             continue
         total = sum(s.distance_m for s in sessions)
         # A disruption shortens the runs of its week: only the upper bound holds there.
-        less = total < week.volume_m and _disrupted(context, number)
+        less = total < week.volume_m and (_disrupted(context, number) or _niggled(context, number))
         if _off_by(total, week.volume_m, VOLUME_MATCH) and not less:
             failures.append(
                 GuardrailFailure(
@@ -614,7 +625,8 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
             )
         # The ramp after a sick entry shortens the long run of its week: never longer, then.
         sick = [d for d in context.disruptions if d.mode is DisruptionMode.SICK]
-        eased = disrupted_week(context.starts_on, sick, number)
+        # So does an open niggle, which caps the long run.
+        eased = disrupted_week(context.starts_on, sick, number) or _niggled(context, number)
         if any(
             _off_by(s.distance_m, week.long_run_m, LONG_RUN_MATCH)
             and not (s.distance_m < week.long_run_m and eased)
@@ -631,9 +643,10 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
             )
     for number in _window(context):
         week = skeleton.get(number)
-        if week is not None and _off_by(
-            _lift_sets(proposal, context, number), week.lift_sets, VOLUME_MATCH
-        ):
+        sets = _lift_sets(proposal, context, number)
+        # An open niggle removes exercises: only the upper bound holds then.
+        fewer = week is not None and sets < week.lift_sets and _niggled(context, number)
+        if week is not None and _off_by(sets, week.lift_sets, VOLUME_MATCH) and not fewer:
             failures.append(
                 GuardrailFailure(
                     Guardrail.VOLUME_MATCH,
@@ -697,7 +710,7 @@ def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[Guardr
         sessions = weeks[number]
         hard = [s for s in sessions if s.run_type in HARD_RUNS]
         volume = sum(s.distance_m for s in sessions)
-        disrupted = _disrupted(context, number)
+        disrupted = _disrupted(context, number) or _niggled(context, number)
         if disrupted:
             volume = max(volume, skeleton.get(number, 0))
         if not hard and disrupted:
@@ -735,7 +748,8 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
             week_of(context.starts_on, lift.on) == number and lift.state is not SessionState.SKIPPED
             for lift in proposal.lifts
         )
-        if count != expected:
+        # An open niggle may skip a lift with no exercise left, never add one.
+        if count != expected and not (count < expected and _niggled(context, number)):
             failures.append(
                 GuardrailFailure(
                     Guardrail.LIFTING_SESSIONS,
@@ -834,6 +848,13 @@ def _disrupted(context: GuardrailContext, number: int) -> bool:
     never hold more, and every other rule applies to it. The ramp after a sick entry counts as
     its days."""
     return disrupted_week(context.starts_on, context.disruptions, number)
+
+
+def _niggled(context: GuardrailContext, number: int) -> bool:
+    """Whether an open niggle limits week `number`. Its rules cap and remove, so such a week may
+    hold less: less volume and fewer lift sets, no hard session, a shorter long run and fewer
+    lifts. It still has its long run, and every upper bound and other rule applies to it."""
+    return niggled_week(context.starts_on, context.niggles, number)
 
 
 def _counts(failure: GuardrailFailure, context: GuardrailContext) -> bool:

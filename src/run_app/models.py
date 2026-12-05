@@ -1061,6 +1061,8 @@ class GuardrailContext:
     """A recovery block of this many weeks. It has no event, and takes the rules of its kind."""
     detail_through: int | None = None
     """The last week of the plan's detail window, as `Plan.detail_through`."""
+    niggles: tuple["Niggle", ...] = ()
+    """The open niggles, each from today at the latest (`niggles.from_today`)."""
 
 
 @dataclass(frozen=True)

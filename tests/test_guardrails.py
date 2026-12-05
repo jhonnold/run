@@ -9,6 +9,7 @@ from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
     AdjustedSession,
+    BodyPart,
     Disruption,
     DisruptionMode,
     DistanceUnit,
@@ -19,6 +20,7 @@ from run_app.models import (
     GuardrailContext,
     LiftExercise,
     LiftingSession,
+    Niggle,
     PaceZoneName,
     Phase,
     Plan,
@@ -26,9 +28,11 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionState,
+    Side,
     TuneUpRace,
     Weekday,
 )
+from run_app.niggles import apply_niggles
 from run_app.plan import week_of
 from run_app.recovery import recovery_block
 from run_app.sick import ramp_changes, sick_changes
@@ -1019,3 +1023,216 @@ def test_an_open_sick_entry_rules_up_to_today_and_never_a_race() -> None:
         ranged = (*context().disruptions, Disruption(today, today, mode))
         failures = check(tune_up_plan(), replace(tune_up_context(), disruptions=ranged))
         assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.DISRUPTIONS, 1)]
+
+
+_ACHILLES_3 = Niggle(day(1, 0), BodyPart.ACHILLES, Side.LEFT, 3)
+_MILES = DistanceUnit.MILES
+
+
+def _niggled(
+    proposal: Proposal, guardrail_context: GuardrailContext, *niggles: Niggle
+) -> tuple[Proposal, GuardrailContext]:
+    """The proposal with the rules of its disruptions, then the niggles, and its context."""
+    limited = replace(guardrail_context, niggles=niggles)
+    ruled = apply_rules(proposal, guardrail_context.disruptions, ZONES, _MILES)
+    return apply_niggles(ruled, niggles, ZONES, _MILES), limited
+
+
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context", "niggle"),
+    [
+        pytest.param(design_plan(), context(), _ACHILLES_3, id="event at 3"),
+        pytest.param(design_plan(), context(), replace(_ACHILLES_3, severity=7), id="event at 7"),
+        pytest.param(
+            tune_up_plan(), tune_up_context(), replace(_ACHILLES_3, severity=7), id="races at 7"
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3),
+            id="maintenance at 3",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            Niggle(day(1, 0), BodyPart.BACK, Side.BOTH, 7),
+            id="maintenance at 7",
+        ),
+    ],
+)
+def test_the_rules_of_an_open_niggle_pass_every_guardrail(
+    proposal: Proposal, guardrail_context: GuardrailContext, niggle: Niggle
+) -> None:
+    ruled, limited = _niggled(proposal, guardrail_context, niggle)
+
+    assert check(ruled, limited) == []
+    # Unruled, the plan breaks the niggle: a long run over the cap, at 7 a hard session.
+    failures = check(apply_rules(proposal, limited.disruptions, ZONES, _MILES), limited)
+    assert Guardrail.DISRUPTIONS in {f.guardrail for f in failures}
+    # A resolved niggle is not in the context, and limits nothing.
+    resolved = replace(limited, niggles=(replace(niggle, resolved_on=day(1, 0)),))
+    assert not [f for f in check(proposal, resolved) if "niggle" in f.detail]
+
+
+def test_a_session_that_breaks_an_open_niggle_fails_the_disruptions_guardrail() -> None:
+    ruled, limited = _niggled(maintenance_plan(), maintenance_context(), _ACHILLES_3)
+    severe = replace(limited, niggles=(replace(_ACHILLES_3, severity=7),))
+    calf = LiftExercise(ExerciseKey.SINGLE_LEG_CALF_RAISE, 3, 12, 0)
+    lifted = _lifts(ruled, day(1, 3), exercises=(*ruled.lifts[1].exercises, calf))
+    strides = tuple(
+        replace(s, description="Easy with strides") if s.on == day(1, 1) else s
+        for s in ruled.sessions
+    )
+
+    assert [f.detail for f in check(maintenance_plan(), limited)][:2] == [
+        (
+            "The run on 2026-12-13 takes more than 75 min at the slow end of the easy zone, "
+            "the limit of an open niggle."
+        ),
+        (
+            "The run on 2026-12-20 takes more than 75 min at the slow end of the easy zone, "
+            "the limit of an open niggle."
+        ),
+    ]
+    assert "The lifting session on 2026-12-08 has Reverse lunge, which the left Achilles " in (
+        "".join(f.detail for f in check(maintenance_plan(), limited))
+    )
+    assert [f.guardrail for f in check(replace(ruled, sessions=strides), limited)] == [
+        Guardrail.DISRUPTIONS
+    ]
+    assert {f.guardrail for f in check(lifted, limited)} == {Guardrail.DISRUPTIONS}
+    hard = [f.detail for f in check(ruled, severe) if "hard session" in f.detail]
+    assert (
+        hard[0]
+        == "The run on 2026-12-09 is a hard session, which a niggle at 6 of 10 or more rules out."
+    )
+
+
+def _change(change: Callable[[Proposal], Proposal]) -> Callable[[Proposal], Proposal]:
+    return change
+
+
+def _skipped_lift(proposal: Proposal) -> Proposal:
+    lifts = tuple(
+        replace(lift, state=SessionState.SKIPPED) if lift.on == day(2, 3) else lift
+        for lift in proposal.lifts
+    )
+    return replace(proposal, lifts=lifts)
+
+
+@pytest.mark.parametrize(
+    ("change", "lost"),
+    [
+        # Each holds less than the skeleton: a niggle week allows it, a plain week does not.
+        (_change(lambda p: with_run(p, day(2, 2), RunType.EASY, 4.5)), {Guardrail.LIGHT_QUALITY}),
+        # The shorter long run also makes the threshold run over 20% of the week's runs.
+        (
+            _change(lambda p: with_run(p, day(2, 6), RunType.LONG, 5)),
+            {Guardrail.VOLUME_MATCH, Guardrail.LIGHT_QUALITY},
+        ),
+        (_skipped_lift, {Guardrail.LIFTING_SESSIONS}),
+        (
+            _change(lambda p: _lifts(p, day(2, 3), exercises=p.lifts[3].exercises[2:])),
+            {Guardrail.VOLUME_MATCH},
+        ),
+    ],
+)
+def test_a_niggle_week_may_hold_less_than_its_skeleton(
+    change: Callable[[Proposal], Proposal], lost: set[Guardrail]
+) -> None:
+    hip = Niggle(day(2, 0), BodyPart.HIP, Side.LEFT, 1)
+    less, limited = _niggled(change(maintenance_plan()), maintenance_context(), hip)
+
+    assert check(less, limited) == []
+    plain = check(change(maintenance_plan()), maintenance_context())
+    assert {f.guardrail for f in plain} == lost
+
+
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context", "change", "guardrails"),
+    [
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            _change(lambda p: with_run(p, day(2, 5), RunType.INTERVAL, 2.5)),
+            {Guardrail.LIGHT_QUALITY},
+            id="second hard session",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            _change(lambda p: with_run(p, day(2, 5), RunType.LONG, 2.5)),
+            {Guardrail.LONG_RUN_DAY},
+            id="second long run",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            _change(lambda p: with_run(p, day(2, 6), RunType.EASY, 7)),
+            {Guardrail.LONG_RUN_DAY},
+            id="no long run",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            _change(lambda p: with_run(p, day(2, 5), RunType.EASY, 6)),
+            {Guardrail.VOLUME_MATCH},
+            id="over the skeleton volume",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            _change(lambda p: _lift_sets(p, 2, 10)),
+            {Guardrail.VOLUME_MATCH},
+            id="over the skeleton lift sets",
+        ),
+        pytest.param(
+            design_plan(),
+            context(),
+            _change(lambda p: with_week(p, 16, long_run_mi=12)),
+            {Guardrail.VOLUME_MATCH},
+            id="event week",
+        ),
+        pytest.param(
+            tune_up_plan(),
+            tune_up_context(),
+            _change(lambda p: with_run(p, day(1, 5), RunType.THRESHOLD, 4)),
+            {Guardrail.TUNE_UP},
+            id="hard session before a race",
+        ),
+        pytest.param(
+            design_plan(),
+            context(),
+            _change(lambda p: with_run(p, day(2, 5), RunType.EASY, 4)),
+            {Guardrail.DISRUPTIONS},
+            id="long run in a reduced disruption",
+        ),
+    ],
+)
+def test_a_niggle_week_never_holds_more_and_keeps_every_other_rule(
+    proposal: Proposal,
+    guardrail_context: GuardrailContext,
+    change: Callable[[Proposal], Proposal],
+    guardrails: set[Guardrail],
+) -> None:
+    ruled, limited = _niggled(proposal, guardrail_context, _ACHILLES_3)
+
+    assert check(ruled, limited) == []
+    assert {f.guardrail for f in check(change(ruled), limited)} == guardrails
+
+
+def test_the_ramp_after_sick_holds_in_a_niggle_week() -> None:
+    ended = Disruption(day(1, 0), day(1, 1), DisruptionMode.SICK)
+    plan = active(maintenance_plan())
+    ramp = ramp_changes(plan, ended, (), _MILES, day(1, 1))
+    ramped, limited = _niggled(
+        _proposal(_written(plan, ramp.changes)),
+        replace(maintenance_context(), disruptions=(ended,)),
+        _ACHILLES_3,
+    )
+
+    assert check(ramped, limited) == []
+    hard = with_run(ramped, day(1, 3), RunType.THRESHOLD, 2)
+    assert [f.detail for f in check(hard, limited)] == [
+        "The run on 2026-12-10 is in the ramp after sick: only easy runs."
+    ]
