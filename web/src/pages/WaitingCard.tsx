@@ -244,13 +244,15 @@ export function WaitingCards({
         : ASKED_TEXT[asked.kind];
   return (
     <>
-      {/* Always there, so that a new text is announced. */}
-      <p
-        role="status"
-        className={text === null ? "visually-hidden" : "card waiting-asked"}
-      >
-        {text}
-      </p>
+      {/* There from the first decision on, so that a new text is announced. */}
+      {(open !== null || asked !== null) && (
+        <p
+          role="status"
+          className={text === null ? "visually-hidden" : "card waiting-asked"}
+        >
+          {text}
+        </p>
+      )}
       {waiting.map((adjustment) => (
         <WaitingCard
           key={adjustment.id}
