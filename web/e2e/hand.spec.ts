@@ -164,13 +164,13 @@ test("a session moves only to a day of its own week from today on", async ({
   const friday = after(monday2, 4);
   await page.goto("/plan");
 
-  // A drag offers the days of the session's week alone, as drop targets.
+  // A drag offers the days of the session's week with no other run, as drop targets.
   const easy = draggable(page, 2, "Easy run");
   await easy.hover();
   await page.mouse.down();
   await page.mouse.move(10, 10, { steps: 5 });
-  await expect(week(page, 2).locator(".detail-day--drop")).toHaveCount(6);
-  await expect(page.locator(".detail-day--drop")).toHaveCount(6);
+  await expect(week(page, 2).locator(".detail-day--drop")).toHaveCount(3);
+  await expect(page.locator(".detail-day--drop")).toHaveCount(3);
   await page.mouse.up();
 
   // The Move action offers them too.
@@ -178,7 +178,8 @@ test("a session moves only to a day of its own week from today on", async ({
     .getByRole("button", { name: `Move Easy run ${short(friday)}` })
     .click();
   const dialog = page.getByRole("dialog", { name: "Move Easy run" });
-  const days = [0, 1, 2, 3, 5, 6].map((index) => short(after(monday2, index)));
+  // Monday, Wednesday and Saturday hold the other runs.
+  const days = [1, 3, 6].map((index) => short(after(monday2, index)));
   await expect(dialog.locator("label")).toHaveText(
     days.map((day) => new RegExp(`^${day} · `)),
   );
