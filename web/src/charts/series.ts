@@ -138,25 +138,37 @@ function round(value: number): string {
   return value.toFixed(1);
 }
 
+/** An SVG path through x, y pairs. A null breaks the line. */
+export function gapLine(
+  coords: readonly (readonly [number, number] | null)[],
+): string {
+  const parts: string[] = [];
+  let drawing = false;
+  for (const coord of coords) {
+    if (coord === null) {
+      drawing = false;
+      continue;
+    }
+    parts.push(`${drawing ? "L" : "M"}${round(coord[0])} ${round(coord[1])}`);
+    drawing = true;
+  }
+  return parts.join(" ");
+}
+
 /** An SVG path through the values of one panel. A point with no value breaks the line. */
 export function linePath(
   points: readonly ChartPoint[],
   layout: ChartLayout,
   panel: Panel,
 ): string {
-  const parts: string[] = [];
-  let drawing = false;
-  for (const point of points) {
-    const value = valueOf(point, panel.key, layout.unit);
-    if (value === null) {
-      drawing = false;
-      continue;
-    }
-    const x = round(xOf(layout, point.distanceM));
-    parts.push(`${drawing ? "L" : "M"}${x} ${round(yOf(panel, value))}`);
-    drawing = true;
-  }
-  return parts.join(" ");
+  return gapLine(
+    points.map((point) => {
+      const value = valueOf(point, panel.key, layout.unit);
+      return value === null
+        ? null
+        : [xOf(layout, point.distanceM), yOf(panel, value)];
+    }),
+  );
 }
 
 /** The line of a panel closed down to its bottom, for a filled profile. */
