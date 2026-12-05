@@ -18,7 +18,7 @@ The finish time range that code predicts for an event from the most recent resul
 
 ## Plan
 
-The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active. Code starts a recovery block, the maintenance plan after it, and each week of a maintenance plan that the weekly review adds, with no approval.
+The full set of scheduled sessions for one purpose. There is one active plan at a time. A plan is an event plan, a maintenance plan or a recovery block. A new plan waits for your approval before it becomes active. Code starts a recovery block, the maintenance plan after it, each week of a maintenance plan that the weekly review adds, and the new maintenance plan that the weekly review builds when the last one ran out, with no approval.
 
 _Avoid:_ program, schedule.
 
