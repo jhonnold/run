@@ -3928,10 +3928,25 @@ def test_the_follow_up_of_a_reject_cannot_move_a_session_into_a_disruption() -> 
     assert adjust.plans.plans == adjust.before
 
 
-def test_an_undo_cannot_put_a_session_back_into_a_disruption() -> None:
-    adjust, row = _approved()
-    # Monday's easy run moved to Friday; Monday is off since.
-    _with_range(adjust, replace(OFF_FRIDAY, starts_on=day(3, 0), ends_on=day(3, 0)))
+def _moved_twice() -> tuple[Adjust, Adjustment]:
+    """Monday's easy run moved by hand to Thursday, off the template, then on to Friday."""
+    adjust = Adjust()
+    adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
+    return adjust, adjust.manager.move(MONDAY_3, day(3, 3), day(3, 4))
+
+
+@pytest.mark.parametrize(
+    ("done", "off_on"),
+    [(_approved, day(3, 0)), (_moved_twice, day(3, 3))],
+    ids=["approved", "moved by hand off the template"],
+)
+def test_an_undo_cannot_put_a_session_back_into_a_disruption(
+    done: Callable[[], tuple[Adjust, Adjustment]], off_on: date
+) -> None:
+    adjust, row = done()
+    # Monday's easy run moved to Friday, or the runner's Thursday run to Friday; its old day is
+    # off since. The undo's wider template for that day waives no disruption.
+    _with_range(adjust, replace(OFF_FRIDAY, starts_on=off_on, ends_on=off_on))
     approved = list(adjust.plans.plans)
 
     with pytest.raises(UndoRefusedError, match="The undo would break disruptions in week 3"):
