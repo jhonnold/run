@@ -566,6 +566,8 @@ const LIMITS: GuardrailLimits = {
   lightQualityShareMax: 0.2,
   maintenanceLifts: 2,
   startVolumeMin: 0.75,
+  sickRampDays: 7,
+  sickRampShare: 0.7,
 };
 
 /** 25 miles a week with a long run of 9 miles, and a threshold pace of 7:08 a mile. */
@@ -2662,7 +2664,7 @@ describe("Plan", () => {
     renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
     const card = screen.getByRole("region", { name: "Guardrails" });
 
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(12);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(13);
     expect(card).toHaveTextContent(
       "Weekly increase limitmax +10% over the highest earlier week",
     );
@@ -2686,6 +2688,9 @@ describe("Plan", () => {
     );
     expect(card).toHaveTextContent(
       "Tune-up raceno hard run on the day before, no other session that day",
+    );
+    expect(card).toHaveTextContent(
+      "After sick7 days of easy runs, ≤ 70% of the week before",
     );
     expect(card).toHaveTextContent(
       "Lifting session length2.5 min a set, within the maximum session length",
@@ -4028,7 +4033,7 @@ describe("Maintenance plan", () => {
     }
 
     const card = screen.getByRole("region", { name: "Guardrails" });
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(12);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(13);
     expect(card).toHaveTextContent(
       "Weekly volume target90% of each week's aim to 110% of the target",
     );

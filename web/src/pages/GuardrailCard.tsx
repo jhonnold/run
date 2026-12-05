@@ -93,6 +93,10 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       "Reduced disruption runs",
       `easy, ≤ ${String(limits.reducedRunMaxMin)} min`,
     ],
+    [
+      "After sick",
+      `${String(limits.sickRampDays)} days of easy runs, ≤ ${percent(limits.sickRampShare)} of the week before`,
+    ],
     ["Lifting exercises", "the session's equipment profile allows them"],
     ["Lifting sessions on lifting days", "at most 1 a day"],
     [
