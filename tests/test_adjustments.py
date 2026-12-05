@@ -112,6 +112,7 @@ from tests.fakes import (
     FakeRepSource,
     FakeResultStore,
     FakeSettingsStore,
+    FakeStaleAdjustmentStore,
     FakeSyncHistory,
 )
 from tests.plans import (
@@ -1346,6 +1347,22 @@ def test_approve_of_a_plan_that_changed_meanwhile_applies_nothing(
 
     assert adjust.plans.plans == plans
     assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.FAILED, reason=reason)
+
+
+def test_approve_of_a_plan_that_changes_in_the_store_transaction_applies_nothing() -> None:
+    adjust = Adjust(
+        HOLD,
+        plans=FakePlanStore(FakePlanBuildStore(), _partial_only()),
+        store=FakeStaleAdjustmentStore,
+    )
+    adjust.manager.check()
+    [row] = adjust.manager.waiting()
+
+    with pytest.raises(ProposalNotAppliedError, match=STALE):
+        adjust.manager.approve(row.id)
+
+    assert adjust.plans.plans == adjust.before
+    assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.FAILED, reason=STALE)
 
 
 def test_approve_does_not_wait_for_a_running_check() -> None:
