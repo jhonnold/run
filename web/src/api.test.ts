@@ -20,6 +20,7 @@ import {
   LinkError,
   paceZonesClient,
   plansClient,
+  PlansError,
   predictionsClient,
   RunReviewError,
   settingsClient,
@@ -2201,7 +2202,7 @@ describe("the plans client", () => {
     await expect(plansClient.get()).rejects.toThrow("invalid response");
   });
 
-  it("switches the profile, marks and unmarks a lifting or mobility session by its id", async () => {
+  it("switches the profile, marks and unmarks a lifting or mobility session, and moves a session, by its id", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(Response.json({ active: plan, pending: null })),
     );
@@ -2212,8 +2213,10 @@ describe("the plans client", () => {
     await plansClient.unmark(8);
     await plansClient.markMobility(41);
     await plansClient.unmarkMobility(41);
+    const moved = await plansClient.move(7, "2026-12-10", "2026-12-11");
 
     expect(plans.active?.lifts[0]?.id).toBe(8);
+    expect(moved.active?.id).toBe(plan.id);
     const json = { "Content-Type": "application/json" };
     expect(fetchMock.mock.calls).toEqual([
       [
@@ -2227,7 +2230,46 @@ describe("the plans client", () => {
       ["/api/lifting-sessions/8/mark", { method: "DELETE" }],
       ["/api/mobility-sessions/41/mark", { method: "POST" }],
       ["/api/mobility-sessions/41/mark", { method: "DELETE" }],
+      [
+        "/api/sessions/7/move",
+        {
+          method: "POST",
+          headers: json,
+          body: '{"from_on":"2026-12-10","on":"2026-12-11"}',
+        },
+      ],
     ]);
+  });
+
+  it("gives the sentence of a refused move, and fails on a body that is not the plans", async () => {
+    const detail =
+      "The move breaks hard days in week 2: Hard sessions on consecutive days up to Tuesday 2026-12-15. Nothing changed.";
+    stubFetch(() =>
+      Promise.resolve(Response.json({ detail }, { status: 409 })),
+    );
+    const refused = plansClient.move(7, "2026-12-16", "2026-12-15");
+
+    await expect(refused).rejects.toThrow(PlansError);
+    await expect(refused).rejects.toThrow(detail);
+
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json(
+          { detail: "No such session in the active plan." },
+          { status: 404 },
+        ),
+      ),
+    );
+
+    await expect(
+      plansClient.move(99, "2026-12-10", "2026-12-11"),
+    ).rejects.toThrow("No such session in the active plan.");
+
+    stubFetch(() => Promise.resolve(Response.json({ active: "plan" })));
+
+    await expect(
+      plansClient.move(7, "2026-12-10", "2026-12-11"),
+    ).rejects.toThrow("invalid response");
   });
 
   it("gives the reason when the lifting session does not change", async () => {

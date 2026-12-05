@@ -2492,6 +2492,12 @@ export interface PlansClient {
   markMobility: (sessionId: number) => Promise<Plans>;
   /** Undo the hand mark: the mobility session is planned, skipped or missed again. */
   unmarkMobility: (sessionId: number) => Promise<Plans>;
+  /**
+   * Move a planned session by hand from its day as the page showed it to another day of its
+   * week (ISO dates). Rejects with the backend's sentence when the move is refused, for example
+   * the guardrail that it breaks, or a plan that changed since the page loaded.
+   */
+  move: (sessionId: number, fromOn: string, on: string) => Promise<Plans>;
 }
 
 export class PlansError extends Error {
@@ -2897,6 +2903,14 @@ export const plansClient: PlansClient = {
     parseEventResult(await requestJson("/api/event-result", PlansError)),
   markMobility: (sessionId) => changeMobility(sessionId, "POST"),
   unmarkMobility: (sessionId) => changeMobility(sessionId, "DELETE"),
+  move: async (sessionId, fromOn, on) =>
+    parsePlans(
+      await requestJson(
+        `/api/sessions/${String(sessionId)}/move`,
+        PlansError,
+        sendJson("POST", { from_on: fromOn, on }),
+      ),
+    ),
 };
 
 function parseFitness(body: unknown): CurrentFitness {
