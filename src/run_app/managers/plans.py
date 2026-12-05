@@ -19,8 +19,8 @@ from run_app.errors import (
     PlanPendingError,
 )
 from run_app.fitness import current_fitness
-from run_app.guardrail_limits import taper_weeks
-from run_app.guardrails import check
+from run_app.guardrail_limits import SICK_RAMP_SHARE, taper_weeks
+from run_app.guardrails import HARD_RUNS, check
 from run_app.lifting import GEAR_NAMES
 from run_app.models import (
     Baseline,
@@ -72,7 +72,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
-from run_app.sick import ramp_changes
+from run_app.sick import ramp_changes, ramp_runs, week_before
 
 MAX_EVENT_NAME = 60
 NOT_LOGGED_IN = "Claude is not logged in on the host. Run `claude auth login` there."
@@ -832,9 +832,10 @@ def _ramped(  # noqa: PLR0913 - the ramp reads each of them
     unit: DistanceUnit,
     today: date,
 ) -> Proposal:
-    """The proposal with the ramp of each ended sick entry whose ramp days are not over, as well
-    again wrote it on the active plan: a plan built before well again is eased on approve. The
-    sessions before `kept_until` come from the active plan, eased already."""
+    """The proposal with the ramp of each ended sick entry whose ramp days are not over and
+    break it, as well again wrote it on the active plan: a plan built before well again is eased
+    on approve, and one that keeps the ramp already stays as it is. The sessions before
+    `kept_until` come from the active plan, eased already."""
     if plan.kind is PlanKind.RECOVERY:
         return proposal
     for ended in disruptions:
@@ -844,6 +845,11 @@ def _ramped(  # noqa: PLR0913 - the ramp reads each of them
         if last is None or last <= today:
             continue
         others = [d for d in disruptions if d is not ended]
+        runs = ramp_runs(proposal.sessions, ended, others)
+        level = week_before(proposal.weeks, plan.starts_on, plan.baseline_weekly_m, ended)
+        over = level > 0 and sum(s.distance_m for s in runs) > SICK_RAMP_SHARE * level + 1
+        if not over and not any(s.run_type in HARD_RUNS for s in runs):
+            continue
         view = replace(plan, weeks=proposal.weeks, sessions=proposal.sessions, lifts=proposal.lifts)
         ramp = ramp_changes(view, ended, others, unit, ended.ends_on, keep_until=kept_until)
         after = {c.before: c.after for c in ramp.changes if isinstance(c.after, RunSession)}

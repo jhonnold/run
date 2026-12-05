@@ -21,7 +21,7 @@ from run_app.errors import (
     PlanNotPendingError,
     PlanPendingError,
 )
-from run_app.guardrails import check
+from run_app.guardrails import HARD_RUNS, check
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import (
@@ -57,6 +57,7 @@ from run_app.models import (
     Proposal,
     RebuildOutcome,
     Result,
+    RunSession,
     RunType,
     SessionState,
     TuneUpRace,
@@ -64,7 +65,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import MAX_TARGET_M, maintenance_weeks, week_of
-from run_app.sick import RAMP_RUN
+from run_app.sick import RAMP_RUN, ramp_changes
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
@@ -232,6 +233,13 @@ def test_a_build_over_a_disruption_applies_its_rules_and_approve_checks_them() -
     assert [s.run_type for s in eased] == [RunType.EASY] * len(eased)
     # The threshold run of Wednesday is an easy run now.
     assert [s.description for s in eased if s.on == date(2026, 12, 9)] == [RAMP_RUN]
+    # A plan that keeps the ramp already is approved as it is: no run is eased twice.
+    sessions = tuple(replace(s, id=None) for s in approved.sessions)
+    kept = Setup(Proposal(design_plan().weeks, sessions, design_plan().lifts))
+    kept.disruptions.rows[2] = ramp.disruptions.rows[2]
+    kept.build()
+    pending = kept.plans.plans[-1]
+    assert kept.manager.approve(pending.id).sessions == pending.sessions
     # A plan built before the disruption was saved is refused on approve.
     late = Setup(design_plan())
     late.build()
@@ -837,6 +845,48 @@ def test_an_event_rebuild_keeps_the_weeks_that_have_started() -> None:
     assert [replace(s, id=None) for s in active.sessions] == [*linked.sessions, race(RACE_B)]
     assert active.sessions[0].activity is not None
     assert active.sessions[0].manual_link
+
+
+def test_a_rebuild_while_sick_approved_after_well_again_eases_its_ramp_days_once() -> None:
+    """Sick from Monday of week 1, the rebuild runs on Wednesday; well again the same day eases
+    the active plan, and the approve keeps week 1 from it and eases week 2's ramp days."""
+    plan = design_plan()
+    open_weeks = Proposal(
+        plan.weeks[1:],
+        tuple(s for s in plan.sessions if s.on >= day(2, 0)),
+        tuple(s for s in plan.lifts if s.on >= day(2, 0)),
+    )
+    setup = Setup(open_weeks)
+    setup.manager.reject(2)
+    setup.today = day(1, 2)
+    setup.disruptions.rows[2] = Disruption(day(1, 0), None, DisruptionMode.SICK, 2)
+    build_id = setup.builds.start(HALF, NOW, base_plan_id=1).id
+    setup.manager.run(build_id)
+    pending = setup.plans.plans[-1]
+    ended = Disruption(day(1, 0), day(1, 2), DisruptionMode.SICK, 2)
+    setup.disruptions.rows[2] = ended
+    active = setup.plans.plans[0]
+    ramp = ramp_changes(active, ended, (), DistanceUnit.MILES, day(1, 2))
+    after = {c.before: c.after for c in ramp.changes if isinstance(c.after, RunSession)}
+    setup.plans.plans[0] = replace(active, sessions=tuple(after.get(s, s) for s in active.sessions))
+    eased = setup.plans.plans[0]
+
+    approved = setup.manager.approve(pending.id)
+
+    def week(plan: Plan, number: int) -> list[RunSession]:
+        return [
+            replace(s, id=None)
+            for s in plan.sessions
+            if day(number, 0) <= s.on < day(number + 1, 0)
+        ]
+
+    assert week(approved, 1) == week(eased, 1)
+    ramp_days = [s for s in week(approved, 2) if s.on <= day(2, 2)]
+    assert ramp_days
+    assert not [s for s in ramp_days if s.run_type in HARD_RUNS]
+    # Eased once: each run of the ramp days is at most 70% of the rebuild's own.
+    own = {s.on: s.distance_m for s in pending.sessions}
+    assert all(s.distance_m <= 0.7 * own[s.on] + 1 for s in ramp_days)
 
 
 def test_an_event_rebuild_asks_for_the_open_weeks_of_the_plan_s_detail_window() -> None:
