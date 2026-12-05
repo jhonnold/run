@@ -87,6 +87,7 @@ import type {
   WaitingClient,
   WeeklyReview,
   WeeklyReviewClient,
+  WellAgain,
   WeeklyTemplate,
 } from "./api";
 import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
@@ -11367,6 +11368,72 @@ describe("Sick entry dialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(onSaved).not.toHaveBeenCalled();
     fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the ramp before well again, and keeps a refusal in the dialog", async () => {
+    const sentence =
+      "The ramp would break hard days in week 2. Nothing changed.";
+    let answer: () => Promise<WellAgain> = () =>
+      Promise.reject(new SickError(sentence));
+    const threshold = {
+      ...easy,
+      on: "2026-12-01",
+      runType: "threshold" as const,
+    };
+    const { onSaved } = renderEntry(
+      "well",
+      sickWith(SICK, {
+        ramp: () =>
+          Promise.resolve({
+            levelM: 24 * METERS_PER_MILE,
+            rampM: 16.5 * METERS_PER_MILE,
+            changes: [
+              {
+                before: threshold,
+                after: {
+                  ...threshold,
+                  runType: "easy",
+                  distanceM: 3.5 * METERS_PER_MILE,
+                },
+              },
+            ],
+          }),
+        well: () => answer(),
+      }),
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "I'm well again" });
+    expect(
+      await within(dialog).findByRole("list", { name: "Session changes" }),
+    ).toHaveTextContent("Tue Dec 1 Threshold run 5.0 mi → Easy run 3.5 mi");
+    expect(dialog).toHaveTextContent(
+      "16.5 mi in the next 7 days, against 24.0 mi the week before.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+
+    answer = () =>
+      Promise.resolve({
+        sick: { ...SICK, endsOn: "2026-11-29" },
+        changed: 1,
+      });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("says when no run eases, and Cancel closes the dialog", async () => {
+    const { onClose } = renderEntry("well", sickWith(SICK));
+
+    expect(
+      await screen.findByText("No run to ease in the next 7 days."),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
