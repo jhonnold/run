@@ -1,15 +1,39 @@
-"""The weekly review in code: the week that it reviews, the score of that week, and the weeks that
-enter the detail window of an event plan.
+"""The weekly review in code: the week that it reviews, the score of that week, the weeks that
+enter the detail window of an event plan, and the roll of a maintenance plan.
 
 Times are naive local time, as `datetime.now()` gives them.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 
-from run_app.models import Activity, ActivityType, Plan, SessionState
-from run_app.plan import DETAIL_WEEKS, plan_weeks, week_of, window_end
+from run_app.adjustments import added_failures
+from run_app.guardrail_limits import weekly_aims
+from run_app.models import (
+    Activity,
+    ActivityType,
+    GuardrailContext,
+    GuardrailFailure,
+    LiftingSession,
+    PaceZones,
+    Plan,
+    Proposal,
+    RunSession,
+    RunType,
+    SessionState,
+    WeeklyTemplate,
+)
+from run_app.plan import (
+    DETAIL_WEEKS,
+    MAINTENANCE_WEEKS,
+    maintenance_weeks,
+    merged,
+    plan_weeks,
+    split_at,
+    week_of,
+    window_end,
+)
 
 REVIEW_HOUR = 20
 """The weekly review runs each Sunday at 20:00 local time."""
@@ -91,3 +115,112 @@ def roll_by(plan: Plan, monday: date) -> int:
     """The weeks that a maintenance plan drops at the review of the week from `monday`: every
     week before it."""
     return week_of(plan.starts_on, monday) - 1
+
+
+@dataclass(frozen=True)
+class RolledPlan:
+    """A maintenance plan after a roll: it starts on `starts_on` and holds 4 weeks. `kept` holds
+    the weeks that it keeps, numbered from 1, with their sessions as they are, and `added` the
+    weeks that code adds after them. `baseline_m` folds in the weeks that the roll drops."""
+
+    starts_on: date
+    baseline_m: float
+    kept: Proposal
+    added: Proposal
+
+
+def shifted(plan: Plan, by: int) -> Proposal:
+    """The weeks of the plan after week `by`, numbered from 1, with their sessions and lifts as
+    they are."""
+    _, rest = split_at(plan, by + 1)
+    weeks = tuple(replace(week, number=week.number - by) for week in rest.weeks)
+    return Proposal(weeks, rest.sessions, rest.lifts)
+
+
+def _longest_m(session: RunSession, template: WeeklyTemplate, zones: PaceZones) -> float:
+    """The longest run of the session's type at the slow end of its pace zone, as the session
+    length guardrail measures it."""
+    minutes = (
+        template.max_long_run_min if session.run_type is RunType.LONG else template.max_session_min
+    )
+    slow = next(z.slow_s_per_km for z in zones.zones if z.name == session.pace_zone)
+    return minutes * 60 / slow * 1000
+
+
+def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrails
+    proposal: Proposal,
+    starts_on: date,
+    *,
+    baseline_m: float,
+    target_m: float,
+    template: WeeklyTemplate,
+    zones: PaceZones,
+) -> Proposal:
+    """The week after the last week of `proposal`, a plan from `starts_on`: a copy of the last
+    week 7 days later, planned, with no link, mark or id. Every run grows or shrinks by the same
+    share, the aim of the new week from `weekly_aims` over the last week's volume, so that the
+    long run share and the light quality share stay. The share is lower when a run would pass
+    its session length: the week then falls short of its aim."""
+    last = max(proposal.weeks, key=lambda week: week.number)
+    number = last.number + 1
+    volumes = [(week.number, week.volume_m) for week in proposal.weeks]
+    aim = weekly_aims(baseline_m, target_m, [*volumes, (number, 0.0)], number)[number]
+    week = timedelta(weeks=1)
+
+    def copied(on: date) -> bool:
+        return week_of(starts_on, on) == last.number
+
+    sources = [s for s in proposal.sessions if copied(s.on)]
+    scale = min(
+        [
+            aim / last.volume_m if last.volume_m > 0 else 1.0,
+            *(_longest_m(s, template, zones) / s.distance_m for s in sources if s.distance_m > 0),
+        ]
+    )
+    runs = tuple(
+        RunSession(s.on + week, s.run_type, s.distance_m * scale, s.pace_zone, s.description)
+        for s in sources
+    )
+    lifts = tuple(
+        LiftingSession(lift.on + week, lift.exercises, lift.description, profile=lift.profile)
+        for lift in proposal.lifts
+        if copied(lift.on)
+    )
+    return Proposal(maintenance_weeks(starts_on, (number,), runs, lifts), runs, lifts)
+
+
+def rolled(plan: Plan, by: int, template: WeeklyTemplate, zones: PaceZones) -> RolledPlan | None:
+    """The maintenance plan from week `by` + 1: it drops the `by` weeks before, keeps the rest,
+    and adds `by` weeks with `next_week`, so that it holds 4 weeks again. None when no week is
+    left to keep, or with no weekly volume target."""
+    target = plan.weekly_target_m
+    if by >= MAINTENANCE_WEEKS or target is None:
+        return None
+    starts_on = plan.starts_on + timedelta(weeks=by)
+    dropped = (week.volume_m for week in plan.weeks if week.number <= by)
+    baseline_m = max([plan.baseline_weekly_m, *dropped])
+    kept = shifted(plan, by)
+    weeks, added = kept, Proposal((), ())
+    for _ in range(by):
+        week = next_week(
+            weeks, starts_on, baseline_m=baseline_m, target_m=target, template=template, zones=zones
+        )
+        weeks, added = merged(weeks, week), merged(added, week)
+    return RolledPlan(starts_on, baseline_m, kept, added)
+
+
+def roll_failures(roll: RolledPlan, context: GuardrailContext) -> tuple[GuardrailFailure, ...]:
+    """The guardrail failures that the added weeks bring, from the last kept week on, so that a
+    hard day across the boundary counts. `context` holds the template, the exercises, the zones
+    and the weekly volume target; the start and the baseline come from the roll. An empty result
+    means that the roll passes."""
+    context = replace(
+        context,
+        event=None,
+        starts_on=roll.starts_on,
+        baseline_weekly_m=roll.baseline_m,
+        first_week=len(roll.kept.weeks),
+        recovery_weeks=None,
+        detail_through=None,
+    )
+    return added_failures(roll.kept, merged(roll.kept, roll.added), context)
