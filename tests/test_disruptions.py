@@ -1044,7 +1044,8 @@ class Sick:
 
     def __init__(self, *plans: Plan) -> None:
         self.today = SICK_DAY
-        self.plans = FakePlanStore(FakePlanBuildStore(), *plans)
+        builds = FakePlanBuildStore()
+        self.plans = FakePlanStore(builds, *plans)
         self.log = FakeAdjustmentStore(self.plans)
         self.store = FakeSickStore(self.plans, self.log)
         self.settings = FakeSettingsStore()
@@ -1058,6 +1059,15 @@ class Sick:
             self.plans,
             zones=zones,
             settings=SettingsManager(self.settings),
+            today=lambda: self.today,
+            now=lambda: AT,
+        )
+        self.disruptions = DisruptionManager(
+            self.store,
+            self.plans,
+            builds=builds,
+            zones=zones,
+            settings=SettingsManager(settings),
             today=lambda: self.today,
             now=lambda: AT,
         )
