@@ -190,3 +190,11 @@ class InvalidUndoError(Exception):
     def __init__(self, problem: UndoProblem) -> None:
         super().__init__(problem.value)
         self.problem = problem
+
+
+class AdjustmentNotUndoableError(Exception):
+    """The adjustment cannot be undone: it is not applied or approved, it is an undo, or it does
+    not keep each session before and after."""
+
+    def __init__(self) -> None:
+        super().__init__("This adjustment cannot be undone.")

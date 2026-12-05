@@ -1,6 +1,9 @@
+import sqlite3
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
+from time import sleep
 from typing import TYPE_CHECKING
 
 import pytest
@@ -22,9 +25,11 @@ from run_app.adjustments import (
     changed_weeks,
     major_rules,
     movable_sessions,
+    undo_of,
 )
 from run_app.errors import (
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
@@ -66,6 +71,7 @@ from run_app.models import (
     Trigger,
     TriggerFacts,
     TriggerKind,
+    Undo,
     WeekChange,
     Weekday,
 )
@@ -841,6 +847,10 @@ def test_a_missed_session_is_rescheduled_as_planned_unless_linked_meanwhile(
         *plan.sessions[2:],
     ]
     assert replace(_active(plans), sessions=plan.sessions) == plan
+    # An undo puts it back on its own day, missed.
+    (row,) = adjustments.list()
+    adjustments.undo(row.id, undo_of(_active(plans), row, TODAY), "-", AT, TODAY)
+    assert _active(plans) == plan
 
 
 def _linked_since(stores: Stores, plan: Plan, _: Plan) -> None:
@@ -1223,6 +1233,183 @@ def test_an_approval_of_a_plan_that_changed_meanwhile_writes_nothing(
     row = adjustments.get(adjustment)
     assert row is not None
     assert row.status is AdjustmentStatus.WAITING
+
+
+def _approved(engine: Engine, *, sql: bool) -> tuple[Stores, object, Plan, Adjustment, Undo]:
+    """`_waiting` approved: the stored rows before the approval, the pending copy, the approved
+    row and its undo on Wednesday of week 1."""
+    stores, _, copy, adjustment = _waiting(engine, sql=sql)
+    rows = _rows(engine, stores)
+    stores[2].approve(adjustment)
+    row = stores[2].get(adjustment)
+    assert row is not None
+    return stores, rows, copy, row, undo_of(_active(stores[1]), row, TODAY)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_undo_puts_back_the_plan_before_the_approval_and_logs_its_own_row(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, rows, _, row, undo = _approved(migrated_engine, sql=sql)
+    adjustments, later = stores[2], AT + timedelta(minutes=5)
+
+    undo_id = adjustments.undo(row.id, undo, "Put back.", later, TODAY)
+
+    # The same ids, dates, states, contents, weeks, links and marks as before the approval.
+    assert _rows(migrated_engine, stores) == rows
+    assert adjustments.get(row.id) == replace(row, status=AdjustmentStatus.UNDONE)
+    assert adjustments.get(undo_id) == replace(
+        row,
+        id=undo_id,
+        at=later,
+        status=AdjustmentStatus.APPLIED,
+        reason="Put back.",
+        facts=None,
+        changes=undo.changes,
+        weeks=undo.weeks,
+        rules=frozenset(),
+        undoes_id=row.id,
+    )
+    assert [r.id for r in adjustments.list()] == [undo_id, row.id]
+    if sql:
+        with Session(migrated_engine) as session:
+            assert session.get_one(AdjustmentRow, undo_id).trigger_key is None
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_undo_leaves_a_session_linked_since_as_it_is(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, _, _, row, _ = _approved(migrated_engine, sql=sql)
+    plans, adjustments = stores[1], stores[2]
+    sunday = _active(plans).sessions[4]
+    done = _ran(2, sunday.on, 6000)
+    SqlActivityStore(migrated_engine).upsert([done])
+    plans.save_links(row.plan_id, [replace(sunday, state=SessionState.PARTIAL, activity=done)], [])
+    approved = _active(plans)
+    undo = undo_of(approved, row, TODAY)
+
+    adjustments.undo(row.id, undo, "-", AT, TODAY)
+
+    sunday = approved.sessions[4]
+    assert (undo.kept, sunday.distance_m, sunday.activity) == (1, 7 * MILE_M, done)
+    assert _active(plans).sessions[4] == sunday
+    assert _active(plans).sessions[2].on == day(1, 3)
+
+
+Meanwhile = Callable[[Engine, Stores, Plan, Adjustment, Undo], tuple[int, date]]
+"""Changes the store after the undo was worked out, and gives the adjustment to undo and today."""
+
+
+def _undone_before(
+    _: Engine, stores: Stores, __: Plan, row: Adjustment, undo: Undo
+) -> tuple[int, date]:
+    stores[2].undo(row.id, undo, "-", AT, TODAY)
+    return row.id, TODAY
+
+
+def _undo_of_an_undo(
+    _: Engine, stores: Stores, __: Plan, row: Adjustment, undo: Undo
+) -> tuple[int, date]:
+    return stores[2].undo(row.id, undo, "-", AT, TODAY), TODAY
+
+
+def _later_since(
+    _: Engine, stores: Stores, __: Plan, row: Adjustment, ___: Undo
+) -> tuple[int, date]:
+    """A later adjustment moves Thursday's run, now on Friday, to Saturday."""
+    plan = _active(stores[1])
+    later = stores[2].start(replace(MISSED, key="activity:8"), plan.id, AT)
+    assert later is not None
+    friday = plan.sessions[2]
+    saturday = AdjustedSession(friday, replace(friday, on=day(1, 5)))
+    stores[2].apply(later, plan.id, [saturday], AdjustmentKind.MINOR, "")
+    return row.id, TODAY
+
+
+def _waiting_since(
+    _: Engine, stores: Stores, __: Plan, row: Adjustment, ___: Undo
+) -> tuple[int, date]:
+    plan = _active(stores[1])
+    waiting = stores[2].start(replace(MISSED, key="activity:8"), plan.id, AT)
+    assert waiting is not None
+    sunday = plan.sessions[4]
+    stores[2].wait(waiting, [AdjustedSession(sunday, sunday)], (), (), "")
+    return row.id, TODAY
+
+
+def _on_friday(_: Engine, __: Stores, ___: Plan, row: Adjustment, ____: Undo) -> tuple[int, date]:
+    """Thursday's run would go back to a day that has passed."""
+    return row.id, day(1, 4)
+
+
+def _then(meanwhile: Callable[[Engine, Stores, Plan, Plan], None]) -> Meanwhile:
+    def run(
+        engine: Engine, stores: Stores, copy: Plan, row: Adjustment, _: Undo
+    ) -> tuple[int, date]:
+        meanwhile(engine, stores, _active(stores[1]), copy)
+        return row.id, TODAY
+
+    return run
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize(
+    ("meanwhile", "error"),
+    [
+        pytest.param(_undone_before, AdjustmentNotUndoableError, id="twice"),
+        pytest.param(_undo_of_an_undo, AdjustmentNotUndoableError, id="an undo"),
+        pytest.param(_later_since, PlanChangedError, id="later adjustment"),
+        pytest.param(_waiting_since, PlanChangedError, id="waiting proposal"),
+        pytest.param(_on_friday, PlanChangedError, id="past day"),
+        pytest.param(_then(_long_run_linked_since), PlanChangedError, id="linked"),
+        pytest.param(_then(_week_changed_since), PlanChangedError, id="week volume"),
+        pytest.param(_then(_any_engine(_replaced_since)), PlanChangedError, id="replaced"),
+    ],
+)
+def test_a_refused_undo_writes_nothing(
+    migrated_engine: Engine, meanwhile: Meanwhile, error: type[Exception], *, sql: bool
+) -> None:
+    """Each check runs again in the store's transaction, after the undo was worked out."""
+    stores, _, copy, row, undo = _approved(migrated_engine, sql=sql)
+    adjustments = stores[2]
+    target, today = meanwhile(migrated_engine, stores, copy, row, undo)
+    rows, log = _rows(migrated_engine, stores), adjustments.list()
+
+    with pytest.raises(error):
+        adjustments.undo(target, undo, "-", AT, today)
+
+    assert (_rows(migrated_engine, stores), adjustments.list()) == (rows, log)
+    with pytest.raises(AdjustmentNotFoundError):
+        adjustments.undo(999, undo, "-", AT, TODAY)
+
+
+def test_two_undos_at_once_log_one_undo_and_refuse_the_other(migrated_engine: Engine) -> None:
+    """The write lock comes before the read of the row, so the undo that waited reads the
+    adjustment as undone, and no undo checks a row that the other one is about to change."""
+    stores, _, _, row, undo = _approved(migrated_engine, sql=True)
+    outcomes: list[object] = []
+
+    def attempt() -> None:
+        try:
+            outcomes.append(stores[2].undo(row.id, undo, "-", AT, TODAY))
+        except (AdjustmentNotUndoableError, PlanChangedError, DatabaseUnavailableError) as error:
+            outcomes.append(type(error))
+
+    writer = sqlite3.connect(str(migrated_engine.url.database), isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    sleep(0.5)  # Both undos read what they can, then wait for the write lock.
+    writer.execute("ROLLBACK")
+    writer.close()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    undos = [r.id for r in stores[2].list() if r.undoes_id == row.id]
+    assert len(undos) == 1
+    assert sorted(outcomes, key=str) == sorted([undos[0], AdjustmentNotUndoableError], key=str)
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

@@ -393,6 +393,8 @@ class AdjustmentRow(Base):
     """The rejected adjustment that this one answers. Not a foreign key, as in the migration."""
     reject_note: Mapped[str | None] = mapped_column(Text)
     """The runner's note with the reject of this adjustment."""
+    undoes_id: Mapped[int | None]
+    """On an undo row, the adjustment that it puts back. Not a foreign key, as `follows_id`."""
 
 
 class LiftRebuildRow(Base):
