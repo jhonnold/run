@@ -135,9 +135,12 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
         "follows_id": None,
         "reject_note": None,
         "expires_on": None,
+        "undoes_id": None,
+        "undoable": True,
     }
     # A failed row has no kind, no change, and the guardrails of each try.
     assert (second["kind"], second["status"], second["tries"]) == (None, "failed", 3)
+    assert (second["undoable"], second["undoes_id"]) == (False, None)
     assert second["reason"] == "No valid adjustment after 3 tries."
     assert (second["sessions_changed"], second["changes"]) == (0, [])
     assert (second["facts"]["sessions"], second["facts"]["completed"]) == (None, None)
@@ -176,9 +179,10 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
         waiting = client.get("/api/adjustments/waiting")
         approve = client.post("/api/adjustments/1/approve")
         reject = client.post("/api/adjustments/1/reject", json={})
+        undo = client.post("/api/adjustments/1/undo")
 
     unavailable = {"detail": "Database unavailable"}
-    for answer in (response, check, waiting, approve, reject):
+    for answer in (response, check, waiting, approve, reject, undo):
         assert (answer.status_code, answer.json()) == (503, unavailable)
 
 
