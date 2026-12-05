@@ -2315,10 +2315,17 @@ def test_a_saved_disruption_ends_a_waiting_proposal_in_its_range_and_starts_one_
     # The waiting proposal makes the interval run of week 2 easy.
     stores, plan, _, waiting = _waiting(migrated_engine, sql=sql)
     store = _disruptions(migrated_engine, stores[1], stores[2])
-    week_2 = Disruption(day(2, 0), day(2, 6), reason="Travel")
-    writes = rule_changes(plan, week_2, ZONES, DistanceUnit.MILES, TODAY)
+    elsewhere = Disruption(day(3, 0), day(3, 2), reason="Work")
+    store.save(elsewhere, plan.id, (), "", propose_key=None, at=AT)
+    kept = stores[2].get(waiting)
+    assert kept is not None
+    assert kept.status is AdjustmentStatus.WAITING
+    # Moved away from week 2, the disruption ends the proposal: its old range held the days.
+    stored = store.save_row(Disruption(day(2, 0), day(2, 6), reason="Travel"), AT)
+    moved = replace(stored, starts_on=day(4, 0), ends_on=day(4, 6))
+    writes = rule_changes(plan, moved, ZONES, DistanceUnit.MILES, TODAY)
 
-    saved = store.save(week_2, plan.id, writes, "By rule.", propose_key="disruption:1:1", at=AT)
+    saved = store.save(moved, plan.id, writes, "By rule.", propose_key="disruption:1:1", at=AT)
     again = store.save(
         replace(saved.disruption, reason="Trip"),
         plan.id,
