@@ -158,9 +158,7 @@ test("on a phone the menu opens the sick dialog, and a refusal shows in it", asy
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
+  await open(page, "/", "Log sick");
 
   await page.getByRole("button", { name: /^Open menu/ }).click();
   await page
