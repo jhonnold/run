@@ -820,6 +820,7 @@ interface Clients {
   weeklyReview?: WeeklyReviewClient;
   disruptions?: DisruptionsClient;
   healthSignals?: HealthSignalsClient;
+  sick?: SickClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -1099,6 +1100,7 @@ function renderAt(
     weeklyReview = () => new Promise<WeeklyReview>(() => undefined),
     disruptions = disruptionsWith(),
     healthSignals = () => new Promise<HealthSignals>(() => undefined),
+    sick = sickWith(),
   }: Clients = {},
 ): void {
   render(
@@ -1125,6 +1127,7 @@ function renderAt(
         weeklyReview={weeklyReview}
         disruptions={disruptions}
         healthSignals={healthSignals}
+        sick={sick}
       />
     </MemoryRouter>,
   );
@@ -11435,5 +11438,63 @@ describe("Sick entry dialog", () => {
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Sick pages", () => {
+  /** Wed Dec 2 of week 1 of PLAN. */
+  const WEDNESDAY = new Date("2026-12-02T16:00:00Z");
+
+  it("logs sick from Today, and Today, the log and the badge read again", async () => {
+    const waiting = waitingWith([]);
+    const badge = vi.spyOn(waiting, "list");
+    const get = vi.fn(() => Promise.resolve(PLAN_PLANS));
+    renderAt("/", {
+      plans: plansWith(PLAN_PLANS, { get }),
+      waiting,
+      now: WEDNESDAY,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Log sick" }));
+    const dialog = screen.getByRole("dialog", { name: "I'm sick" });
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    const [gets, reads] = [get.mock.calls.length, badge.mock.calls.length];
+    fireEvent.click(save);
+
+    const card = await screen.findByRole("region", { name: "Sick entry" });
+    expect(card).toHaveTextContent("Sick · Day 1Since Wed Dec 2");
+    expect(card).toHaveTextContent("All sessions stopped");
+    expect(screen.queryByRole("button", { name: "Log sick" })).toBeNull();
+    await waitFor(() => {
+      expect(get.mock.calls.length).toBeGreaterThan(gets);
+    });
+    expect(badge.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it("shows the banner on the Plan page, and reads the plan again after well again", async () => {
+    const get = vi.fn(() => Promise.resolve(PLAN_PLANS));
+    renderAt("/plan", {
+      plans: plansWith(PLAN_PLANS, { get }),
+      sick: sickWith(SICK),
+      now: WEDNESDAY,
+    });
+
+    const banner = await screen.findByRole("region", { name: "Sick entry" });
+    expect(banner).toHaveTextContent("Sick · Day 6Since Fri Nov 27");
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "I'm well again" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "I'm well again" });
+    await within(dialog).findByText("No run to ease in the next 7 days.");
+    const gets = get.mock.calls.length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Sick entry" })).toBeNull();
+    });
+    expect(get.mock.calls.length).toBeGreaterThan(gets);
   });
 });

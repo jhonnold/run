@@ -15,6 +15,7 @@ import type { HealthSignalsClient } from "../healthSignalsApi";
 import { useFitness } from "../fitness";
 import { formatDay, formatFullDay } from "../format";
 import { useSettings } from "../settings";
+import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
@@ -27,6 +28,7 @@ import { LatestActivity, RecentActivities } from "./LatestActivity";
 import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
 import { blockEnd, blockWhere } from "./RecoveryCard";
+import { SickCard } from "./SickCard";
 import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
 import { WaitingCards } from "./WaitingCard";
@@ -96,6 +98,7 @@ export function Today({
   const { build } = useBuild(builds, reload);
   // A decision on a proposal may change the plan.
   const { revision, waiting } = useWaiting();
+  const { sick, open } = useSick();
 
   useEffect(() => {
     let active = true;
@@ -193,7 +196,18 @@ export function Today({
           </Link>
         </section>
       )}
-      {/* The sick state (#32) goes here. */}
+      <SickCard />
+      {sick !== null && sick.open === null && (
+        <button
+          type="button"
+          className="button today__sick"
+          onClick={() => {
+            open("sick");
+          }}
+        >
+          Log sick
+        </button>
+      )}
       {plan !== null && (
         <WeekStrip
           plan={plan}
