@@ -215,7 +215,7 @@ def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again
 ) -> None:
     client = sick_client
     limits = {"backdate_days": 7, "ramp_days": 7, "ramp_share": 0.7}
-    assert client.get("/api/sick").json() == {"open": None, "limits": limits}
+    assert client.get("/api/sick").json() == {"open": None, "last": None, "limits": limits}
     preview = client.post("/api/sick/preview", json={"starts_on": "2026-12-07"}).json()
     assert sick.store.rows == {}
 
@@ -225,7 +225,7 @@ def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again
     assert [c["after"]["state"] for c in preview["changes"]] == ["skipped"] * 3
     entry = {"id": 1, "starts_on": "2026-12-07", "ends_on": None, "days": 3}
     assert (started.status_code, started.json()) == (201, entry)
-    assert client.get("/api/sick").json() == {"open": entry, "limits": limits}
+    assert client.get("/api/sick").json() == {"open": entry, "last": None, "limits": limits}
     # The open entry is in the disruptions list too, with no end.
     listed = client.get("/api/disruptions").json()["disruptions"]
     assert [(d["mode"], d["ends_on"], d["state"], d["days"]) for d in listed] == [
@@ -239,7 +239,8 @@ def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again
     assert ramp["ramp_m"] < 0.7 * ramp["level_m"]
     assert ramp["changes"][0]["after"]["run_type"] == "easy"
     assert well == {"sick": {**entry, "ends_on": "2026-12-09"}, "changed": 5}
-    assert client.get("/api/sick").json()["open"] is None
+    ended = {**entry, "ends_on": "2026-12-09"}
+    assert client.get("/api/sick").json() == {"open": None, "last": ended, "limits": limits}
     assert client.get("/api/sick/ramp").status_code == 404
     assert client.post("/api/sick/well").json() == {"detail": NOT_SICK}
 

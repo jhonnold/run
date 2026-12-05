@@ -11,6 +11,7 @@ from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_con
 from run_app.models import (
     AdjustedSession,
     Disruption,
+    DisruptionMode,
     LiftingSession,
     Plan,
     PlanKind,
@@ -31,6 +32,7 @@ from run_app.sick import (
 SICK_BREAKS = "Logging sick would break {rule}{week}. Nothing changed."
 RAMP_BREAKS = "The ramp would break {rule}{week}, so well again eases no run."
 SICK_CHANGED = "The plan changed meanwhile. Nothing changed. Try again."
+SICK = DisruptionMode.SICK
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +122,11 @@ class SickManager:
     def current(self) -> Disruption | None:
         """The open sick entry, if any."""
         return open_entry(self._store.disruptions())
+
+    def last(self) -> Disruption | None:
+        """The sick entry that ended last, if any: its ramp days follow its end."""
+        ended = [d for d in self._store.disruptions() if d.mode is SICK and d.ends_on]
+        return max(ended, key=lambda d: d.starts_on, default=None)
 
     def days(self, entry: Disruption) -> int:
         """The days of the sick entry, to its end or to today while it is open."""

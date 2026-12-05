@@ -37,7 +37,10 @@ class SickLimitsBody(BaseModel):
 
 
 class SickResponse(BaseModel):
+    """The open sick entry, and the one that ended last: the days of its ramp follow it."""
+
     open: SickBody | None
+    last: SickBody | None
     limits: SickLimitsBody
 
 
@@ -114,12 +117,16 @@ def _body(manager: SickManager, entry: Disruption) -> SickBody:
 
 @router.get("/sick")
 def get_sick(manager: SickManagerDep) -> SickResponse:
-    """The open sick entry, null with none, and the limits."""
+    """The open sick entry and the one that ended last, null with none, and the limits."""
     try:
-        entry = manager.current()
+        entry, last = manager.current(), manager.last()
     except ERRORS as error:
         raise _refused(error) from error
-    return SickResponse(open=None if entry is None else _body(manager, entry), limits=LIMITS)
+    return SickResponse(
+        open=None if entry is None else _body(manager, entry),
+        last=None if last is None else _body(manager, last),
+        limits=LIMITS,
+    )
 
 
 @router.post("/sick/preview")
