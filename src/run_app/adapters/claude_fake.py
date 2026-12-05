@@ -202,6 +202,8 @@ class GeneratedProposer:
         if self._delay_s:
             self._sleep(self._delay_s)
         first = self._retry and request.previous is None and not request.failures
+        if request.disruption is not None:
+            return _after_disruption(request, first=first)
         trigger = request.trigger
         ask = (request.ask or "").lower()
         if trigger is None and "nothing" in ask:
@@ -354,6 +356,31 @@ def _hold(
             )
     msg = "No long run after today can get shorter."
     raise InvalidProposalError(msg)
+
+
+def _after_disruption(request: AdjustmentRequest, *, first: bool) -> AdjustmentProposal:
+    """Shorten the first movable long run of the week after the disruption's last week by a
+    tenth, as `_hold`; with none, no change. It never adds a session or makes one longer, so
+    the weeks after the range make up nothing. With `retry`, the first try makes it a tenth
+    longer, which code refuses."""
+    d = request.disruption
+    end = request.today if d is None else d.ends_on or d.starts_on
+    monday = end - timedelta(days=end.weekday()) + timedelta(weeks=1)
+    for number, session in enumerate(request.movable, start=1):
+        if (
+            isinstance(session, RunSession)
+            and session.run_type is RunType.LONG
+            and monday <= session.on < monday + timedelta(weeks=1)
+        ):
+            share = 1 + HOLD_SHARE if first else 1 - HOLD_SHARE
+            reason = (
+                f"Shortened {session.on:%A %b} {session.on.day}'s long run by a tenth, to return "
+                "on a ramp after the disruption."
+            )
+            return AdjustmentProposal(
+                (), reason, (SessionEdit(number, session.distance_m * share),)
+            )
+    return AdjustmentProposal((), "The weeks near the disruption need no change.")
 
 
 def _trigger_name(trigger: Trigger | None) -> str:
