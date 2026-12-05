@@ -1467,3 +1467,36 @@ class ClaudeStatus:
 
     login: ClaudeLogin
     calls_7_days: int
+
+
+class BodyPart(StrEnum):
+    FOOT = "foot"
+    ANKLE = "ankle"
+    ACHILLES = "achilles"
+    CALF = "calf"
+    SHIN = "shin"
+    KNEE = "knee"
+    HAMSTRING = "hamstring"
+    QUAD = "quad"
+    HIP = "hip"
+    BACK = "back"
+
+
+class Side(StrEnum):
+    LEFT = "left"
+    RIGHT = "right"
+    BOTH = "both"
+
+
+@dataclass(frozen=True)
+class Niggle:
+    """A minor pain or injury that the runner logs: a body part, a side, a severity from 1 to 10
+    and a start date. It is open until `resolved_on`. While it is open, code limits the sessions
+    from today on, by rule with no approval."""
+
+    starts_on: date
+    body_part: BodyPart
+    side: Side
+    severity: int
+    id: int | None = None
+    resolved_on: date | None = None
