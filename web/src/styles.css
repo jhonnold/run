@@ -2965,3 +2965,11 @@ a.activity-name:hover {
 .adjustment-undo {
   display: block;
 }
+
+/* A request that the runner cancelled while Claude drafted. */
+
+.adjustment-chip--cancelled {
+  border: 1px solid #4a525e;
+  background: transparent;
+  color: var(--muted);
+}

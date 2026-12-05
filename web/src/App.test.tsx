@@ -4336,6 +4336,26 @@ describe("Adjustments", () => {
     changes: [],
   };
 
+  const REQUEST: Adjustment = {
+    ...APPLIED,
+    id: 6,
+    at: "2026-12-05T18:40:00Z",
+    trigger: "request",
+    triggerOn: "2026-12-05",
+    triggerRunType: null,
+    facts: null,
+    note: "Swap Thursday and Friday",
+  };
+  const CANCELLED: Adjustment = {
+    ...REQUEST,
+    id: 7,
+    kind: null,
+    status: "cancelled",
+    reason: "You cancelled the request. Nothing changed.",
+    sessionsChanged: 0,
+    changes: [],
+  };
+
   async function table(): Promise<HTMLElement> {
     const log = screen.getByRole("region", { name: "Adjustment log" });
     return within(log).findByRole("table");
@@ -4437,6 +4457,62 @@ describe("Adjustments", () => {
       "The reps averaged 7:47/mi, 27 s/mi slow of the threshold zone (limit 16 s/mi)",
     );
     expect(within(rejected).getByText("Rejected")).toBeInTheDocument();
+  });
+
+  it("shows a request with its quoted text as the reason, and a cancelled one", async () => {
+    renderAt("/adjustments", { adjustments: logWith(REQUEST, CANCELLED) });
+
+    const [applied, cancelled] = within(await table())
+      .getAllByRole("row")
+      .slice(1);
+    if (applied === undefined || cancelled === undefined)
+      throw new Error("No rows.");
+    expect(
+      within(applied)
+        .getAllByRole("cell")
+        .slice(1, 4)
+        .map((cell) => cell.textContent),
+    ).toEqual([
+      "MINOR",
+      "Your request · Sat Dec 5",
+      "Thu Dec 3 Easy run → Fri Dec 4" +
+        '"Swap Thursday and Friday"' +
+        APPLIED.reason,
+    ]);
+    expect(within(cancelled).getByText("Cancelled")).toBeInTheDocument();
+    expect(cancelled).toHaveTextContent(CANCELLED.reason);
+    // The phone card puts the quoted text before the reason.
+    const [card] = screen.getAllByRole("article");
+    expect(card).toHaveTextContent(
+      `Your request · Sat Dec 5 · "Swap Thursday and Friday" · ${APPLIED.reason}`,
+    );
+  });
+
+  it("filters requests, and keeps a cancelled one with the rejected or failed", async () => {
+    renderAt("/adjustments", {
+      adjustments: logWith(REQUEST, CANCELLED, RUNNING, APPLIED),
+    });
+    const ids = async (): Promise<(string | undefined)[]> =>
+      within(await table())
+        .getAllByRole("row")
+        .slice(1)
+        .map((tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0]);
+    await table();
+
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "request" },
+    });
+    expect(await ids()).toEqual(["Your request", "Your request"]);
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "target" },
+    });
+    expect(await ids()).toEqual(["Pace off target"]);
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "any" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
+    expect(await ids()).toEqual(["Your request"]);
+    expect(within(await table()).getByText("Cancelled")).toBeInTheDocument();
   });
 
   it("filters by kind, status and trigger", async () => {
