@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import Engine, delete, select
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,7 @@ from run_app.adapters.tables import (
     HevyExerciseTemplateRow,
     HevyRoutineRow,
     HevyWorkoutRow,
+    PlanSessionRow,
 )
 from run_app.errors import DatabaseUnavailableError, HevyUnavailableError
 from run_app.hevy import (
@@ -25,6 +26,7 @@ from run_app.hevy import (
     RoutineSlot,
     RoutineState,
     StoredHevyKey,
+    WorkoutRead,
 )
 from run_app.models import ExerciseKey
 
@@ -110,6 +112,16 @@ def _write_workout(row: HevyWorkoutRow, workout: HevyWorkout, at: datetime) -> N
     row.read_at = _utc(at)
 
 
+def _forget_workouts(session: Session, row: HevyConnectionRow) -> None:
+    session.execute(delete(HevyWorkoutRow))
+    session.execute(
+        update(PlanSessionRow)
+        .where(PlanSessionRow.hevy_workout_id.is_not(None))
+        .values(hevy_workout_id=None, hevy_manual_link=False)
+    )
+    row.workouts_since = row.workouts_read_at = row.workouts_error = None
+
+
 class SqlHevyStore:
     """Keep the Hevy key, the template of each exercise and the routine of each slot."""
 
@@ -136,7 +148,8 @@ class SqlHevyStore:
 
     def save_key(self, key: StoredHevyKey, at: datetime) -> None:
         """Store the key. A key of another Hevy user forgets the folder, the templates and every
-        routine id, and sends each routine that is not removed again."""
+        routine id, and sends each routine that is not removed again. It also forgets every Hevy
+        workout, the read cursor and every Hevy link of a lift, so the next link reopens them."""
         connected_at = at.astimezone(UTC).replace(tzinfo=None)
         try:
             with Session(self._engine) as session, session.begin():
@@ -154,6 +167,7 @@ class SqlHevyStore:
                             routine.state = RoutineState.SENDING.value
                             routine.retry_at = None
                             routine.error = None
+                    _forget_workouts(session, row)
                 row.api_key = key.api_key
                 row.connected_at = connected_at
         except SQLAlchemyError as error:
@@ -331,3 +345,27 @@ class SqlHevyStore:
             for row in rows
             if row.routine_id is not None
         }
+
+    def read_state(self) -> WorkoutRead:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(HevyConnectionRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return WorkoutRead()
+        return WorkoutRead(
+            _from_db(row.workouts_since), _from_db(row.workouts_read_at), row.workouts_error
+        )
+
+    def save_read(self, read: WorkoutRead) -> None:
+        """Store the cursor and the outcome of a read. With no key stored, nothing."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get(HevyConnectionRow, 1)
+                if row is not None:
+                    row.workouts_since = _to_db(read.since)
+                    row.workouts_read_at = _to_db(read.read_at)
+                    row.workouts_error = read.error
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error

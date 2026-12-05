@@ -214,6 +214,16 @@ class DeletedWorkout:
     deleted_at: datetime | None
 
 
+@dataclass(frozen=True)
+class WorkoutRead:
+    """Where the next read of the Hevy workouts starts, when the last read ran, and why it
+    failed. Times are UTC. A read that failed keeps `since`, so nothing is skipped."""
+
+    since: datetime | None = None
+    read_at: datetime | None = None
+    error: str | None = None
+
+
 _K = ExerciseKey
 HEVY_TITLES: dict[ExerciseKey, str] = {
     _K.GOBLET_SQUAT: "Goblet Squat",
