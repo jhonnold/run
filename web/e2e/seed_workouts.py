@@ -1,14 +1,16 @@
 """Seed the Hevy workouts spec after `seed.py`, or with `garmin`, add its strength activity.
 
-The plan started this Monday. Today holds two lifting sessions: Lift A, goblet squats at 50 lb
-and Romanian deadlifts at 40 lb, then Lift B, push-ups. Lift A comes again in seven days with
-its Romanian deadlifts at 30 lb. The Hevy key of the fake Hevy is stored, so the app reads the
-fake's workouts at once; the fake gives a workout only for a routine that it holds.
+The plan started this Monday. Today holds two lifting sessions: Lift A (15 min), goblet squats
+at 50 lb and Romanian deadlifts at 40 lb, then Lift B (20 min), push-ups. Lift A comes again in
+seven days with its Romanian deadlifts at 30 lb. The Hevy key of the fake Hevy is stored, so
+the app reads the fake's workouts at once; the fake gives a workout only for a routine that it
+holds.
 
 `garmin` adds what a Garmin sync would: a strength activity today from 18:05 to 18:45 local
-time, at the time of the fake's Hevy workout (18:00 to 18:40). The spec adds it after the Hevy
-workout is linked, as the strength activity would otherwise complete a lift before its routine
-is sent.
+time, at the time of the fake's Hevy workout of Lift A (18:00 to 18:40). By its length alone it
+would link to Lift B, so only the time of the Hevy workout keeps it on Lift A. The spec adds it
+after the Hevy workout is linked, as the strength activity would otherwise complete a lift
+before its routine is sent.
 """
 
 import sys
@@ -65,7 +67,7 @@ def seed() -> None:
     SqlSettingsStore(engine).save_units(Units(DistanceUnit.MILES, WeightUnit.POUNDS))
     lifts = (
         lift_a(today, 40),
-        LiftingSession(today, (LiftExercise(ExerciseKey.PUSH_UP, 2, 12, 0.0),), "Lift B"),
+        LiftingSession(today, (LiftExercise(ExerciseKey.PUSH_UP, 8, 12, 0.0),), "Lift B"),
         lift_a(today + timedelta(days=7), 30),
     )
     weeks = tuple(
