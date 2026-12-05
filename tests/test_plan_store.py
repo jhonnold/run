@@ -582,8 +582,9 @@ def test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold(
     a, b = base.lifts[:2]
     done = SessionState.COMPLETED
     manual = replace(a, state=done, hevy_workout_id="w1", hevy_manual_link=True)
-    plans.save_links(base.id, [], [manual])
+    plans.save_links(base.id, [], [manual, replace(b, state=done, hevy_workout_id="w2")])
     assert _active(plans).lifts[0] == manual
+    assert _active(plans).lifts[1].hevy_workout_id == "w2"
     # The workouts swap lifts in one call: every Hevy link goes to NULL first.
     plans.save_links(
         base.id,
