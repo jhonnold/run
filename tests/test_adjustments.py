@@ -567,7 +567,8 @@ def test_the_missed_session_of_the_trigger_may_only_move() -> None:
 
 
 def _swap(proposal: Proposal, session: RunSession) -> Proposal:
-    """The proposal with `session` in place of the session with its id."""
+    """The proposal with `session` in place of the session with its id, which it must have."""
+    assert session.id is not None
     sessions = tuple(session if s.id == session.id else s for s in proposal.sessions)
     return replace(proposal, sessions=sessions)
 
@@ -993,6 +994,7 @@ class Adjust:
         reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
         store: Callable[[FakePlanStore], FakeAdjustmentStore] = FakeAdjustmentStore,
+        now: datetime = AT,
     ) -> None:
         self.proposer = FakeAdjustmentProposer(*answers)
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
@@ -1022,7 +1024,7 @@ class Adjust:
             settings=self.settings,
             calls=self.store,
             local_now=lambda: self.local_now,
-            now=lambda: AT,
+            now=lambda: now,
         )
 
     def row(self) -> Adjustment:
@@ -2813,7 +2815,7 @@ def test_the_runner_moves_a_run_off_the_weekly_template_with_no_claude_call_and_
     monday = adjust.before[0].sessions[3]
     assert monday.id == MONDAY_3
 
-    row = adjust.manager.move(MONDAY_3, day(3, 3))
+    row = adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
 
     thursday = replace(monday, on=day(3, 3))
     [plan] = adjust.plans.plans
@@ -2849,6 +2851,10 @@ def _held_monday(adjust: Adjust) -> None:
     adjust.store.wait(held, [AdjustedSession(monday, monday)], (), (), "-")
 
 
+def _monday_moved(adjust: Adjust) -> None:
+    adjust.plans.plans[0] = _session(adjust.plans.plans[0], 3, on=day(3, 1))
+
+
 def _stale_move(_: Adjust) -> Adjust:
     return Adjust(store=FakeStaleMoveStore)
 
@@ -2878,6 +2884,7 @@ def _then(change: Callable[[Adjust], None]) -> Callable[[Adjust], Adjust]:
         pytest.param(_then(_recovered), MONDAY_3, day(3, 3), MOVE_NO_PLAN, id="recovery"),
         pytest.param(_then(_no_plan), MONDAY_3, day(3, 3), MOVE_NO_PLAN, id="no plan"),
         pytest.param(_stale_move, MONDAY_3, day(3, 3), MOVE_STALE, id="changed before the write"),
+        pytest.param(_then(_monday_moved), MONDAY_3, day(3, 3), MOVE_STALE, id="stale page"),
         pytest.param(
             _as_is,
             MONDAY_3,
@@ -2892,24 +2899,86 @@ def _then(change: Callable[[Adjust], None]) -> Callable[[Adjust], Adjust]:
 def test_a_refused_move_by_hand_says_why_and_changes_and_logs_nothing(
     meanwhile: Callable[[Adjust], Adjust], session_id: int, on: date, sentence: str
 ) -> None:
+    shown = Adjust().before[0]
+    # The day of the session as the page showed it, before anything changed.
+    from_on = next((s.on for s in (*shown.sessions, *shown.lifts) if s.id == session_id), on)
     adjust = meanwhile(Adjust())
     plans, log = list(adjust.plans.plans), adjust.store.list()
 
     with pytest.raises(HandMoveRefusedError) as refused:
-        adjust.manager.move(session_id, on)
+        adjust.manager.move(session_id, from_on, on)
 
     assert str(refused.value) == sentence
     assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
     assert adjust.proposer.requests == []
     with pytest.raises(SessionNotFoundError):
-        Adjust().manager.move(999, on)
+        Adjust().manager.move(999, on, on)
+
+
+def test_a_move_by_hand_while_claude_answers_a_request_fails_the_request_and_keeps_the_move() -> (
+    None
+):
+    """The answer moves Monday's easy run to Friday, from the plan read before the move by
+    hand: the store finds the run on Thursday, and writes nothing of the answer."""
+
+    def hand_then_answer() -> AdjustmentProposal:
+        adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
+        return VALID
+
+    adjust = Adjust(hand_then_answer)
+    asked = adjust.manager.ask(SWAP)
+    adjust.manager.run_request(asked)
+
+    row = adjust.store.get(asked)
+    assert row is not None
+    assert (row.status, row.reason) == (AdjustmentStatus.FAILED, PLAN_CHANGED)
+    assert adjust.plans.plans == [_session(adjust.before[0], 3, on=day(3, 3))]
+
+
+def test_a_session_that_a_request_s_waiting_proposal_holds_cannot_move_by_hand() -> None:
+    adjust = Adjust(HOLD)
+    adjust.manager.run_request(adjust.manager.ask(LESS))
+    [waiting] = adjust.manager.waiting()
+    assert waiting.trigger is TriggerKind.REQUEST
+
+    with pytest.raises(HandMoveRefusedError, match=MOVE_HELD):
+        adjust.manager.move(6, day(3, 5), day(3, 6))
+
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_request_after_a_move_by_hand_off_the_template_is_not_refused_for_it() -> None:
+    """Thursday's easy run breaks the run days before and after the answer: it adds nothing."""
+    adjust = Adjust(AdjustmentProposal((SessionMove(4, FRI),), "-"))
+    adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
+    asked = adjust.manager.ask(SWAP)
+    adjust.manager.run_request(asked)
+
+    [request] = adjust.proposer.requests
+    assert [s.id for s in request.movable] == [5, MONDAY_3, 6, MONDAY_4, 8, 9]
+    row = adjust.store.get(asked)
+    assert row is not None
+    assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 1)
+    assert adjust.plans.plans[0].sessions[6].on == day(4, 4)
+
+
+def test_a_move_by_hand_counts_today_at_the_runner_s_home_not_in_utc() -> None:
+    """At 23:30 on Tuesday at home it is Wednesday in UTC: Tuesday is still today."""
+    tuesday = datetime.combine(day(3, 1), time(23, 30))
+    adjust = Adjust(local_now=tuesday, now=datetime(2026, 12, 23, 5, 30, tzinfo=UTC))
+
+    assert adjust.manager.move(WEDNESDAY_3, day(3, 2), day(3, 1)).changes[0].after == replace(
+        adjust.before[0].sessions[4], on=day(3, 1)
+    )
+    with pytest.raises(HandMoveRefusedError, match=MOVE_PROBLEMS[MoveProblem.PAST_DAY]):
+        adjust.manager.move(WEDNESDAY_3, day(3, 1), day(3, 0))
 
 
 def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjust() -> None:
     """Every other check compares the plan before and after: the moved session's day breaks the
     run days in both, so it adds nothing."""
     adjust = Adjust(VALID)
-    adjust.manager.move(MONDAY_4, day(4, 3))
+    adjust.manager.move(MONDAY_4, day(4, 0), day(4, 3))
     adjust.manager.check()
     assert {r.trigger: r.status for r in adjust.store.list()} == {
         TriggerKind.HAND_MOVE: AdjustmentStatus.APPLIED,
@@ -2918,7 +2987,7 @@ def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjus
     assert adjust.plans.plans[0].sessions[3].on == day(3, 4)
 
     adjust, row = _waiting(HOLD)
-    adjust.manager.move(MONDAY_4, day(4, 3))
+    adjust.manager.move(MONDAY_4, day(4, 0), day(4, 3))
     assert adjust.manager.approve(row.id).status is AdjustmentStatus.APPROVED
 
 
@@ -2971,7 +3040,7 @@ def test_a_move_by_hand_on_the_database_and_its_undo_and_a_refusal_that_writes_n
     plan = plans.active()
     assert plan is not None
     monday = next(s for s in plan.sessions if s.on == day(3, 0))
-    row = manager.move(monday.id or 0, day(3, 3))
+    row = manager.move(monday.id or 0, monday.on, day(3, 3))
     assert undoable(row)
     assert row.changes == (AdjustedSession(monday, replace(monday, on=day(3, 3))),)
     manager.undo(row.id)
@@ -2981,7 +3050,7 @@ def test_a_move_by_hand_on_the_database_and_its_undo_and_a_refusal_that_writes_n
     before = _stored(migrated_engine, "adjustment")
 
     with pytest.raises(HandMoveRefusedError) as refused:
-        manager.move(session.id or 0, on)
+        manager.move(session.id or 0, session.on, on)
 
     assert str(refused.value) == sentence
     assert _stored(migrated_engine, "adjustment") == before
@@ -3092,6 +3161,60 @@ def test_the_api_offers_no_undo_of_a_weekly_review_and_refuses_one(migrated_engi
     detail = {"detail": "This adjustment cannot be undone."}
     assert (refused.status_code, refused.json()) == (409, detail)
     assert _stored(migrated_engine, "adjustment") == before
+
+
+def test_the_api_moves_a_session_by_hand_with_no_claude_call_and_names_a_refusal(
+    migrated_engine: Engine,
+) -> None:
+    adjust, manager = _sql(migrated_engine, AdjustmentProposal((), "No call to Claude."))
+    plan = SqlPlanStore(migrated_engine).active()
+    assert plan is not None
+    ids = {s.on: s.id for s in plan.sessions}
+    _interval_monday_in_the_database(migrated_engine)
+    app = build_app()
+    app.dependency_overrides[adjustment_manager] = lambda: manager
+
+    def post(session_on: date, on: str, from_on: date | None = None) -> tuple[int, object]:
+        body = {"from_on": (from_on or session_on).isoformat(), "on": on}
+        response = client.post(f"/api/sessions/{ids.get(session_on, 999)}/move", json=body)
+        return response.status_code, response.json()
+
+    with TestClient(app) as client:
+        hard = post(day(3, 2), day(3, 1).isoformat())
+        other_week = post(day(3, 5), day(4, 0).isoformat())
+        unknown = post(date(2030, 1, 1), day(3, 6).isoformat())
+        bad_day = post(day(3, 5), "Sunday")
+        no_from = client.post(f"/api/sessions/{ids[day(3, 5)]}/move", json={"on": "2026-12-27"})
+        stale = post(day(3, 5), day(3, 6).isoformat(), from_on=day(3, 4))
+        moved = client.post(
+            f"/api/sessions/{ids[day(3, 5)]}/move",
+            json={"from_on": day(3, 5).isoformat(), "on": day(3, 6).isoformat()},
+        )
+        log = client.get("/api/adjustments").json()["adjustments"]
+
+    assert hard == (409, {"detail": HARD_DAYS})
+    assert stale == (409, {"detail": MOVE_STALE})
+    assert no_from.status_code == 422
+    sentence = MOVE_PROBLEMS[MoveProblem.OTHER_WEEK]
+    assert other_week == (409, {"detail": sentence})
+    assert unknown == (404, {"detail": "No such session in the active plan."})
+    assert bad_day[0] == 422
+    # The long run moves to Sunday, which is not the long run day.
+    assert moved.status_code == 200
+    sessions = {s["id"]: s for s in moved.json()["active"]["sessions"]}
+    assert (sessions[ids[day(3, 5)]]["on"], sessions[ids[day(3, 2)]]["on"]) == (
+        day(3, 6).isoformat(),
+        day(3, 2).isoformat(),
+    )
+    [row] = [a for a in log if a["trigger"] == "hand_move"]
+    assert (row["status"], row["kind"], row["tries"], row["undoable"]) == (
+        "applied",
+        "minor",
+        0,
+        True,
+    )
+    assert row["reason"] == "You moved this session from Sat Dec 26 to Sun Dec 27."
+    assert adjust.proposer.requests == []
 
 
 def test_the_api_refuses_an_expired_proposal_with_a_plain_sentence() -> None:
