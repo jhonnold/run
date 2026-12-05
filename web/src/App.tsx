@@ -19,6 +19,7 @@ import {
   predictionsClient,
   settingsClient,
   sickClient,
+  nigglesClient,
   syncClient,
   waitingClient,
 } from "./api";
@@ -38,6 +39,7 @@ import type {
   RunReviewClient,
   SettingsClient,
   SickClient,
+  NigglesClient,
   SyncClient,
   WaitingClient,
   WeeklyReviewClient,
@@ -97,6 +99,7 @@ interface AppProps {
   weeklyReview?: WeeklyReviewClient;
   disruptions?: DisruptionsClient;
   sick?: SickClient;
+  niggles?: NigglesClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -135,6 +138,7 @@ export function App({
   weeklyReview = fetchWeeklyReview,
   disruptions = disruptionsClient,
   sick = sickClient,
+  niggles = nigglesClient,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -158,7 +162,7 @@ export function App({
             <Route
               element={
                 <WaitingProvider client={waiting}>
-                  <SickProvider client={sick}>
+                  <SickProvider client={sick} niggles={niggles}>
                     <Shell hevy={hevy} />
                   </SickProvider>
                 </WaitingProvider>

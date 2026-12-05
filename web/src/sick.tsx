@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { ReactElement, ReactNode } from "react";
 
-import type { SickClient, SickState } from "./api";
+import type { NigglesClient, SickClient, SickState } from "./api";
 import type { EntryView } from "./pages/EntryDialog";
 import { useSync } from "./sync";
 import { useWaiting } from "./waiting";
@@ -19,6 +19,8 @@ export type SickDay = "sick" | "ramp" | null;
 
 interface SickContextValue {
   client: SickClient;
+  /** The niggles: their dialog and pages share the entry dialog and the version. */
+  niggles: NigglesClient;
   /** The open sick entry and the limits. Null while they load, or when they fail to load. */
   sick: SickState | null;
   /** Counts the sick entries logged and ended, so that a page can read its data again. */
@@ -37,6 +39,7 @@ const SickContext = createContext<SickContextValue | null>(null);
 
 interface SickProviderProps {
   client: SickClient;
+  niggles: NigglesClient;
   children: ReactNode;
 }
 
@@ -50,6 +53,7 @@ function addDays(on: string, days: number): string {
  * the pages that read the plan load again. */
 export function SickProvider({
   client,
+  niggles,
   children,
 }: SickProviderProps): ReactElement {
   const { refresh } = useWaiting();
@@ -96,8 +100,18 @@ export function SickProvider({
     refresh();
   }, [refresh]);
   const value = useMemo(
-    () => ({ client, sick, version, dayOf, view, open: setView, close, saved }),
-    [client, sick, version, dayOf, view, close, saved],
+    () => ({
+      client,
+      niggles,
+      sick,
+      version,
+      dayOf,
+      view,
+      open: setView,
+      close,
+      saved,
+    }),
+    [client, niggles, sick, version, dayOf, view, close, saved],
   );
   return <SickContext.Provider value={value}>{children}</SickContext.Provider>;
 }
