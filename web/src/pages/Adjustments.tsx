@@ -101,6 +101,7 @@ function firedText(adjustment: Adjustment): string {
     heart_rate: "Heart rate off target",
     weekly_review: "Weekly review",
     request: "Your request",
+    hand_move: "Your change",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }
@@ -137,6 +138,7 @@ export function factsText(
         ? null
         : `${String(facts.completed)} of ${String(facts.sessions)} sessions completed · ${shortOf(doneM ?? 0, plannedM, unit)} run`;
     case "request":
+    case "hand_move":
       return null;
   }
 }

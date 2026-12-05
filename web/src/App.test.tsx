@@ -5819,6 +5819,43 @@ describe("Adjustments", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it("shows a move by hand as Your change, under the Any trigger only", async () => {
+    const thursday = { ...easy, id: 4, on: "2026-12-10" };
+    const HAND: Adjustment = {
+      ...APPLIED,
+      id: 9,
+      at: "2026-12-09T18:00:00Z",
+      trigger: "hand_move",
+      triggerOn: "2026-12-10",
+      triggerRunType: "easy",
+      facts: null,
+      reason: "You moved this session from Thu Dec 10 to Fri Dec 11.",
+      tries: 0,
+      changes: [{ before: thursday, after: { ...thursday, on: "2026-12-11" } }],
+    };
+    renderAt("/adjustments", { adjustments: logWith(HAND, APPLIED, FAILED) });
+
+    const hand = row(await table(), /Your change/);
+    expect(
+      within(hand)
+        .getAllByRole("cell")
+        .slice(1)
+        .map((cell) => cell.textContent),
+    ).toEqual([
+      "MINOR",
+      "Your change · Thu Dec 10",
+      "Thu Dec 10 Easy run → Fri Dec 11" + HAND.reason,
+      "1",
+      "Applied",
+    ]);
+    for (const option of ["session", "target"]) {
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: option },
+      });
+      expect(within(await table()).queryByText(/Your change/)).toBeNull();
+    }
+  });
 });
 
 const STEP_7 = "What are you training for?";

@@ -1589,6 +1589,7 @@ export const TRIGGER_KINDS = [
   "heart_rate",
   "weekly_review",
   "request",
+  "hand_move",
 ] as const;
 export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 

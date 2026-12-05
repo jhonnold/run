@@ -63,6 +63,11 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     thursday = plan.sessions[2]
     moved = AdjustedSession(thursday, replace(thursday, on=day(1, 4)))
     store.apply(applied, plan.id, [moved], AdjustmentKind.MINOR, REASON)
+    # An older row as a move by hand: no key, no facts and no call to Claude.
+    hand = store.start(
+        Trigger(TriggerKind.PACE, "activity:hand", thursday), plan.id, now - timedelta(days=9)
+    )
+    assert hand is not None
     # The old row as a weekly review, whose facts hold the counts of its week.
     with migrated_engine.begin() as connection:
         connection.execute(
@@ -71,6 +76,13 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
                 "json_set(trigger_facts, '$.sessions', 6, '$.completed', 4) WHERE id = :id"
             ),
             {"id": old},
+        )
+        connection.execute(
+            text(
+                "UPDATE adjustment SET trigger = 'hand_move', trigger_key = NULL, "
+                "trigger_facts = NULL WHERE id = :id"
+            ),
+            {"id": hand},
         )
         # The failed row's facts were stored before the counts existed.
         connection.execute(
@@ -84,7 +96,7 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     with TestClient(build_app()) as client:
         body = client.get("/api/adjustments").json()
 
-    first, second, review = body["adjustments"]
+    first, second, review, by_hand = body["adjustments"]
     assert first == {
         "id": applied,
         "at": later.isoformat().replace("+00:00", "Z"),
@@ -157,6 +169,7 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     }
     assert review["trigger"] == "weekly_review"
     assert (review["facts"]["sessions"], review["facts"]["completed"]) == (6, 4)
+    assert (by_hand["trigger"], by_hand["facts"], by_hand["tries"]) == ("hand_move", None, 0)
     # The calls of the last 7 days, the build's included: the number that Settings shows.
     assert body["calls_7_days"] == 5
     assert body["limits"] == {
