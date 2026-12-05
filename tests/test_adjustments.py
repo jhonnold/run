@@ -2817,7 +2817,8 @@ def test_the_api_takes_a_request_and_claude_answers_it_in_the_background() -> No
         "note": SWAP,
         "tries": 1,
     }
-    assert listed == row
+    # Only the log says whether a row can be undone; one row alone says false, as approve's does.
+    assert listed == {**row, "undoable": True}
     assert (waiting.status_code, waiting.json()) == (200, {"adjustments": []})
     assert (ended.status_code, ended.json()) == (409, {"detail": REQUEST_ENDED})
     for answer in unknown:
