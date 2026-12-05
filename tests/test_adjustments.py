@@ -2915,6 +2915,53 @@ def test_a_refused_move_by_hand_says_why_and_changes_and_logs_nothing(
         Adjust().manager.move(999, on, on)
 
 
+def test_a_move_by_hand_while_claude_answers_a_request_fails_the_request_and_keeps_the_move() -> (
+    None
+):
+    """The answer moves Monday's easy run to Friday, from the plan read before the move by
+    hand: the store finds the run on Thursday, and writes nothing of the answer."""
+
+    def hand_then_answer() -> AdjustmentProposal:
+        adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
+        return VALID
+
+    adjust = Adjust(hand_then_answer)
+    asked = adjust.manager.ask(SWAP)
+    adjust.manager.run_request(asked)
+
+    row = adjust.store.get(asked)
+    assert row is not None
+    assert (row.status, row.reason) == (AdjustmentStatus.FAILED, PLAN_CHANGED)
+    assert adjust.plans.plans == [_session(adjust.before[0], 3, on=day(3, 3))]
+
+
+def test_a_session_that_a_request_s_waiting_proposal_holds_cannot_move_by_hand() -> None:
+    adjust = Adjust(HOLD)
+    adjust.manager.run_request(adjust.manager.ask(LESS))
+    [waiting] = adjust.manager.waiting()
+    assert waiting.trigger is TriggerKind.REQUEST
+
+    with pytest.raises(HandMoveRefusedError, match=MOVE_HELD):
+        adjust.manager.move(6, day(3, 5), day(3, 6))
+
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_request_after_a_move_by_hand_off_the_template_is_not_refused_for_it() -> None:
+    """Thursday's easy run breaks the run days before and after the answer: it adds nothing."""
+    adjust = Adjust(AdjustmentProposal((SessionMove(4, FRI),), "-"))
+    adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
+    asked = adjust.manager.ask(SWAP)
+    adjust.manager.run_request(asked)
+
+    [request] = adjust.proposer.requests
+    assert [s.id for s in request.movable] == [5, MONDAY_3, 6, MONDAY_4, 8, 9]
+    row = adjust.store.get(asked)
+    assert row is not None
+    assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 1)
+    assert adjust.plans.plans[0].sessions[6].on == day(4, 4)
+
+
 def test_a_move_by_hand_counts_today_at_the_runner_s_home_not_in_utc() -> None:
     """At 23:30 on Tuesday at home it is Wednesday in UTC: Tuesday is still today."""
     tuesday = datetime.combine(day(3, 1), time(23, 30))
