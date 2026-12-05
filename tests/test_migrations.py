@@ -600,3 +600,32 @@ def test_a_downgrade_to_0027_drops_the_hevy_workouts_and_links(database_path: Pa
     }
     assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
     engine.dispose()
+
+
+def test_a_downgrade_to_0028_drops_the_niggles_and_keeps_the_rows(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0029",
+        """
+        INSERT INTO niggle (body_part, side, severity, starts_on, created_at, updated_at)
+            VALUES ('achilles', 'left', 3, '2026-12-07', '2026-12-07 18:00:00',
+            '2026-12-07 18:00:00');
+        INSERT INTO adjustment (at, plan_id, trigger, status, reason, tries, failures, changes,
+            niggle_id)
+            VALUES ('2026-12-07 18:00:00', 1, 'niggle', 'applied', 'By rule.', 0, '[]', '[]', 1);
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0028")
+        reasons = connection.execute(text("SELECT reason FROM adjustment")).scalars().all()
+
+    assert reasons == ["By rule."]
+    tables = inspect(engine)
+    assert "niggle" not in tables.get_table_names()
+    assert "niggle_id" not in {c["name"] for c in tables.get_columns("adjustment")}
+    engine.dispose()

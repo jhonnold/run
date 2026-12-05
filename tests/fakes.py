@@ -27,6 +27,8 @@ from run_app.errors import (
     DisruptionNotFoundError,
     DisruptionOverlapError,
     GarminKeyRejectedError,
+    InvalidNiggleError,
+    NiggleNotFoundError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -75,6 +77,7 @@ from run_app.models import (
     LiftRequest,
     MajorRule,
     MobilitySession,
+    Niggle,
     Plan,
     PlanBuild,
     PlanKind,
@@ -100,6 +103,7 @@ from run_app.models import (
     WeekChange,
     WeeklyTemplate,
 )
+from run_app.niggles import RESOLVED, open_clash
 from run_app.plan import DETAIL_WEEKS, week_of
 from run_app.weekly_review import WindowProposal, WindowRequest, shifted
 
@@ -1660,6 +1664,47 @@ class FakeSickStore(FakeDisruptionStore):
         return log.add(
             entry, plan_id, at=at, status=applied, reason=reason, changes=content, key=None
         )
+
+
+class FakeNiggleStore:
+    """Keep the niggles in a dict, as the database does: every check first, then the row."""
+
+    def __init__(self) -> None:
+        self.rows: dict[int, Niggle] = {}
+
+    def niggles(self) -> tuple[Niggle, ...]:
+        return tuple(sorted(self.rows.values(), key=lambda n: (n.starts_on, n.id or 0))[::-1])
+
+    def open(self) -> tuple[Niggle, ...]:
+        return tuple(n for n in self.niggles() if n.resolved_on is None)
+
+    def get(self, niggle_id: int) -> Niggle | None:
+        return self.rows.get(niggle_id)
+
+    def save(self, niggle: Niggle, *, at: datetime) -> Niggle:
+        del at
+        if niggle.id is not None:
+            saved = replace(self._open(niggle.id), severity=niggle.severity)
+        elif (problem := open_clash(niggle, list(self.rows.values()))) is not None:
+            raise InvalidNiggleError(problem)
+        else:
+            saved = replace(niggle, id=max(self.rows, default=0) + 1, resolved_on=None)
+        self.rows[saved.id or 0] = saved
+        return saved
+
+    def resolve(self, niggle_id: int, on: date, at: datetime) -> Niggle:
+        del at
+        resolved = replace(self._open(niggle_id), resolved_on=on)
+        self.rows[niggle_id] = resolved
+        return resolved
+
+    def _open(self, niggle_id: int) -> Niggle:
+        stored = self.rows.get(niggle_id)
+        if stored is None:
+            raise NiggleNotFoundError
+        if stored.resolved_on is not None:
+            raise InvalidNiggleError(RESOLVED)
+        return stored
 
 
 class FakeDisruptions:

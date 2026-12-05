@@ -89,18 +89,26 @@ def check_niggle(
         raise InvalidNiggleError(FUTURE_START)
     if draft.starts_on < today - timedelta(days=NIGGLE_BACKDATE_DAYS):
         raise InvalidNiggleError(OLD_START)
+    if (problem := open_clash(draft, others)) is not None:
+        raise InvalidNiggleError(problem)
+    return replace(draft, id=None, resolved_on=None)
+
+
+def open_clash(draft: Niggle, others: Sequence[Niggle]) -> str | None:
+    """The sentence for an open niggle of `others` with the body part and side of the draft.
+    None with none."""
     same = next(
         (
             o
             for o in others
-            if o.resolved_on is None and (o.body_part, o.side) == (draft.body_part, draft.side)
+            if o.resolved_on is None and (draft.id is None or o.id != draft.id)
+            if (o.body_part, o.side) == (draft.body_part, draft.side)
         ),
         None,
     )
-    if same is not None:
-        on = f"{same.starts_on:%b} {same.starts_on.day}"
-        raise InvalidNiggleError(OPEN.format(name=_name(same), on=on))
-    return replace(draft, id=None, resolved_on=None)
+    if same is None:
+        return None
+    return OPEN.format(name=_name(same), on=f"{same.starts_on:%b} {same.starts_on.day}")
 
 
 def banned(niggles: Sequence[Niggle]) -> frozenset[ExerciseKey]:
