@@ -10202,7 +10202,10 @@ describe("Disruption dialog", () => {
           refuse = reject;
         }),
     );
-    const { onClose } = renderDialog(disruptionsWith([], { add }));
+    const preview = vi.fn(() =>
+      Promise.resolve({ changes: [], kept: [], proposes: false, empty: true }),
+    );
+    const { onClose } = renderDialog(disruptionsWith([], { add, preview }));
     enter("From", "2026-12-14");
     enter("To", "2026-12-18");
     enter("Reason", "Travel");
@@ -10217,6 +10220,13 @@ describe("Disruption dialog", () => {
     refuse(new DisruptionError(sentence));
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(screen.getByRole("dialog")).toBeVisible();
+    // The plan may have changed: Save waits for the preview to be read again.
+    expect(save).toBeDisabled();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });

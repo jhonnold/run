@@ -80,11 +80,15 @@ export function DisruptionDialog({
   const alert = endBeforeStart ? END_BEFORE_START : error;
   const ready = datesSet && !endBeforeStart && draft.reason.trim() !== "";
   // The preview of the draft as it is: Save sends only a draft whose changes are shown.
+  // A refused save reads the preview again: the plan may have changed since it was shown.
+  const [reads, setReads] = useState(0);
   const [shown, setShown] = useState<{
     draft: DisruptionDraft;
+    reads: number;
     preview: DisruptionPreview;
   } | null>(null);
-  const preview = shown?.draft === draft ? shown.preview : null;
+  const preview =
+    shown?.draft === draft && shown.reads === reads ? shown.preview : null;
   const editingId = editing?.id ?? null;
   useEffect(() => {
     if (!ready) return;
@@ -92,7 +96,7 @@ export function DisruptionDialog({
     const timer = setTimeout(() => {
       client.preview(draft, editingId).then(
         (loaded) => {
-          if (active) setShown({ draft, preview: loaded });
+          if (active) setShown({ draft, reads, preview: loaded });
         },
         (failure: unknown) => {
           if (active) setError(messageOf(failure));
@@ -103,7 +107,7 @@ export function DisruptionDialog({
       active = false;
       clearTimeout(timer);
     };
-  }, [client, draft, editingId, ready]);
+  }, [client, draft, editingId, ready, reads]);
 
   function change(next: Partial<DisruptionDraft>): void {
     setDraft({ ...draft, ...next });
@@ -118,6 +122,7 @@ export function DisruptionDialog({
     saved.then(onSaved, (failure: unknown) => {
       setSaving(false);
       setError(messageOf(failure));
+      setReads((n) => n + 1);
     });
   }
 
