@@ -56,7 +56,7 @@ from run_app.niggles import (
     capped,
     emptied,
     niggled_week,
-    removed_sets,
+    ruled_out_sets,
     severe,
 )
 from run_app.plan import plan_weeks, week_count, week_of, window_end
@@ -658,7 +658,7 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         sets = _lift_sets(proposal, context, number)
         # A niggle removes exercises: the week may hold fewer sets by those sets only.
         removed = sum(
-            removed_sets(lift)
+            ruled_out_sets(lift, context.niggles)
             for lift in proposal.lifts
             if week_of(context.starts_on, lift.on) == number
         )
@@ -769,9 +769,12 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
             week_of(context.starts_on, lift.on) == number and lift.state is not SessionState.SKIPPED
             for lift in proposal.lifts
         )
-        # An open niggle may skip a lift with no exercise left, never add one.
+        # An open niggle may skip a lift with no exercise left, never add one. A lift on a day of
+        # a disruption or a sick entry is never the niggle's.
         emptied_lifts = sum(
-            week_of(context.starts_on, lift.on) == number and emptied(lift, context.niggles)
+            week_of(context.starts_on, lift.on) == number
+            and emptied(lift, context.niggles)
+            and not any(inside(disruption, lift.on) for disruption in context.disruptions)
             for lift in proposal.lifts
         )
         if count != expected and not (count < expected <= count + emptied_lifts):

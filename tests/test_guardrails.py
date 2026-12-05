@@ -103,7 +103,7 @@ def _with_lift(proposal: Proposal, lift: LiftingSession) -> Proposal:
 def _lifts(
     proposal: Proposal,
     day_of: date,
-    **changes: date | tuple[LiftExercise, ...] | EquipmentProfile,
+    **changes: date | tuple[LiftExercise, ...] | EquipmentProfile | SessionState | str,
 ) -> Proposal:
     """The proposal with the lift on `day_of` changed."""
     lifts = tuple(
@@ -1125,7 +1125,7 @@ def _skipped_lift(proposal: Proposal) -> Proposal:
     [
         # Each holds less than the skeleton, which no rule of a mild hip niggle does: the threshold
         # run made easy, a long run below the cap, a lift skipped with exercises left, and fewer
-        # lift sets with no exercise removed.
+        # lift sets with no exercise removed, even when the lift's description says so.
         (_change(lambda p: with_run(p, day(2, 2), RunType.EASY, 4.5)), {Guardrail.LIGHT_QUALITY}),
         # The shorter long run also makes the threshold run over 20% of the week's runs.
         (
@@ -1135,6 +1135,17 @@ def _skipped_lift(proposal: Proposal) -> Proposal:
         (_skipped_lift, {Guardrail.LIFTING_SESSIONS}),
         (
             _change(lambda p: _lifts(p, day(2, 3), exercises=p.lifts[3].exercises[2:])),
+            {Guardrail.VOLUME_MATCH},
+        ),
+        (
+            _change(
+                lambda p: _lifts(
+                    p,
+                    day(2, 3),
+                    exercises=p.lifts[3].exercises[2:],
+                    description="40 sets fewer, for the niggle",
+                )
+            ),
             {Guardrail.VOLUME_MATCH},
         ),
     ],
@@ -1159,6 +1170,10 @@ def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> 
     assert {lift.description for lift in ruled.lifts if lift.on == day(2, 3)} == {
         "3 sets fewer, for the niggle"
     }
+    # The plan keeps the exercises that the rule took out: they count only while a niggle rules
+    # them out.
+    resolved = check(ruled, replace(limited, niggles=()))
+    assert any("sets of the lifting sessions of week 2" in f.detail for f in resolved)
     # A lift with every exercise ruled out is skipped, and the week may then hold one lift less.
     out = tuple(LiftExercise(k, 5, 8, 0) for k in (ExerciseKey.GOBLET_SQUAT, ExerciseKey.STEP_UP))
     emptied = _niggled(_lifts(maintenance_plan(), day(2, 3), exercises=out), limited, knee)[0]
@@ -1167,6 +1182,20 @@ def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> 
     # At 7 the threshold run becomes easy and the week may hold no hard session.
     severe = replace(knee, severity=7)
     assert check(*_niggled(maintenance_plan(), maintenance_context(), severe)) == []
+
+
+def test_a_lift_that_a_disruption_skipped_is_never_one_that_the_niggle_emptied() -> None:
+    # The knee niggle rules out each exercise of Tuesday's lift, but the day off skipped it: the
+    # week still needs its Thursday lift.
+    off = Disruption(day(2, 1), day(2, 1), DisruptionMode.OFF)
+    knee = Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3)
+    out = tuple(LiftExercise(k, 5, 8, 0) for k in (ExerciseKey.GOBLET_SQUAT, ExerciseKey.STEP_UP))
+    plan = _lifts(maintenance_plan(), day(2, 1), exercises=out)
+    ruled, limited = _niggled(plan, replace(maintenance_context(), disruptions=(off,)), knee)
+    assert check(ruled, limited) == []
+
+    no_thursday = _lifts(ruled, day(2, 3), state=SessionState.SKIPPED)
+    assert {f.guardrail for f in check(no_thursday, limited)} == {Guardrail.LIFTING_SESSIONS}
 
 
 @pytest.mark.parametrize(

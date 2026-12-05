@@ -24,6 +24,7 @@ from run_app.models import (
     BodyPart,
     DistanceUnit,
     ExerciseKey,
+    LiftExercise,
     LiftingSession,
     Niggle,
     PaceZoneName,
@@ -49,9 +50,7 @@ NIGGLE_RUN = "Flat and even, for the niggle"
 """The description of a run that a niggle changed: it holds no word of `NIGGLE_WORDS`."""
 NIGGLE_LIFT = "{sets} fewer, for the niggle"
 """The description of a lifting session that lost exercises to a niggle, with the sets that they
-held, for example "6 sets fewer, for the niggle". The guardrails read it: a week may hold fewer
-lift sets than its skeleton by those sets only."""
-_NIGGLE_LIFT = re.compile(r"(\d+) sets? fewer, for the niggle")
+held, for example "6 sets fewer, for the niggle". It is text for the runner only."""
 _FLOOR_M = METERS_PER_MILE / 10
 """The most that `easy_m` floors a cap away: 0.1 of a mile."""
 
@@ -178,14 +177,16 @@ def capped(run: RunSession, niggles: Sequence[Niggle], zones: PaceZones) -> bool
     return cap is not None and cap - _FLOOR_M <= run.distance_m and within(run.distance_m, cap)
 
 
-def removed_sets(lift: LiftingSession) -> int:
-    """The sets that niggles removed from the lifting session, as its description says."""
-    found = _NIGGLE_LIFT.fullmatch(lift.description)
-    return 0 if found is None else int(found[1])
+def ruled_out_sets(lift: LiftingSession, niggles: Sequence[Niggle]) -> int:
+    """The sets of the exercises that the rule took out of the lifting session and that the
+    niggles on its day rule out: a week may hold fewer lift sets by these only. The description
+    never counts."""
+    out = banned(_on(niggles, lift.on))
+    return sum(e.sets for e in lift.ruled_out if e.exercise in out)
 
 
-def _fewer(lift: LiftingSession, out: frozenset[ExerciseKey]) -> str:
-    sets = removed_sets(lift) + sum(e.sets for e in lift.exercises if e.exercise in out)
+def _fewer(ruled_out: Sequence[LiftExercise]) -> str:
+    sets = sum(e.sets for e in ruled_out)
     return NIGGLE_LIFT.format(sets=f"{sets} set" if sets == 1 else f"{sets} sets")
 
 
@@ -256,11 +257,10 @@ def niggled[S: RunSession | LiftingSession](
     if isinstance(session, LiftingSession):
         out = banned(limits)
         left = tuple(e for e in session.exercises if e.exercise not in out)
-        return (
-            replace(session, exercises=left, description=_fewer(session, out))
-            if left
-            else replace(session, state=SessionState.SKIPPED)
-        )
+        if not left:
+            return replace(session, state=SessionState.SKIPPED)
+        taken = (*session.ruled_out, *(e for e in session.exercises if e.exercise in out))
+        return replace(session, exercises=left, ruled_out=taken, description=_fewer(taken))
     after = session
     if severe(limits) and after.run_type in _HARD:
         easy = RunType.EASY
