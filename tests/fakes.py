@@ -4,13 +4,16 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
 from run_app.adjustments import run_clash, undo_blocker, undoable
+from run_app.disruptions import overlap
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
+    DisruptionNotFoundError,
     GarminKeyRejectedError,
+    InvalidDisruptionError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -38,6 +41,7 @@ from run_app.models import (
     BuildState,
     BuildTry,
     ClaudeLogin,
+    Disruption,
     Event,
     EventResult,
     ExerciseKey,
@@ -1236,6 +1240,40 @@ class FakeStaleMoveStore(FakeAdjustmentStore):
     def move(self, plan_id: int, change: AdjustedSession, reason: str, at: datetime) -> int:
         del plan_id, change, reason, at
         raise PlanChangedError
+
+
+class FakeDisruptionStore:
+    """Keep the disruptions in a dict, like the database: an overlap is refused, and a change of
+    the dates or the mode takes the next revision."""
+
+    def __init__(self) -> None:
+        self.rows: dict[int, Disruption] = {}
+
+    def disruptions(self) -> tuple[Disruption, ...]:
+        return tuple(sorted(self.rows.values(), key=lambda d: (d.starts_on, d.id or 0)))
+
+    def get(self, disruption_id: int) -> Disruption | None:
+        return self.rows.get(disruption_id)
+
+    def save_row(self, disruption: Disruption, at: datetime) -> Disruption:
+        del at
+        problem = overlap(disruption, [d for d in self.rows.values() if d.id != disruption.id])
+        if problem is not None:
+            raise InvalidDisruptionError(problem)
+        old = None if disruption.id is None else self.rows.get(disruption.id)
+        if disruption.id is not None and old is None:
+            raise DisruptionNotFoundError
+        if old is None:
+            saved = replace(disruption, id=max(self.rows, default=0) + 1, revision=1)
+        else:
+            moved = (old.starts_on, old.ends_on, old.mode) != (
+                disruption.starts_on,
+                disruption.ends_on,
+                disruption.mode,
+            )
+            saved = replace(disruption, revision=old.revision + moved)
+        self.rows[saved.id or 0] = saved
+        return saved
 
 
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):

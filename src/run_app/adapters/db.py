@@ -29,6 +29,7 @@ from run_app.adapters.tables import (
     AdjustmentRow,
     Base,
     BaselineRow,
+    DisruptionRow,
     EventRow,
     ExerciseListRow,
     GarminConnectionRow,
@@ -51,6 +52,7 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.adjustments import undo_blocker, undoable
+from run_app.disruptions import overlap
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -58,6 +60,8 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
+    DisruptionNotFoundError,
+    InvalidDisruptionError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -74,6 +78,8 @@ from run_app.models import (
     BaselineCorrections,
     BuildState,
     BuildTry,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     EquipmentProfile,
     Event,
@@ -1512,6 +1518,79 @@ def _past(changes: Sequence[AdjustedSession], today: date) -> bool:
     )
 
 
+class SqlDisruptionStore:
+    """Keep the disruptions. A write takes the write lock first and checks the overlap again, so
+    that two saves at once cannot store two disruptions on one day."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def disruptions(self) -> tuple[Disruption, ...]:
+        """Every disruption, by start date."""
+        query = select(DisruptionRow).order_by(DisruptionRow.starts_on, DisruptionRow.id)
+        try:
+            with Session(self._engine) as session:
+                return tuple(_disruption(row) for row in session.scalars(query))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def get(self, disruption_id: int) -> Disruption | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(DisruptionRow, disruption_id)
+                return None if row is None else _disruption(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save_row(self, disruption: Disruption, at: datetime) -> Disruption:
+        """Add the disruption, or change the one with its id, and give it as stored. A change of
+        the dates or the mode takes the next revision. Raise `InvalidDisruptionError`, and write
+        nothing, when it overlaps another one, or `DisruptionNotFoundError`."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                return _disruption(_save_disruption(session, disruption, at))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _save_disruption(session: Session, disruption: Disruption, at: datetime) -> DisruptionRow:
+    # A write first takes the write lock, as in `_write_links`, so that no other save can commit
+    # between the overlap check and the write.
+    session.execute(update(DisruptionRow).values(id=DisruptionRow.id))
+    others = [
+        _disruption(r)
+        for r in session.scalars(select(DisruptionRow).where(DisruptionRow.id != disruption.id))
+    ]
+    problem = overlap(disruption, others)
+    if problem is not None:
+        raise InvalidDisruptionError(problem)
+    row = None if disruption.id is None else session.get(DisruptionRow, disruption.id)
+    if disruption.id is not None and row is None:
+        raise DisruptionNotFoundError
+    if row is None:
+        row = DisruptionRow(revision=1, created_at=_to_db(at))
+        session.add(row)
+    elif (row.starts_on, row.ends_on, row.mode) != (
+        disruption.starts_on,
+        disruption.ends_on,
+        disruption.mode.value,
+    ):
+        row.revision += 1
+    row.starts_on = disruption.starts_on
+    row.ends_on = disruption.ends_on
+    row.mode = disruption.mode.value
+    row.reason = disruption.reason
+    row.updated_at = _to_db(at)
+    session.flush()
+    return row
+
+
+def _disruption(row: DisruptionRow) -> Disruption:
+    return Disruption(
+        row.starts_on, row.ends_on, DisruptionMode(row.mode), row.id, row.reason, row.revision
+    )
+
+
 class SqlAdjustmentStore:
     """Keep the log of adjustments. A cause starts one adjustment at most: its key is unique.
 
@@ -2503,6 +2582,7 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         follows_id=row.follows_id,
         reject_note=row.reject_note,
         undoes_id=row.undoes_id,
+        disruption_id=row.disruption_id,
     )
 
 

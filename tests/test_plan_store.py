@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from run_app.adapters.db import (
     SqlActivityStore,
     SqlAdjustmentStore,
+    SqlDisruptionStore,
     SqlPlanBuildStore,
     SqlPlanStore,
     SqlWeeklyReviewStore,
@@ -36,6 +37,8 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DatabaseUnavailableError,
+    DisruptionNotFoundError,
+    InvalidDisruptionError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -52,6 +55,8 @@ from run_app.models import (
     AdjustmentStatus,
     BuildState,
     BuildTry,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     EquipmentProfile,
     EventResult,
@@ -85,6 +90,7 @@ from run_app.recovery import block_start, recovery_block
 from run_app.weekly_review import RolledPlan, review_key, rolled
 from tests.fakes import (
     FakeAdjustmentStore,
+    FakeDisruptionStore,
     FakePlanBuildStore,
     FakePlanStore,
     FakeWeeklyReviewStore,
@@ -2141,3 +2147,28 @@ def test_a_roll_waits_for_a_running_build_and_a_restart_fails_the_review(
         "Restarted.",
     )
     assert reviews.open(TriggerKind.WEEKLY_REVIEW, review_key(day(2, 0)), plan.id, AT) is None
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_disruption_round_trips_and_a_date_change_takes_the_next_revision(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    store = SqlDisruptionStore(migrated_engine) if sql else FakeDisruptionStore()
+    later = store.save_row(Disruption(day(3, 0), day(3, 4), reason="Work"), AT)
+    first = store.save_row(Disruption(day(1, 0), day(1, 4), DisruptionMode.OFF, None, "Ski"), AT)
+
+    assert store.disruptions() == (first, later)
+    assert (first.id, first.revision, first.mode) == (2, 1, DisruptionMode.OFF)
+    # A new reason keeps the revision; new dates or a new mode take the next one.
+    assert store.save_row(replace(first, reason="Skiing"), AT).revision == 1
+    moved = store.save_row(replace(first, ends_on=day(1, 6), reason="Skiing"), AT)
+    assert (moved.revision, store.get(2)) == (2, moved)
+    reduced = store.save_row(replace(moved, mode=DisruptionMode.REDUCED), AT)
+    assert reduced.revision == 3
+    # An overlap is refused and writes nothing; so is an unknown id.
+    with pytest.raises(InvalidDisruptionError, match="Dec 21 to Dec 25"):
+        store.save_row(Disruption(day(2, 6), day(3, 0), reason="Overlap"), AT)
+    with pytest.raises(DisruptionNotFoundError):
+        store.save_row(Disruption(day(5, 0), day(5, 1), id=9, reason="Gone"), AT)
+    assert store.disruptions() == (reduced, later)
+    assert store.get(9) is None

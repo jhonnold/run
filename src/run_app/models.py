@@ -1016,6 +1016,8 @@ class Disruption:
     mode: DisruptionMode = DisruptionMode.REDUCED
     id: int | None = None
     reason: str = ""
+    revision: int = 1
+    """It grows with each change of the dates or the mode."""
 
 
 @dataclass(frozen=True)
@@ -1267,6 +1269,8 @@ class Adjustment:
     `note` it becomes."""
     undoes_id: int | None = None
     """The adjustment that this undo puts back. An undo itself cannot be undone."""
+    disruption_id: int | None = None
+    """The disruption whose rule changes or proposal this row holds."""
 
 
 @dataclass(frozen=True)
