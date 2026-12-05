@@ -1,10 +1,34 @@
 from dataclasses import replace
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
+from itertools import product
 
 import pytest
 
-from run_app.models import Activity, ActivityType, Plan, SessionState
-from run_app.plan import week_of
+from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.guardrail_limits import weekly_aims
+from run_app.guardrails import check
+from run_app.lifting import FULL_GYM, suggest
+from run_app.models import (
+    Activity,
+    ActivityType,
+    BaselineValues,
+    DistanceUnit,
+    Guardrail,
+    GuardrailContext,
+    HandMark,
+    PaceZones,
+    Plan,
+    PlanKind,
+    Proposal,
+    ProposalRequest,
+    Result,
+    RunType,
+    SessionState,
+    Weekday,
+    WeeklyTemplate,
+)
+from run_app.pace_zones import pace_zones
+from run_app.plan import MAINTENANCE_WEEKS, maintenance_weeks, merged, week_of
 from run_app.weekly_review import (
     WeekScore,
     entering_weeks,
@@ -12,9 +36,23 @@ from run_app.weekly_review import (
     review_key,
     reviewed_monday,
     roll_by,
+    roll_failures,
+    rolled,
     week_score,
 )
-from tests.plans import MILE_M, STARTS_ON, active, day, design_plan, maintenance_plan
+from tests.plans import (
+    GEAR,
+    MAINTENANCE_TEMPLATE,
+    MILE_M,
+    STARTS_ON,
+    ZONES,
+    active,
+    allowed,
+    day,
+    design_plan,
+    maintenance_context,
+    maintenance_plan,
+)
 
 
 def _at(on: date, hour: int, minute: int = 0) -> datetime:
@@ -146,3 +184,251 @@ def test_a_maintenance_plan_rolls_by_the_weeks_before_the_reviewed_week() -> Non
 
     assert [roll_by(plan, day(n, 0)) for n in (1, 2, 3, 5)] == [0, 1, 2, 4]
     assert roll_by(plan, STARTS_ON) == 0
+
+
+def _maintenance(proposal: Proposal, target_mi: float = 24, baseline_mi: float = 24) -> Plan:
+    """The proposal as the active maintenance plan, with session ids."""
+    plan = active(proposal)
+    return replace(
+        plan,
+        kind=PlanKind.MAINTENANCE,
+        event=None,
+        baseline_weekly_m=baseline_mi * MILE_M,
+        weekly_target_m=target_mi * MILE_M,
+    )
+
+
+def test_a_roll_by_one_week_keeps_3_weeks_and_copies_the_last_at_its_aim() -> None:
+    plan = _maintenance(maintenance_plan(), target_mi=26)
+    # Week 4 has a manual link, a completed lift with a hand mark, and a missed run.
+    run = _run(9, _at(day(4, 1), 7), 5)
+    mark = HandMark(40, datetime(2027, 1, 1, 12, tzinfo=UTC))
+    done = {day(4, 1): (SessionState.COMPLETED, run), day(4, 2): (SessionState.MISSED, None)}
+    plan = replace(
+        plan,
+        sessions=tuple(
+            replace(s, state=done[s.on][0], activity=done[s.on][1], manual_link=True)
+            if s.on in done
+            else s
+            for s in plan.sessions
+        ),
+        lifts=tuple(
+            replace(lift, state=SessionState.COMPLETED, mark=mark) if lift.on == day(4, 1) else lift
+            for lift in plan.lifts
+        ),
+    )
+
+    roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES)
+
+    assert roll is not None
+    assert roll.starts_on == day(2, 0)
+    assert roll.baseline_m == 24 * MILE_M
+    assert [w.number for w in (*roll.kept.weeks, *roll.added.weeks)] == [1, 2, 3, 4]
+    # Weeks 1 to 3 are old weeks 2 to 4, with their dates, distances, states, links and ids.
+    old = [s for s in plan.sessions if s.on >= day(2, 0)]
+    assert roll.kept.sessions == tuple(old)
+    assert roll.kept.lifts == tuple(lift for lift in plan.lifts if lift.on >= day(2, 0))
+    assert [w.volume_m for w in roll.kept.weeks] == [w.volume_m for w in plan.weeks[1:]]
+    # The new week 4 is old week 4, 7 days later, at its aim: 24 mi + 10%, up to the 26 mi target.
+    aim = weekly_aims(24 * MILE_M, 26 * MILE_M, [(n, 24 * MILE_M) for n in (1, 2, 3)] + [(4, 0)], 4)
+    assert aim[4] == pytest.approx(26 * MILE_M)
+    source = [s for s in plan.sessions if week_of(STARTS_ON, s.on) == 4]
+    assert [(s.on, s.run_type, s.description) for s in roll.added.sessions] == [
+        (s.on + timedelta(weeks=1), s.run_type, s.description) for s in source
+    ]
+    assert [s.distance_m for s in roll.added.sessions] == pytest.approx(
+        [s.distance_m * 26 / 24 for s in source]
+    )
+    (week,) = roll.added.weeks
+    assert (week.number, week.starts_on, week.volume_m) == (4, day(5, 0), pytest.approx(aim[4]))
+    assert week.long_run_m / week.volume_m == pytest.approx(7.5 / 24)
+    # Nothing of the old week's links, states, marks or ids is copied.
+    assert {(s.id, s.state, s.activity, s.manual_link) for s in roll.added.sessions} == {
+        (None, SessionState.PLANNED, None, False)
+    }
+    assert [(lift.on, lift.exercises) for lift in roll.added.lifts] == [
+        (lift.on + timedelta(weeks=1), lift.exercises)
+        for lift in plan.lifts
+        if week_of(STARTS_ON, lift.on) == 4
+    ]
+    assert {(lift.id, lift.state, lift.mark) for lift in roll.added.lifts} == {
+        (None, SessionState.PLANNED, None)
+    }
+    assert roll_failures(roll, maintenance_context(target_mi=26)) == ()
+
+
+@pytest.mark.parametrize("by", [2, 3])
+def test_a_roll_by_more_weeks_adds_as_many_and_each_passes(by: int) -> None:
+    roll = rolled(_maintenance(maintenance_plan(), target_mi=30), by, MAINTENANCE_TEMPLATE, ZONES)
+
+    assert roll is not None
+    assert roll.starts_on == day(1 + by, 0)
+    assert [w.number for w in roll.added.weeks] == list(range(5 - by, 5))
+    # Each added week grows 10% on the week before, toward the 30 mi target.
+    volumes = [w.volume_m / MILE_M for w in roll.added.weeks]
+    assert volumes == pytest.approx([min(24 * 1.1**n, 30) for n in range(1, by + 1)])
+    assert roll_failures(roll, maintenance_context(target_mi=30)) == ()
+
+
+def test_a_roll_folds_the_dropped_weeks_into_the_baseline() -> None:
+    plan = _maintenance(maintenance_plan((26, 24, 24, 24)), target_mi=26, baseline_mi=20)
+
+    roll = rolled(plan, 2, MAINTENANCE_TEMPLATE, ZONES)
+
+    assert roll is not None
+    assert roll.baseline_m == pytest.approx(26 * MILE_M)
+    # Week 1 of the rolled plan, old week 3, would be 18% above a baseline of 20 mi.
+    assert roll_failures(roll, maintenance_context(target_mi=26)) == ()
+
+
+def test_a_long_run_at_its_session_length_stays_at_it() -> None:
+    # The 7.5 mi long run takes 80 min at the slow end of the easy zone: the most for it.
+    slow = next(z.slow_s_per_km for z in ZONES.zones if z.name == "easy")
+    template = replace(
+        MAINTENANCE_TEMPLATE, max_long_run_min=round(7.5 * MILE_M / 1000 * slow / 60)
+    )
+    plan = _maintenance(maintenance_plan(), target_mi=26)
+
+    roll = rolled(plan, 1, template, ZONES)
+
+    assert roll is not None
+    longest = template.max_long_run_min * 60 / slow * 1000
+    (long_run,) = [s for s in roll.added.sessions if s.run_type is RunType.LONG]
+    assert long_run.distance_m == pytest.approx(longest)
+
+
+def test_a_copy_that_another_template_no_longer_allows_breaks_a_guardrail() -> None:
+    plan = _maintenance(maintenance_plan())
+    run_days = (MAINTENANCE_TEMPLATE.run_days - {Weekday.TUESDAY}) | {Weekday.MONDAY}
+    context = replace(
+        maintenance_context(), template=replace(MAINTENANCE_TEMPLATE, run_days=run_days)
+    )
+
+    roll = rolled(plan, 1, context.template, ZONES)
+
+    assert roll is not None
+    # Code copies Tuesday's run, so Claude must give the week.
+    assert [(f.guardrail, f.week) for f in roll_failures(roll, context)] == [
+        (Guardrail.RUN_DAYS, 4)
+    ]
+
+
+def test_a_plan_rolls_by_0_to_3_weeks_and_not_once_every_week_has_passed() -> None:
+    plan = _maintenance(maintenance_plan())
+
+    none = rolled(plan, 0, MAINTENANCE_TEMPLATE, ZONES)
+    assert none is not None
+    assert (none.kept.weeks, none.added) == (plan.weeks, Proposal((), ()))
+    assert rolled(plan, MAINTENANCE_WEEKS, MAINTENANCE_TEMPLATE, ZONES) is None
+    assert rolled(replace(plan, weekly_target_m=None), 1, MAINTENANCE_TEMPLATE, ZONES) is None
+
+
+SEED_TEMPLATE = WeeklyTemplate(
+    run_days=frozenset({Weekday.MONDAY, Weekday.WEDNESDAY, Weekday.FRIDAY, Weekday.SATURDAY}),
+    long_run_day=Weekday.SATURDAY,
+    lifting_days=frozenset(),
+    max_session_min=75,
+    max_long_run_min=150,
+)
+"""The weekly template of the end-to-end seeds."""
+SEED_ZONES = pace_zones(Result(5000, 1200, date(2026, 11, 1), "Park 5K"))
+"""The pace zones of a 5K in 20:00, as the end-to-end seeds save it."""
+
+
+def _built(
+    template: WeeklyTemplate, zones: PaceZones, baseline_mi: float, target_mi: float
+) -> tuple[Plan, GuardrailContext]:
+    """The fake's maintenance plan, active, and its context."""
+    exercises = tuple(suggest(GEAR))
+    baseline = BaselineValues(baseline_mi * MILE_M, 5, 10 * MILE_M, 372.8)
+    request = ProposalRequest(
+        None,
+        STARTS_ON,
+        MAINTENANCE_WEEKS,
+        DistanceUnit.MILES,
+        baseline,
+        zones,
+        template,
+        exercises=exercises,
+        weekly_target_m=target_mi * MILE_M,
+    )
+    context = GuardrailContext(
+        None,
+        STARTS_ON,
+        template,
+        baseline_mi * MILE_M,
+        zones,
+        allowed(GEAR),
+        gym_exercises=allowed(FULL_GYM),
+        weekly_target_m=target_mi * MILE_M,
+    )
+    plan = _maintenance(GeneratedProposer().propose(request), target_mi, baseline_mi)
+    return plan, context
+
+
+@pytest.mark.parametrize(
+    ("template", "zones"), [(MAINTENANCE_TEMPLATE, ZONES), (SEED_TEMPLATE, SEED_ZONES)]
+)
+def test_every_roll_of_a_plan_that_passes_adds_no_failure(
+    template: WeeklyTemplate, zones: PaceZones
+) -> None:
+    rolls = 0
+    # Targets below, at and above the volume, and a low baseline as after a recovery block.
+    for baseline_mi, share in product((10, 18, 25, 35), (0.8, 1, 1.3, 2.5)):
+        plan, context = _built(template, zones, baseline_mi, baseline_mi * share)
+        if check(Proposal(plan.weeks, plan.sessions, plan.lifts), context):
+            continue
+        for by in (1, 2, 3):
+            roll = rolled(plan, by, template, zones)
+            assert roll is not None
+            assert roll_failures(roll, context) == (), (baseline_mi, share, by)
+            rolls += 1
+    assert rolls >= 39
+
+
+def test_a_plan_at_the_template_s_capacity_rolls_every_week() -> None:
+    """A 62.5 mi target that the template cannot hold: the weeks stop at what it holds, and the
+    aim of a new week comes from the volumes, so each roll passes with no call."""
+    plan, context = _built(MAINTENANCE_TEMPLATE, ZONES, 25, 62.5)
+    for _ in range(6):
+        roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES)
+        assert roll is not None
+        assert roll_failures(roll, context) == ()
+        whole = merged(roll.kept, roll.added)
+        plan = replace(
+            plan,
+            starts_on=roll.starts_on,
+            baseline_weekly_m=roll.baseline_m,
+            weeks=whole.weeks,
+            sessions=whole.sessions,
+            lifts=whole.lifts,
+        )
+
+
+def test_the_e2e_seed_s_plan_rolls_with_no_call() -> None:
+    """The end-to-end maintenance seed: the fake's plan for a 25 mi target from last Monday."""
+    plan, context = _built(SEED_TEMPLATE, SEED_ZONES, 20, 25)
+    assert check(Proposal(plan.weeks, plan.sessions, plan.lifts), context) == []
+
+    roll = rolled(plan, 1, SEED_TEMPLATE, SEED_ZONES)
+
+    assert roll is not None
+    assert roll_failures(roll, context) == ()
+
+
+def test_a_kept_week_below_its_aim_still_rolls() -> None:
+    """Week 4 of a ramp toward 30 mi holds 92% of its aim. The new week's aim comes from the
+    volumes, so it is no more than 10% above the highest week."""
+    plan, context = _built(MAINTENANCE_TEMPLATE, ZONES, 18, 30)
+    low = tuple(
+        replace(s, distance_m=s.distance_m * 0.92) if week_of(STARTS_ON, s.on) == 4 else s
+        for s in plan.sessions
+    )
+    weeks = maintenance_weeks(STARTS_ON, range(1, 5), low, plan.lifts)
+    plan = replace(plan, weeks=weeks, sessions=low)
+    assert check(Proposal(weeks, low, plan.lifts), context) == []
+
+    roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES)
+
+    assert roll is not None
+    assert roll_failures(roll, context) == ()
