@@ -865,6 +865,8 @@ const WAITING: Adjustment = {
   followsId: null,
   rejectNote: null,
   expiresOn: "2026-12-19",
+  undoesId: null,
+  undoable: false,
 };
 
 /** A proposal that cuts week 2 of `PLAN` from 28 to 24 mi, and its long run from 9 to 8 mi. */
@@ -888,9 +890,11 @@ const WEEK_2_TEXT =
 function waitingWith(...lists: Adjustment[][]): WaitingClient & {
   approved: number[];
   rejected: [number, string | null][];
+  undone: number[];
 } {
   const approved: number[] = [];
   const rejected: [number, string | null][] = [];
+  const undone: number[] = [];
   return {
     list: () =>
       Promise.resolve((lists.length > 1 ? lists.shift() : lists[0]) ?? []),
@@ -907,9 +911,20 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
         followUpId: note === null ? null : 9,
       });
     },
+    undo: (id) => {
+      undone.push(id);
+      // The undo row, on top of the log, puts back the adjustment `id`.
+      return Promise.resolve({
+        ...WAITING,
+        id: 10,
+        status: "applied",
+        undoesId: id,
+      });
+    },
     status: () => Promise.resolve("running"),
     approved,
     rejected,
+    undone,
   };
 }
 
@@ -1120,9 +1135,9 @@ describe("App", () => {
     vi.useRealTimers();
   });
 
-  it("reads the proposals again after a decision and after a sync", async () => {
+  it("reads the proposals again after a decision, an undo and a sync", async () => {
     function Probe(): ReactElement {
-      const { waiting, revision, approve } = useWaiting();
+      const { waiting, revision, approve, undo } = useWaiting();
       const { syncNow } = useSync();
       const [error, setError] = useState("");
       return (
@@ -1139,6 +1154,9 @@ describe("App", () => {
             }}
           >
             Approve
+          </button>
+          <button type="button" onClick={() => void undo(6)}>
+            Undo
           </button>
           <button type="button" onClick={() => void syncNow()}>
             Sync
@@ -1180,6 +1198,13 @@ describe("App", () => {
       await screen.findByText(/^0 waiting · 1 decisions/),
     ).toBeInTheDocument();
     expect(approve).toHaveBeenCalledTimes(1);
+
+    // An undo is a decision too: it counts, so that the pages read their data again.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(
+      await screen.findByText(/^0 waiting · 2 decisions/),
+    ).toBeInTheDocument();
+    expect(client.undone).toEqual([6]);
   });
 
   it("closes the menu with its close button and with Escape", () => {
@@ -4198,6 +4223,8 @@ describe("Adjustments", () => {
     followsId: null,
     rejectNote: null,
     expiresOn: null,
+    undoesId: null,
+    undoable: false,
   };
   const FAILED: Adjustment = {
     ...APPLIED,

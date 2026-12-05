@@ -1659,6 +1659,10 @@ export interface Adjustment {
   rejectNote: string | null;
   /** The ISO date on which a waiting proposal expires: its first changed day. */
   expiresOn: string | null;
+  /** The adjustment that this undo row puts back, or null on any other row. */
+  undoesId: number | null;
+  /** Whether the runner can undo it now: only the log sets it, on a row of the active plan. */
+  undoable: boolean;
 }
 
 /** The limits of the triggers. A pace limit is in s/km. */
@@ -1837,7 +1841,11 @@ function parseAdjustment(item: unknown): Adjustment {
     "reject_note" in item &&
     isNullableString(item.reject_note) &&
     "expires_on" in item &&
-    isNullableString(item.expires_on)
+    isNullableString(item.expires_on) &&
+    "undoes_id" in item &&
+    isNumberOrNull(item.undoes_id) &&
+    "undoable" in item &&
+    typeof item.undoable === "boolean"
   ) {
     return {
       id: item.id,
@@ -1859,6 +1867,8 @@ function parseAdjustment(item: unknown): Adjustment {
       followsId: item.follows_id,
       rejectNote: item.reject_note,
       expiresOn: item.expires_on,
+      undoesId: item.undoes_id,
+      undoable: item.undoable,
     };
   }
   throw new AdjustmentsError(INVALID);
@@ -1972,11 +1982,13 @@ export interface WaitingClient {
   list: () => Promise<Adjustment[]>;
   approve: (id: number) => Promise<Adjustment>;
   reject: (id: number, note: string | null) => Promise<RejectOutcome>;
+  /** Undo an applied or approved adjustment, and read the undo row. */
+  undo: (id: number) => Promise<Adjustment>;
   /** The status of one adjustment in the log, or null when the log has none with the id. */
   status: (id: number) => Promise<AdjustmentStatus | null>;
 }
 
-/** A refused approve or reject. The message is the backend's sentence. */
+/** A refused approve, reject or undo. The message is the backend's sentence. */
 export class DecisionError extends Error {
   override name = "DecisionError";
 }
@@ -2013,7 +2025,7 @@ function parseRejectOutcome(body: unknown): RejectOutcome {
   throw new AdjustmentsError(INVALID);
 }
 
-function decide(id: number, decision: "approve" | "reject"): string {
+function decide(id: number, decision: "approve" | "reject" | "undo"): string {
   return `/api/adjustments/${String(id)}/${decision}`;
 }
 
@@ -2035,6 +2047,12 @@ export const waitingClient: WaitingClient = {
         DecisionError,
         sendJson("POST", { note }),
       ),
+    ),
+  undo: async (id) =>
+    parseAdjustment(
+      await requestJson(decide(id, "undo"), DecisionError, {
+        method: "POST",
+      }),
     ),
   status: async (id) =>
     (await fetchAdjustments()).adjustments.find((a) => a.id === id)?.status ??
