@@ -629,6 +629,7 @@ function linkedRun(miles: number, durationS = 3600): SessionActivity {
 /**
  * Plans kept in memory: approve makes the pending plan active, reject drops it. A switch of the
  * profile keeps the exercises; a hand mark completes the lifting session and undo plans it again.
+ * A move by hand puts the session of the active plan on its new day.
  */
 function plansWith(
   plans: Plans,
@@ -686,6 +687,18 @@ function plansWith(
     unmarkMobility: (sessionId) => {
       const changes = { state: "planned" as const, markedAt: null };
       current = changeMobility(current, sessionId, changes);
+      return Promise.resolve(current);
+    },
+    move: (sessionId, _fromOn, on) => {
+      const move = (plan: Plan | null): Plan | null =>
+        plan && {
+          ...plan,
+          sessions: plan.sessions.map((s) =>
+            s.id === sessionId ? { ...s, on } : s,
+          ),
+          lifts: plan.lifts.map((l) => (l.id === sessionId ? { ...l, on } : l)),
+        };
+      current = { active: move(current.active), pending: current.pending };
       return Promise.resolve(current);
     },
     ...overrides,
