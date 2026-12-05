@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -24,6 +25,7 @@ from run_app.health_signals import (
 from run_app.managers.garmin import GarminKeyStore
 from run_app.models import GarminResponse
 
+_LOG = logging.getLogger(__name__)
 HEALTH_SYNC_HOURS = 6
 """A health read is due this long after the last attempt, good or failed, so a rejected key
 does not call Garmin each poll."""
@@ -83,8 +85,9 @@ class HealthSignalsManager:
         self._now = now
 
     def sync(self) -> HealthSyncStatus:
-        """Read the health signals from Garmin. A failed read stores nothing but the attempt and
-        its error, so the stored values stay."""
+        """Read the health signals from Garmin. A failed Garmin read stores nothing but the attempt
+        and its error, so the stored values stay. When storing fails, the new values may already
+        be stored without their raw responses."""
         key = self._keys.load()
         if key is None:
             raise GarminNotConnectedError
@@ -105,6 +108,7 @@ class HealthSignalsManager:
             error = "Garmin is not reachable or sent health data the app cannot read."
         else:
             try:
+                self._warn_unread(fetched.unread, end)
                 self._store.upsert(fetched.values, started_at)
                 self._log.add_responses(fetched.responses)
             except DatabaseUnavailableError:
@@ -112,6 +116,14 @@ class HealthSignalsManager:
                 error = "The app could not store the health data."
         self._store.record(HealthSyncAttempt(started_at, self._now(), error))
         return self.status()
+
+    def _warn_unread(self, unread: Sequence[tuple[HealthSignal, str]], end: date) -> None:
+        """Warn for each signal with entries but no value that had values: a renamed key."""
+        if unread:
+            stored = self._store.values(end - timedelta(days=FIRST_SYNC_DAYS - 1), end)
+            for signal, endpoint in unread:
+                if signal in {value.signal for value in stored}:
+                    _LOG.warning("No %s value in the entries of %s", signal.value, endpoint)
 
     def poll(self) -> None:
         """Read when a key is stored and `HEALTH_SYNC_HOURS` have passed since the last attempt."""

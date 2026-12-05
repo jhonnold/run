@@ -27,7 +27,7 @@ from run_app.errors import (
     RequestRunningError,
     SessionNotFoundError,
 )
-from run_app.health_signals import HealthFetch, HealthValue
+from run_app.health_signals import HealthFetch, HealthSignal, HealthValue
 from run_app.hevy import (
     CustomTemplate,
     HevyFolder,
@@ -1809,6 +1809,7 @@ class FakeHealthSignalSource:
         self.values = values
         self.error = error
         self.windows: list[tuple[date, date]] = []
+        self.unread: tuple[tuple[HealthSignal, str], ...] = ()
 
     def fetch(self, api_key: str, start: date, end: date) -> HealthFetch:
         self.windows.append((start, end))
@@ -1816,7 +1817,7 @@ class FakeHealthSignalSource:
             raise self.error
         del api_key
         response = GarminResponse("/health", FakeClock.START, "{}")
-        return HealthFetch(responses=(response,), values=self.values)
+        return HealthFetch((response,), self.values, self.unread)
 
 
 class UnavailableResponseLog:

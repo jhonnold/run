@@ -1,3 +1,4 @@
+import logging
 import time
 from collections.abc import Iterator
 from datetime import date
@@ -186,3 +187,23 @@ def test_the_health_reads_and_the_activity_sync_keep_their_own_status(
     assert activity_sync.status() == synced
     assert health.status().state is HealthSyncState.FAILED
     assert health.status().last_synced_at is None
+
+
+def test_a_signal_with_entries_but_no_value_is_logged_when_it_had_values(
+    migrated_engine: Engine,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = FakeHealthSignalSource((HRV,))
+    clock = FakeClock()
+    manager = manager_with(migrated_engine, source, clock)
+    manager.sync()
+
+    source.values = ()
+    source.unread = ((HealthSignal.HRV, "/hrv"), (HealthSignal.SLEEP, "/sleep"))
+    clock.advance(minutes=60)
+    with caplog.at_level(logging.WARNING, logger="run_app.managers.health_signals"):
+        manager.sync()
+
+    assert [
+        r.getMessage() for r in caplog.records if r.name == "run_app.managers.health_signals"
+    ] == ["No hrv value in the entries of /hrv"]

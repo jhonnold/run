@@ -122,6 +122,9 @@ function handServer() {
   });
 }
 
+// The health spec has its own server and database, seeded with 120 days of health signals.
+const HEALTH_PORT = 8138;
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -142,6 +145,7 @@ export default defineConfig({
         "ask.spec.ts",
         "hand.spec.ts",
         "disrupt.spec.ts",
+        "health.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -205,6 +209,11 @@ export default defineConfig({
       testMatch: "disrupt.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(DISRUPT_PORT)}` },
     },
+    {
+      name: "health",
+      testMatch: "health.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(HEALTH_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -234,5 +243,6 @@ export default defineConfig({
       RUN_LINK_JOB: "0",
       RUN_HEVY_SEND: "off",
     }),
+    server(HEALTH_PORT, "fake", "seed_health.py", NO_ADJUST),
   ],
 });

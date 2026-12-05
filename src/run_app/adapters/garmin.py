@@ -14,7 +14,7 @@ from garmin_personal_api import (
 )
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
+from run_app.errors import GarminKeyRejectedError, GarminRequestRefusedError, GarminUnavailableError
 from run_app.models import (
     Activity,
     ActivityType,
@@ -30,6 +30,8 @@ DEFAULT_SPORT = "DEFAULT"
 PAGE_SIZE = 100
 MAX_PAGES = 50
 NOT_FOUND = 404
+KEY_REJECTED = frozenset({401, 403})
+TOO_MANY_REQUESTS = 429
 
 # Garmin activity types: "running" and its child types, and "strength_training".
 RUN_TYPE_KEYS = frozenset(
@@ -51,9 +53,10 @@ STRENGTH_TYPE_KEYS = frozenset({"strength_training"})
 def domain_error(error: Exception) -> Exception:
     """Translate a library or HTTP error into a domain error."""
     if isinstance(error, HttpError):
-        rejected = 400 <= error.status_code < 500 and error.status_code != 429  # noqa: PLR2004
-        if rejected:
+        if error.status_code in KEY_REJECTED:
             return GarminKeyRejectedError(error.status_code)
+        if 400 <= error.status_code < 500 and error.status_code != TOO_MANY_REQUESTS:  # noqa: PLR2004
+            return GarminRequestRefusedError(error.status_code)
     return GarminUnavailableError()
 
 

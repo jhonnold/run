@@ -29,7 +29,7 @@ from run_app.adapters.garmin import (
 )
 from run_app.adapters.garmin_health import GarminHealthSignalSource
 from run_app.adapters.health_signals_db import SqlHealthSignalStore
-from run_app.errors import GarminKeyRejectedError, GarminUnavailableError
+from run_app.errors import GarminKeyRejectedError, GarminRequestRefusedError, GarminUnavailableError
 from run_app.health_signals import HealthSignal, HealthSyncAttempt, HealthSyncHistory, HealthValue
 from run_app.models import (
     Activity,
@@ -213,9 +213,10 @@ def test_the_file_source_returns_none_when_garmin_has_no_file(
         ((401, "Unauthorized"), GarminKeyRejectedError),
         ((500, "Server error"), GarminUnavailableError),
         ((429, "Too many requests"), GarminUnavailableError),
+        ((400, "Bad request"), GarminRequestRefusedError),
         (requests.ConnectionError("no route"), GarminUnavailableError),
     ],
-    ids=["rejected", "server error", "rate limited", "connection error"],
+    ids=["rejected", "server error", "rate limited", "refused", "connection error"],
 )
 def test_a_failed_download_raises_a_domain_error(
     tmp_path: Path,
@@ -609,31 +610,51 @@ def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: P
         json.loads((HEALTH_FIXTURES / name).read_text()) for name in HEALTH_PATHS.values()
     ]
     assert {r.fetched_at for r in fetched.responses} == {FETCHED_AT}
+    assert fetched.unread == ()
 
 
 @pytest.mark.parametrize(
-    "bodies",
+    ("bodies", "unread"),
     [
-        {
-            "daily_summaries": '{"data": [{"calendarDate": "2026-12-01", "heartRate": null, '
-            '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}]}',
-            "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
-            "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
-            "vo2_max": '[{"cycling": null}]',
-            "weight": '{"dailyWeightSummaries": [{"summaryDate": "2026-12-01", '
-            '"latestWeight": null}, {"summaryDate": "2026-12-02"}]}',
-        },
-        {
-            "daily_summaries": '{"data": []}',
-            "hrv_summaries": '{"hrvSummaries": []}',
-            "sleep_summaries": "[]",
-            "vo2_max": "[]",
-            "weight": '{"dailyWeightSummaries": []}',
-        },
+        (
+            {
+                "daily_summaries": '{"data": [{"calendarDate": "2026-12-01", "heartRate": null, '
+                '"bodyBattery": {}, "movement": {"pushes": {}, "steps": null}}, '
+                '{"calendarDate": "2026-12-02", "stress": {"avgLevel": -1}, '
+                '"movement": {"steps": {"value": 0}}}]}',
+                "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
+                "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
+                "vo2_max": '[{"cycling": null}]',
+                "weight": '{"dailyWeightSummaries": [{"summaryDate": "2026-12-01", '
+                '"latestWeight": null}, {"summaryDate": "2026-12-02"}]}',
+            },
+            {
+                HealthSignal.RESTING_HR: "daily_summaries",
+                HealthSignal.BODY_BATTERY: "daily_summaries",
+                HealthSignal.STRESS: "daily_summaries",
+                HealthSignal.STEPS: "daily_summaries",
+                HealthSignal.HRV: "hrv_summaries",
+                HealthSignal.SLEEP: "sleep_summaries",
+            },
+        ),
+        (
+            {
+                "daily_summaries": '{"data": []}',
+                "hrv_summaries": '{"hrvSummaries": []}',
+                "sleep_summaries": "[]",
+                "vo2_max": "[]",
+                "weight": '{"dailyWeightSummaries": []}',
+            },
+            {},
+        ),
     ],
     ids=["no measurement", "no days"],
 )
-def test_a_day_with_no_measurement_gives_no_value(tmp_path: Path, bodies: dict[str, str]) -> None:
+def test_a_day_with_no_measurement_gives_no_value(
+    tmp_path: Path,
+    bodies: dict[str, str],
+    unread: dict[HealthSignal, str],
+) -> None:
     replies = {name: (200, body) for name, body in bodies.items()}
     transport = PathTransport(recorded_health(**replies))
 
@@ -643,6 +664,8 @@ def test_a_day_with_no_measurement_gives_no_value(tmp_path: Path, bodies: dict[s
     assert [json.loads(r.body) for r in fetched.responses[:5]] == [
         json.loads(body) for body in bodies.values()
     ]
+    assert {signal for signal, _ in fetched.unread} == unread.keys()
+    assert all(e.startswith(HEALTH_PATHS_BY_NAME[unread[s]]) for s, e in fetched.unread)
 
 
 def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) -> None:
@@ -661,15 +684,18 @@ def test_the_health_source_asks_for_at_most_28_days_at_a_time(tmp_path: Path) ->
     assert len(transport.calls()) == 5 * 3 + len(RAW_ENDPOINTS)
 
 
-DATE_KEYS = {
-    "daily_summaries": "calendarDate",
-    "hrv_summaries": "calendarDate",
-    "sleep_summaries": "calendarDate",
-    "vo2_max": "calendarDate",
-    "weight": "summaryDate",
-}
-"""The date key of each fixture. A value key may be missing on a day with no measurement, but a
-date key may not."""
+REQUIRED_KEYS = [
+    ("daily_summaries", "data"),
+    ("daily_summaries", "calendarDate"),
+    ("hrv_summaries", "hrvSummaries"),
+    ("hrv_summaries", "calendarDate"),
+    ("sleep_summaries", "calendarDate"),
+    ("vo2_max", "calendarDate"),
+    ("weight", "dailyWeightSummaries"),
+    ("weight", "summaryDate"),
+]
+"""The list key and the date key of each fixture. A value key may be missing on a day with no
+measurement, but a renamed list or date key must fail the read, not give no values."""
 
 
 def renamed(name: str, key: str) -> Reply:
@@ -683,7 +709,7 @@ def renamed(name: str, key: str) -> Reply:
         ({"hrv_summaries": (401, "Unauthorized")}, GarminKeyRejectedError),
         ({"weight": (503, "Unavailable")}, GarminUnavailableError),
         ({"sleep_summaries": requests.ConnectionError("no route")}, GarminUnavailableError),
-        *(({name: renamed(name, key)}, GarminUnavailableError) for name, key in DATE_KEYS.items()),
+        *(({name: renamed(name, key)}, GarminUnavailableError) for name, key in REQUIRED_KEYS),
         ({"vo2_max": (200, '{"not": "a list"}')}, GarminUnavailableError),
         ({"hrv_summaries": (200, "")}, GarminUnavailableError),
     ],
@@ -691,7 +717,7 @@ def renamed(name: str, key: str) -> Reply:
         "rejected",
         "unavailable",
         "connection error",
-        *(f"renamed date in {name}" for name in DATE_KEYS),
+        *(f"renamed {key} in {name}" for name, key in REQUIRED_KEYS),
         "other shape",
         "empty",
     ],

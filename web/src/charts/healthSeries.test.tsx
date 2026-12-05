@@ -14,7 +14,7 @@ function points(...values: (number | null)[]): HealthPoint[] {
   }));
 }
 
-const SCALE = { min: 0, max: 100 };
+const SCALE = { min: 0, max: 100, ticks: [] };
 
 describe("health chart series", () => {
   it("breaks the line at a day with no value", () => {
@@ -75,6 +75,23 @@ describe("HealthChart", () => {
       }),
     ).toBeInTheDocument();
     expect(container.querySelectorAll("circle")).toHaveLength(2);
+  });
+
+  it("draws no grid and no y-axis values when no day has a value", () => {
+    const { container } = render(
+      <HealthChart
+        signal="weight"
+        series={series(null, null, null)}
+        unit="kg"
+      />,
+    );
+
+    expect(container.querySelectorAll(".run-charts__grid")).toHaveLength(0);
+    expect(
+      [...container.querySelectorAll(".run-charts__tick")].map(
+        (tick) => tick.textContent,
+      ),
+    ).toEqual(["Dec 1", "Dec 2", "Dec 3"]);
   });
 
   it("leaves the gap count out when every day has a value", () => {

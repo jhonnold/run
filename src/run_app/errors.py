@@ -19,6 +19,14 @@ class GarminUnavailableError(Exception):
     """Garmin could not be reached or did not answer as expected."""
 
 
+class GarminRequestRefusedError(GarminUnavailableError):
+    """Garmin refused a request for another reason than the key, for example its date range."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Garmin refused the request with status {status_code}")
+        self.status_code = status_code
+
+
 class ExpiryDateInPastError(Exception):
     """The expiry date of a key is before today."""
 
