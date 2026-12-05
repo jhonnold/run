@@ -5273,6 +5273,55 @@ describe("Adjustments", () => {
       ).not.toBeInTheDocument();
     });
 
+    it("offers no undo of a review, and keeps an undo under the trigger of its adjustment", async () => {
+      const next = { nextAt: "2026-12-13T20:00:00Z", waitingForPlan: false };
+      renderAt("/adjustments", {
+        adjustments: logWith(
+          { ...REVIEW, id: 20 },
+          UNDO_ROW,
+          { ...UNDOABLE, status: "undone", undoable: false },
+          { ...APPLIED, undoable: true },
+        ),
+        weeklyReview: () => Promise.resolve(next),
+      });
+      const shown = async (): Promise<(string | null)[]> =>
+        within(await table())
+          .getAllByRole("row")
+          .slice(1)
+          .map((tr) => tr.querySelectorAll("td")[2]?.textContent ?? null);
+
+      expect(
+        await screen.findByText("Next weekly review: Sun, Dec 13 · 8:00 PM"),
+      ).toBeInTheDocument();
+      const log = await table();
+      expect(
+        within(log)
+          .getAllByRole("button", { name: /^Undo/ })
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Undo Missed threshold run · Wed Dec 2"]);
+      expect(
+        within(row(log, /Weekly review/)).queryByRole("button"),
+      ).toBeNull();
+      expect(row(log, /MAJOR Undo · Partial long run/)).toHaveTextContent(
+        "Applied",
+      );
+      expect(row(log, /MAJOR Partial long run/)).toHaveTextContent("Undone");
+
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "session" },
+      });
+      expect((await shown()).map((text) => text?.split(" · Wed")[0])).toEqual([
+        "Undo · Partial long run",
+        "Partial long run",
+        "Missed threshold run",
+      ]);
+      fireEvent.change(screen.getByLabelText("Trigger"), {
+        target: { value: "review" },
+      });
+      expect(await shown()).toHaveLength(1);
+      expect(row(await table(), /Weekly review/)).toBeInTheDocument();
+    });
+
     it("shows the time of the next weekly review, or why it waits", async () => {
       const next = { nextAt: "2026-12-13T20:00:00Z", waitingForPlan: false };
       renderAt("/adjustments", { weeklyReview: () => Promise.resolve(next) });
