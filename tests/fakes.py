@@ -433,6 +433,18 @@ class FakeWindowProposer:
         return answer
 
 
+class FakeDuringWindowProposer(FakeWindowProposer):
+    """Run `during` at each call before the answer, as if it happened while Claude answers."""
+
+    def __init__(self, during: Callable[[], object], *answers: WindowProposal | Exception) -> None:
+        super().__init__(*answers)
+        self._during = during
+
+    def propose_window(self, request: WindowRequest) -> WindowProposal:
+        self._during()
+        return super().propose_window(request)
+
+
 class FakePlanBuildStore:
     def __init__(self) -> None:
         self.builds: dict[int, PlanBuild] = {}
@@ -1057,6 +1069,7 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
         *,
         added: Proposal,
         reason: str,
+        first_week: int | None = None,
     ) -> None:
         plan = self._plans.get(plan_id)
         row = self.rows.get(adjustment_id)
@@ -1069,7 +1082,8 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             or row.status is not AdjustmentStatus.RUNNING
         ):
             raise PlanChangedError
-        entering = range((plan.detail_through or DETAIL_WEEKS) + 1, detail_through + 1)
+        first = max(first_week or 0, (plan.detail_through or DETAIL_WEEKS) + 1)
+        entering = range(first, detail_through + 1)
 
         def entered(s: RunSession | LiftingSession) -> bool:
             return week_of(plan.starts_on, s.on) in entering

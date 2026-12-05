@@ -1,34 +1,71 @@
 import logging
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
-from run_app.managers.plans import PaceZoneSource
+from run_app.adjustments import added_failures
+from run_app.baseline import effective_values
+from run_app.errors import (
+    ClaudeNotLoggedInError,
+    ClaudeUnavailableError,
+    InvalidProposalError,
+    PlanChangedError,
+)
+from run_app.managers.plans import (
+    NOT_LOGGED_IN,
+    BaselineSource,
+    PaceZoneSource,
+    SettingsSource,
+    guardrail_context,
+    runner_request,
+)
 from run_app.models import (
     Activity,
     AdjustmentKind,
     AdjustmentStatus,
     BuildState,
+    Guardrail,
+    GuardrailFailure,
     PaceZones,
     Plan,
     PlanBuild,
     PlanKind,
+    Proposal,
     TriggerFacts,
     TriggerKind,
 )
-from run_app.plan import week_of
+from run_app.plan import MAX_TRIES, merged, split_at, week_of
 from run_app.weekly_review import (
     WeekScore,
+    WindowProposal,
+    WindowRequest,
+    entering_weeks,
     review_key,
     reviewed_monday,
     week_score,
 )
 
 SCORED = "The weekly review scored the week."
+NOTHING_ENTERS = "The detail window already holds every week to the event."
+NO_BASELINE = "Enter your baseline first."
+NO_VALID_WINDOW = f"No valid detail window after {MAX_TRIES} tries. The plan did not change."
+PLAN_CHANGED = "The plan changed during the weekly review. Nothing changed."
 UNEXPECTED = "Something went wrong during the weekly review. Nothing changed."
 
 logger = logging.getLogger(__name__)
+
+
+class WindowProposer(Protocol):
+    def propose_window(self, request: WindowRequest) -> WindowProposal:
+        """Ask Claude for the sessions of the weeks that enter the detail window.
+
+        Raise `InvalidProposalError` when the answer does not fit the schema,
+        `ClaudeNotLoggedInError` when the CLI has no login, and `ClaudeUnavailableError` when
+        Claude cannot answer.
+        """
+        ...
 
 
 class ReviewStore(Protocol):
@@ -54,6 +91,25 @@ class ReviewStore(Protocol):
         reason: str,
         kind: AdjustmentKind | None = None,
     ) -> None: ...
+
+    def add_try(self, adjustment_id: int, failures: Sequence[GuardrailFailure]) -> None:
+        """Count one more call to Claude, and keep the failures of its answer."""
+        ...
+
+    def extend(  # noqa: PLR0913 - the row, the plan, its window before and after, and the result
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        detail_through_before: int | None,
+        detail_through: int,
+        *,
+        added: Proposal,
+        reason: str,
+        first_week: int | None = None,
+    ) -> None:
+        """Add the sessions to the active event plan in place, move its window, and log the
+        review as applied. Raise `PlanChangedError`, and write nothing, when the plan changed."""
+        ...
 
 
 class PlanSource(Protocol):
@@ -82,20 +138,26 @@ class WeeklyReviewManager:
 
     def __init__(  # noqa: PLR0913 - a review reads from each of them
         self,
+        window: WindowProposer,
         store: ReviewStore,
         plans: PlanSource,
         *,
         builds: BuildSource,
         activities: ActivityList,
+        baseline: BaselineSource,
         zones: PaceZoneSource,
+        settings: SettingsSource,
         local_now: Callable[[], datetime],
         now: Callable[[], datetime],
     ) -> None:
+        self._window = window
         self._store = store
         self._plans = plans
         self._builds = builds
         self._activities = activities
+        self._baseline = baseline
         self._zones = zones
+        self._settings = settings
         self._local_now = local_now
         self._now = now
         self._lock = threading.Lock()
@@ -138,8 +200,81 @@ class WeeklyReviewManager:
                 self._store.finish(review_id, AdjustmentStatus.FAILED, UNEXPECTED)
 
     def _review(self, review_id: int, plan: Plan, zones: PaceZones, score: WeekScore) -> None:
-        del plan, zones, score
-        self._store.finish(review_id, AdjustmentStatus.SKIPPED, SCORED)
+        if plan.event is None:
+            self._store.finish(review_id, AdjustmentStatus.SKIPPED, SCORED)
+            return
+        self._extend(review_id, plan, zones, score)
+
+    def _extend(self, review_id: int, plan: Plan, zones: PaceZones, score: WeekScore) -> None:
+        """Claude gives the sessions of the weeks that enter the detail window, 3 tries at most.
+        Only the guardrail failures that they add count. A result that passes applies in place,
+        with no approval."""
+        weeks = tuple(entering_weeks(plan, score.week))
+        values = effective_values(self._baseline.baseline())
+        if not weeks:
+            self._store.finish(review_id, AdjustmentStatus.SKIPPED, NOTHING_ENTERS)
+            return
+        if values is None:
+            self._store.finish(review_id, AdjustmentStatus.FAILED, NO_BASELINE)
+            return
+        # The baseline weekly volume of the plan's build, as the guardrails read it.
+        values = replace(values, weekly_distance_m=plan.baseline_weekly_m)
+        count = len(plan.weeks)
+        runner = runner_request(self._settings, plan.event, plan.starts_on, count, zones, values)
+        request = WindowRequest(runner, plan, weeks, score)
+        # From the week before the first entering week, so that a failure across it counts.
+        context = guardrail_context(
+            self._settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            first_week=weeks[0] - 1,
+            detail_through=weeks[-1],
+        )
+        before = Proposal(plan.weeks, plan.sessions, plan.lifts)
+        kept, rest = split_at(plan, weeks[0])
+        for _ in range(MAX_TRIES):
+            try:
+                answer = self._window.propose_window(request)
+            except InvalidProposalError as error:
+                failures = (GuardrailFailure(Guardrail.PROPOSAL_SHAPE, str(error)),)
+            except (ClaudeNotLoggedInError, ClaudeUnavailableError) as error:
+                # No retry: the week's review is over, and the next review catches up.
+                self._store.add_try(review_id, ())
+                message = NOT_LOGGED_IN if isinstance(error, ClaudeNotLoggedInError) else str(error)
+                self._store.finish(review_id, AdjustmentStatus.FAILED, message)
+                return
+            else:
+                sessions = tuple(sorted((*rest.sessions, *answer.sessions), key=lambda s: s.on))
+                lifts = (*rest.lifts, *answer.lifts)
+                after = merged(kept, Proposal(rest.weeks, sessions, lifts))
+                failures = added_failures(before, after, context)
+                if not failures:
+                    self._store.add_try(review_id, ())
+                    self._apply(review_id, plan, weeks, answer)
+                    return
+                request = replace(request, previous=answer)
+            self._store.add_try(review_id, failures)
+            request = replace(request, failures=failures)
+        self._store.finish(review_id, AdjustmentStatus.FAILED, NO_VALID_WINDOW)
+
+    def _apply(
+        self, review_id: int, plan: Plan, weeks: tuple[int, ...], answer: WindowProposal
+    ) -> None:
+        added = Proposal((), answer.sessions, answer.lifts)
+        try:
+            self._store.extend(
+                review_id,
+                plan.id,
+                plan.detail_through,
+                weeks[-1],
+                added=added,
+                reason=answer.reason,
+                first_week=weeks[0],
+            )
+        except PlanChangedError:
+            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
 
 
 def _reviewable(plan: Plan | None, monday: date) -> bool:

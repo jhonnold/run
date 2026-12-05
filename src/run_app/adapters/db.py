@@ -1914,10 +1914,13 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         *,
         added: Proposal,
         reason: str,
+        first_week: int | None = None,
     ) -> None:
         """Add the sessions of the weeks that enter the detail window to the active event plan in
         place, move its window to `detail_through`, and log the review as applied and minor, in
-        one transaction. The sessions of the other weeks stay as they are, with their ids.
+        one transaction. The sessions of the other weeks stay as they are, with their ids. The
+        entering weeks start after the window, or at `first_week` when it is later: a week
+        between may hold the sessions that a rebuild kept.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active event plan,
         its window is not `detail_through_before` any more, a build runs, the review is not
@@ -1946,7 +1949,8 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     or review.status != AdjustmentStatus.RUNNING.value
                 ):
                     raise PlanChangedError
-                entering = range((plan.detail_through or DETAIL_WEEKS) + 1, detail_through + 1)
+                first = max(first_week or 0, (plan.detail_through or DETAIL_WEEKS) + 1)
+                entering = range(first, detail_through + 1)
                 weeks = {
                     w.number: w
                     for w in session.scalars(

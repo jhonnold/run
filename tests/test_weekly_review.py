@@ -9,14 +9,26 @@ from sqlalchemy import Engine
 from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReviewStore
 from run_app.adjustments import added_failures
+from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.guardrail_limits import weekly_aims
 from run_app.guardrails import check
 from run_app.lifting import FULL_GYM, suggest
+from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.weekly_review import WeeklyReviewManager
+from run_app.managers.plans import NOT_LOGGED_IN
+from run_app.managers.settings import SettingsManager
+from run_app.managers.weekly_review import (
+    NO_BASELINE,
+    NO_VALID_WINDOW,
+    NOTHING_ENTERS,
+    PLAN_CHANGED,
+    UNEXPECTED,
+    WeeklyReviewManager,
+)
 from run_app.models import (
     Activity,
     ActivityType,
+    AdjustmentKind,
     AdjustmentStatus,
     BaselineCorrections,
     BaselineValues,
@@ -33,6 +45,7 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
     Result,
+    RunSession,
     RunType,
     SessionState,
     TriggerFacts,
@@ -43,6 +56,7 @@ from run_app.models import (
 from run_app.pace_zones import pace_zones
 from run_app.plan import (
     MAINTENANCE_WEEKS,
+    MAX_TRIES,
     maintenance_weeks,
     merged,
     split_at,
@@ -65,6 +79,7 @@ from run_app.weekly_review import (
 )
 from tests.fakes import (
     FakeActivityLookup,
+    FakeDuringWindowProposer,
     FakePlanBuildStore,
     FakePlanStore,
     FakeProposer,
@@ -688,11 +703,14 @@ class Weekly:
             return self.local_now.date()
 
         return WeeklyReviewManager(
+            self.window,
             self.store,
             self.plans,
             builds=self.builds,
             activities=self.activities,
+            baseline=BaselineManager(FakeActivityLookup(), self.settings, today),
             zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: NOW),
+            settings=SettingsManager(self.settings),
             local_now=lambda: self.local_now,
             now=lambda: NOW,
         )
@@ -861,3 +879,236 @@ def test_a_review_running_at_a_restart_fails_and_its_week_is_not_reviewed_again(
     (row,) = weekly.store.list()
     assert row.status is AdjustmentStatus.FAILED
     assert (weekly.window.requests, weekly.proposer.requests) == ([], [])
+
+
+# The manager: an event plan's detail window.
+
+
+def _answer(weeks: tuple[int, ...], plan: Plan | None = None) -> WindowProposal:
+    """The fake's sessions for the weeks of the half marathon plan."""
+    built, runner, _ = _event_plan_built(HALF, TEMPLATE, ZONES)
+    request = WindowRequest(runner, plan or built, weeks, _score(weeks[0] - 2))
+    return GeneratedProposer().propose_window(request)
+
+
+def _new(active: Plan, plan: Plan) -> list[RunSession]:
+    """The runs of the active plan that the plan before did not hold, with no id."""
+    old = {s.id for s in plan.sessions}
+    return [replace(s, id=None) for s in active.sessions if s.id not in old]
+
+
+def _by_day(answer: WindowProposal) -> list[RunSession]:
+    return sorted(answer.sessions, key=lambda s: s.on)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_the_review_adds_the_2_weeks_that_follow_to_the_window_with_no_approval(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine if sql else None)
+    plan = _stored(stores, _half_plan())
+    answer = _answer((3, 4))
+    weekly = Weekly(stores)
+    logs: list[tuple[AdjustmentStatus, ...]] = []
+    weekly.window = FakeDuringWindowProposer(
+        lambda: logs.append(tuple(row.status for row in weekly.store.list())), answer
+    )
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    # The row with the week's key was stored before the call.
+    assert logs == [(AdjustmentStatus.RUNNING,)]
+    assert [request.weeks for request in weekly.window.requests] == [(3, 4)]
+    active = weekly.plans.active()
+    assert active is not None
+    assert (active.id, active.detail_through, weekly.plans.pending()) == (plan.id, 4, None)
+    assert [s for s in active.sessions if s.on < day(3, 0)] == list(plan.sessions)
+    assert _new(active, plan) == _by_day(answer)
+    (row,) = weekly.store.list()
+    assert (row.status, row.kind, row.tries, row.reason) == (
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        1,
+        answer.reason,
+    )
+    if sql:
+        # The review's call counts with the plan builds' calls.
+        assert SqlPlanBuildStore(migrated_engine).calls_since(NOW - timedelta(days=7)) == 1
+
+
+def test_after_downtime_one_review_adds_the_2_weeks_after_the_latest_week() -> None:
+    stores = _stores(None)
+    plan = _stored(stores, _half_plan())
+    answer = _answer((7, 8))
+    weekly = Weekly(stores, windows=[answer], local_now=_at(day(7, 2), 9))
+
+    weekly.manager.review()
+
+    assert [request.weeks for request in weekly.window.requests] == [(7, 8)]
+    active = weekly.plans.active()
+    assert active is not None
+    assert active.detail_through == 8
+    assert _new(active, plan) == _by_day(answer)
+    assert [row.trigger_on for row in weekly.store.list()] == [day(6, 6)]
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_week_that_a_rebuild_kept_does_not_stop_the_review(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    """Approved in week 3, a rebuild with the window of week 2 keeps week 3's sessions from the
+    active plan. The next review adds weeks 4 and 5."""
+    stores = _stores(migrated_engine if sql else None)
+    week_3 = _answer((3,))
+    plan = _half_plan()
+    plan = _stored(stores, replace(plan, sessions=(*plan.sessions, *week_3.sessions)))
+    answer = _answer((4, 5), replace(plan, detail_through=3))
+    weekly = Weekly(stores, windows=[answer], local_now=_at(day(3, 6), 20))
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    assert (active.detail_through, weekly.store.list()[0].status) == (5, AdjustmentStatus.APPLIED)
+    assert _new(active, plan) == _by_day(answer)
+
+
+def _broken(answer: WindowProposal) -> WindowProposal:
+    """The answer with its first run 3 times as long."""
+    first, *rest = answer.sessions
+    return replace(answer, sessions=(replace(first, distance_m=first.distance_m * 3), *rest))
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize(
+    ("answers", "reason", "tries"),
+    [
+        (
+            [
+                InvalidProposalError("No reason."),
+                _broken(_answer((3, 4))),
+                _broken(_answer((3, 4))),
+            ],
+            NO_VALID_WINDOW,
+            3,
+        ),
+        ([ClaudeUnavailableError("Claude is busy.")], "Claude is busy.", 1),
+        ([ClaudeNotLoggedInError()], NOT_LOGGED_IN, 1),
+        ([], UNEXPECTED, 0),
+    ],
+    ids=["3 invalid tries", "unavailable", "not logged in", "unexpected"],
+)
+def test_a_failed_review_leaves_the_plan_as_it_was_and_is_not_tried_again(
+    migrated_engine: Engine,
+    answers: list[WindowProposal | Exception],
+    reason: str,
+    tries: int,
+    *,
+    sql: bool,
+) -> None:
+    stores = _stores(migrated_engine if sql else None)
+    plan = _stored(stores, _half_plan())
+    weekly = Weekly(stores, windows=answers)
+
+    weekly.manager.review()
+    weekly.restart().review()
+
+    assert weekly.plans.active() == plan
+    (row,) = weekly.store.list()
+    assert (row.status, row.kind, row.reason, row.tries) == (
+        AdjustmentStatus.FAILED,
+        None,
+        reason,
+        tries,
+    )
+    # One call at most, also before an unexpected error, and none at the second review.
+    assert len(weekly.window.requests) == max(tries, 1)
+    if tries == MAX_TRIES:
+        assert [t.number for t in row.failures] == [1, 2, 3]
+        assert row.failures[0].failures[0].guardrail is Guardrail.PROPOSAL_SHAPE
+
+
+def test_a_hard_day_across_the_first_entering_week_is_a_failed_try() -> None:
+    """A threshold run on Sunday of week 2, the reviewed week, then Claude's threshold run on
+    Monday of week 3: hard days in a row. The second answer passes."""
+    plan = _half_plan()
+    sunday = next(s for s in plan.sessions if s.on == day(2, 6))
+    hard = replace(sunday, run_type=RunType.THRESHOLD)
+    plan = replace(plan, sessions=tuple(hard if s is sunday else s for s in plan.sessions))
+    answer = _answer((3, 4))
+    first, *rest = _by_day(answer)
+    monday = replace(first, on=day(3, 0), run_type=RunType.THRESHOLD)
+    weekly = Weekly(_stores(None), windows=[replace(answer, sessions=(monday, *rest)), answer])
+    _stored((weekly.builds, weekly.plans, weekly.store), plan)
+
+    weekly.manager.review()
+
+    (row,) = weekly.store.list()
+    assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 2)
+    assert Guardrail.HARD_DAYS in {f.guardrail for f in row.failures[0].failures}
+
+
+def test_the_review_after_a_failed_one_adds_every_week_that_has_not_entered() -> None:
+    stores = _stores(None)
+    _stored(stores, _half_plan())
+    answer = _answer((4, 5))
+    weekly = Weekly(stores, windows=[ClaudeUnavailableError("Claude is busy."), answer])
+    weekly.manager.review()
+
+    weekly.local_now = _at(day(3, 6), 20)
+    weekly.manager.review()
+
+    assert [request.weeks for request in weekly.window.requests] == [(3, 4), (4, 5)]
+    active = weekly.plans.active()
+    assert active is not None
+    assert active.detail_through == 5
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_plan_that_changed_while_claude_answered_stays_as_it_changed(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine if sql else None)
+    plan = _stored(stores, _half_plan())
+    weekly = Weekly(stores)
+    changed: list[Plan] = []
+    weekly.window = FakeDuringWindowProposer(
+        lambda: changed.append(_stored(stores, plan)), _answer((3, 4))
+    )
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    assert weekly.plans.active() == changed[0]
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+
+
+def _window_to_the_event(weekly: Weekly) -> None:
+    _stored((weekly.builds, weekly.plans, weekly.store), replace(_half_plan(), detail_through=16))
+
+
+def _no_baseline(weekly: Weekly) -> None:
+    weekly.settings.baseline = None
+    _stored((weekly.builds, weekly.plans, weekly.store), _half_plan())
+
+
+@pytest.mark.parametrize(
+    ("given", "status", "reason"),
+    [
+        (_window_to_the_event, AdjustmentStatus.SKIPPED, NOTHING_ENTERS),
+        (_no_baseline, AdjustmentStatus.FAILED, NO_BASELINE),
+    ],
+)
+def test_a_review_with_nothing_to_ask_makes_no_call(
+    given: Callable[[Weekly], None], status: AdjustmentStatus, reason: str
+) -> None:
+    weekly = Weekly(_stores(None), local_now=_at(day(15, 6), 20))
+    given(weekly)
+
+    weekly.manager.review()
+
+    (row,) = weekly.store.list()
+    assert (row.status, row.reason, row.tries, weekly.window.requests) == (status, reason, 0, [])
+    assert row.facts is not None
