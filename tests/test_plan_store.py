@@ -47,6 +47,7 @@ from run_app.errors import (
 from run_app.managers.adjustments import BUSY
 from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.links import LinkManager
+from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
@@ -70,7 +71,6 @@ from run_app.models import (
     MajorRule,
     PaceCheck,
     PaceZoneName,
-    PaceZones,
     Plan,
     PlanKind,
     PlanState,
@@ -101,6 +101,7 @@ from tests.fakes import (
     FakeDisruptionStore,
     FakePlanBuildStore,
     FakePlanStore,
+    FakeResultStore,
     FakeSettingsStore,
     FakeWeeklyReviewStore,
     a_run,
@@ -120,6 +121,7 @@ from tests.plans import (
     maintenance_plan,
     race,
 )
+from tests.test_disruptions import HALF_RESULT
 
 if TYPE_CHECKING:
     from run_app.managers.plans import PlanBuildStore
@@ -2543,11 +2545,6 @@ def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_complet
     assert _active(plans).sessions[1].state is SessionState.SKIPPED
 
 
-class _Zones:
-    def current(self) -> PaceZones:
-        return ZONES
-
-
 def test_an_edit_of_a_started_disruption_never_writes_its_past_days(
     migrated_engine: Engine,
 ) -> None:
@@ -2559,7 +2556,9 @@ def test_an_edit_of_a_started_disruption_never_writes_its_past_days(
         store,
         plans,
         builds=builds,
-        zones=_Zones(),
+        zones=PaceZoneManager(
+            FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: BEFORE_WEEK_1, lambda: AT
+        ),
         settings=SettingsManager(settings),
         today=lambda: today[0],
         now=lambda: AT,
