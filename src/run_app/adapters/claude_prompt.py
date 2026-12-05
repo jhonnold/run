@@ -55,6 +55,7 @@ from run_app.plan import (
     maintenance_weeks,
     week_count,
     week_of,
+    window_end,
 )
 from run_app.units import METERS_PER_KM, kg_per, meters_per
 
@@ -124,14 +125,14 @@ def _lifts_schema(weeks: list[JsonValue]) -> dict[str, JsonValue]:
     }
 
 
-def event_schema(first_week: int) -> dict[str, JsonValue]:
+def event_schema(first_week: int, last_week: int = DETAIL_WEEKS) -> dict[str, JsonValue]:
     """The JSON schema of Claude's answer for an event plan: the skeleton weeks from
-    `first_week`, and the sessions and lifts of the detail weeks from it. Distances and loads
-    are in the runner's units.
+    `first_week`, and the sessions and lifts of the detail window from it to `last_week`.
+    Distances and loads are in the runner's units.
 
     The exercise key may be any of the catalog: a guardrail checks the exercise list.
     """
-    detail: list[JsonValue] = list(range(first_week, DETAIL_WEEKS + 1))
+    detail: list[JsonValue] = list(range(first_week, last_week + 1))
     none: dict[str, JsonValue] = {"type": "array", "maxItems": 0}
     return {
         "type": "object",
@@ -192,7 +193,7 @@ class WeekBody(BaseModel):
 class SessionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    week: int = Field(ge=1, le=DETAIL_WEEKS)
+    week: int = Field(ge=1, le=MAX_PLAN_WEEKS)
     weekday: Weekday
     run_type: RunType
     distance: float = Field(gt=0)
@@ -220,7 +221,7 @@ class LiftExerciseBody(BaseModel):
 class LiftBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    week: int = Field(ge=1, le=DETAIL_WEEKS)
+    week: int = Field(ge=1, le=MAX_PLAN_WEEKS)
     weekday: Weekday
     description: str = Field(max_length=DESCRIPTION_MAX)
     exercises: list[LiftExerciseBody] = Field(min_length=1, max_length=MAX_EXERCISES)
@@ -261,17 +262,27 @@ def _on(starts_on: date, week: int, weekday: Weekday) -> date:
     return _monday(starts_on, week) + timedelta(days=list(Weekday).index(weekday))
 
 
-def parse_proposal(
-    data: object, starts_on: date, unit: DistanceUnit, weight: WeightUnit, first_week: int = 1
+def parse_proposal(  # noqa: PLR0913 - the answer, the plan's values and its weeks by keyword
+    data: object,
+    starts_on: date,
+    unit: DistanceUnit,
+    weight: WeightUnit,
+    first_week: int = 1,
+    *,
+    last_week: int = DETAIL_WEEKS,
 ) -> Proposal:
     """Turn Claude's answer into a proposal in meters and kilograms, with dates and pace zones
-    from code. A rebuild has no week before `first_week`."""
+    from code. A rebuild has no week before `first_week`, and no session after `last_week`, the
+    end of the detail window."""
     try:
         body = ProposalBody.model_validate(data)
     except ValidationError as error:
         raise InvalidProposalError(str(error)) from error
     if any(item.week < first_week for item in (*body.weeks, *body.sessions, *body.lifts)):
         msg = f"Weeks before week {first_week} have started: give weeks from week {first_week}."
+        raise InvalidProposalError(msg)
+    if any(item.week > last_week for item in (*body.sessions, *body.lifts)):
+        msg = f"Only weeks to week {last_week} have sessions: give none after it."
         raise InvalidProposalError(msg)
     meters = meters_per(unit)
     weeks = tuple(
@@ -450,12 +461,11 @@ def system_prompt() -> str:
 
 Give a skeleton week for every week from the first week asked for to the event week: its \
 phase (base, build, peak or taper), its volume, its long run and its lifting load (lift_sets: the \
-sets of its lifting sessions). Give run sessions only for the weeks asked for up to week \
-{DETAIL_WEEKS}, each with a short description such as "6 x 800 m". Distances are in the runner's \
-unit.
+sets of its lifting sessions). Give run sessions only for the weeks of the detail window that \
+the user prompt names, each with a short description such as "6 x 800 m". Distances are in the \
+runner's unit.
 
-Give one lifting session on each lifting day of the weeks asked for up to week {DETAIL_WEEKS}, \
-{_EXERCISE_LIST}
+Give one lifting session on each lifting day of those weeks, {_EXERCISE_LIST}
 
 The plan must pass every one of these rules:
 {_WEEKLY_INCREASE}
@@ -472,11 +482,10 @@ week is at most {_percent(TAPER_WEEK_MAX)} of the week before.
 {_DISRUPTIONS}
 - Skeleton weeks: one skeleton week for each week from the first week asked for to the event \
 week.
-- Detail window: sessions only in the weeks asked for up to week {DETAIL_WEEKS}, and each of them \
-has sessions.
+- Detail window: sessions only in the weeks of the detail window that the user prompt names, and \
+each of them has sessions.
 {_TEMPLATE_DAYS}
-- Long run day: each week asked for up to week {DETAIL_WEEKS} has one long run, on the long run \
-day.
+- Long run day: each week of the detail window has one long run, on the long run day.
 {_SESSION_LENGTH}
 - Volume match: the sessions of a week add up to its volume, ±{_percent(VOLUME_MATCH)}. Its long \
 run session is its skeleton long run, ±{_percent(LONG_RUN_MATCH)}. The sets of its lifting \
@@ -607,9 +616,10 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
         if baseline > 0 and first == 1
         else _kept_weeks(request)
     )
+    last = window_end(event, request.detail_through)
     sessions = (
-        f"sessions for weeks {first} to {DETAIL_WEEKS} only"
-        if first <= DETAIL_WEEKS
+        f"sessions for weeks {first} to {last} only"
+        if first <= last
         else "no sessions or lifting sessions"
     )
     return f"""Goal event: {event.name}, {distance_text(event.distance_m, unit)} on \

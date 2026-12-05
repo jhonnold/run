@@ -53,6 +53,7 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
 )
+from run_app.plan import window_end
 
 MAX_TURNS = 4
 """The CLI answers through an internal structured output tool, which takes 2 turns."""
@@ -81,9 +82,11 @@ class ClaudeProposer:
             schema = maintenance_schema(request.first_week)
             answer = self._ask(user_prompt(request), maintenance_system_prompt(), schema)
             return parse_maintenance(answer, request)
-        first = request.first_week
-        answer = self._ask(user_prompt(request), system_prompt(), event_schema(first))
-        return parse_proposal(answer, request.starts_on, request.unit, request.weight, first)
+        first, last = request.first_week, window_end(request.event, request.detail_through)
+        answer = self._ask(user_prompt(request), system_prompt(), event_schema(first, last))
+        return parse_proposal(
+            answer, request.starts_on, request.unit, request.weight, first, last_week=last
+        )
 
     def propose_lift(self, request: LiftRequest) -> LiftingSession:
         answer = self._ask(lift_user_prompt(request), lift_system_prompt(), LIFT_SCHEMA)

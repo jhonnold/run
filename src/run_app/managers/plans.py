@@ -362,6 +362,7 @@ class PlanManager:
             request.zones,
             weekly_target_m=request.weekly_target_m,
             first_week=request.first_week,
+            detail_through=request.detail_through,
         )
         for _ in range(MAX_TRIES):
             try:
@@ -393,7 +394,14 @@ class PlanManager:
         self._builds.add_try(build_id, ())
         at = self._now()
         baseline_m = request.baseline.weekly_distance_m
-        plan = self._plans.add_pending(build_id, proposal, request.starts_on, baseline_m, at)
+        plan = self._plans.add_pending(
+            build_id,
+            proposal,
+            request.starts_on,
+            baseline_m,
+            at,
+            detail_through=request.detail_through,
+        )
         self._builds.finish(build_id, BuildState.READY, at, plan_id=plan.id)
 
     def latest_build(self) -> PlanBuild | None:
@@ -528,16 +536,18 @@ class PlanManager:
         return self._runner_request(event, starts_on, weeks, zones, values)
 
     def _event_rebuild_request(self, event: Event, base: Plan) -> ProposalRequest:
-        """A rebuild of the `base` event plan's weeks that have not started, with its start and
-        its baseline weekly volume. The plan length runs to the event's week, which an edit may
-        move."""
+        """A rebuild of the `base` event plan's weeks that have not started, with its start, its
+        baseline weekly volume and its detail window. The plan length runs to the event's week,
+        which an edit may move."""
         zones, values, _ = self._inputs()
         first = first_open_week(base.starts_on, self._today())
         values = replace(values, weekly_distance_m=base.baseline_weekly_m)
         weeks = week_count(base.starts_on, event.run_on)
         request = self._runner_request(event, base.starts_on, weeks, zones, values)
         kept = split_at(base, first)[0] if first > 1 else None
-        return replace(request, first_week=first, kept=kept)
+        # An edit that moves the event earlier shortens the plan, and the window with it.
+        window = None if base.detail_through is None else min(base.detail_through, weeks)
+        return replace(request, first_week=first, kept=kept, detail_through=window)
 
     def _maintenance_request(
         self, weekly_target_m: float, base: Plan | None, *, starts_on: date | None = None
@@ -595,21 +605,31 @@ class PlanManager:
         zones: PaceZones,
         baseline: BaselineValues,
     ) -> ProposalRequest:
-        """The request with the runner's units, weekly template, exercise list and gear."""
-        settings = self._settings
-        units = settings.units()
-        return ProposalRequest(
-            event,
-            starts_on,
-            weeks,
-            units.distance,
-            baseline,
-            zones,
-            settings.weekly_template(),
-            weight=units.weight,
-            exercises=home_exercises(settings),
-            gear=gear_names(settings.home_gym()),
-        )
+        return runner_request(self._settings, event, starts_on, weeks, zones, baseline)
+
+
+def runner_request(  # noqa: PLR0913, PLR0917 - the plan's values and the runner's settings
+    settings: SettingsSource,
+    event: Event | None,
+    starts_on: date,
+    weeks: int,
+    zones: PaceZones,
+    baseline: BaselineValues,
+) -> ProposalRequest:
+    """The request with the runner's units, weekly template, exercise list and gear."""
+    units = settings.units()
+    return ProposalRequest(
+        event,
+        starts_on,
+        weeks,
+        units.distance,
+        baseline,
+        zones,
+        settings.weekly_template(),
+        weight=units.weight,
+        exercises=home_exercises(settings),
+        gear=gear_names(settings.home_gym()),
+    )
 
 
 def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails check against

@@ -1057,6 +1057,9 @@ class ProposalRequest:
     weekly_target_m: float | None = None
     first_week: int = 1
     kept: Proposal | None = None
+    detail_through: int | None = None
+    """The last week of the detail window of the plan that a rebuild keeps, as
+    `Plan.detail_through`."""
 
 
 @dataclass(frozen=True)

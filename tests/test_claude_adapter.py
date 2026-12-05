@@ -137,6 +137,21 @@ def test_a_rebuild_asks_for_the_weeks_that_have_not_started(tmp_path: Path) -> N
     assert options.output_format == {"type": "json_schema", "schema": event_schema(2)}
 
 
+def test_a_rebuild_asks_for_sessions_to_the_end_of_the_plan_s_detail_window(
+    tmp_path: Path,
+) -> None:
+    answer = json.loads((FIXTURES / "proposal-valid.json").read_text())
+    query = FakeQuery(_result(output=answer))
+
+    _proposer(query, tmp_path).propose(replace(REQUEST, detail_through=4))
+    # The answer holds sessions in week 2, past a window that ends at week 1.
+    with pytest.raises(InvalidProposalError, match="Only weeks to week 1"):
+        _proposer(query, tmp_path).propose(replace(REQUEST, detail_through=1))
+
+    [(_, options), _] = query.calls
+    assert options.output_format == {"type": "json_schema", "schema": event_schema(1, 4)}
+
+
 def test_a_request_with_no_event_asks_for_a_maintenance_plan(tmp_path: Path) -> None:
     request = replace(REQUEST, event=None, weeks=4, weekly_target_m=24 * MILE_M, first_week=2)
     later = replace(maintenance_plan(), sessions=maintenance_plan().sessions[5:], lifts=())
