@@ -1176,7 +1176,9 @@ def _stored(engine: Engine, *tables: str) -> object:
 
 
 def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: Engine) -> None:
-    _, manager = _sql(migrated_engine, HOLD)
+    adjust, manager = _sql(migrated_engine, HOLD)
+    plan, store = SqlPlanStore(migrated_engine).active(), SqlAdjustmentStore(migrated_engine)
+    assert plan is not None
     before = _stored(migrated_engine)
 
     manager.check()
