@@ -41,6 +41,7 @@ from run_app.models import (
     ProposalRequest,
     RunSession,
     RunType,
+    SessionState,
     SkeletonWeek,
     TuneUpRace,
     Weekday,
@@ -58,6 +59,7 @@ from run_app.plan import (
     window_end,
 )
 from run_app.units import METERS_PER_KM, kg_per, meters_per
+from run_app.weekly_review import WindowProposal, WindowRequest
 
 DESCRIPTION_MAX = 60
 MAX_LIFT_SETS = 60
@@ -701,3 +703,180 @@ def user_prompt(request: ProposalRequest) -> str:
     return f"""{prompt}{shown}
 Your previous answer failed these rules:{failures}
 Return a corrected full proposal."""
+
+
+# The weekly review: the sessions of the weeks that enter the detail window of an event plan.
+
+REASON_MAX = 300
+
+
+def window_schema(weeks: Sequence[int]) -> dict[str, JsonValue]:
+    """The JSON schema of Claude's answer for the weeks that enter the detail window: their run
+    sessions and lifting sessions, and a reason. There is no skeleton: it stays as it is."""
+    numbers: list[JsonValue] = list(weeks)
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["sessions", "lifts", "reason"],
+        "properties": {
+            "sessions": _sessions_schema(numbers),
+            "lifts": _lifts_schema(numbers),
+            "reason": {"type": "string", "minLength": 1, "maxLength": REASON_MAX},
+        },
+    }
+
+
+class WindowBody(BaseModel):
+    """Claude's answer, as `window_schema` describes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sessions: list[SessionBody]
+    lifts: list[LiftBody]
+    reason: str = Field(min_length=1, max_length=REASON_MAX)
+
+
+def parse_window(data: object, request: WindowRequest) -> WindowProposal:
+    """Turn Claude's answer into the sessions of the entering weeks, with dates from the plan's
+    start and pace zones from code."""
+    try:
+        body = WindowBody.model_validate(data)
+    except ValidationError as error:
+        raise InvalidProposalError(str(error)) from error
+    weeks = request.weeks
+    if any(item.week not in weeks for item in (*body.sessions, *body.lifts)):
+        msg = f"Give sessions for weeks {weeks[0]} to {weeks[-1]} only."
+        raise InvalidProposalError(msg)
+    runner = request.runner
+    return WindowProposal(
+        _runs(body.sessions, request.plan.starts_on, runner.unit),
+        _lifts(body.lifts, request.plan.starts_on, runner.weight),
+        body.reason,
+    )
+
+
+def window_body(proposal: WindowProposal, request: WindowRequest) -> WindowBody:
+    """The proposal as Claude returned it: weeks and weekdays, in the runner's units."""
+    added = Proposal((), proposal.sessions, proposal.lifts)
+    starts_on, runner = request.plan.starts_on, request.runner
+    return WindowBody(
+        sessions=_session_bodies(SessionBody, added, starts_on, runner.unit),
+        lifts=_lift_bodies(LiftBody, added, starts_on, runner.weight),
+        reason=proposal.reason,
+    )
+
+
+def window_system_prompt() -> str:
+    """The coach's instructions for the weeks that enter the detail window, with the rules and
+    their values from `guardrail_limits`."""
+    return f"""You are a running coach. Each week a weekly review adds full sessions to the weeks \
+of an event plan that enter its detail window. The skeleton is fixed: the volume, long run and \
+lifting load of each week stay as they are, and so do the sessions of the other weeks.
+
+{_JSON_ONLY}
+
+Give the run sessions and the lifting sessions of the weeks that the user prompt names, and \
+nothing for other weeks. Give each run a short description such as "6 x 800 m". Distances are in \
+the runner's unit. Give one lifting session on each lifting day of those weeks, {_EXERCISE_LIST}
+
+The sessions must pass every one of these rules:
+- Volume match: the runs of a week add up to its volume, ±{_percent(VOLUME_MATCH)}. Its long run \
+session is its skeleton long run, ±{_percent(LONG_RUN_MATCH)}. The sets of its lifting sessions \
+add up to its lift_sets, ±{_percent(VOLUME_MATCH)}.
+- Long run day: each week has one long run, on the long run day.
+{_HARD_DAYS}
+- Hard days count across weeks: the last day of the week before counts.
+- Tune-up race: code places each one as a fixed session; give no session of your own on its day \
+and no hard run in the {TUNE_UP_EASY_DAYS} day before; count its distance in the week's volume. A \
+week with a tune-up race may skip its long run.
+{_DISRUPTIONS}
+{_TEMPLATE_DAYS}
+{_SESSION_LENGTH}
+- Event week: give runs only before the event day, and no long run session; the event counts as \
+the long run and in the week's volume, so its runs and the event add up to at most its volume, \
++{_percent(VOLUME_MATCH)}. Give no hard run in the {TUNE_UP_EASY_DAYS} day before the event. Give \
+no lifting session on or after the event day. The event week may have no session.
+
+Give a reason of 1 or 2 sentences for the runner."""
+
+
+def _score(request: WindowRequest) -> str:
+    """The week that ended: its counts, and its missed and partial sessions."""
+    score, unit, plan = request.score, request.runner.unit, request.plan
+    off = [
+        f"{s.on.strftime('%A')} {s.run_type} run {s.state}"
+        for s in plan.sessions
+        if week_of(plan.starts_on, s.on) == score.week
+        and s.state in {SessionState.MISSED, SessionState.PARTIAL}
+    ]
+    missed = f" Not done as planned: {'; '.join(off)}." if off else ""
+    return (
+        f"The week that ended, week {score.week}: {score.completed} of {score.sessions} "
+        f"sessions completed, {distance_text(score.done_m, unit)} of "
+        f"{distance_text(score.planned_m, unit)} run.{missed}"
+    )
+
+
+def _entering(request: WindowRequest, event: Event) -> str:
+    """The skeleton rows of the entering weeks, the sessions of the week before them, and their
+    tune-up races."""
+    plan, unit = request.plan, request.runner.unit
+    last = week_count(plan.starts_on, event.run_on)
+    rows = "".join(
+        f"\nWeek {w.number}, from Monday {w.starts_on}: {w.phase}, "
+        f"{distance_text(w.volume_m, unit)}, long run {distance_text(w.long_run_m, unit)}, "
+        f"lift_sets {w.lift_sets}{' (the event week)' if w.number == last else ''}."
+        for w in plan.weeks
+        if w.number in request.weeks
+    )
+    before = request.weeks[0] - 1
+    sessions = "; ".join(
+        f"{s.on.strftime('%A')} {s.run_type} {distance_text(s.distance_m, unit)}"
+        for s in plan.sessions
+        if week_of(plan.starts_on, s.on) == before
+    )
+    races = "; ".join(
+        f"{race.name}, {distance_text(race.distance_m, unit)} on {race.run_on.strftime('%A')} "
+        f"{race.run_on}"
+        for race in event.tune_ups
+        if week_of(plan.starts_on, race.run_on) in request.weeks
+    )
+    return f"{rows}\nWeek {before} stays as it is: {sessions or 'no runs'}." + (
+        f"\nTune-up races in these weeks, fixed sessions that code places: {races}."
+        if races
+        else ""
+    )
+
+
+def window_user_prompt(request: WindowRequest) -> str:
+    """The event, the runner's values, the score of the week that ended, and the skeleton of the
+    weeks to fill. A retry adds the previous answer and its failures."""
+    plan, unit, weeks = request.plan, request.runner.unit, request.weeks
+    event = plan.event
+    if event is None:
+        msg = "Only an event plan has a detail window that slides."
+        raise InvalidProposalError(msg)
+    prompt = f"""Goal event: {event.name}, {distance_text(event.distance_m, unit)} on \
+{event.run_on.strftime("%A")} {event.run_on}.
+Plan: starts on Monday {plan.starts_on}, {len(plan.weeks)} weeks. Weeks 1 to {weeks[0] - 1} \
+keep their sessions.
+{_runner(request.runner)}
+New lifting sessions use the home gym profile: the exercise list.
+{_score(request)}
+The skeleton of the weeks to fill:{_entering(request, event)}
+Give sessions and lifting sessions for weeks {weeks[0]} to {weeks[-1]} only."""
+    if request.previous is None and not request.failures:
+        return prompt
+    shown = (
+        ""
+        if request.previous is None
+        else "\n\nYour previous answer:\n"
+        + window_body(request.previous, request).model_dump_json()
+    )
+    failures = "".join(
+        f"\n- {f.guardrail}{'' if f.week is None else f' (week {f.week})'}: {f.detail}"
+        for f in request.failures
+    )
+    return f"""{prompt}{shown}
+Your previous answer failed these rules:{failures}
+Return a corrected full answer."""

@@ -24,6 +24,8 @@ from run_app.adapters.claude_prompt import (
     maintenance_body,
     maintenance_schema,
     maintenance_system_prompt,
+    window_schema,
+    window_system_prompt,
 )
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.models import (
@@ -44,6 +46,7 @@ from run_app.models import (
     Weekday,
     WeightUnit,
 )
+from run_app.weekly_review import WeekScore, WindowRequest
 from tests.plans import (
     HALF,
     MILE_M,
@@ -223,6 +226,24 @@ def test_an_adjustment_answer_turns_into_moves_with_the_schema_of_its_count(
     assert options.tools == []
     assert options.output_format == {"type": "json_schema", "schema": adjustment_schema(3)}
     assert "'edits': {'type': 'array'" in str(adjustment_schema(3))
+
+
+def test_a_window_answer_turns_into_the_sessions_of_the_entering_weeks(tmp_path: Path) -> None:
+    plan = replace(active(design_plan()), detail_through=2)
+    score = WeekScore(2, day(2, 0), 5, 5, 28 * MILE_M, 28 * MILE_M)
+    request = WindowRequest(REQUEST, plan, (3, 4), score)
+    run = {"week": 3, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
+    query = FakeQuery(_result(output={"sessions": [run], "lifts": [], "reason": "Week 3."}))
+
+    proposal = _proposer(query, tmp_path).propose_window(request)
+
+    assert [(s.on, s.run_type) for s in proposal.sessions] == [(day(3, 1), "easy")]
+    assert proposal.reason == "Week 3."
+    [(prompt, options)] = query.calls
+    assert "weeks 3 to 4 only" in prompt
+    assert options.system_prompt == window_system_prompt()
+    assert options.tools == []
+    assert options.output_format == {"type": "json_schema", "schema": window_schema((3, 4))}
 
 
 def test_an_answer_off_the_schema_is_invalid(tmp_path: Path) -> None:

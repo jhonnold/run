@@ -21,9 +21,13 @@ from run_app.adapters.claude_prompt import (
     maintenance_system_prompt,
     parse_maintenance,
     parse_proposal,
+    parse_window,
     proposal_body,
     system_prompt,
     user_prompt,
+    window_schema,
+    window_system_prompt,
+    window_user_prompt,
 )
 from run_app.adjustments import movable_sessions
 from run_app.errors import InvalidProposalError
@@ -61,6 +65,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import CLAUDE_RUN_TYPES, week_of
+from run_app.weekly_review import WeekScore, WindowProposal, WindowRequest
 from tests.plans import (
     GEAR,
     HALF,
@@ -77,6 +82,7 @@ from tests.plans import (
     maintenance_context,
     maintenance_plan,
     tune_up_context,
+    tune_up_plan,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -717,3 +723,124 @@ def test_the_adjustment_system_prompt_allows_moves_inside_the_week_and_shorter_r
         "schema or the list of sessions." in system
     )
     assert "Give a reason of 1 or 2 sentences for the runner." in system
+
+
+def _window_request(weeks: tuple[int, ...] = (3, 4), detail_through: int = 2) -> WindowRequest:
+    """The review of week 2 of the design plan, whose Wednesday interval run was missed."""
+    plan = replace(active(design_plan()), detail_through=detail_through)
+    missed = replace(plan.sessions[6], state=SessionState.MISSED)
+    plan = replace(plan, sessions=(*plan.sessions[:6], missed, *plan.sessions[7:]))
+    score = WeekScore(2, day(2, 0), 5, 3, 28 * MILE_M, 25 * MILE_M)
+    return WindowRequest(_request(), plan, weeks, score)
+
+
+def test_the_window_schema_asks_for_the_sessions_of_the_entering_weeks_only() -> None:
+    schema = window_schema((3, 4))
+
+    properties = schema["properties"]
+    assert isinstance(properties, dict)
+    assert set(properties) == {"sessions", "lifts", "reason"}
+    for key in ("sessions", "lifts"):
+        items = properties[key]
+        assert isinstance(items, dict)
+        item = items["items"]
+        assert isinstance(item, dict)
+        week = item["properties"]
+        assert isinstance(week, dict)
+        assert week["week"] == {"enum": [3, 4]}
+    assert schema["required"] == ["sessions", "lifts", "reason"]
+    assert schema["additionalProperties"] is False
+
+
+def test_a_window_answer_gets_dates_and_pace_zones_from_the_plan() -> None:
+    answer = {
+        "sessions": [{**SESSION, "week": 3}, {**SESSION, "week": 4, "run_type": "threshold"}],
+        "lifts": [{**LIFT, "week": 4}],
+        "reason": "Week 3 builds on week 2.",
+    }
+
+    proposal = parse_window(answer, _window_request())
+
+    assert [(s.on, s.pace_zone) for s in proposal.sessions] == [
+        (day(3, 1), PaceZoneName.EASY),
+        (day(4, 1), PaceZoneName.THRESHOLD),
+    ]
+    assert proposal.sessions[0].distance_m == pytest.approx(5 * MILE_M)
+    assert [lift.on for lift in proposal.lifts] == [day(4, 0)]
+    assert proposal.reason == "Week 3 builds on week 2."
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # A week that does not enter the window.
+        {"sessions": [{**SESSION, "week": 5}], "lifts": [], "reason": "Week 5."},
+        {"sessions": [], "lifts": [{**LIFT, "week": 2}], "reason": "Week 2."},
+        # No reason, an empty reason, a skeleton, and a race.
+        {"sessions": [], "lifts": []},
+        {"sessions": [], "lifts": [], "reason": ""},
+        {"sessions": [], "lifts": [], "reason": "More.", "weeks": []},
+        {"sessions": [{**SESSION, "week": 3, "run_type": "race"}], "lifts": [], "reason": "R."},
+    ],
+)
+def test_a_window_answer_off_its_weeks_or_its_schema_is_invalid(answer: JsonValue) -> None:
+    with pytest.raises(InvalidProposalError):
+        parse_window(answer, _window_request())
+
+
+def test_the_window_prompt_gives_the_score_and_the_skeleton_of_the_weeks_to_fill() -> None:
+    prompt = window_user_prompt(_window_request())
+
+    assert (
+        "The week that ended, week 2: 3 of 5 sessions completed, 25.0 mi of 28.0 mi run." in prompt
+    )
+    assert "Not done as planned: Wednesday interval run missed." in prompt
+    assert "Week 3, from Monday 2026-12-21: base, 30.0 mi, long run 9.0 mi, lift_sets 20." in prompt
+    assert "Week 4, from Monday 2026-12-28: base, 33.0 mi, long run 10.0 mi" in prompt
+    assert "Week 5" not in prompt
+    # The runs of week 2, for the hard days across the boundary.
+    assert "Week 2 stays as it is: Tuesday easy 5.0 mi; Wednesday interval 6.0 mi;" in prompt
+    assert "Give sessions and lifting sessions for weeks 3 to 4 only." in prompt
+    assert "maximum long run 180 min" in prompt
+    assert "the event week" not in prompt
+    # No database id reaches Claude.
+    assert "id=" not in prompt
+    assert "Your previous answer" not in prompt
+
+
+def test_the_window_prompt_names_the_event_week_and_the_tune_up_races_to_fill() -> None:
+    event = window_user_prompt(_window_request((15, 16), 14))
+    assert "lift_sets 12 (the event week)." in event
+
+    request = _window_request((11, 12), 10)
+    races = replace(request, plan=replace(request.plan, event=tune_up_context().event))
+    races = replace(races, plan=replace(races.plan, sessions=tune_up_plan().sessions))
+    prompt = window_user_prompt(races)
+    assert "fixed sessions that code places: Winter Half, 13.1 mi on Friday 2027-02-26." in prompt
+    # The race of week 1 does not enter.
+    assert "City 10K" not in prompt
+
+
+def test_a_window_retry_shows_the_previous_answer_and_its_failures() -> None:
+    previous = WindowProposal(
+        (replace(design_plan().sessions[0], on=day(3, 1)),), (), "Week 3 builds."
+    )
+    failure = GuardrailFailure(Guardrail.VOLUME_MATCH, "The sessions of week 3 must add up.", 3)
+    request = replace(_window_request(), previous=previous, failures=(failure,))
+
+    prompt = window_user_prompt(request)
+
+    assert '"week":3,"weekday":"tuesday","run_type":"easy","distance":5.0' in prompt
+    assert '"reason":"Week 3 builds."' in prompt
+    assert "- volume_match (week 3): The sessions of week 3 must add up." in prompt
+
+
+def test_the_window_system_prompt_holds_the_rules_of_the_weeks_to_fill() -> None:
+    prompt = window_system_prompt()
+
+    assert "the runs of a week add up to its volume, ±10%" in prompt
+    assert "The skeleton is fixed" in prompt
+    assert "Event week: give runs only before the event day, and no long run session" in prompt
+    assert "Give no hard run in the 1 day before the event." in prompt
+    assert "Do not set paces or dates" in prompt
+    assert "Give a reason of 1 or 2 sentences for the runner." in prompt
