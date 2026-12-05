@@ -1294,6 +1294,9 @@ class AdjustmentRequest:
     ask: str | None = None
     """The runner's request, cleaned, with no trigger: a wish, quoted as data. It is never
     logged."""
+    disruption: Disruption | None = None
+    """The new disruption, with no trigger: Claude proposes changes to the weeks near it. Its
+    reason is never sent."""
 
 
 @dataclass(frozen=True)

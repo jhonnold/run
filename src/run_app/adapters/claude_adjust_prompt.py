@@ -124,7 +124,8 @@ def adjust_system_prompt() -> str:
     """The coach's instructions for an adjustment, with what a move and an edit may do and the
     rules that a change can break. The edit rules are those of `adjustments.apply_proposal`."""
     return f"""You are a running coach. A trigger fired on a runner's active plan: a missed or \
-partial session, a run far from its target, or a request from the runner. You adjust the plan \
+partial session, a run far from its target, a request from the runner, or a new disruption. You \
+adjust the plan \
 by moving sessions, and when moves cannot answer the trigger, by making a run shorter or a hard \
 session easy.
 
@@ -227,7 +228,15 @@ def _check_facts(session: RunSession, check: SessionCheck, unit: DistanceUnit) -
 
 def _trigger(request: AdjustmentRequest) -> str:
     """The trigger's facts, or the runner's request quoted as JSON, with no trigger."""
-    trigger, unit = request.trigger, request.unit
+    trigger, unit, d = request.trigger, request.unit, request.disruption
+    if trigger is None and d is not None:
+        return (
+            f"Trigger: the runner added a {d.mode} disruption from {_day(d.starts_on)} to "
+            f"{_day(d.ends_on or d.starts_on)}. Code already changed each session inside it. "
+            "Adjust the weeks near it so that the runner returns on a ramp from the level "
+            "before it: do not add back or make up the missed sessions. If the weeks near it "
+            "need no change, give no move and no edit."
+        )
     if trigger is None:
         return f"Request from the runner, quoted: {json.dumps(request.ask, ensure_ascii=False)}"
     session = trigger.session
@@ -252,10 +261,12 @@ def _line(session: PlanSession, number: int | None, request: AdjustmentRequest) 
 
 
 def _sessions(request: AdjustmentRequest) -> str:
-    """The sessions from the week of the trigger's session, or of today for a request, to the
-    last week, by date."""
-    trigger = request.trigger
+    """The sessions from the week of the trigger's session, of the week before a disruption, or
+    of today for a request, to the last week, by date."""
+    trigger, d = request.trigger, request.disruption
     start = request.today if trigger is None else trigger.session.on
+    if trigger is None and d is not None:
+        start = d.starts_on - timedelta(weeks=1)
     since = start - timedelta(days=start.weekday())
     sessions: list[PlanSession] = [*request.plan.sessions, *request.plan.lifts]
     shown = sorted((s for s in sessions if s.on >= since), key=lambda s: s.on)

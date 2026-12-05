@@ -908,6 +908,24 @@ def test_the_fake_answers_a_request_with_a_move_an_edit_or_no_change() -> None:
     assert (slow, waits) == (GeneratedProposer().propose_adjustment(swap), [3])
 
 
+def test_the_fake_shortens_the_long_run_of_the_week_after_a_disruption_and_adds_nothing() -> None:
+    plan = _seed_plan()
+    week_3 = Disruption(day(3, 0), day(3, 4), DisruptionMode.REDUCED, 1, "Travel")
+    movable = movable_sessions(plan, SEED_TODAY, None)
+    request = AdjustmentRequest(
+        plan, None, movable, SEED_TODAY, MILES, SEED_TEMPLATE, disruption=week_3
+    )
+
+    answer = GeneratedProposer().propose_adjustment(request)
+
+    # Week 4's Saturday long run, not week 3's, gets a tenth shorter.
+    number = next(n for n, s in enumerate(movable, 1) if s.on == day(4, 5))
+    assert (answer.moves, answer.edits) == ((), (SessionEdit(number, 14_400),))
+    week_4 = replace(week_3, ends_on=day(4, 6))
+    none = GeneratedProposer().propose_adjustment(replace(request, disruption=week_4))
+    assert (none.moves, none.edits) == ((), ())
+
+
 def _seed_plan_with_partial() -> Plan:
     """The seed plan with a 20 km long run the day before `SEED_TODAY`, linked to a 15 km
     activity: a partial long run, as in the e2e seed. Its weeks follow the sessions."""

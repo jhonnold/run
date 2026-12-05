@@ -41,6 +41,8 @@ from run_app.models import (
     AdjustmentProposal,
     AdjustmentRequest,
     BaselineValues,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     EquipmentProfile,
     ExerciseKey,
@@ -732,6 +734,26 @@ def test_a_request_prompt_quotes_the_text_and_shows_the_sessions_from_today_s_we
     assert f"- {tuesday:%A} {tuesday} (week 2)" in prompt
     assert all(str(s.id) not in prompt for s in (*plan.sessions, *plan.lifts))
     assert text not in adjust_system_prompt()
+
+
+def test_a_disruption_prompt_gives_its_dates_and_mode_but_never_its_reason() -> None:
+    request = _adjust_request()
+    travel = Disruption(day(3, 1), day(3, 5), DisruptionMode.REDUCED, 1, "Secret trip")
+    request = replace(request, trigger=None, disruption=travel)
+
+    prompt = adjust_user_prompt(request)
+
+    assert (
+        "Trigger: the runner added a reduced disruption from Tuesday 2026-12-22 to Saturday "
+        "2026-12-26. Code already changed each session inside it." in prompt
+    )
+    assert "do not add back or make up the missed sessions" in prompt
+    assert "Secret trip" not in prompt
+    assert "Secret trip" not in adjust_system_prompt()
+    assert "or a new disruption" in adjust_system_prompt()
+    # From the week before the range: week 2, not today's week 1.
+    assert "(week 1)" not in prompt
+    assert "Tuesday 2026-12-15 (week 2): easy run, 5.0 mi, planned" in prompt
 
 
 def test_after_a_reject_a_request_prompt_shows_the_request_and_the_note() -> None:
