@@ -69,6 +69,8 @@ def _reason(error: Exception) -> str:
             return f"Hevy sent an event this app does not know: {error.event_type}"
         case HevyRequestRejectedError():
             return f"Hevy refused the read of the workouts ({error.status_code})."
+        case HevyNotFoundError():
+            return "Hevy refused the read of the workouts (404)."
         case _:
             return UNREACHABLE
 

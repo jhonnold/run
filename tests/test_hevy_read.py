@@ -10,7 +10,9 @@ from run_app.adapters.db import SqlPlanStore
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.errors import (
     HevyKeyRejectedError,
+    HevyNotFoundError,
     HevyRateLimitedError,
+    HevyRequestRejectedError,
     HevyUnavailableError,
     HevyUnknownEventError,
 )
@@ -160,6 +162,8 @@ def test_a_long_history_is_read_in_full_over_runs_and_an_error_keeps_the_progres
         (HevyKeyRejectedError(401), "Hevy rejected the key (401). Replace it in Settings.", True),
         (HevyRateLimitedError(), "Hevy's rate limit was reached (429).", True),
         (HevyUnavailableError(), "Hevy is not reachable.", False),
+        (HevyNotFoundError(), "Hevy refused the read of the workouts (404).", False),
+        (HevyRequestRejectedError(403), "Hevy refused the read of the workouts (403).", False),
         (
             HevyUnknownEventError("workout_updated"),
             "Hevy sent an event this app does not know: workout_updated",
