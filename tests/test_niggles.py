@@ -408,6 +408,21 @@ def test_a_raise_rules_more_a_lower_severity_restores_nothing_and_resolve_lifts_
         niggles.manager.update(saved.id or 0, 5)
 
 
+def test_a_raise_rules_and_checks_with_every_open_niggle() -> None:
+    # The Achilles niggle is stored alone, so its limits wait for the next change.
+    niggles = Niggles()
+    niggles.store.save(Niggle(day(2, 0), BodyPart.ACHILLES, Side.LEFT, 2), at=AT)
+    knee = niggles.store.save(Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3), at=AT).niggle
+
+    niggles.manager.update(knee.id or 0, 7)
+
+    later = [s for s in niggles.plans.plans[0].lifts if s.on >= niggles.today]
+    assert {e.exercise for s in later for e in s.ruled_out} >= {
+        ExerciseKey.SINGLE_LEG_CALF_RAISE,
+        ExerciseKey.GOBLET_SQUAT,
+    }
+
+
 def test_with_no_active_plan_the_niggle_is_stored_alone() -> None:
     niggles = Niggles()
     niggles.plans.plans.clear()
