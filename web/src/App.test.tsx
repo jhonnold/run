@@ -102,6 +102,7 @@ import type {
 import { HevyProvider, SEND_POLL_MS, useHevy } from "./hevy";
 import { HevyError } from "./hevyApi";
 import type {
+  DoneSet,
   HevyClient,
   HevyConnection,
   LiftReview,
@@ -9182,6 +9183,19 @@ describe("lifting session page", () => {
     };
   }
 
+  function sets(reps: number[], lb: number | null): DoneSet[] {
+    return reps.map((count) => ({
+      kind: "normal",
+      reps: count,
+      durationS: null,
+      weightKg: lb === null ? null : lb * KG_PER_LB,
+    }));
+  }
+
+  function planned(sets: number, reps: number, lb = 0) {
+    return { sets, reps, loadKg: lb * KG_PER_LB };
+  }
+
   const REVIEW: LiftReview = {
     sessionId: 12,
     on: "2026-12-03",
@@ -9192,7 +9206,48 @@ describe("lifting session page", () => {
     garminId: null,
     garminDurationS: null,
     markedAt: null,
-    exercises: [],
+    exercises: [
+      {
+        title: "Goblet squat",
+        exercise: "goblet_squat",
+        timed: false,
+        planned: planned(3, 10, 50),
+        done: sets([10, 10, 10, 10], 50),
+        outcome: "in_full",
+      },
+      {
+        title: "Romanian deadlift",
+        exercise: "romanian_deadlift",
+        timed: false,
+        planned: planned(3, 8, 40),
+        done: sets([8, 8], 40),
+        outcome: "partial",
+      },
+      {
+        title: "Reverse lunge",
+        exercise: "reverse_lunge",
+        timed: false,
+        planned: planned(3, 8, 25),
+        done: [...sets([8, 8], 25), ...sets([6], 20)],
+        outcome: "partial",
+      },
+      {
+        title: "Push-up",
+        exercise: "push_up",
+        timed: false,
+        planned: planned(2, 12),
+        done: [],
+        outcome: "not_done",
+      },
+      {
+        title: "Diamond push-up",
+        exercise: null,
+        timed: false,
+        planned: null,
+        done: sets([12, 10], null),
+        outcome: "not_planned",
+      },
+    ],
     unlinked: [],
   };
 
@@ -9203,6 +9258,76 @@ describe("lifting session page", () => {
         Array.from(row.querySelectorAll("th, td"), (cell) => cell.textContent),
       );
   }
+
+  it("shows planned against done for each exercise, with the extra and missing sets and the swap (AC3)", async () => {
+    renderAt("/lifts/12", {
+      plans: plansWith(
+        activeWith({ state: "completed", hevyWorkoutId: "w-1" }),
+      ),
+      hevy: hevyWith(HEVY_CONNECTED, { review: () => Promise.resolve(REVIEW) }),
+    });
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Lift A · legs + upper · 20 min",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Thu Dec 3 · Lifting/)).toBeInTheDocument();
+    expect(screen.getByText("Completed")).toHaveClass("chip");
+    expect(cells()).toEqual([
+      ["Exercise", "Planned", "Done", "Result"],
+      [
+        "Goblet squat",
+        "3 × 10 @ 50 lb",
+        "10 · 10 · 10 · 10 @ 50 lb",
+        "In full · +1 set",
+      ],
+      ["Romanian deadlift", "3 × 8 @ 40 lb", "8 · 8 @ 40 lb", "1 set missing"],
+      [
+        "Reverse lunge",
+        "3 × 8 @ 25 lb",
+        "8 @ 25 lb · 8 @ 25 lb · 6 @ 20 lb",
+        "2 reps short",
+      ],
+      ["Push-up", "2 × 12", "—", "Swapped for Diamond push-up"],
+      ["Diamond push-up", "—", "12 · 10", "Done in place of Push-up"],
+    ]);
+    const recorded = screen.getByRole("region", { name: "Recorded by" });
+    expect(recorded).toHaveTextContent(
+      "Done in Hevy · RUN · Lift A · Dec 3Dec 3, 6:00 PM · 40 min",
+    );
+    expect(screen.getByRole("main")).not.toHaveTextContent(/key/i);
+  });
+
+  it("names no swap when two exercises could be the one", async () => {
+    const extra = REVIEW.exercises[4];
+    if (extra === undefined) throw new Error("No extra exercise.");
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith({ state: "completed" })),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () =>
+          Promise.resolve({
+            ...REVIEW,
+            exercises: [
+              ...REVIEW.exercises,
+              { ...extra, title: "Pike push-up" },
+            ],
+          }),
+      }),
+    });
+
+    await screen.findByRole("table");
+
+    expect(cells().map((row) => row[3])).toEqual([
+      "Result",
+      "In full · +1 set",
+      "1 set missing",
+      "2 reps short",
+      "Not done",
+      "Not in the plan",
+      "Not in the plan",
+    ]);
+  });
 
   it("shows the Hevy workout and the Garmin strength activity of one session (AC2)", async () => {
     renderAt("/lifts/12", {
