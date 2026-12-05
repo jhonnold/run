@@ -2080,6 +2080,30 @@ def test_a_request_skips_with_no_call_while_a_waiting_proposal_holds_every_sessi
     assert (second.status, second.tries) == (AdjustmentStatus.SKIPPED, 1)
 
 
+def test_a_note_runs_once_the_sweep_ends_an_expired_proposal_that_holds_its_sessions() -> None:
+    """The request's proposal is rejected with a note; a check then holds the long run again."""
+    partial = _partial_only()
+    sessions = tuple(s for s in partial.sessions if s.on <= SEED_TODAY or s.on == day(3, 5))
+    hold = AdjustmentProposal((), "Hold the long run.", (SessionEdit(1, 14_400),))
+    adjust = Adjust(hold, hold, AdjustmentProposal((), "No."))
+    adjust.plans.plans[0] = replace(partial, sessions=sessions)
+    row = _asked(adjust, LESS)
+    follow_up = adjust.manager.reject(row.id, "Not Saturday").follow_up_id
+    assert follow_up is not None
+    adjust.manager.check()
+    [waiting] = adjust.manager.waiting()
+
+    adjust.local_now = datetime.combine(day(3, 5), time(7))
+    adjust.manager.propose_again(follow_up)
+
+    new = adjust.store.get(follow_up)
+    assert new is not None
+    assert (new.status, new.tries) == (AdjustmentStatus.SKIPPED, 1)
+    assert adjust.store.get(waiting.id) == replace(
+        waiting, status=AdjustmentStatus.FAILED, reason=EXPIRED
+    )
+
+
 def _no_plan(adjust: Adjust) -> None:
     adjust.plans.plans.clear()
 
