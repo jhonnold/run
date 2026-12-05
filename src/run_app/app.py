@@ -299,6 +299,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         now=now,
         interval=timedelta(minutes=minutes) if minutes > 0 else None,
         linker=link_manager,
+        skip=sick_manager.skip_days,
         sessions=SqlPlanStore(engine),
     )
     app.state.sync_manager = sync_manager

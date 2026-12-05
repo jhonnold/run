@@ -15,6 +15,7 @@ from run_app.adapters.db import (
     SqlSyncLog,
 )
 from run_app.adapters.tables import GarminResponseRow
+from run_app.disruptions import WAITING_ENDED
 from run_app.errors import (
     DatabaseUnavailableError,
     GarminKeyRejectedError,
@@ -38,6 +39,8 @@ from run_app.managers.poller import (
 )
 from run_app.managers.sync import ROUTES_PER_POLL, SyncManager
 from run_app.models import (
+    AdjustedSession,
+    AdjustmentStatus,
     ExerciseKey,
     GarminFetch,
     HandMark,
@@ -49,6 +52,8 @@ from run_app.models import (
     SessionState,
     StoredGarminKey,
     SyncStatus,
+    Trigger,
+    TriggerKind,
 )
 from tests.fakes import (
     FakeActivitySource,
@@ -62,7 +67,8 @@ from tests.fakes import (
     a_run,
     a_strength,
 )
-from tests.plans import HALF, lift, run
+from tests.plans import HALF, active, day, design_plan, lift, run
+from tests.test_disruptions import AT, SICK_DAY, Sick
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 INTERVAL = timedelta(minutes=30)
@@ -78,6 +84,7 @@ def manager_with(  # noqa: PLR0913
     hr_zones: FakeHeartRateZoneSource | None = None,
     linker: FakeLinker | None = None,
     sessions: FakePlanStore | None = None,
+    skip: Callable[[], None] = lambda: None,
 ) -> SyncManager:
     return SyncManager(
         source,
@@ -91,6 +98,7 @@ def manager_with(  # noqa: PLR0913
         now=clock.now,
         interval=INTERVAL,
         linker=linker if linker is not None else FakeLinker(),
+        skip=skip,
         sessions=sessions if sessions is not None else FakePlanStore(FakePlanBuildStore()),
     )
 
@@ -240,6 +248,42 @@ def test_a_sync_succeeds_when_linking_fails(migrated_engine: Engine) -> None:
 
     assert (status.failed, linker.calls) == (False, 1)
     assert [a.activity.garmin_id for a in manager.activities()] == [1]
+
+
+def test_a_sync_skips_the_sick_days_before_it_links(migrated_engine: Engine) -> None:
+    sick = Sick(active(design_plan()))
+    sick.today = day(1, 1)
+    sick.manager.start(day(1, 0))
+    # A new sick day, synced before the link job's first tick: a proposal waits on its run.
+    sick.today = SICK_DAY
+    plan = sick.plans.plans[0]
+    run_today = next(s for s in plan.sessions if s.on == SICK_DAY)
+    trigger = Trigger(TriggerKind.MISSED, "missed:today", run_today)
+    waiting = sick.log.start(trigger, plan.id, AT)
+    assert waiting is not None
+    sick.log.wait(waiting, [AdjustedSession(run_today, run_today)], (), (), "")
+    linker = FakeLinker()
+    manager = manager_with(
+        migrated_engine,
+        FakeActivitySource((a_run(1, 24),)),
+        FakeClock(),
+        linker=linker,
+        skip=sick.manager.skip_days,
+    )
+
+    manager.sync()
+
+    # The day's run is skipped by rule, and the proposal ends with its sentence, no Claude call.
+    assert next(s for s in sick.plans.plans[0].sessions if s.on == SICK_DAY).state is (
+        SessionState.SKIPPED
+    )
+    ended = sick.log.get(waiting)
+    assert ended is not None
+    assert (ended.status, ended.reason, linker.calls) == (
+        AdjustmentStatus.FAILED,
+        WAITING_ENDED,
+        1,
+    )
 
 
 def test_a_sync_with_no_key_fails(migrated_engine: Engine) -> None:
