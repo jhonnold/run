@@ -323,11 +323,13 @@ function TriggerLimitsCard({
   );
 }
 
-/** "Next weekly review: Sun, Dec 13 · 8:00 PM", or why the review waits. */
-function reviewText({ nextAt, waitingForPlan }: WeeklyReview): string {
-  return waitingForPlan
-    ? "The weekly review waits until you approve or reject the new plan."
-    : `Next weekly review: ${formatDay(isoDate(new Date(nextAt)))} · ${formatClock(nextAt)}`;
+/** "Next weekly review: Sun, Dec 13 · 8:00 PM", or why the review waits; null when no review
+ * will run. */
+function reviewText({ nextAt, waitingForPlan }: WeeklyReview): string | null {
+  if (waitingForPlan)
+    return "The weekly review waits until you approve or reject the new plan.";
+  if (nextAt === null) return null;
+  return `Next weekly review: ${formatDay(isoDate(new Date(nextAt)))} · ${formatClock(nextAt)}`;
 }
 
 type LogState =
@@ -415,7 +417,9 @@ export function Adjustments({
               Claude calls this week: <b>{state.log.calls7Days}</b>
             </p>
           )}
-          {review !== null && <p className="muted">{reviewText(review)}</p>}
+          {review !== null && reviewText(review) !== null && (
+            <p className="muted">{reviewText(review)}</p>
+          )}
         </div>
       </header>
 

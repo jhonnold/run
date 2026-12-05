@@ -5113,6 +5113,15 @@ describe("Adjustments", () => {
           "The weekly review waits until you approve or reject the new plan.",
         ),
       ).toBeInTheDocument();
+      cleanup();
+
+      // With the job off, no active plan or a recovery block, no review will run.
+      renderAt("/adjustments", {
+        adjustments: logWith(REVIEW),
+        weeklyReview: () => Promise.resolve({ ...next, nextAt: null }),
+      });
+      expect(row(await table(), /Weekly review/)).toBeInTheDocument();
+      expect(screen.queryByText(/weekly review:|review waits/)).toBeNull();
     });
 
     it("shows the log with no review time when the review cannot load", async () => {
