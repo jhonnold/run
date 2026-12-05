@@ -1,7 +1,8 @@
 import logging
 import threading
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import Engine
@@ -54,7 +55,9 @@ class _Saved(SqlHevyStore):
 class _Reader:
     """A read manager on the test database, with a fake Hevy, linker and lock."""
 
-    def __init__(self, engine: Engine, hevy: FakeHevyClient | None = None) -> None:
+    def __init__(
+        self, engine: Engine, hevy: FakeHevyClient | None = None, tz: tzinfo | None = None
+    ) -> None:
         self.hevy = hevy or FakeHevyClient()
         self.store = _Saved(engine)
         self.lock = threading.Lock()
@@ -68,6 +71,7 @@ class _Reader:
             lock=self.lock,
             today=lambda: TODAY,
             now=self.clock.now,
+            tz=tz,
         )
 
     def since(self) -> list[object]:
@@ -100,10 +104,17 @@ def test_the_first_read_starts_at_the_plan_start_then_at_the_cursor_after_every_
     assert reader.linker.held == [False]  # it links only after the Hevy lock is released
 
 
-def test_with_no_active_plan_the_first_read_goes_back_the_backfill(reader: _Reader) -> None:
+def test_with_no_active_plan_the_first_read_goes_back_the_backfill(
+    migrated_engine: Engine, reader: _Reader
+) -> None:
+    """From 00:00 in the server's time zone, or in the time zone given to the manager."""
+    auckland = _Reader(migrated_engine, tz=ZoneInfo("Pacific/Auckland"))
     reader.manager.read()
+    reader.store.save_read(WorkoutRead())
+    auckland.manager.read()
 
     assert reader.since() == [_local_midnight(TODAY - BACKFILL)]
+    assert auckland.since() == [datetime(2026, 11, 9, 11, tzinfo=UTC)]
 
 
 def _history(count: int) -> list[HevyWorkout]:

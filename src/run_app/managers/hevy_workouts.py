@@ -192,10 +192,11 @@ class HevyWorkoutManager:
         return found, complete
 
     def _first_since(self) -> datetime:
-        """00:00 local of the start of the active plan, else of BACKFILL days ago, in UTC."""
+        """00:00 local (`tz`, else the server's zone) of the start of the active plan, else of
+        BACKFILL days ago, in UTC."""
         plan = self._plans.active()
         start = self._today() - BACKFILL if plan is None else plan.starts_on
-        return datetime.combine(start, time()).astimezone(UTC)
+        return datetime.combine(start, time(), tzinfo=self._tz).astimezone(UTC)
 
     def _save(
         self,
