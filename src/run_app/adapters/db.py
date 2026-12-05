@@ -1733,6 +1733,83 @@ class SqlAdjustmentStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def move(self, plan_id: int, change: AdjustedSession, reason: str, at: datetime) -> int:
+        """Move one session by hand, in place, and log the move as its own row, in one
+        transaction: applied, minor, with the trigger "hand_move", no key, no call to Claude and
+        the change with its ids. Give the row's id. Only the date and the plan week change.
+
+        Raise `PlanChangedError`, and write nothing, when the plan is not the active plan; the
+        session is not exactly as before, planned, with no link or mark; a waiting proposal of
+        the plan holds it; or, for a run, another run of the plan is on the new day.
+        """
+        before, after = change.before, change.after
+        try:
+            with Session(self._engine) as session, session.begin():
+                # The write lock first, as in `apply`: no link, decision or other move can commit
+                # between the checks and the writes.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                plan = session.get(PlanRow, plan_id)
+                if (
+                    plan is None
+                    or plan.state != PlanState.ACTIVE.value
+                    or before is None
+                    or after is None
+                    or before.state is not SessionState.PLANNED
+                ):
+                    raise PlanChangedError
+                waiting = select(AdjustmentRow).where(
+                    AdjustmentRow.plan_id == plan_id,
+                    AdjustmentRow.status == AdjustmentStatus.WAITING.value,
+                )
+                held = {
+                    s.id
+                    for row in session.scalars(waiting)
+                    for c in map(_change, row.changes)
+                    for s in (c.before, c.after)
+                    if s is not None
+                }
+                clash = select(PlanSessionRow.id).where(
+                    PlanSessionRow.plan_id == plan_id,
+                    PlanSessionRow.kind == "run",
+                    PlanSessionRow.on_date == after.on,
+                    PlanSessionRow.id != before.id,
+                )
+                if before.id in held or (
+                    isinstance(after, RunSession) and session.scalars(clash).first() is not None
+                ):
+                    raise PlanChangedError
+                weeks = {
+                    w.number: w.id
+                    for w in session.scalars(
+                        select(PlanWeekRow).where(PlanWeekRow.plan_id == plan_id)
+                    )
+                }
+                _write_change(session, plan, weeks, change)
+                row = AdjustmentRow(
+                    at=_to_db(at),
+                    plan_id=plan_id,
+                    trigger=TriggerKind.HAND_MOVE.value,
+                    trigger_key=None,
+                    trigger_on=before.on,
+                    trigger_run_type=before.run_type.value
+                    if isinstance(before, RunSession)
+                    else None,
+                    kind=AdjustmentKind.MINOR.value,
+                    status=AdjustmentStatus.APPLIED.value,
+                    reason=reason,
+                    tries=0,
+                    failures=[],
+                    changes=[_change_json(change)],
+                    trigger_facts=None,
+                )
+                session.add(row)
+                session.flush()
+                return row.id
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def waiting(self) -> tuple[Adjustment, ...]:
         """The adjustments that wait for approval, oldest first."""
         query = (

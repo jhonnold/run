@@ -1167,6 +1167,64 @@ class FakeAdjustmentStore:
             row, status=AdjustmentStatus.APPLIED, kind=kind, reason=reason, changes=content
         )
 
+    def move(self, plan_id: int, change: AdjustedSession, reason: str, at: datetime) -> int:
+        """Like the database: the plan active, the session exactly as before and planned, not
+        held by a waiting proposal, and no other run on a run's new day; then the move and its
+        own applied row, or `PlanChangedError` and nothing written."""
+        plan = self._plans.get(plan_id)
+        before, after = change.before, change.after
+        if plan is None or plan.state is not PlanState.ACTIVE or before is None or after is None:
+            raise PlanChangedError
+        now = next((s for s in (*plan.sessions, *plan.lifts) if s.id == before.id), None)
+        held = {
+            s.id
+            for row in self.waiting()
+            if row.plan_id == plan_id
+            for c in row.changes
+            for s in (c.before, c.after)
+            if s is not None
+        }
+        if (
+            now is None
+            or now.activity is not None
+            or (isinstance(now, LiftingSession) and now.mark is not None)
+            or now.state is not SessionState.PLANNED
+            or _content(now) != before
+            or before.id in held
+            or (
+                isinstance(after, RunSession)
+                and any(s.on == after.on and s.id != before.id for s in plan.sessions)
+            )
+        ):
+            raise PlanChangedError
+
+        def at_day[S: RunSession | LiftingSession](s: S) -> S:
+            return replace(s, on=after.on) if s.id == before.id else s
+
+        self._plans.plans[self._plans.plans.index(plan)] = replace(
+            plan,
+            sessions=tuple(at_day(s) for s in plan.sessions),
+            lifts=tuple(at_day(s) for s in plan.lifts),
+        )
+        move_id = len(self.rows) + 1
+        run_type = before.run_type if isinstance(before, RunSession) else None
+        self.rows[move_id] = Adjustment(
+            move_id,
+            at,
+            plan_id,
+            TriggerKind.HAND_MOVE,
+            before.on,
+            run_type,
+            AdjustmentKind.MINOR,
+            AdjustmentStatus.APPLIED,
+            reason,
+            0,
+            (),
+            (AdjustedSession(_content(before), _content(after)),),
+        )
+        self._keys[move_id] = None
+        return move_id
+
 
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):
     """`approve` finds the plan changed, as when a session changes after the manager's check and
