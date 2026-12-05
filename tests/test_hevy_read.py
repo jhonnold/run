@@ -116,7 +116,7 @@ def test_a_read_over_the_page_cap_stores_the_oldest_pages_and_moves_the_cursor_p
     reader: _Reader,
 ) -> None:
     history = _history(MAX_READ_PAGES + 1)
-    reader.hevy.known_events = history
+    reader.hevy.known_events = [*history]
     reader.hevy.events_per_page = 1
 
     reader.manager.read()
@@ -128,7 +128,7 @@ def test_a_read_over_the_page_cap_stores_the_oldest_pages_and_moves_the_cursor_p
     assert reader.store.read_state() == WorkoutRead(since, NOW, TOO_MANY_WORKOUTS)
     # Events that come oldest first, against the assumption, never move the cursor.
     reader.store.save_read(WorkoutRead())
-    reader.hevy.known_events = history[::-1]
+    reader.hevy.known_events = [*reversed(history)]
     reader.manager.read()
     assert reader.store.read_state() == WorkoutRead(None, NOW, TOO_MANY_WORKOUTS)
 
@@ -139,7 +139,7 @@ def test_a_long_history_is_read_in_full_over_runs_and_an_error_keeps_the_progres
     """700 events: each run stores the oldest it can, a failed run loses nothing, and the
     third run that works reads the rest. No workout is stored twice."""
     history = _history(700)
-    reader.hevy.known_events = history
+    reader.hevy.known_events = [*history]
     reader.hevy.events_per_page = 10
     reader.manager.read()
     progress = reader.store.read_state().since
