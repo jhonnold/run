@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +87,7 @@ import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { SyncProvider, useSync } from "./sync";
 import { WaitingProvider, useWaiting } from "./waiting";
+import { useEscape } from "./pages/DecisionDialogs";
 import { isoDate, weekStart } from "./weeks";
 
 const NOT_CONNECTED: GarminConnection = {
@@ -10033,5 +10034,40 @@ describe("a recovery block", () => {
       screen.queryByRole("region", { name: "Lifting session" }),
     ).toBeNull();
     expect(screen.queryByText(/Lifting session|Hevy/)).toBeNull();
+  });
+});
+
+describe("Escape in a dialog", () => {
+  it("reaches the close of the latest render, even before the effects run", () => {
+    const closed: string[] = [];
+    function Probe(): ReactElement {
+      const [saving, setSaving] = useState(true);
+      useEscape(() => {
+        closed.push(saving ? "while saving" : "after saving");
+      });
+      // Escape right after the commit that ends the save, before the passive effects.
+      useLayoutEffect(() => {
+        if (!saving) {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape" }),
+          );
+        }
+      }, [saving]);
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            setSaving(false);
+          }}
+        >
+          Done
+        </button>
+      );
+    }
+    render(<Probe />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(closed).toEqual(["after saving"]);
   });
 });
