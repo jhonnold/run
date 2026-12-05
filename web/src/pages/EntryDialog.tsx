@@ -77,8 +77,11 @@ function SickView({
   const [startsOn, setStartsOn] = useState(today);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused save reads the preview again: the plan may have changed since it was shown.
+  const [reads, setReads] = useState(0);
   const [shown, setShown] = useState<{
     startsOn: string;
+    reads: number;
     changes: AdjustmentChange[];
   } | null>(null);
   // While the save runs, the dialog stays open to show a refusal.
@@ -95,7 +98,7 @@ function SickView({
     let active = true;
     client.preview(startsOn).then(
       (changes) => {
-        if (active) setShown({ startsOn, changes });
+        if (active) setShown({ startsOn, reads, changes });
       },
       (failure: unknown) => {
         if (active) setError(messageOf(failure));
@@ -104,8 +107,11 @@ function SickView({
     return () => {
       active = false;
     };
-  }, [client, startsOn, local]);
-  const changes = shown?.startsOn === startsOn ? shown.changes : null;
+  }, [client, startsOn, local, reads]);
+  const changes =
+    shown?.startsOn === startsOn && shown.reads === reads
+      ? shown.changes
+      : null;
   const alert = local ?? error;
 
   function save(): void {
@@ -114,6 +120,7 @@ function SickView({
     client.start(startsOn).then(onSaved, (failure: unknown) => {
       setSaving(false);
       setError(messageOf(failure));
+      setReads((n) => n + 1);
     });
   }
 
@@ -189,16 +196,21 @@ function WellView({
   onSaved,
 }: ViewProps): ReactElement {
   const unit = useSettings().units.distance;
-  const [ramp, setRamp] = useState<SickRamp | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused save reads the ramp again: the plan may have changed since it was shown.
+  const [reads, setReads] = useState(0);
+  const [shown, setShown] = useState<{ reads: number; ramp: SickRamp } | null>(
+    null,
+  );
+  const ramp = shown?.reads === reads ? shown.ramp : null;
   const close = saving ? NOTHING : onClose;
   useEscape(close);
   useEffect(() => {
     let active = true;
     client.ramp().then(
       (loaded) => {
-        if (active) setRamp(loaded);
+        if (active) setShown({ reads, ramp: loaded });
       },
       (failure: unknown) => {
         if (active) setError(messageOf(failure));
@@ -207,8 +219,9 @@ function WellView({
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, reads]);
   const days = `the next ${String(limits.rampDays)} days`;
+  const refused = ramp?.refused ?? null;
 
   function save(): void {
     setSaving(true);
@@ -216,21 +229,29 @@ function WellView({
     client.well().then(onSaved, (failure: unknown) => {
       setSaving(false);
       setError(messageOf(failure));
+      setReads((n) => n + 1);
     });
   }
 
   return (
     <Frame title="I'm well again" close={close} label="Sick entry">
       <p className="muted">
-        Your sick entry ends today. To ramp back, each hard session of {days}{" "}
-        becomes an easy run, and the runs add up to at most{" "}
-        {Math.round(limits.rampShare * 100)}% of the week before you got sick.
+        Your sick entry ends today.{" "}
+        {refused === null && (
+          <>
+            To ramp back, each hard session of {days} becomes an easy run, and
+            the runs add up to at most {Math.round(limits.rampShare * 100)}% of
+            the week before you got sick.{" "}
+          </>
+        )}
         Then the plan continues as it was.
       </p>
       <section className="disruption-preview" role="status" aria-label="Ramp">
         <span className="label">Ramp</span>
         {ramp === null ? (
           error === null && <p className="muted">Loading the ramp…</p>
+        ) : refused !== null ? (
+          <p className="muted">{refused}</p>
         ) : ramp.changes.length === 0 ? (
           <p className="muted">No run to ease in {days}.</p>
         ) : (

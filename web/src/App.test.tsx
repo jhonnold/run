@@ -1064,11 +1064,12 @@ function sickWith(
       entry.open = { id: 9, startsOn, endsOn: null, days: 1 };
       return Promise.resolve(entry.open);
     },
-    ramp: () => Promise.resolve({ levelM: 0, rampM: 0, changes: [] }),
+    ramp: () =>
+      Promise.resolve({ levelM: 0, rampM: 0, changes: [], refused: null }),
     well: () => {
       const sick = { ...(entry.open ?? SICK), endsOn: isoDate(NOW) };
       entry.open = null;
-      return Promise.resolve({ sick, changed: 0 });
+      return Promise.resolve({ sick, changed: 0, refused: null });
     },
     ...calls,
   };
@@ -11357,9 +11358,17 @@ describe("Sick entry dialog", () => {
   it("shows the backend's refusal to log sick, and stays open while it saves", async () => {
     const sentence = "You are sick since Nov 27. Mark well again first.";
     let refuse: (error: Error) => void = () => undefined;
+    let [reads, arrive] = [0, (): void => undefined];
     const { onClose, onSaved } = renderEntry(
       "sick",
       sickWith(null, {
+        preview: () =>
+          new Promise((resolve) => {
+            reads += 1;
+            arrive = () => {
+              resolve([]);
+            };
+          }),
         start: () =>
           new Promise((_, reject) => {
             refuse = reject;
@@ -11367,6 +11376,7 @@ describe("Sick entry dialog", () => {
       }),
     );
     const save = screen.getByRole("button", { name: "Save" });
+    arrive();
     await waitFor(() => {
       expect(save).toBeEnabled();
     });
@@ -11378,6 +11388,13 @@ describe("Sick entry dialog", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(onSaved).not.toHaveBeenCalled();
+    // The preview reads again: Save waits for it, and the alert stays.
+    expect([reads, save.hasAttribute("disabled")]).toEqual([2, true]);
+    arrive();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -11392,28 +11409,36 @@ describe("Sick entry dialog", () => {
       on: "2026-12-01",
       runType: "threshold" as const,
     };
+    let [reads, arrive] = [0, (): void => undefined];
     const { onSaved } = renderEntry(
       "well",
       sickWith(SICK, {
         ramp: () =>
-          Promise.resolve({
-            levelM: 24 * METERS_PER_MILE,
-            rampM: 16.5 * METERS_PER_MILE,
-            changes: [
-              {
-                before: threshold,
-                after: {
-                  ...threshold,
-                  runType: "easy",
-                  distanceM: 3.5 * METERS_PER_MILE,
-                },
-              },
-            ],
+          new Promise((resolve) => {
+            reads += 1;
+            arrive = () => {
+              resolve({
+                levelM: 24 * METERS_PER_MILE,
+                rampM: 16.5 * METERS_PER_MILE,
+                refused: null,
+                changes: [
+                  {
+                    before: threshold,
+                    after: {
+                      ...threshold,
+                      runType: "easy",
+                      distanceM: 3.5 * METERS_PER_MILE,
+                    },
+                  },
+                ],
+              });
+            };
           }),
         well: () => answer(),
       }),
     );
 
+    arrive();
     const dialog = screen.getByRole("dialog", { name: "I'm well again" });
     expect(
       await within(dialog).findByRole("list", { name: "Session changes" }),
@@ -11421,16 +11446,25 @@ describe("Sick entry dialog", () => {
     expect(dialog).toHaveTextContent(
       "16.5 mi in the next 7 days, against 24.0 mi the week before.",
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    fireEvent.click(save);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       sentence,
     );
     expect(onSaved).not.toHaveBeenCalled();
+    // The ramp reads again: Save waits for it, and the alert stays.
+    expect([reads, save.hasAttribute("disabled")]).toEqual([2, true]);
+    arrive();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(sentence);
 
     answer = () =>
       Promise.resolve({
         sick: { ...SICK, endsOn: "2026-11-29" },
         changed: 1,
+        refused: null,
       });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => {
@@ -11438,15 +11472,30 @@ describe("Sick entry dialog", () => {
     });
   });
 
-  it("says when no run eases, and Cancel closes the dialog", async () => {
-    const { onClose } = renderEntry("well", sickWith(SICK));
+  it.each([
+    null,
+    "The ramp would break session length, so well again eases no run.",
+  ])(
+    "says why no run eases (refused: %s), and Cancel closes the dialog",
+    async (refused) => {
+      const { onClose } = renderEntry(
+        "well",
+        sickWith(SICK, {
+          ramp: () =>
+            Promise.resolve({ levelM: 0, rampM: 0, changes: [], refused }),
+        }),
+      );
 
-    expect(
-      await screen.findByText("No run to ease in the next 7 days."),
-    ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
+      const dialog = screen.getByRole("dialog", { name: "I'm well again" });
+      const none = "No run to ease in the next 7 days.";
+      expect(await within(dialog).findByText(refused ?? none)).toBeVisible();
+      // A refused ramp promises no easy run.
+      expect(dialog.textContent.includes(none)).toBe(refused === null);
+      expect(dialog.textContent.includes("easy run")).toBe(refused === null);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("Sick pages", () => {

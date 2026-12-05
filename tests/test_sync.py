@@ -262,13 +262,18 @@ def test_a_sync_skips_the_sick_days_before_it_links(migrated_engine: Engine) -> 
     waiting = sick.log.start(trigger, plan.id, AT)
     assert waiting is not None
     sick.log.wait(waiting, [AdjustedSession(run_today, run_today)], (), (), "")
-    linker = FakeLinker()
+    calls: list[str] = []
+
+    def skip() -> None:
+        calls.append("skip")
+        sick.manager.skip_days()
+
     manager = manager_with(
         migrated_engine,
         FakeActivitySource((a_run(1, 24),)),
         FakeClock(),
-        linker=linker,
-        skip=sick.manager.skip_days,
+        linker=FakeLinker(order=calls),
+        skip=skip,
     )
 
     manager.sync()
@@ -279,10 +284,10 @@ def test_a_sync_skips_the_sick_days_before_it_links(migrated_engine: Engine) -> 
     )
     ended = sick.log.get(waiting)
     assert ended is not None
-    assert (ended.status, ended.reason, linker.calls) == (
+    assert (ended.status, ended.reason, calls) == (
         AdjustmentStatus.FAILED,
         WAITING_ENDED,
-        1,
+        ["skip", "link"],
     )
 
 

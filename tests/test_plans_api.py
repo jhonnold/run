@@ -1,7 +1,7 @@
 import json
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Generator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -797,11 +797,13 @@ def test_the_app_links_at_startup_so_past_sessions_are_missed(
     assert states() == {"missed"}
 
 
+@pytest.mark.parametrize("tick", ["startup", "each minute"])
 def test_the_app_skips_the_days_of_an_open_sick_entry_at_startup_before_it_links(
-    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch, tick: str
 ) -> None:
     """A plan from the Monday a week before the real today's, and a sick entry from 2 days
-    ago with no skip yet, as after downtime."""
+    ago with no skip yet, as after downtime. Each minute: the startup link does nothing, and
+    the test runs the tick that the job would run a minute later."""
     today = date.today()  # noqa: DTZ011 - the app's local today
     monday = today - timedelta(days=today.weekday() + 7)
     shift = monday - STARTS_ON
@@ -817,8 +819,21 @@ def test_the_app_skips_the_days_of_an_open_sick_entry_at_startup_before_it_links
     entry = Disruption(today - timedelta(days=2), None, DisruptionMode.SICK)
     SqlSickStore(migrated_engine).start_sick(entry, None, (), "", today=today, at=NOW)
     monkeypatch.setenv("RUN_LINK_JOB", "1")
+    ticks: list[Callable[[], None]] = []
+
+    def no_link(link: Callable[[], None]) -> None:
+        del link
+
+    async def first_tick(link: Callable[[], None]) -> None:
+        ticks.append(link)
+
+    if tick == "each minute":
+        monkeypatch.setattr("run_app.app.link_once", no_link)
+        monkeypatch.setattr("run_app.app.link_sessions", first_tick)
 
     with TestClient(build_app()) as client:
+        for later in ticks:
+            later()
         active = client.get("/api/plans").json()["active"]
 
     sessions = (*active["sessions"], *active["lifts"])

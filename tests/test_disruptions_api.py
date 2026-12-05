@@ -12,9 +12,9 @@ from run_app.app import build_app
 from run_app.disruptions import END_BEFORE_START
 from run_app.errors import DisruptionRefusedError, PlanChangedError
 from run_app.managers.disruptions import CHANGED, PENDING
-from run_app.managers.sick import SICK_CHANGED
+from run_app.managers.sick import SICK_CHANGED, WellAgain
 from run_app.models import Disruption, DisruptionMode, PlanState
-from run_app.sick import FUTURE_START, OLD_START
+from run_app.sick import FUTURE_START, OLD_START, Ramp
 from tests.plans import MILE_M, active, design_plan
 from tests.test_disruptions import SICK_MODE, WEEK_1, Disrupt, Sick
 
@@ -238,7 +238,8 @@ def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again
     assert (len(ramp["changes"]), ramp["level_m"]) == (5, pytest.approx(24 * MILE_M))
     assert ramp["ramp_m"] < 0.7 * ramp["level_m"]
     assert ramp["changes"][0]["after"]["run_type"] == "easy"
-    assert well == {"sick": {**entry, "ends_on": "2026-12-09"}, "changed": 5}
+    assert well == {"sick": {**entry, "ends_on": "2026-12-09"}, "changed": 5, "refused": None}
+    assert ramp["refused"] is None
     ended = {**entry, "ends_on": "2026-12-09"}
     assert client.get("/api/sick").json() == {"open": None, "last": ended, "limits": limits}
     assert client.get("/api/sick/ramp").status_code == 404
@@ -278,6 +279,35 @@ class _Refused:
 
     def well(self) -> None:
         raise DisruptionRefusedError(SICK_CHANGED)
+
+
+class _NoRamp:
+    """A sick manager whose ramp would break a guardrail: well again eases no run."""
+
+    no_ramp = Ramp((), 24 * MILE_M, 0.0, refused="The ramp would break session length.")
+
+    def ramp(self) -> Ramp:
+        return self.no_ramp
+
+    def well(self) -> WellAgain:
+        return WellAgain(
+            Disruption(date(2026, 12, 7), date(2026, 12, 9), SICK_MODE, 1), self.no_ramp
+        )
+
+    def days(self, entry: Disruption) -> int:
+        return (entry.ends_on - entry.starts_on).days + 1 if entry.ends_on else 0
+
+
+def test_a_refused_ramp_gives_its_sentence_before_and_after_well_again() -> None:
+    app = build_app()
+    app.dependency_overrides[sick_manager] = _NoRamp
+    with TestClient(app) as client:
+        ramp = client.get("/api/sick/ramp").json()
+        well = client.post("/api/sick/well").json()
+
+    sentence = "The ramp would break session length."
+    assert (ramp["changes"], ramp["refused"]) == ([], sentence)
+    assert (well["changed"], well["refused"]) == (0, sentence)
 
 
 def test_a_refused_well_again_is_a_conflict_with_its_sentence() -> None:

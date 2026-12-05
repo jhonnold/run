@@ -3338,19 +3338,23 @@ describe("sickClient", () => {
       level_m: 38_624,
       ramp_m: 26_554,
       changes: [{ before: session, after: easy }],
+      refused: null,
     });
     const ramp = await sickClient.ramp();
-    expect([ramp.levelM, ramp.rampM, ramp.changes[0]?.after?.runType]).toEqual([
-      38_624,
-      26_554,
-      "easy",
-    ]);
+    expect([
+      ramp.levelM,
+      ramp.rampM,
+      ramp.changes[0]?.after?.runType,
+      ramp.refused,
+    ]).toEqual([38_624, 26_554, "easy", null]);
     expect(fetch).toHaveBeenCalledWith("/api/sick/ramp", undefined);
 
-    serve({ sick: { ...open, ends_on: "2026-12-09" }, changed: 5 });
+    const refused = "The ramp would break session length.";
+    serve({ sick: { ...open, ends_on: "2026-12-09" }, changed: 0, refused });
     expect(await sickClient.well()).toEqual({
       sick: { id: 2, startsOn: "2026-12-07", endsOn: "2026-12-09", days: 3 },
-      changed: 5,
+      changed: 0,
+      refused,
     });
     expect(fetch).toHaveBeenCalledWith("/api/sick/well", post());
   });

@@ -293,14 +293,18 @@ class FakeRouteRecorder:
 
 
 class FakeLinker:
-    """Count the calls, and raise the error on each one, if given."""
+    """Count the calls, add "link" to the `order` list, if given, and raise the error on each
+    one, if given."""
 
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(self, error: Exception | None = None, order: list[str] | None = None) -> None:
         self.calls = 0
         self.error = error
+        self.order = order
 
     def link(self) -> None:
         self.calls += 1
+        if self.order is not None:
+            self.order.append("link")
         if self.error is not None:
             raise self.error
 

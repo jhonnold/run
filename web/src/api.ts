@@ -3675,12 +3675,16 @@ export interface SickRamp {
   levelM: number;
   rampM: number;
   changes: AdjustmentChange[];
+  /** The sentence when the ramp would break a guardrail: then there is no change. */
+  refused: string | null;
 }
 
-/** The entry, ended today, and the number of sessions that the ramp changed. */
+/** The entry, ended today, the number of sessions that the ramp changed, and the sentence of a
+ * refused ramp. */
 export interface WellAgain {
   sick: SickEntry;
   changed: number;
+  refused: string | null;
 }
 
 export interface SickClient {
@@ -3785,12 +3789,15 @@ function parseSickRamp(body: unknown): SickRamp {
     typeof body.level_m === "number" &&
     "ramp_m" in body &&
     typeof body.ramp_m === "number" &&
-    "changes" in body
+    "changes" in body &&
+    "refused" in body &&
+    isNullableString(body.refused)
   ) {
     return {
       levelM: body.level_m,
       rampM: body.ramp_m,
       changes: parseSickChanges(body.changes),
+      refused: body.refused,
     };
   }
   throw new SickError(INVALID);
@@ -3802,9 +3809,15 @@ function parseWellAgain(body: unknown): WellAgain {
     body !== null &&
     "sick" in body &&
     "changed" in body &&
-    typeof body.changed === "number"
+    typeof body.changed === "number" &&
+    "refused" in body &&
+    isNullableString(body.refused)
   ) {
-    return { sick: parseSickEntry(body.sick), changed: body.changed };
+    return {
+      sick: parseSickEntry(body.sick),
+      changed: body.changed,
+      refused: body.refused,
+    };
   }
   throw new SickError(INVALID);
 }
