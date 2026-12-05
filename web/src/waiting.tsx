@@ -30,6 +30,14 @@ interface WaitingContextValue {
   undo: (id: number) => Promise<Adjustment>;
   /** The status of one adjustment in the log, for example the new proposal of a note. */
   status: (id: number) => Promise<AdjustmentStatus | null>;
+  /** Ask for an adjustment in plain text, and give its id. It throws as `approve`. */
+  ask: (text: string) => Promise<number>;
+  /** One adjustment, for a running request. It counts as no decision. */
+  get: (id: number) => Promise<Adjustment>;
+  /** Cancel a running request. It throws as `approve`. */
+  cancel: (id: number) => Promise<Adjustment>;
+  /** Read the proposals and the pages again, for example when a request has ended. */
+  refresh: () => void;
 }
 
 const WaitingContext = createContext<WaitingContextValue | null>(null);
@@ -111,10 +119,45 @@ export function WaitingProvider({
     [client, decide],
   );
 
+  const ask = useCallback(
+    (text: string) => decide(() => client.ask(text)),
+    [client, decide],
+  );
+  const cancel = useCallback(
+    (id: number) => decide(() => client.cancel(id)),
+    [client, decide],
+  );
+  const refresh = useCallback(() => {
+    void decide(() => Promise.resolve());
+  }, [decide]);
+
   const status = useCallback((id: number) => client.status(id), [client]);
+  const get = useCallback((id: number) => client.get(id), [client]);
   const value = useMemo(
-    () => ({ waiting, revision, approve, reject, undo, status }),
-    [waiting, revision, approve, reject, undo, status],
+    () => ({
+      waiting,
+      revision,
+      approve,
+      reject,
+      undo,
+      status,
+      ask,
+      get,
+      cancel,
+      refresh,
+    }),
+    [
+      waiting,
+      revision,
+      approve,
+      reject,
+      undo,
+      status,
+      ask,
+      get,
+      cancel,
+      refresh,
+    ],
   );
   return <WaitingContext value={value}>{children}</WaitingContext>;
 }

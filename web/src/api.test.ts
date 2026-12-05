@@ -1781,6 +1781,9 @@ describe("the adjustments client", () => {
     await expect(result).rejects.toThrow(sentence);
     await expect(waitingClient.reject(3, "x")).rejects.toThrow(sentence);
     await expect(waitingClient.undo(3)).rejects.toThrow(sentence);
+    // A request and its cancel are decisions too.
+    await expect(waitingClient.ask("x")).rejects.toThrow(DecisionError);
+    await expect(waitingClient.cancel(12)).rejects.toThrow(sentence);
   });
 
   it("undoes an adjustment and reads the undo row", async () => {
@@ -1835,6 +1838,35 @@ describe("the adjustments client", () => {
 
     serve({ ...review, waiting_for_plan: undefined });
     await expect(fetchWeeklyReview()).rejects.toThrow(WeeklyReviewError);
+  });
+
+  it("asks for an adjustment, reads it and cancels it", async () => {
+    serve({ id: 12 });
+    expect(await waitingClient.ask("Less load this week")).toBe(12);
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Less load this week" }),
+    });
+
+    const request = { ...applied, id: 12, trigger: "request" };
+    serve({ ...request, status: "running", kind: null });
+    const running = await waitingClient.get(12);
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/12", undefined);
+    expect([running.trigger, running.status]).toEqual(["request", "running"]);
+
+    serve({ ...request, status: "cancelled", kind: null });
+    const cancelled = await waitingClient.cancel(12);
+    expect(fetch).toHaveBeenCalledWith("/api/adjustments/12/cancel", {
+      method: "POST",
+    });
+    expect(cancelled.status).toBe("cancelled");
+
+    // A bad body throws, and so does an unknown status.
+    serve({ id: "12" });
+    await expect(waitingClient.ask("x")).rejects.toThrow(AdjustmentsError);
+    serve({ ...request, status: "drafting" });
+    await expect(waitingClient.get(12)).rejects.toThrow(AdjustmentsError);
   });
 
   const check = {
