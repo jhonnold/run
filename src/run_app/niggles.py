@@ -37,6 +37,7 @@ from run_app.models import (
     Side,
 )
 from run_app.plan import ZONE_OF
+from run_app.units import METERS_PER_MILE
 
 SEVERITY = f"Pick a severity from 1 to {NIGGLE_SEVERITY_MAX}."
 FUTURE_START = "Pick a start date up to today."
@@ -46,6 +47,13 @@ RESOLVED = "This niggle is resolved. It can no longer change."
 
 NIGGLE_RUN = "Flat and even, for the niggle"
 """The description of a run that a niggle changed: it holds no word of `NIGGLE_WORDS`."""
+NIGGLE_LIFT = "{sets} fewer, for the niggle"
+"""The description of a lifting session that lost exercises to a niggle, with the sets that they
+held, for example "6 sets fewer, for the niggle". The guardrails read it: a week may hold fewer
+lift sets than its skeleton by those sets only."""
+_NIGGLE_LIFT = re.compile(r"(\d+) sets? fewer, for the niggle")
+_FLOOR_M = METERS_PER_MILE / 10
+"""The most that `easy_m` floors a cap away: 0.1 of a mile."""
 
 _STEMS = "|".join(w.removesuffix("e") for w in NIGGLE_WORDS)
 _WORDS = re.compile(rf"\b(?:up|down)?(?:{_STEMS})\w*+(?!-free)", re.IGNORECASE)
@@ -152,6 +160,43 @@ def _easy_min(distance_m: float, zones: PaceZones) -> float:
     return distance_m / 1000 * easy.slow_s_per_km / 60
 
 
+def cap_m(run: RunSession, niggles: Sequence[Niggle], zones: PaceZones) -> float | None:
+    """The distance of the cap of the niggles on the run's day at the slow end of the easy zone,
+    before `easy_m` floors it. None when no cap limits the run."""
+    limits = _on(niggles, run.on)
+    cap = _cap_min(run, limits) if limits else None
+    if cap is None:
+        return None
+    easy = next(z for z in zones.zones if z.name is PaceZoneName.EASY)
+    return cap * 60 / easy.slow_s_per_km * 1000
+
+
+def capped(run: RunSession, niggles: Sequence[Niggle], zones: PaceZones) -> bool:
+    """Whether the run is at the cap of the niggles on its day, as `niggled` leaves a run that it
+    shortens: from the cap floored by 0.1 of a mile up to the cap."""
+    cap = cap_m(run, niggles, zones)
+    return cap is not None and cap - _FLOOR_M <= run.distance_m and within(run.distance_m, cap)
+
+
+def removed_sets(lift: LiftingSession) -> int:
+    """The sets that niggles removed from the lifting session, as its description says."""
+    found = _NIGGLE_LIFT.fullmatch(lift.description)
+    return 0 if found is None else int(found[1])
+
+
+def _fewer(lift: LiftingSession, out: frozenset[ExerciseKey]) -> str:
+    sets = removed_sets(lift) + sum(e.sets for e in lift.exercises if e.exercise in out)
+    return NIGGLE_LIFT.format(sets=f"{sets} set" if sets == 1 else f"{sets} sets")
+
+
+def emptied(lift: LiftingSession, niggles: Sequence[Niggle]) -> bool:
+    """Whether the lifting session is skipped because the niggles on its day rule out each of its
+    exercises, as `niggled` leaves it."""
+    out = banned(_on(niggles, lift.on))
+    skipped = lift.state is SessionState.SKIPPED and bool(lift.exercises)
+    return skipped and all(e.exercise in out for e in lift.exercises)
+
+
 def _lift_problem(session: LiftingSession, limits: Sequence[Niggle]) -> str | None:
     out = banned(limits)
     hit = next((e.exercise for e in session.exercises if e.exercise in out), None)
@@ -212,7 +257,7 @@ def niggled[S: RunSession | LiftingSession](
         out = banned(limits)
         left = tuple(e for e in session.exercises if e.exercise not in out)
         return (
-            replace(session, exercises=left)
+            replace(session, exercises=left, description=_fewer(session, out))
             if left
             else replace(session, state=SessionState.SKIPPED)
         )

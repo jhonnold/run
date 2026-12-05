@@ -1123,11 +1123,13 @@ def _skipped_lift(proposal: Proposal) -> Proposal:
 @pytest.mark.parametrize(
     ("change", "lost"),
     [
-        # Each holds less than the skeleton: a niggle week allows it, a plain week does not.
+        # Each holds less than the skeleton, which no rule of a mild hip niggle does: the threshold
+        # run made easy, a long run below the cap, a lift skipped with exercises left, and fewer
+        # lift sets with no exercise removed.
         (_change(lambda p: with_run(p, day(2, 2), RunType.EASY, 4.5)), {Guardrail.LIGHT_QUALITY}),
         # The shorter long run also makes the threshold run over 20% of the week's runs.
         (
-            _change(lambda p: with_run(p, day(2, 6), RunType.LONG, 5)),
+            _change(lambda p: with_run(p, day(2, 6), RunType.LONG, 2)),
             {Guardrail.VOLUME_MATCH, Guardrail.LIGHT_QUALITY},
         ),
         (_skipped_lift, {Guardrail.LIFTING_SESSIONS}),
@@ -1137,15 +1139,34 @@ def _skipped_lift(proposal: Proposal) -> Proposal:
         ),
     ],
 )
-def test_a_niggle_week_may_hold_less_than_its_skeleton(
-    change: Callable[[Proposal], Proposal], lost: set[Guardrail]
+@pytest.mark.parametrize("severity", [1, 3])
+def test_a_niggle_week_holds_less_only_where_the_niggle_s_rule_takes_it_away(
+    change: Callable[[Proposal], Proposal], lost: set[Guardrail], severity: int
 ) -> None:
-    hip = Niggle(day(2, 0), BodyPart.HIP, Side.LEFT, 1)
+    hip = Niggle(day(2, 0), BodyPart.HIP, Side.LEFT, severity)
     less, limited = _niggled(change(maintenance_plan()), maintenance_context(), hip)
 
-    assert check(less, limited) == []
+    assert {f.guardrail for f in check(less, limited)} == lost
     plain = check(change(maintenance_plan()), maintenance_context())
     assert {f.guardrail for f in plain} == lost
+
+
+def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> None:
+    # The rule's own output passes: the long run capped at 75 min, and a lift that lost exercises.
+    knee = Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3)
+    ruled, limited = _niggled(maintenance_plan(), maintenance_context(), knee)
+    assert check(ruled, limited) == []
+    assert {lift.description for lift in ruled.lifts if lift.on == day(2, 3)} == {
+        "3 sets fewer, for the niggle"
+    }
+    # A lift with every exercise ruled out is skipped, and the week may then hold one lift less.
+    out = tuple(LiftExercise(k, 5, 8, 0) for k in (ExerciseKey.GOBLET_SQUAT, ExerciseKey.STEP_UP))
+    emptied = _niggled(_lifts(maintenance_plan(), day(2, 3), exercises=out), limited, knee)[0]
+    assert [lift.state for lift in emptied.lifts if lift.on == day(2, 3)] == [SessionState.SKIPPED]
+    assert check(emptied, limited) == []
+    # At 7 the threshold run becomes easy and the week may hold no hard session.
+    severe = replace(knee, severity=7)
+    assert check(*_niggled(maintenance_plan(), maintenance_context(), severe)) == []
 
 
 @pytest.mark.parametrize(
@@ -1162,8 +1183,20 @@ def test_a_niggle_week_may_hold_less_than_its_skeleton(
             maintenance_plan(),
             maintenance_context(),
             _change(lambda p: with_run(p, day(2, 5), RunType.LONG, 2.5)),
-            {Guardrail.LONG_RUN_DAY},
+            {Guardrail.LONG_RUN_DAY, Guardrail.VOLUME_MATCH},
             id="second long run",
+        ),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            _change(lambda p: replace(p, lifts=(*p.lifts, replace(p.lifts[3], on=day(2, 5))))),
+            {
+                Guardrail.LIFTING_SESSIONS,
+                Guardrail.LIFTING_DAYS,
+                Guardrail.HEAVY_LEGS,
+                Guardrail.VOLUME_MATCH,
+            },
+            id="an extra lift",
         ),
         pytest.param(
             maintenance_plan(),
