@@ -2112,6 +2112,64 @@ def test_the_api_lists_a_waiting_proposal_and_applies_its_approval_once() -> Non
     assert len(adjust.proposer.requests) == 1
 
 
+def test_the_api_undoes_an_adjustment_and_marks_the_rows_that_can_be_undone() -> None:
+    adjust, row = _approved()
+    friday = adjust.plans.plans[0].sessions[4]
+    later = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", friday), 1, AT)
+    assert later is not None
+    thursday = AdjustedSession(friday, replace(friday, on=day(3, 3)))
+    adjust.store.apply(later, 1, [thursday], AdjustmentKind.MINOR, "-")
+    adjust.store.rows[50] = replace(row, id=50, plan_id=2)
+
+    with _client(adjust) as client:
+        log = client.get("/api/adjustments").json()["adjustments"]
+        refused = client.post(f"/api/adjustments/{row.id}/undo")
+        first = client.post(f"/api/adjustments/{later}/undo")
+        again = client.post(f"/api/adjustments/{later}/undo")
+        unknown = client.post("/api/adjustments/999/undo")
+        after = client.get("/api/adjustments").json()["adjustments"]
+
+    assert {a["id"]: a["undoable"] for a in log} == {later: True, row.id: True, 50: False}
+    sentence = "A later adjustment of Dec 4 changed the same sessions. Undo it first."
+    assert (refused.status_code, refused.json()) == (409, {"detail": sentence})
+    assert first.status_code == 200
+    body = first.json()
+    assert (body["undoes_id"], body["status"], body["undoable"], body["tries"]) == (
+        later,
+        "applied",
+        False,
+        0,
+    )
+    assert body["changes"][0]["after"]["on"] == friday.on.isoformat()
+    detail = {"detail": "This adjustment cannot be undone."}
+    assert (again.status_code, again.json()) == (409, detail)
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "No such adjustment."})
+    rows = {a["id"]: (a["status"], a["undoable"]) for a in after}
+    assert (rows[body["id"]], rows[later], rows[row.id]) == (
+        ("applied", False),
+        ("undone", False),
+        ("approved", True),
+    )
+    assert len(adjust.proposer.requests) == 1
+
+
+def test_the_api_offers_no_undo_of_a_weekly_review_and_refuses_one(migrated_engine: Engine) -> None:
+    manager, moved, _ = _extended(migrated_engine)
+    app = build_app()
+    app.dependency_overrides[adjustment_manager] = lambda: manager
+    before = _stored(migrated_engine, "adjustment")
+
+    with TestClient(app) as client:
+        log = client.get("/api/adjustments").json()["adjustments"]
+        review = next(a["id"] for a in log if a["trigger"] == "weekly_review")
+        refused = client.post(f"/api/adjustments/{review}/undo")
+
+    assert {a["id"]: a["undoable"] for a in log} == {review: False, moved: True}
+    detail = {"detail": "This adjustment cannot be undone."}
+    assert (refused.status_code, refused.json()) == (409, detail)
+    assert _stored(migrated_engine, "adjustment") == before
+
+
 def test_the_api_refuses_an_expired_proposal_with_a_plain_sentence() -> None:
     adjust, row = _waiting(HOLD)
     adjust.local_now = datetime.combine(day(3, 5), time(7))

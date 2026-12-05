@@ -5,15 +5,18 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from pydantic import BaseModel, Field
 
 from run_app import links, trigger_limits
+from run_app.adjustments import undoable
 from run_app.api.activities import ActivitySessionBody, session_body
 from run_app.api.plans import BuildTryBody, FailureBody
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     DatabaseUnavailableError,
     InvalidNoteError,
     ProposalNotAppliedError,
+    UndoRefusedError,
 )
 from run_app.managers.adjustments import NOTE_MAX, AdjustmentManager, first_changed_day
 from run_app.models import (
@@ -89,7 +92,9 @@ class AdjustmentBody(BaseModel):
     `failures` lists the failed tries with the guardrails that each broke. A major adjustment has
     the skeleton `weeks` it changes and the `rules` that make it major. `note` is the runner's
     note that it answers, after `follows_id` was rejected; `reject_note` the note sent with its
-    own reject. A waiting proposal expires on `expires_on`, its first changed day."""
+    own reject. A waiting proposal expires on `expires_on`, its first changed day. An undo row
+    has `undoes_id`, the adjustment that it puts back; `undoable` says whether the runner may
+    try to undo this one, and only the log sets it."""
 
     id: int
     at: datetime
@@ -110,6 +115,8 @@ class AdjustmentBody(BaseModel):
     follows_id: int | None
     reject_note: str | None
     expires_on: date | None
+    undoes_id: int | None
+    undoable: bool
 
 
 class TriggerLimitsBody(BaseModel):
@@ -193,7 +200,10 @@ def get_adjustments(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
         ) from error
     return AdjustmentsResponse(
-        adjustments=[_adjustment(a) for a in log.adjustments],
+        adjustments=[
+            _adjustment(a, undoable=undoable(a) and a.plan_id == log.plan_id)
+            for a in log.adjustments
+        ],
         calls_7_days=log.calls_7_days,
         limits=LIMITS,
         job_on=job_on,
@@ -238,7 +248,7 @@ def _activity_check(found: ActivityCheck, *, job_on: bool) -> ActivityCheckBody:
     )
 
 
-def _adjustment(adjustment: Adjustment) -> AdjustmentBody:
+def _adjustment(adjustment: Adjustment, *, undoable: bool = False) -> AdjustmentBody:
     return AdjustmentBody(
         id=adjustment.id,
         at=adjustment.at,
@@ -268,6 +278,8 @@ def _adjustment(adjustment: Adjustment) -> AdjustmentBody:
         follows_id=adjustment.follows_id,
         reject_note=adjustment.reject_note,
         expires_on=_expires_on(adjustment),
+        undoes_id=adjustment.undoes_id,
+        undoable=undoable,
     )
 
 
@@ -362,7 +374,13 @@ def _refused(error: Exception) -> HTTPException:
     """The status and the plain sentence of a decision that the manager refused."""
     if isinstance(error, AdjustmentNotFoundError):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such adjustment.")
-    if isinstance(error, AdjustmentNotWaitingError | ProposalNotAppliedError):
+    if isinstance(
+        error,
+        AdjustmentNotWaitingError
+        | ProposalNotAppliedError
+        | AdjustmentNotUndoableError
+        | UndoRefusedError,
+    ):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
     if isinstance(error, InvalidNoteError):
         return HTTPException(
@@ -379,6 +397,8 @@ DECISION_ERRORS = (
     AdjustmentNotWaitingError,
     ProposalNotAppliedError,
     InvalidNoteError,
+    AdjustmentNotUndoableError,
+    UndoRefusedError,
     DatabaseUnavailableError,
 )
 
@@ -424,3 +444,16 @@ def reject_adjustment(
     if outcome.follow_up_id is not None:
         tasks.add_task(manager.propose_again, outcome.follow_up_id)
     return RejectResponse(rejected=_adjustment(outcome.rejected), follow_up_id=outcome.follow_up_id)
+
+
+@router.post("/adjustments/{adjustment_id}/undo")
+def undo_adjustment(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)], adjustment_id: int
+) -> AdjustmentBody:
+    """Put the sessions of an applied or approved adjustment back as they were, and give the
+    undo's own row. It never calls Claude. A refusal changes nothing and gives the sentence."""
+    try:
+        undone = manager.undo(adjustment_id)
+    except DECISION_ERRORS as error:
+        raise _refused(error) from error
+    return _adjustment(undone)
