@@ -376,7 +376,7 @@ class LinkManager:
         )
         return (plan, activity, *self._recompute(plan, runs, lifts, removed))
 
-    def _recompute(
+    def _recompute(  # noqa: PLR0913 - the Hevy workouts read and the unplanned set are optional
         self,
         plan: Plan,
         runs: Sequence[RunSession],
