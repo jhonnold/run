@@ -1114,16 +1114,21 @@ def test_a_plan_changed_while_claude_answered_stays_and_fails() -> None:
     ("detail_through", "status"),
     [(None, AdjustmentStatus.APPLIED), (4, AdjustmentStatus.FAILED)],
 )
+@pytest.mark.parametrize("asked", [False, True], ids=["trigger", "request"])
 def test_a_move_keeps_the_rules_of_the_detail_window_that_the_plan_stores(
-    detail_through: int | None, status: AdjustmentStatus
+    detail_through: int | None, status: AdjustmentStatus, *, asked: bool
 ) -> None:
     """The seed plan as an event plan: week 3's long run to Friday breaks the long run day only
-    when week 3 is in the plan's detail window. A new plan's window ends at week 2."""
+    when week 3 is in the plan's detail window. A new plan's window ends at week 2. A request
+    checks the same window."""
     plan = replace(_seed_plan(), kind=PlanKind.EVENT, event=HALF, detail_through=detail_through)
     long_run_to_friday = AdjustmentProposal((SessionMove(3, FRI),), "-")
     adjust = Adjust(*[long_run_to_friday] * 3, plans=FakePlanStore(FakePlanBuildStore(), plan))
 
-    adjust.manager.check()
+    if asked:
+        adjust.manager.run_request(adjust.manager.ask(SWAP))
+    else:
+        adjust.manager.check()
 
     row = adjust.row()
     assert row.status is status
@@ -2472,6 +2477,91 @@ def test_a_restart_fails_a_running_request_and_the_next_one_starts() -> None:
     assert row is not None
     assert (row.status, row.reason) == (AdjustmentStatus.FAILED, RESTARTED)
     assert adjust.manager.ask(SWAP) != adjustment_id
+
+
+def _linked_activities() -> list[Activity]:
+    return [s.activity for s in _partial_only().sessions if s.activity is not None]
+
+
+def _logged(engine: Engine, adjustment_id: int) -> Adjustment:
+    row = SqlAdjustmentStore(engine).get(adjustment_id)
+    assert row is not None
+    return row
+
+
+def test_an_applied_request_is_undone_and_one_that_did_not_apply_is_not(
+    migrated_engine: Engine,
+) -> None:
+    _, manager = _sql(migrated_engine, VALID)
+    before = _stored(migrated_engine)
+    asked = manager.ask(SWAP)
+    manager.run_request(asked)
+    applied = _logged(migrated_engine, asked)
+    assert (applied.status, undoable(applied)) == (AdjustmentStatus.APPLIED, True)
+
+    undone = manager.undo(asked)
+
+    assert _stored(migrated_engine) == before
+    assert (undone.trigger, undone.trigger_on, undone.undoes_id) == (
+        TriggerKind.REQUEST,
+        applied.trigger_on,
+        asked,
+    )
+    assert _logged(migrated_engine, asked).status is AdjustmentStatus.UNDONE
+    # A cancelled request changed nothing, so there is nothing to undo.
+    cancelled = manager.ask(SWAP)
+    manager.cancel(cancelled)
+    with pytest.raises(AdjustmentNotUndoableError):
+        manager.undo(cancelled)
+
+
+def test_a_roll_ends_a_waiting_request_proposal_and_approve_says_why(
+    migrated_engine: Engine,
+) -> None:
+    adjust, _ = _sql(migrated_engine, HOLD)
+    adjust.proposer = FakeAdjustmentProposer(ClaudeUnavailableError("Busy."), HOLD)
+    manager = _sql_manager(migrated_engine, adjust, *_linked_activities())
+    # The partial long run's cause is taken first, so that no trigger calls after the roll.
+    manager.check()
+    asked = manager.ask(LESS)
+    manager.run_request(asked)
+    assert _logged(migrated_engine, asked).status is AdjustmentStatus.WAITING
+    with pytest.raises(AdjustmentNotUndoableError):
+        manager.undo(asked)
+    _rolled(adjust, migrated_engine)
+    rolled = _stored(migrated_engine)
+
+    manager.check()
+
+    ended = _logged(migrated_engine, asked)
+    assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, REPLACED)
+    with pytest.raises(AdjustmentNotWaitingError, match="This proposal no longer waits"):
+        manager.approve(asked)
+    assert _stored(migrated_engine) == rolled
+    assert len(adjust.proposer.requests) == 2
+
+
+def test_a_roll_while_claude_answers_a_request_fails_it_and_keeps_the_new_plan(
+    migrated_engine: Engine,
+) -> None:
+    """The weekly review holds its own lock, so it can roll the plan during the call."""
+    rolled: list[object] = []
+
+    def roll_then_answer() -> AdjustmentProposal:
+        _rolled(adjust, migrated_engine)
+        rolled.append(_stored(migrated_engine))
+        return VALID
+
+    adjust, manager = _sql(migrated_engine, VALID)
+    adjust.proposer = FakeAdjustmentProposer(roll_then_answer)
+    manager = _sql_manager(migrated_engine, adjust)
+    asked = manager.ask(SWAP)
+
+    manager.run_request(asked)
+
+    row = _logged(migrated_engine, asked)
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+    assert [_stored(migrated_engine)] == rolled
 
 
 def test_the_request_text_and_the_note_are_never_logged(caplog: pytest.LogCaptureFixture) -> None:
