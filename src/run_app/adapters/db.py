@@ -53,7 +53,14 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.adjustments import undo_blocker, undoable
-from run_app.disruptions import WAITING_ENDED, inside, overlap, proposal_key
+from run_app.disruptions import (
+    PROPOSAL_ENDED,
+    REMOVED,
+    WAITING_ENDED,
+    inside,
+    overlap,
+    proposal_key,
+)
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1639,12 +1646,6 @@ class SqlDisruptionStore:
                 session.delete(row)
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
-
-
-PROPOSAL_ENDED = "The disruption changed. Nothing changed."
-"""The reason of the waiting proposal of a disruption whose dates or mode changed."""
-REMOVED = "The disruption was removed. Nothing changed."
-"""The reason of the waiting proposal of a deleted disruption."""
 
 
 def _rule_rows(disruption_id: int) -> Select[AdjustmentRow]:

@@ -3,9 +3,15 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
-from run_app.adapters.db import PROPOSAL_ENDED, REMOVED
 from run_app.adjustments import run_clash, undo_blocker, undoable
-from run_app.disruptions import WAITING_ENDED, inside, overlap, proposal_key
+from run_app.disruptions import (
+    PROPOSAL_ENDED,
+    REMOVED,
+    WAITING_ENDED,
+    inside,
+    overlap,
+    proposal_key,
+)
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
