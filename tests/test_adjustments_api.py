@@ -212,8 +212,10 @@ def test_the_next_weekly_review_is_on_sunday_at_8_pm_and_waits_for_a_new_plan(
                 plans.approve(plan.id, now)
         waiting = client.get("/api/weekly-review").json()
 
-    next_at = datetime.fromisoformat(alone["next_at"])
-    assert alone["next_at"].endswith("Z")
+    # With no active plan, no review will run.
+    assert alone["next_at"] is None
+    next_at = datetime.fromisoformat(waiting["next_at"])
+    assert waiting["next_at"].endswith("Z")
     local = next_at.astimezone()
     assert (local.weekday(), local.hour, local.minute) == (6, 20, 0)
     assert now < next_at <= now + timedelta(days=7)

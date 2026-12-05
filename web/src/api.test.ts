@@ -1761,6 +1761,9 @@ describe("the adjustments client", () => {
     });
     expect(fetch).toHaveBeenCalledWith("/api/weekly-review", undefined);
 
+    serve({ ...review, next_at: null });
+    expect((await fetchWeeklyReview()).nextAt).toBeNull();
+
     serve({ ...review, waiting_for_plan: undefined });
     await expect(fetchWeeklyReview()).rejects.toThrow(WeeklyReviewError);
   });

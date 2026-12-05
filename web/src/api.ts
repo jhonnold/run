@@ -2043,8 +2043,8 @@ export const waitingClient: WaitingClient = {
 
 /** The time of the next weekly review, and whether the review waits for the new plan. */
 export interface WeeklyReview {
-  /** A UTC time. */
-  nextAt: string;
+  /** A UTC time, or null when no review will run. */
+  nextAt: string | null;
   waitingForPlan: boolean;
 }
 
@@ -2060,7 +2060,7 @@ export function parseWeeklyReview(body: unknown): WeeklyReview {
     typeof body === "object" &&
     body !== null &&
     "next_at" in body &&
-    typeof body.next_at === "string" &&
+    (typeof body.next_at === "string" || body.next_at === null) &&
     "waiting_for_plan" in body &&
     typeof body.waiting_for_plan === "boolean"
   ) {
