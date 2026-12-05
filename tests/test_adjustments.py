@@ -1640,6 +1640,7 @@ def test_the_api_starts_one_new_proposal_for_a_note_in_the_background() -> None:
 
     with _client(adjust) as client:
         too_long = client.post(f"/api/adjustments/{row.id}/reject", json={"note": "x" * 301})
+        huge = client.post(f"/api/adjustments/{row.id}/reject", json={"note": " " * 1201})
         rejected = client.post(f"/api/adjustments/{row.id}/reject", json={"note": note})
         twice = client.post(f"/api/adjustments/{row.id}/reject", json={"note": note})
         [waiting] = client.get("/api/adjustments/waiting").json()["adjustments"]
@@ -1648,6 +1649,9 @@ def test_the_api_starts_one_new_proposal_for_a_note_in_the_background() -> None:
         422,
         {"detail": "A note may hold 300 characters at most."},
     )
+    # A body far over the limit is refused before cleaning, even when it would clean blank.
+    assert huge.status_code == 422
+    assert huge.json()["detail"][0]["type"] == "string_too_long"
     assert rejected.status_code == 200
     follow_up = rejected.json()["follow_up_id"]
     assert rejected.json()["rejected"]["reject_note"] == "Keep the long run"

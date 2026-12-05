@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from run_app import links, trigger_limits
 from run_app.api.activities import ActivitySessionBody, session_body
@@ -333,9 +333,10 @@ class WaitingResponse(BaseModel):
 
 class RejectBody(BaseModel):
     """The runner's note, if any. A note asks Claude for one new proposal that reads it. The
-    manager cleans it and then allows `NOTE_MAX` characters."""
+    manager cleans it and then allows `NOTE_MAX` characters. A body far over that is refused
+    before cleaning."""
 
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=4 * NOTE_MAX)
 
 
 class RejectResponse(BaseModel):
