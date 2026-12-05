@@ -467,6 +467,7 @@ def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         and number != event_week
         and (longs := [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG]) != [day]
         and not (longs == [] and any(s.run_type == RunType.RACE for s in sessions))
+        and not (longs == [] and _disrupted(context, number))
     ]
 
 
@@ -560,7 +561,10 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         if context.event is not None and number == _event_week(context):
             failures.extend(_event_week_volume(week, sessions, context.event))
             continue
-        if _off_by(sum(s.distance_m for s in sessions), week.volume_m, VOLUME_MATCH):
+        total = sum(s.distance_m for s in sessions)
+        # A disruption shortens the runs of its week: only the upper bound holds there.
+        less = total < week.volume_m and _disrupted(context, number)
+        if _off_by(total, week.volume_m, VOLUME_MATCH) and not less:
             failures.append(
                 GuardrailFailure(
                     Guardrail.VOLUME_MATCH,
@@ -640,13 +644,21 @@ def _weekly_target(proposal: Proposal, context: GuardrailContext) -> list[Guardr
 
 
 def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """Each week has one hard session: a threshold run of at most its share of the week."""
+    """Each week has one hard session: a threshold run of at most its share of the week. A week
+    with a day in a disruption may have none, and its share counts from its skeleton volume at
+    least, which the rules of the disruption never lower."""
     failures: list[GuardrailFailure] = []
     weeks = _sessions_by_week(proposal, context)
+    skeleton = {week.number: week.volume_m for week in proposal.weeks}
     for number in _window(context):
         sessions = weeks[number]
         hard = [s for s in sessions if s.run_type in HARD_RUNS]
         volume = sum(s.distance_m for s in sessions)
+        disrupted = _disrupted(context, number)
+        if disrupted:
+            volume = max(volume, skeleton.get(number, 0))
+        if not hard and disrupted:
+            continue
         if [s.run_type for s in hard] != [RunType.THRESHOLD]:
             detail = (
                 f"Week {number} must have one light quality session, a threshold run, and no "
@@ -772,28 +784,23 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
     }
 
 
-DISRUPTED_WEEK_RULES = frozenset(
-    {Guardrail.VOLUME_MATCH, Guardrail.LIGHT_QUALITY, Guardrail.LONG_RUN_DAY}
-)
-"""The rules that a week with a day in a disruption is exempt from: the rules of a disruption
-skip and shorten its sessions by construction. Every other rule applies to it."""
+def _disrupted(context: GuardrailContext, number: int) -> bool:
+    """Whether week `number` has a day in a disruption. The rules of a disruption skip and
+    shorten its sessions, so such a week may hold less than its skeleton: less volume, no hard
+    session and no long run. It may never hold more, and every other rule applies to it."""
+    return disrupted_week(context.starts_on, context.disruptions, number)
 
 
 def _counts(failure: GuardrailFailure, context: GuardrailContext) -> bool:
     week = failure.week
-    if week is None:
-        return True
-    exempt = failure.guardrail in DISRUPTED_WEEK_RULES and disrupted_week(
-        context.starts_on, context.disruptions, week
-    )
-    return week >= context.first_week and not exempt
+    return week is None or week >= context.first_week
 
 
 def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """The guardrails that the proposal breaks. An empty list means that it passes.
 
-    Failures in a week before `context.first_week` do not count, and neither do those of
-    `DISRUPTED_WEEK_RULES` in a week with a day in a disruption.
+    Failures in a week before `context.first_week` do not count. A week with a day in a
+    disruption may hold less than its skeleton (`_disrupted`).
     """
     rules = {**GUARDRAILS, **STRUCTURE_RULES, **_kind_rules(context)}
     return [

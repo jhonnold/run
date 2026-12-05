@@ -820,6 +820,13 @@ def test_a_skipped_or_done_session_in_a_disruption_is_no_failure() -> None:
             Disruption(day(2, 1), day(2, 6)),
             id="maintenance",
         ),
+        # Only the long run: the threshold run stays in a week of less volume.
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            Disruption(day(2, 6), day(2, 6)),
+            id="long run only",
+        ),
     ],
 )
 def test_the_rules_of_a_disruption_pass_every_guardrail(
@@ -844,3 +851,50 @@ def test_a_disrupted_week_keeps_every_rule_but_three() -> None:
     broken = with_run(ruled, day(1, 3), RunType.THRESHOLD, 4)
 
     assert [(f.guardrail, f.week) for f in check(broken, disrupted)] == [(Guardrail.HARD_DAYS, 1)]
+
+
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context", "monday", "guardrail"),
+    [
+        # Week 2 of the maintenance plan: easy runs Tuesday, Thursday and Saturday, the threshold
+        # run on Wednesday, the long run on Sunday. Its Monday holds no session.
+        pytest.param(
+            with_run(maintenance_plan(), day(2, 5), RunType.INTERVAL, 2.5),
+            maintenance_context(),
+            day(2, 0),
+            Guardrail.LIGHT_QUALITY,
+            id="second hard session",
+        ),
+        pytest.param(
+            with_run(maintenance_plan(), day(2, 5), RunType.LONG, 2.5),
+            maintenance_context(),
+            day(2, 0),
+            Guardrail.LONG_RUN_DAY,
+            id="second long run",
+        ),
+        pytest.param(
+            with_run(maintenance_plan(), day(2, 3), RunType.EASY, 7),
+            maintenance_context(),
+            day(2, 0),
+            Guardrail.VOLUME_MATCH,
+            id="over the skeleton volume",
+        ),
+        # The event week's skeleton long run must be the event.
+        pytest.param(
+            with_week(design_plan(), 16, long_run_mi=12),
+            context(),
+            day(16, 0),
+            Guardrail.VOLUME_MATCH,
+            id="event week",
+        ),
+    ],
+)
+def test_a_disrupted_week_may_hold_less_than_its_skeleton_but_never_more(
+    proposal: Proposal, guardrail_context: GuardrailContext, monday: date, guardrail: Guardrail
+) -> None:
+    disrupted = replace(guardrail_context, disruptions=(Disruption(monday, monday),))
+
+    failures = {f.guardrail for f in check(proposal, disrupted)}
+
+    assert guardrail in failures
+    assert failures == {f.guardrail for f in check(proposal, guardrail_context)}
