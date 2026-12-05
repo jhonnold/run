@@ -1656,6 +1656,24 @@ describe("Today", () => {
     expect(screen.getByText("Proposal")).toBeInTheDocument();
     cleanup();
 
+    // A cut that reads the same in whole miles shows 1 decimal.
+    const [week2] = WEEK_2.weeks;
+    if (week2 === undefined) throw new Error("No week.");
+    const small = {
+      ...WEEK_2,
+      weeks: [{ ...week2, volumeAfterM: 27.6 * METERS_PER_MILE }],
+    };
+    await sessionOn(1, { waiting: waitingWith([small]) });
+    expect(
+      await screen.findByRole("img", {
+        name: /proposal: 28\.0 to 27\.6 miles/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector(".skeleton__col--proposed"),
+    ).toHaveTextContent(/^28\.0→27\.6/);
+    cleanup();
+
     renderAt("/", { plans: plansWith(PLAN_PLANS) });
     const chart = await screen.findByRole("img", {
       name: /^Weekly miles across 16 weeks/,

@@ -25,6 +25,20 @@ function inUnit(meters: number, unit: DistanceUnit, digits: number): string {
   return (meters / metersPer(unit)).toFixed(digits);
 }
 
+/** A proposed week's volume before and after, whole, or with 1 decimal when whole reads the
+ * same, so a change never reads "18→18". */
+function volumes(change: WeekChange, unit: DistanceUnit): [string, string] {
+  const digits =
+    inUnit(change.volumeBeforeM, unit, 0) ===
+    inUnit(change.volumeAfterM, unit, 0)
+      ? 1
+      : 0;
+  return [
+    inUnit(change.volumeBeforeM, unit, digits),
+    inUnit(change.volumeAfterM, unit, digits),
+  ];
+}
+
 function status(week: SkeletonWeek, last: number): string {
   if (week.number === last) return "Event week";
   return week.number <= DETAIL_WEEKS ? "Detail window" : "Skeleton";
@@ -73,7 +87,7 @@ export function SkeletonChart({
     .sort((a, b) => a.number - b.number)
     .map(
       (w) =>
-        ` Week ${String(w.number)} has a proposal: ${inUnit(w.volumeBeforeM, unit, 0)} to ${inUnit(w.volumeAfterM, unit, 0)} ${unitName(unit)}, long run ${inUnit(w.longRunBeforeM, unit, 1)} to ${inUnit(w.longRunAfterM, unit, 1)}.`,
+        ` Week ${String(w.number)} has a proposal: ${volumes(w, unit).join(" to ")} ${unitName(unit)}, long run ${inUnit(w.longRunBeforeM, unit, 1)} to ${inUnit(w.longRunAfterM, unit, 1)}.`,
     )
     .join("");
   return (
@@ -100,7 +114,7 @@ export function SkeletonChart({
               <span>
                 {change === undefined
                   ? inUnit(week.volumeM, unit, 0)
-                  : `${inUnit(change.volumeBeforeM, unit, 0)}→${inUnit(volume, unit, 0)}`}
+                  : volumes(change, unit).join("→")}
               </span>
               <div className="skeleton__track">
                 <div
