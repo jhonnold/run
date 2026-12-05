@@ -118,7 +118,7 @@ Your normal week: the days that you run, the long run day, the lifting days, the
 
 ## Disruption
 
-A date range in which normal training is not possible. A disruption has one mode.
+A date range in which normal training is not possible. A disruption has one mode. It has a reason. Code applies its mode to the sessions in its range at once; Claude may propose changes to the weeks near it.
 
 - Reduced: no lifting, and each run is short and easy. This is the default.
 - Off: no sessions.
@@ -128,7 +128,7 @@ _Avoid:_ skip, break, time off.
 
 ## Adjustment
 
-A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment shortens a session or makes a hard session easy. It waits for your approval, and you approve or reject it.
+A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment shortens a session or makes a hard session easy. It waits for your approval, and you approve or reject it. The rule changes of a disruption are an adjustment that applies with no approval.
 
 ## Proposal
 

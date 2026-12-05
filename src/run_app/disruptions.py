@@ -1,0 +1,237 @@
+"""What a disruption does to the sessions in its range, by rule with no approval, and whether a
+draft of one can be saved. The skeleton and every session outside the range stay as they are."""
+
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import date, timedelta
+from math import floor
+
+from run_app.errors import InvalidDisruptionError
+from run_app.guardrail_limits import (
+    DISRUPTION_MAX_AHEAD_DAYS,
+    DISRUPTION_MAX_DAYS,
+    DISRUPTION_REASON_MAX,
+    REDUCED_RUN_MAX_MIN,
+)
+from run_app.models import (
+    AdjustedSession,
+    Disruption,
+    DisruptionMode,
+    DistanceUnit,
+    Event,
+    LiftingSession,
+    PaceZoneName,
+    PaceZones,
+    Plan,
+    PlanSession,
+    Proposal,
+    RunSession,
+    RunType,
+    SessionState,
+)
+from run_app.plan import ZONE_OF
+from run_app.units import meters_per
+
+NO_END = "Pick an end date."
+END_BEFORE_START = "The end date is before the start date."
+SICK = "Log sick from the sick entry."
+REASON = f"Enter a reason of 1 to {DISRUPTION_REASON_MAX} characters."
+PAST_START = "Pick a start date from today on."
+STARTED = "This disruption has started. Its start date stays {on}."
+ENDED = "This disruption has ended. It can no longer change."
+PAST_END = "Pick an end date from yesterday on."
+TOO_LONG = f"A disruption lasts {DISRUPTION_MAX_DAYS} days at most."
+TOO_FAR = "Pick a start date within a year."
+OVERLAP = "This range overlaps the disruption of {range}."
+TUNE_UP = "The tune-up race {name} is on {on}. Pick other dates, or remove the race first."
+GOAL_EVENT = "The goal event is on {on}. Pick dates before it."
+
+REDUCED_RUN = "Short and easy for the disruption"
+"""The description of a run that a reduced disruption made short and easy."""
+
+
+def inside(disruption: Disruption, on: date) -> bool:
+    """Whether the day is in the range. A range with no end date is open."""
+    ends_on = disruption.ends_on
+    return disruption.starts_on <= on and (ends_on is None or on <= ends_on)
+
+
+def disrupted_week(starts_on: date, disruptions: Sequence[Disruption], number: int) -> bool:
+    """Whether week `number` of a plan that starts on `starts_on` has a day in a disruption."""
+    monday = starts_on + timedelta(weeks=number - 1)
+    week = Disruption(monday, monday + timedelta(days=6))
+    return any(_overlap(week, d) for d in disruptions)
+
+
+def clean_reason(reason: str) -> str:
+    """The reason on one line: control characters and line breaks become spaces, runs of spaces
+    one, with no space at the ends. Raise `InvalidDisruptionError` when it is blank or too long."""
+    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in reason)
+    text = " ".join(text.split())
+    if not text or len(text) > DISRUPTION_REASON_MAX:
+        raise InvalidDisruptionError(REASON)
+    return text
+
+
+def _day(on: date) -> str:
+    return f"{on:%b} {on.day}"
+
+
+def _range(d: Disruption) -> str:
+    if d.ends_on is None:
+        return f"{_day(d.starts_on)} on"
+    return f"{_day(d.starts_on)} to {_day(d.ends_on)}"
+
+
+def _overlap(a: Disruption, b: Disruption) -> bool:
+    return (a.ends_on is None or b.starts_on <= a.ends_on) and (
+        b.ends_on is None or a.starts_on <= b.ends_on
+    )
+
+
+def check_draft(
+    draft: Disruption,
+    others: Sequence[Disruption],
+    event: Event | None,
+    today: date,
+    *,
+    editing: Disruption | None = None,
+) -> Disruption:
+    """The draft with its reason cleaned. `others` holds the stored disruptions, `event` the goal
+    event of the active plan, and `editing` the stored disruption that the draft changes.
+
+    Raise `InvalidDisruptionError` with the sentence of the first problem."""
+    problem = (
+        _shape(draft)
+        or _dates(draft, editing, today)
+        or _clash(draft, [o for o in others if editing is None or o.id != editing.id], event)
+    )
+    if problem is not None:
+        raise InvalidDisruptionError(problem)
+    return replace(draft, reason=clean_reason(draft.reason))
+
+
+def _shape(draft: Disruption) -> str | None:
+    if draft.ends_on is None:
+        return NO_END
+    if draft.ends_on < draft.starts_on:
+        return END_BEFORE_START
+    if draft.mode is DisruptionMode.SICK:
+        return SICK
+    try:
+        clean_reason(draft.reason)
+    except InvalidDisruptionError:
+        return REASON
+    return None
+
+
+def _dates(draft: Disruption, editing: Disruption | None, today: date) -> str | None:
+    """The problem with the dates of a draft that `_shape` passed."""
+    ends_on = draft.ends_on or draft.starts_on
+    started = editing is not None and editing.starts_on <= today
+    if editing is not None and editing.ends_on is not None and editing.ends_on < today:
+        return ENDED
+    if editing is not None and started and draft.starts_on != editing.starts_on:
+        return STARTED.format(on=_day(editing.starts_on))
+    if not started and draft.starts_on < today:
+        return PAST_START
+    if started and ends_on < today - timedelta(days=1):
+        return PAST_END
+    if (ends_on - draft.starts_on).days + 1 > DISRUPTION_MAX_DAYS:
+        return TOO_LONG
+    return TOO_FAR if draft.starts_on > today + timedelta(days=DISRUPTION_MAX_AHEAD_DAYS) else None
+
+
+def _clash(draft: Disruption, others: Sequence[Disruption], event: Event | None) -> str | None:
+    """The first other disruption, tune-up race or goal event day in the range."""
+    for other in others:
+        if _overlap(draft, other):
+            return OVERLAP.format(range=_range(other))
+    if event is None:
+        return None
+    for race in event.tune_ups:
+        if inside(draft, race.run_on):
+            return TUNE_UP.format(name=race.name, on=_day(race.run_on))
+    return GOAL_EVENT.format(on=_day(event.run_on)) if inside(draft, event.run_on) else None
+
+
+def _reduced_m(zones: PaceZones, unit: DistanceUnit) -> float:
+    """The distance of `REDUCED_RUN_MAX_MIN` minutes at the slow end of the easy zone, floored to
+    0.1 of the runner's unit."""
+    easy = next(z for z in zones.zones if z.name is PaceZoneName.EASY)
+    per = meters_per(unit)
+    tenths = floor(REDUCED_RUN_MAX_MIN * 60 / easy.slow_s_per_km * 1000 / per * 10 + 1e-9)
+    return tenths / 10 * per
+
+
+def ruled[S: RunSession | LiftingSession](
+    session: S, disruption: Disruption, zones: PaceZones, unit: DistanceUnit
+) -> S:
+    """The session as the mode of the disruption leaves it. A lifting session is skipped, and so
+    is a run in off mode. A run in reduced mode becomes easy, and no longer than the limit: an
+    easy run within it stays as it is."""
+    if isinstance(session, LiftingSession) or disruption.mode is not DisruptionMode.REDUCED:
+        return replace(session, state=SessionState.SKIPPED)
+    easy, most = RunType.EASY, _reduced_m(zones, unit)
+    if session.run_type is easy and session.distance_m <= most:
+        return session
+    return replace(
+        session,
+        run_type=easy,
+        pace_zone=ZONE_OF[easy],
+        description=REDUCED_RUN,
+        distance_m=min(session.distance_m, most),
+    )
+
+
+def _rulable(session: PlanSession) -> bool:
+    """A planned session with no link and no hand mark, and not a race."""
+    if isinstance(session, RunSession) and session.run_type is RunType.RACE:
+        return False
+    marked = isinstance(session, LiftingSession) and session.mark is not None
+    return session.state is SessionState.PLANNED and session.activity is None and not marked
+
+
+def rule_changes(
+    plan: Plan, disruption: Disruption, zones: PaceZones, unit: DistanceUnit, today: date
+) -> tuple[AdjustedSession, ...]:
+    """Each open session in the range, from today on, before and after the rules, by date. A
+    completed, partial, missed, skipped, linked or marked session stays, and so do races and
+    mobility sessions."""
+    pairs = [
+        AdjustedSession(s, after)
+        for s in (*plan.sessions, *plan.lifts)
+        if inside(disruption, s.on) and s.on >= today and _rulable(s)
+        if (after := ruled(s, disruption, zones, unit)) != s
+    ]
+    return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max))
+
+
+def kept_in_range(plan: Plan, disruption: Disruption, today: date) -> tuple[PlanSession, ...]:
+    """The sessions in the range that the rules leave as they are: done, linked, marked or past,
+    by date. A skipped session is not among them."""
+    kept = [
+        s
+        for s in (*plan.sessions, *plan.lifts)
+        if inside(disruption, s.on) and s.state is not SessionState.SKIPPED
+        if not (s.on >= today and _rulable(s))
+    ]
+    return tuple(sorted(kept, key=lambda s: s.on))
+
+
+def apply_rules(
+    proposal: Proposal, disruptions: Sequence[Disruption], zones: PaceZones, unit: DistanceUnit
+) -> Proposal:
+    """The proposal with the rules of each disruption applied to its sessions in a range: for a
+    build, a recovery block or the weeks that a weekly review adds. The skeleton stays."""
+
+    def at[S: RunSession | LiftingSession](s: S) -> S:
+        d = next((d for d in disruptions if inside(d, s.on)), None)
+        return s if d is None or not _rulable(s) else ruled(s, d, zones, unit)
+
+    return replace(
+        proposal,
+        sessions=tuple(at(s) for s in proposal.sessions),
+        lifts=tuple(at(s) for s in proposal.lifts),
+    )

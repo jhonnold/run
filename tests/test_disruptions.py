@@ -1,0 +1,222 @@
+from dataclasses import replace
+from datetime import UTC, date, datetime
+
+import pytest
+
+from run_app.disruptions import (
+    END_BEFORE_START,
+    ENDED,
+    NO_END,
+    PAST_END,
+    PAST_START,
+    REASON,
+    REDUCED_RUN,
+    SICK,
+    TOO_FAR,
+    TOO_LONG,
+    apply_rules,
+    check_draft,
+    disrupted_week,
+    kept_in_range,
+    rule_changes,
+)
+from run_app.errors import InvalidDisruptionError
+from run_app.guardrails import HARD_RUNS, session_minutes
+from run_app.models import (
+    Disruption,
+    DisruptionMode,
+    DistanceUnit,
+    HandMark,
+    LiftingSession,
+    MobilitySession,
+    Plan,
+    PlanSession,
+    Proposal,
+    RunSession,
+    RunType,
+    SessionState,
+)
+from tests.fakes import a_run
+from tests.plans import (
+    HALF,
+    MILE_M,
+    RACE_A,
+    STARTS_ON,
+    ZONES,
+    active,
+    day,
+    design_plan,
+    race,
+)
+
+TODAY = date(2026, 12, 4)
+"""Friday before week 1."""
+OFF, REDUCED, SICK_MODE = DisruptionMode.OFF, DisruptionMode.REDUCED, DisruptionMode.SICK
+WEEK_1 = Disruption(day(1, 0), day(1, 6), REDUCED, reason="Travel")
+"""Week 1 of the design plan: lifts on Monday and Friday, the threshold run on Wednesday, the
+long run on Sunday."""
+STARTED = Disruption(date(2026, 12, 2), date(2026, 12, 8), REDUCED, 1, "Travel")
+OTHER = Disruption(day(2, 0), day(2, 4), OFF, 2, "Holiday")
+
+
+def _d(starts_on: date, ends_on: date | None, mode: DisruptionMode = REDUCED) -> Disruption:
+    return Disruption(starts_on, ends_on, mode, reason="Travel")
+
+
+@pytest.mark.parametrize(
+    ("draft", "editing", "sentence"),
+    [
+        (_d(day(1, 0), None), None, NO_END),
+        (_d(day(1, 3), day(1, 2)), None, END_BEFORE_START),
+        (_d(day(1, 0), day(1, 2), SICK_MODE), None, SICK),
+        (replace(WEEK_1, reason=" \n "), None, REASON),
+        (replace(WEEK_1, reason="x" * 61), None, REASON),
+        (_d(date(2026, 12, 3), day(1, 2)), None, PAST_START),
+        (replace(STARTED, starts_on=date(2026, 12, 3)), STARTED, "Its start date stays Dec 2."),
+        (replace(STARTED, ends_on=date(2026, 12, 9)), replace(STARTED, ends_on=TODAY), None),
+        (
+            _d(date(2026, 11, 20), date(2026, 11, 28)),
+            _d(date(2026, 11, 20), date(2026, 11, 25)),
+            ENDED,
+        ),
+        (replace(STARTED, ends_on=date(2026, 12, 2)), STARTED, PAST_END),
+        (_d(day(1, 0), date(2027, 1, 4)), None, TOO_LONG),
+        (_d(date(2027, 12, 5), date(2027, 12, 6)), None, TOO_FAR),
+        (_d(day(1, 6), day(2, 0)), None, "overlaps the disruption of Dec 14 to Dec 18."),
+        (replace(OTHER, ends_on=day(2, 6)), OTHER, None),
+        (_d(day(1, 5), day(1, 6)), None, "The tune-up race City 10K is on Dec 13."),
+        (_d(date(2027, 3, 27), date(2027, 3, 28)), None, "The goal event is on Mar 28."),
+    ],
+)
+def test_a_draft_that_breaks_a_limit_names_the_first_problem(
+    draft: Disruption, editing: Disruption | None, sentence: str | None
+) -> None:
+    event = replace(HALF, tune_ups=(RACE_A,))
+
+    if sentence is None:
+        assert check_draft(draft, (OTHER,), event, TODAY, editing=editing) == draft
+        return
+    with pytest.raises(InvalidDisruptionError) as raised:
+        check_draft(draft, (OTHER,), event, TODAY, editing=editing)
+    assert sentence in str(raised.value)
+
+
+def test_a_valid_draft_gets_a_one_line_reason_and_may_last_28_days() -> None:
+    draft = _d(day(1, 0), date(2027, 1, 3))
+    sick = Disruption(date(2026, 11, 1), None, SICK_MODE, 3)
+
+    cleaned = check_draft(replace(draft, reason=" Work\ttrip\n to Ohio "), (), None, TODAY)
+
+    assert cleaned == replace(draft, reason="Work trip to Ohio")
+    # Ending a started disruption yesterday ends it now. An open sick entry overlaps any later day.
+    yesterday = replace(STARTED, ends_on=date(2026, 12, 3))
+    assert check_draft(yesterday, (), None, TODAY, editing=STARTED) == yesterday
+    with pytest.raises(InvalidDisruptionError, match="Nov 1 on"):
+        check_draft(draft, (sick,), None, TODAY)
+
+
+def _plan() -> Plan:
+    return active(design_plan())
+
+
+def _changed(plan: Plan, d: Disruption, today: date = TODAY) -> dict[int, PlanSession]:
+    pairs = rule_changes(plan, d, ZONES, DistanceUnit.MILES, today)
+    assert all(c.before is not None and c.before.id == c.after.id for c in pairs if c.after)
+    return {c.before.id or 0: c.after for c in pairs if c.before is not None and c.after}
+
+
+def _after(plan: Plan, d: Disruption, today: date = TODAY) -> list[PlanSession]:
+    changed = _changed(plan, d, today)
+    return [changed.get(s.id or 0, s) for s in (*plan.sessions, *plan.lifts)]
+
+
+def test_reduced_mode_leaves_short_easy_runs_and_no_lifting_session() -> None:
+    plan = _plan()
+
+    after = _after(plan, WEEK_1)
+
+    in_range = [s for s in after if s.on <= day(1, 6)]
+    runs = [s for s in in_range if isinstance(s, RunSession)]
+    lifts = [s for s in in_range if isinstance(s, LiftingSession)]
+    assert [s.state for s in lifts] == [SessionState.SKIPPED] * 2
+    assert all(s.run_type is RunType.EASY and s.run_type not in HARD_RUNS for s in runs)
+    # 30 min at 10:42 per mile is 2.8 mi: the 5 mi threshold run and the 8 mi long run shrink.
+    assert [round(s.distance_m / MILE_M, 2) for s in runs] == [2.8, 2.8, 2.8, 2.8, 2.8]
+    assert all((session_minutes(s, ZONES) or 0) <= 30 for s in runs)
+    assert all(s.description == REDUCED_RUN for s in runs)
+    # Lifts keep their content; nothing outside the range changes.
+    old = {s.id: s for s in (*plan.sessions, *plan.lifts)}
+    assert all(replace(s, state=SessionState.PLANNED) == old[s.id] for s in lifts)
+    assert [s for s in after if s.on > day(1, 6)] == [
+        s for s in (*plan.sessions, *plan.lifts) if s.on > day(1, 6)
+    ]
+
+
+def test_a_short_easy_run_stays_as_it_is_in_reduced_mode() -> None:
+    plan = _plan()
+    # Saturday of week 2 holds a 2.5 mi easy run, inside 30 min.
+    saturday = next(s for s in plan.sessions if s.on == day(2, 5))
+
+    assert saturday.id not in _changed(plan, _d(day(2, 5), day(2, 5)))
+
+
+def test_off_mode_skips_each_session_in_the_range_and_keeps_its_content() -> None:
+    plan = _plan()
+
+    after = _after(plan, replace(WEEK_1, mode=OFF))
+
+    old = {s.id: s for s in (*plan.sessions, *plan.lifts)}
+    in_range = [s for s in after if s.on <= day(1, 6)]
+    assert len(in_range) == 7
+    assert all(s.state is SessionState.SKIPPED for s in in_range)
+    assert all(replace(s, state=SessionState.PLANNED) == old[s.id] for s in in_range)
+
+
+def test_done_linked_marked_and_race_sessions_and_past_days_stay() -> None:
+    plan = _plan()
+    linked = replace(plan.sessions[0], state=SessionState.COMPLETED, activity=a_run(1, 8))
+    missed = replace(plan.sessions[1], state=SessionState.MISSED)
+    marked = replace(
+        plan.lifts[0],
+        state=SessionState.COMPLETED,
+        mark=HandMark(30, datetime(2026, 12, 7, 18, tzinfo=UTC)),
+    )
+    sunday = replace(race(RACE_A), id=99)
+    skipped = replace(plan.lifts[1], state=SessionState.SKIPPED)
+    plan = replace(
+        plan,
+        sessions=(linked, missed, *plan.sessions[2:4], sunday, *plan.sessions[5:]),
+        lifts=(marked, skipped),
+        mobility=(MobilitySession(day(1, 2), 20, id=100),),
+    )
+
+    changed = _changed(plan, replace(WEEK_1, mode=OFF))
+    kept = kept_in_range(plan, replace(WEEK_1, mode=OFF), TODAY)
+
+    # Thursday's and Saturday's easy runs are the open sessions.
+    assert sorted(changed) == [plan.sessions[2].id, plan.sessions[3].id]
+    assert kept == (marked, linked, missed, sunday)
+    # From Thursday on, Tuesday and Wednesday have passed: only their open runs would change.
+    assert sorted(_changed(_plan(), WEEK_1, day(1, 3))) == [3, 4, 5, 12]
+
+
+def test_the_rules_of_a_build_output_match_those_of_the_stored_plan() -> None:
+    plan = _plan()
+    d = replace(WEEK_1, starts_on=day(1, 3))
+    proposal = Proposal(plan.weeks, plan.sessions, plan.lifts)
+
+    ruled = apply_rules(proposal, (OTHER, d), ZONES, DistanceUnit.MILES)
+
+    other = _changed(plan, OTHER)
+    expected = [other.get(s.id or 0, s) for s in _after(plan, d)]
+    assert [*ruled.sessions, *ruled.lifts] == expected
+    # The skeleton never changes.
+    assert ruled.weeks == plan.weeks
+
+
+def test_a_week_is_disrupted_when_one_of_its_days_is_in_a_range() -> None:
+    weekend = _d(day(1, 6), day(2, 0))
+    sick = Disruption(day(3, 6), None, SICK_MODE)
+
+    assert [disrupted_week(STARTS_ON, (weekend,), n) for n in (1, 2, 3)] == [True, True, False]
+    assert [disrupted_week(STARTS_ON, (sick,), n) for n in (2, 3, 30)] == [False, True, True]

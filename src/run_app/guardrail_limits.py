@@ -1,4 +1,5 @@
-"""The values of the guardrails. The Plan page shows them and the prompt quotes them."""
+"""The values of the guardrails, and the limits of a disruption. The Plan page shows them and the
+prompt quotes them."""
 
 TOLERANCE = 0.005
 """Every limit allows this share more, so that the rounding of meters cannot tip a plan over."""
@@ -55,6 +56,21 @@ LIGHT_QUALITY_SHARE_MAX = 0.20
 MAINTENANCE_LIFTS = 2
 """The lifting sessions of each week of a maintenance plan, or fewer when the week has fewer
 lifting days outside a disruption. None with no approved exercises."""
+
+DISRUPTION_MAX_DAYS = 28
+"""A disruption lasts at most this many days, both ends included."""
+
+DISRUPTION_MAX_AHEAD_DAYS = 365
+"""A disruption starts at most this many days after today."""
+
+DISRUPTION_REASON_MAX = 60
+"""The reason of a disruption holds at most this many characters, on one line."""
+
+DISRUPTION_PROPOSAL_MIN_DAYS = 4
+"""After a disruption of at least this many days, Claude proposes changes to the weeks near it."""
+
+DISRUPTION_NEARBY_WEEKS = 1
+"""The weeks near a disruption: this many before its first week and after its last week."""
 
 
 def taper_weeks(distance_m: float) -> int:

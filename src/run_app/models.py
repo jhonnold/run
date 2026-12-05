@@ -1006,11 +1006,14 @@ class DisruptionMode(StrEnum):
 
 @dataclass(frozen=True)
 class Disruption:
-    """A date range in which normal training is not possible. A sick entry has no end date."""
+    """A date range in which normal training is not possible. A sick entry has no end date.
+    `reason` is the runner's own words, shown on the page and in the log, never sent to Claude."""
 
     starts_on: date
     ends_on: date | None
     mode: DisruptionMode = DisruptionMode.REDUCED
+    id: int | None = None
+    reason: str = ""
 
 
 @dataclass(frozen=True)
