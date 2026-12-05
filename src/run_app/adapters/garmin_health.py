@@ -1,9 +1,9 @@
 """Read the health signals from the Garmin Personal API.
 
 The private models below follow responses that the runner recorded with the same client library.
-A day with no measurement may send a null or empty block, or no key at all, so each value and
-block is optional and gives no value. The lists and their date keys are required, so a body of
-another shape fails the read.
+Each recorded day had every value, so the shape of a day with no measurement is NOT verified: a
+null or empty block and a missing key all give no value. The lists and their date keys are
+required, so a body of another shape fails the read.
 """
 
 import json
@@ -91,7 +91,8 @@ class _Vo2Generic(BaseModel):
 
 
 class _Vo2Entry(BaseModel):
-    """Null on a day with no running VO2 max."""
+    """`generic` is the running VO2 max. A null or missing one is read as no value; the recording
+    had none, so that case is NOT verified."""
 
     generic: _Vo2Generic | None = None
 
