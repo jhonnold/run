@@ -5,6 +5,7 @@ from itertools import product
 import pytest
 
 from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.adjustments import added_failures
 from run_app.guardrail_limits import weekly_aims
 from run_app.guardrails import check
 from run_app.lifting import FULL_GYM, suggest
@@ -13,6 +14,7 @@ from run_app.models import (
     ActivityType,
     BaselineValues,
     DistanceUnit,
+    Event,
     Guardrail,
     GuardrailContext,
     HandMark,
@@ -28,9 +30,19 @@ from run_app.models import (
     WeeklyTemplate,
 )
 from run_app.pace_zones import pace_zones
-from run_app.plan import MAINTENANCE_WEEKS, maintenance_weeks, merged, week_of
+from run_app.plan import (
+    MAINTENANCE_WEEKS,
+    maintenance_weeks,
+    merged,
+    split_at,
+    week_count,
+    week_of,
+    with_tune_ups,
+)
 from run_app.weekly_review import (
     WeekScore,
+    WindowProposal,
+    WindowRequest,
     entering_weeks,
     next_review,
     review_key,
@@ -42,9 +54,13 @@ from run_app.weekly_review import (
 )
 from tests.plans import (
     GEAR,
+    HALF,
     MAINTENANCE_TEMPLATE,
     MILE_M,
+    RACE_A,
+    RACE_B,
     STARTS_ON,
+    TEMPLATE,
     ZONES,
     active,
     allowed,
@@ -432,3 +448,143 @@ def test_a_kept_week_below_its_aim_still_rolls() -> None:
 
     assert roll is not None
     assert roll_failures(roll, context) == ()
+
+
+def _event_plan_built(
+    event: Event, template: WeeklyTemplate, zones: PaceZones
+) -> tuple[Plan, ProposalRequest, GuardrailContext]:
+    """The fake's plan for the event from `STARTS_ON`, approved with its tune-up races, the
+    request of its runner, and its context."""
+    exercises = tuple(suggest(GEAR)) if template.lifting_days else ()
+    runner = ProposalRequest(
+        event,
+        STARTS_ON,
+        week_count(STARTS_ON, event.run_on),
+        DistanceUnit.MILES,
+        BaselineValues(24 * MILE_M, 5, 10 * MILE_M, 372.8),
+        zones,
+        template,
+        exercises=exercises,
+    )
+    proposal = with_tune_ups(GeneratedProposer().propose(runner), event, STARTS_ON, 1)
+    context = GuardrailContext(
+        event,
+        STARTS_ON,
+        template,
+        24 * MILE_M,
+        zones,
+        frozenset(e.key for e in exercises),
+        gym_exercises=allowed(FULL_GYM),
+    )
+    assert check(proposal, context) == []
+    return replace(active(proposal), event=event), runner, context
+
+
+def _entered(plan: Plan, answer: WindowProposal, weeks: tuple[int, ...]) -> Proposal:
+    """The plan with the answer in the entering weeks: the tune-up races of those weeks stay."""
+    kept, rest = split_at(plan, weeks[0])
+    sessions = tuple(sorted((*rest.sessions, *answer.sessions), key=lambda s: s.on))
+    return merged(kept, Proposal(rest.weeks, sessions, (*rest.lifts, *answer.lifts)))
+
+
+def _window(
+    plan: Plan, weeks: tuple[int, ...], context: GuardrailContext
+) -> tuple[GuardrailContext, Proposal]:
+    """The context of the review that enters `weeks`, from the week before them, and the plan."""
+    review = replace(context, detail_through=weeks[-1], first_week=weeks[0] - 1)
+    return review, Proposal(plan.weeks, plan.sessions, plan.lifts)
+
+
+def _score(week: int) -> WeekScore:
+    return WeekScore(week, day(week, 0), 0, 0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("event", "template", "zones"),
+    [
+        pytest.param(HALF, TEMPLATE, ZONES, id="half on Sunday"),
+        pytest.param(
+            Event("Fall 10K", 10_000, day(10, 5), 2700), TEMPLATE, ZONES, id="10K on Saturday"
+        ),
+        pytest.param(Event("Monday 5K", 5000, day(8, 0), 1200), TEMPLATE, ZONES, id="5K on Monday"),
+        pytest.param(replace(HALF, tune_ups=(RACE_A, RACE_B)), TEMPLATE, ZONES, id="tune-up races"),
+        # Lifts on the days before the threshold run and the long run are light.
+        pytest.param(
+            HALF,
+            replace(TEMPLATE, lifting_days=frozenset({Weekday.WEDNESDAY, Weekday.SATURDAY})),
+            ZONES,
+            id="light lifts",
+        ),
+        pytest.param(replace(HALF, run_on=day(10, 6)), SEED_TEMPLATE, SEED_ZONES, id="e2e seed"),
+    ],
+)
+def test_each_review_of_the_fake_s_plan_fills_its_entering_weeks_with_no_failure(
+    event: Event, template: WeeklyTemplate, zones: PaceZones
+) -> None:
+    """Review after review, the fake fills the weeks that enter the window up to the event week,
+    taper weeks and race weeks included, as the skeleton says."""
+    plan, runner, context = _event_plan_built(event, template, zones)
+    last = week_count(STARTS_ON, event.run_on)
+
+    for week in range(1, last):
+        weeks = tuple(entering_weeks(plan, week))
+        if not weeks:
+            continue
+        request = WindowRequest(runner, plan, weeks, _score(week))
+        answer = GeneratedProposer().propose_window(request)
+
+        assert {week_of(STARTS_ON, s.on) for s in (*answer.sessions, *answer.lifts)} <= set(weeks)
+        after = _entered(plan, answer, weeks)
+        review, before = _window(plan, weeks, context)
+        assert added_failures(before, after, review) == (), (week, weeks)
+        plan = replace(plan, sessions=after.sessions, lifts=after.lifts, detail_through=weeks[-1])
+
+    assert plan.detail_through == last
+    assert (
+        check(
+            Proposal(plan.weeks, plan.sessions, plan.lifts), replace(context, detail_through=last)
+        )
+        == []
+    )
+    # The event week: easy runs before the event day only, and no lift on or after it.
+    event_week = [s for s in (*plan.sessions, *plan.lifts) if week_of(STARTS_ON, s.on) == last]
+    assert all(s.on < event.run_on for s in event_week)
+
+
+def test_the_fake_s_first_retry_try_breaks_only_the_run_days() -> None:
+    plan, runner, context = _event_plan_built(HALF, TEMPLATE, ZONES)
+    request = WindowRequest(runner, plan, (3,), _score(1))
+    proposer = GeneratedProposer(retry=True)
+
+    first = proposer.propose_window(request)
+
+    review, before = _window(plan, (3,), context)
+    failures = added_failures(before, _entered(plan, first, (3,)), review)
+    assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.RUN_DAYS, 3)]
+    second = proposer.propose_window(replace(request, previous=first, failures=failures))
+    assert added_failures(before, _entered(plan, second, (3,)), review) == ()
+    assert second.reason == "Added the sessions of week 3: 5 runs and 2 lifting sessions."
+
+
+def test_the_review_refuses_a_long_run_or_a_hard_run_the_day_before_the_event() -> None:
+    """The event week of the half on Sunday: a long run on Thursday, or intervals on Saturday,
+    is a failed try."""
+    plan, runner, context = _event_plan_built(HALF, TEMPLATE, ZONES)
+    plan = replace(plan, detail_through=15)
+    answer = GeneratedProposer().propose_window(WindowRequest(runner, plan, (16,), _score(14)))
+    review, before = _window(plan, (16,), context)
+    assert added_failures(before, _entered(plan, answer, (16,)), review) == ()
+
+    for run_type, weekday, guardrail in [
+        (RunType.LONG, 3, Guardrail.LONG_RUN_DAY),
+        (RunType.INTERVAL, 5, Guardrail.HARD_DAYS),
+    ]:
+        broken = replace(
+            answer,
+            sessions=tuple(
+                replace(s, run_type=run_type) if s.on == day(16, weekday) else s
+                for s in answer.sessions
+            ),
+        )
+        failures = added_failures(before, _entered(plan, broken, (16,)), review)
+        assert [f.guardrail for f in failures] == [guardrail]

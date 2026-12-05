@@ -67,6 +67,7 @@ from run_app.models import (
     WeekChange,
     WeeklyTemplate,
 )
+from run_app.weekly_review import WindowProposal, WindowRequest
 
 
 class FakeGarminKeyChecker:
@@ -405,6 +406,22 @@ class FakeAdjustmentProposer:
         self.requests: list[AdjustmentRequest] = []
 
     def propose_adjustment(self, request: AdjustmentRequest) -> AdjustmentProposal:
+        self.requests.append(request)
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class FakeWindowProposer:
+    """Give the answers in order: the sessions of the entering weeks, or an error to raise.
+    Record each request."""
+
+    def __init__(self, *answers: WindowProposal | Exception) -> None:
+        self._answers = list(answers)
+        self.requests: list[WindowRequest] = []
+
+    def propose_window(self, request: WindowRequest) -> WindowProposal:
         self.requests.append(request)
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):

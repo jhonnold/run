@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from run_app.errors import InvalidProposalError
 from run_app.guardrail_limits import (
+    LIFTING_DROP_MAX,
     LIGHT_QUALITY_SHARE_MAX,
     LONG_RUN_SHARE_MAX,
     MAINTENANCE_LIFTS,
@@ -44,8 +45,16 @@ from run_app.models import (
     TuneUpRace,
     Weekday,
 )
-from run_app.plan import MAINTENANCE_WEEKS, ZONE_OF, maintenance_weeks, week_of, window_end
+from run_app.plan import (
+    MAINTENANCE_WEEKS,
+    ZONE_OF,
+    maintenance_weeks,
+    week_count,
+    week_of,
+    window_end,
+)
 from run_app.units import KG_PER_LB
+from run_app.weekly_review import WindowProposal, WindowRequest
 
 WEEKLY_GROWTH = 1.08
 TAPER_SHARE = 0.8
@@ -104,26 +113,20 @@ class GeneratedProposer:
         last = window_end(event, request.detail_through)
         broken = max(last, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
-        races = event.tune_ups
-        # The day before the event is easy too, as before a tune-up race.
-        easy_before = (*races, TuneUpRace(event.name, 0, event.run_on))
-        sessions = [
-            s
-            for week in weeks[:last]
-            for s in (
-                _event_week(request, week, event)
-                if week.number == request.weeks
-                else _sessions(request, week, easy_before)
-            )
+        # The sessions of every week, so that the lifting load of a week past the detail window
+        # is the sets of the lifts that a weekly review adds to it later.
+        every = [_week_runs(request, week, event) for week in weeks]
+        sessions = [s for runs in every[:last] for s in runs]
+        hard_or_long = {s.on for runs in every for s in runs if s.run_type != RunType.EASY}
+        lifts = [_lifts(request, week, hard_or_long, _race_days(event)) for week in weeks]
+        # A build week that lost a lift to a tune-up race lowers the most of a peak or taper week.
+        build = [
+            _sets(w) for week, w in zip(weeks, lifts, strict=True) if week.phase == Phase.BUILD
         ]
-        hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}
-        # No lift on a race day, nor on or after the event day.
-        race_days = {race.run_on for race in races} | {
-            event.run_on + timedelta(days=n) for n in range(7)
-        }
+        most = int(min([s for s in build if s > 0], default=0) * LIFTING_DROP_MAX)
         lifts = [
-            _lifts(request, week, hard_or_long, race_days if week.number <= last else ())
-            for week in weeks
+            _trimmed(w, most) if most and week.phase in {Phase.PEAK, Phase.TAPER} else w
+            for week, w in zip(weeks, lifts, strict=True)
         ]
         # The lifting load of each week is the sets of the lifts that it would hold.
         weeks = [
@@ -203,6 +206,96 @@ class GeneratedProposer:
             return AdjustmentProposal((SessionMove(number, day),), reason)
         msg = "No easy run can move inside its week."
         raise InvalidProposalError(msg)
+
+    def propose_window(self, request: WindowRequest) -> WindowProposal:
+        """The sessions of the weeks that enter the detail window, as the build would have given
+        them for the stored skeleton: the same runs, and lifts that fit the week's lifting load.
+        The hard and long days come from the runs of these weeks and of the week after.
+
+        With `retry`, the first try moves the first easy run to a day that is not a run day,
+        which breaks only `run_days`. With no such day, the first try is the valid one.
+        """
+        plan, runner, weeks = request.plan, request.runner, request.weeks
+        event = plan.event
+        if event is None:
+            msg = "Only an event plan has a detail window that slides."
+            raise InvalidProposalError(msg)
+        stored = {week.number: week for week in plan.weeks}
+        computed = {
+            number: _week_runs(runner, stored[number], event)
+            for number in (*weeks, weeks[-1] + 1)
+            if number in stored
+        }
+        hard_or_long = {
+            s.on for runs in computed.values() for s in runs if s.run_type != RunType.EASY
+        }
+        runs = [s for number in weeks for s in computed[number]]
+        lifts = [
+            lift
+            for number in weeks
+            for lift in _trimmed(
+                _lifts(runner, stored[number], hard_or_long, _race_days(event)),
+                stored[number].lift_sets,
+            )
+        ]
+        if self._retry and request.previous is None and not request.failures:
+            runs = _off_day(runs, request, event)
+        reason = (
+            f"Added the sessions of {_window_weeks(weeks)}: {len(runs)} runs and {len(lifts)} "
+            "lifting sessions."
+        )
+        return WindowProposal(tuple(runs), tuple(lifts), reason)
+
+
+def _off_day(runs: list[RunSession], request: WindowRequest, event: Event) -> list[RunSession]:
+    """The runs with the first easy run moved to the first day of its week before the event that
+    is not a run day and holds no session, which breaks only `run_days`. The runs as they are
+    with no such day."""
+    taken = {s.on for s in (*runs, *request.plan.sessions)}
+    for index, run in enumerate(runs):
+        if run.run_type is not RunType.EASY:
+            continue
+        monday = run.on - timedelta(days=run.on.weekday())
+        free = [
+            on
+            for on in (monday + timedelta(days=n) for n in range(7))
+            if list(Weekday)[on.weekday()] not in request.runner.template.run_days
+            and on not in taken
+            and on < event.run_on
+        ]
+        if free:
+            return [*runs[:index], replace(run, on=free[0]), *runs[index + 1 :]]
+    return runs
+
+
+def _week_runs(request: ProposalRequest, week: SkeletonWeek, event: Event) -> list[RunSession]:
+    """The runs of a week of an event plan. The day before the event is easy too, as before a
+    tune-up race."""
+    if week.number == week_count(request.starts_on, event.run_on):
+        return _event_week(request, week, event)
+    return _sessions(request, week, (*event.tune_ups, TuneUpRace(event.name, 0, event.run_on)))
+
+
+def _sets(lifts: Sequence[LiftingSession]) -> int:
+    return sum(e.sets for lift in lifts for e in lift.exercises)
+
+
+def _trimmed(lifts: list[LiftingSession], most: int) -> list[LiftingSession]:
+    """The lifts of a week without the last ones, until their sets are at most `most`."""
+    while lifts and _sets(lifts) > most:
+        lifts = lifts[:-1]
+    return lifts
+
+
+def _race_days(event: Event) -> set[date]:
+    """No lift on a race day, nor on or after the event day."""
+    return {race.run_on for race in event.tune_ups} | {
+        event.run_on + timedelta(days=n) for n in range(7)
+    }
+
+
+def _window_weeks(weeks: Sequence[int]) -> str:
+    return f"week {weeks[0]}" if len(weeks) == 1 else f"weeks {weeks[0]} to {weeks[-1]}"
 
 
 def _hold(request: AdjustmentRequest, *, first: bool) -> AdjustmentProposal:
