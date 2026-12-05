@@ -245,7 +245,8 @@ class AdjustmentManager:
         Raise `AdjustmentNotFoundError`, `AdjustmentNotWaitingError`, or
         `ProposalNotAppliedError` with a sentence for the runner when another plan is active,
         the first changed day has come, the plan changed since, or a guardrail now fails. Then
-        the proposal ends as failed, and the plan stays as it was.
+        the proposal ends as failed, and the plan stays as it was. With no pace zones it is
+        refused the same way but keeps waiting.
         """
         row = self._store.get(adjustment_id)
         if row is None:
@@ -258,7 +259,8 @@ class AdjustmentManager:
         if first_changed_day(row) <= self._local_now().date():
             self._refuse(row, EXPIRED)
         if zones is None:
-            self._refuse(row, NO_ZONES)
+            # The runner can set the zones and approve again.
+            raise ProposalNotAppliedError(NO_ZONES)
         try:
             after = replay(plan, row.changes, row.weeks)
         except PlanChangedError:

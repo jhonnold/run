@@ -46,6 +46,7 @@ from run_app.managers.adjustments import (
     EXPIRED,
     HELD,
     NO_VALID,
+    NO_ZONES,
     NOTHING_MOVES,
     PLAN_CHANGED,
     REPLACED,
@@ -1363,6 +1364,20 @@ def test_approve_of_a_plan_that_changes_in_the_store_transaction_applies_nothing
 
     assert adjust.plans.plans == adjust.before
     assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.FAILED, reason=STALE)
+
+
+def test_approve_with_no_pace_zones_is_refused_and_the_proposal_keeps_waiting() -> None:
+    adjust, row = _waiting(HOLD)
+    results = list(adjust.results.results)
+    adjust.results.results.clear()
+
+    with pytest.raises(ProposalNotAppliedError, match=NO_ZONES):
+        adjust.manager.approve(row.id)
+
+    assert adjust.plans.plans == adjust.before
+    assert adjust.store.get(row.id) == row
+    adjust.results.results.extend(results)
+    assert adjust.manager.approve(row.id).status is AdjustmentStatus.APPROVED
 
 
 def test_approve_does_not_wait_for_a_running_check() -> None:
