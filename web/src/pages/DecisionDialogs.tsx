@@ -81,9 +81,11 @@ export function ApproveDialog({
   onClose,
   onApproved,
 }: ApproveDialogProps): ReactElement {
-  const { approve } = useWaiting();
+  const { approve, waiting } = useWaiting();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The proposals load again after each decision: one that still waits may be tried again.
+  const ended = !waiting.some((w) => w.id === adjustment.id);
   // While the approval is saved, the dialog stays open to show a refusal.
   const close = saving ? NOTHING : onClose;
   useEscape(close);
@@ -115,11 +117,11 @@ export function ApproveDialog({
         <button type="button" className="button" onClick={close}>
           Cancel
         </button>
-        {/* A refused proposal no longer waits: the backend ended it. */}
+        {/* A final refusal ends the proposal; after an outage it still waits. */}
         <button
           type="button"
           className="button button--primary"
-          disabled={saving || error !== null}
+          disabled={saving || (error !== null && ended)}
           onClick={save}
         >
           Approve and apply

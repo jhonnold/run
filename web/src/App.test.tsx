@@ -4296,6 +4296,31 @@ describe("Adjustments", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("lets the runner approve again after an outage, while the proposal still waits", async () => {
+    const outage = "The backend is not reachable.";
+    const approve = vi
+      .fn<WaitingClient["approve"]>()
+      .mockRejectedValueOnce(new DecisionError(outage))
+      .mockResolvedValue({ ...WAITING, status: "approved" });
+    renderAt("/adjustments", {
+      waiting: { ...waitingWith([WAITING], [WAITING], []), approve },
+    });
+
+    const dialog = await openDecision("Approve");
+    const apply = within(dialog).getByRole("button", {
+      name: "Approve and apply",
+    });
+    fireEvent.click(apply);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(outage);
+    await waitFor(() => {
+      expect(apply).toBeEnabled();
+    });
+    fireEvent.click(apply);
+    expect(await screen.findByText(/^Approved/)).toBeInTheDocument();
+    expect(approve).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the dialog open while it saves, and Cancel or Escape approves nothing", async () => {
     const approve = vi.fn(() => new Promise<Adjustment>(() => undefined));
     const waiting = { ...waitingWith([WAITING]), approve };
