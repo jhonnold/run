@@ -29,7 +29,7 @@ from run_app.errors import (
     DisruptionRefusedError,
     InvalidDisruptionError,
 )
-from run_app.guardrails import HARD_RUNS, session_minutes
+from run_app.guardrails import HARD_RUNS, check, session_minutes
 from run_app.managers.disruptions import (
     BUILDING,
     CHANGED,
@@ -49,6 +49,7 @@ from run_app.models import (
     Disruption,
     DisruptionMode,
     DistanceUnit,
+    Guardrail,
     HandMark,
     LiftingSession,
     MobilitySession,
@@ -66,6 +67,7 @@ from run_app.models import (
     Units,
     WeightUnit,
 )
+from run_app.plan import ZONE_OF, maintenance_weeks
 from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
@@ -88,6 +90,7 @@ from tests.plans import (
     active,
     day,
     design_plan,
+    maintenance_context,
     maintenance_plan,
     race,
 )
@@ -609,6 +612,54 @@ def test_a_session_linked_since_the_rules_stays_when_the_disruption_goes() -> No
     assert deleted == DeletedDisruption(6, 1)
     [plan] = disrupt.plans.plans
     assert plan.sessions == (linked, *_plan().sessions[1:])
+
+
+def _seed() -> Plan:
+    """The e2e seed: a maintenance plan whose weeks 1, 3 and 4 hold an easy run on Monday, an
+    8 km threshold run on Wednesday and a long run on Saturday, and weeks 3 and 4 lifts on
+    Tuesday and Thursday. The threshold run is 28% of its week: the plan breaks light quality
+    before any disruption."""
+    week = [(0, RunType.EASY, 5_000.0), (2, RunType.THRESHOLD, 8_000.0), (5, RunType.LONG, 16e3)]
+    runs = tuple(RunSession(day(w, d), t, m, ZONE_OF[t]) for w in (1, 3, 4) for d, t, m in week)
+    lifts = tuple(s for s in maintenance_plan().lifts if s.on >= day(3, 0))
+    plan = active(Proposal(maintenance_weeks(STARTS_ON, range(1, 5), runs, lifts), runs, lifts))
+    return replace(plan, kind=PlanKind.MAINTENANCE, event=None, weekly_target_m=29_000)
+
+
+SEED_WEEK_3 = Disruption(day(3, 0), day(3, 4), REDUCED, reason="Travel")
+
+
+def test_a_plan_that_broke_a_rule_before_can_switch_its_disruption_to_off_or_delete_it() -> None:
+    off = Disrupt(_seed())
+    saved = off.manager.add(SEED_WEEK_3)
+    edited = off.manager.edit(1, replace(saved.disruption, mode=OFF))
+    assert edited.disruption.mode is OFF
+    # The skipped threshold run will not be run: light quality leaves it out of week 3.
+    [ruled] = off.plans.plans
+    context = replace(maintenance_context(), disruptions=(edited.disruption,))
+    failures = check(Proposal(ruled.weeks, ruled.sessions, ruled.lifts), context)
+    assert (Guardrail.LIGHT_QUALITY, 3) not in {(f.guardrail, f.week) for f in failures}
+    gone = Disrupt(_seed())
+    gone.manager.add(SEED_WEEK_3)
+
+    deleted = gone.manager.delete(1)
+
+    assert (deleted, gone.plans.plans) == (DeletedDisruption(4, 0), [_seed()])
+
+
+def test_a_delete_that_puts_a_hard_session_next_to_one_moved_since_is_refused() -> None:
+    disrupt = Disrupt(_seed())
+    disrupt.manager.add(_d(day(3, 2), day(3, 2)))
+    # Since the rules, Monday's easy run became an interval run on Thursday, next to Wednesday.
+    [plan] = disrupt.plans.plans
+    moved = replace(plan.sessions[3], on=day(3, 3), run_type=RunType.INTERVAL)
+    disrupt.plans.plans[0] = replace(plan, sessions=(*plan.sessions[:3], moved, *plan.sessions[4:]))
+    before = list(disrupt.plans.plans)
+
+    with pytest.raises(DisruptionRefusedError, match="break hard days in week 3"):
+        disrupt.manager.delete(1)
+
+    assert disrupt.plans.plans == before
 
 
 def _new_ids(plan: Plan) -> Plan:

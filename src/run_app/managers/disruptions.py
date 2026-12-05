@@ -16,6 +16,7 @@ from run_app.disruptions import (
     rule_reason,
 )
 from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
+from run_app.guardrails import check
 from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_context
 from run_app.models import (
     AdjustedSession,
@@ -188,7 +189,7 @@ class DisruptionManager:
             plan, rows, stored, today, rolled_from=self._rolled_from(plan)
         )
         others = [d for d in self._store.disruptions() if d.id != disruption_id]
-        self._check(plan, zones, restored, others, RESTORE_BREAKS)
+        self._check(plan, zones, restored, others, RESTORE_BREAKS, own=None)
         try:
             self._store.delete(disruption_id, plan.id, restored)
         except PlanChangedError:
@@ -292,20 +293,25 @@ class DisruptionManager:
             for s in sorted((*final.sessions, *final.lifts), key=lambda s: s.on)
             if s != now[s.id]
         )
-        self._check(plan, zones, writes, (*others, cleaned), BREAKS)
+        self._check(plan, zones, writes, others, BREAKS, own=cleaned)
         kept = kept_in_range(base, cleaned, today)
         return _Ruled(plan, cleaned, moved, final, writes, logged, kept)
 
-    def _check(
+    def _check(  # noqa: PLR0913 - the plan, its changes, the ranges and the sentence
         self,
         plan: Plan,
         zones: PaceZones,
         changes: Sequence[AdjustedSession],
-        disruptions: Sequence[Disruption],
+        others: Sequence[Disruption],
         sentence: str,
+        *,
+        own: Disruption | None,
     ) -> None:
-        """Refuse changes that add a guardrail failure (ADR 3). The rules only take load away,
-        so this guards against a bug, not against the runner."""
+        """Refuse changes that add a guardrail failure (ADR 3), with the `others` disruptions
+        and the saved one, `own`, in the context. A failure of a rule in a week that the plan
+        already breaks without `own` is not the disruption's: its rules or their restore may
+        only change its detail. A new failure, for example of a session moved since next to one
+        that comes back, still refuses."""
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         after = _written(before, changes)
         context = guardrail_context(
@@ -316,9 +322,17 @@ class DisruptionManager:
             zones,
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
-            disruptions=disruptions,
+            disruptions=others if own is None else (*others, own),
         )
-        failures = added_failures(before, after, context)
+        had = {
+            (f.guardrail, f.week)
+            for f in check(before, replace(context, disruptions=tuple(others)))
+        }
+        failures = [
+            f
+            for f in added_failures(before, after, context)
+            if f.week is None or (f.guardrail, f.week) not in had
+        ]
         if failures:
             failure = failures[0]
             week = "" if failure.week is None else f" in week {failure.week}"
