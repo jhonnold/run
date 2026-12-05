@@ -1045,12 +1045,12 @@ def _niggled(
 def test_the_rules_of_each_niggle_pass_every_guardrail(
     kind: str, part: BodyPart, severity: int, week: int
 ) -> None:
-    plans = {
-        "event": (design_plan, context),
-        "races": (tune_up_plan, tune_up_context),
-        "maintenance": (maintenance_plan, maintenance_context),
+    plans: dict[str, tuple[Proposal, GuardrailContext]] = {
+        "event": (design_plan(), context()),
+        "races": (tune_up_plan(), tune_up_context()),
+        "maintenance": (maintenance_plan(), maintenance_context()),
     }
-    proposal, guardrail_context = (make() for make in plans[kind])
+    proposal, guardrail_context = plans[kind]
     niggle = Niggle(day(week, 0), part, Side.LEFT, severity)
 
     assert check(*_niggled(proposal, guardrail_context, niggle)) == []
