@@ -90,6 +90,21 @@ function recoveryServer() {
   });
 }
 
+// The weekly review specs have their own servers and databases, with only the weekly review job
+// on: a plan that started the Monday before the reviewed week is reviewed at startup. The event
+// plan's review extends its detail window; the maintenance plan's review rolls it forward.
+const WEEKLY_PORT = 8130;
+const WEEKLY_MAINT_PORT = 8131;
+
+function weeklyServer(port: number, plan: string) {
+  return server(port, "fake", `seed_weekly.py ${plan}`, {
+    RUN_ADJUST_JOB: "0",
+    RUN_LINK_JOB: "0",
+    RUN_HEVY_SEND: "off",
+    RUN_WEEKLY_REVIEW_JOB: "1",
+  });
+}
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -105,6 +120,8 @@ export default defineConfig({
         "adjust.spec.ts",
         "recovery.spec.ts",
         "major.spec.ts",
+        "weekly.spec.ts",
+        "weekly-maint.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -143,6 +160,16 @@ export default defineConfig({
       testMatch: "major.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(MAJOR_PORT)}` },
     },
+    {
+      name: "weekly",
+      testMatch: "weekly.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(WEEKLY_PORT)}` },
+    },
+    {
+      name: "weekly-maint",
+      testMatch: "weekly-maint.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(WEEKLY_MAINT_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -158,5 +185,7 @@ export default defineConfig({
       RUN_ADJUST_JOB: "1",
       RUN_RECOVERY_JOB: "0",
     }),
+    weeklyServer(WEEKLY_PORT, "event"),
+    weeklyServer(WEEKLY_MAINT_PORT, "maintenance"),
   ],
 });
