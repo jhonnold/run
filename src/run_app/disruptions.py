@@ -129,7 +129,7 @@ def _range(d: Disruption) -> str:
 def overlap(draft: Disruption, others: Sequence[Disruption]) -> str | None:
     """The sentence for the first of `others` that the draft overlaps. None with none. A sick
     entry may overlap a disruption of another mode, and wins on its days: you fall ill on a
-    trip. Two sick entries never overlap."""
+    trip. Two sick entries may never overlap."""
     other = next(
         (o for o in others if _overlap(draft, o) and _sick(draft) is _sick(o)),
         None,
