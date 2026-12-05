@@ -115,7 +115,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
-from run_app.plan import ZONE_OF, maintenance_weeks
+from run_app.plan import ZONE_OF, maintenance_weeks, week_of
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
@@ -1149,14 +1149,19 @@ def _sql(engine: Engine, answer: AdjustmentProposal) -> tuple[Adjust, Adjustment
     linked = replace(partial, state=SessionState.PARTIAL, activity=done)
     plans.save_links(plan.id, [linked, replace(threshold, state=SessionState.SKIPPED)], [])
     adjust = Adjust(answer)
-    manager = AdjustmentManager(
+    return adjust, _sql_manager(engine, adjust, done)
+
+
+def _sql_manager(engine: Engine, adjust: Adjust, *done: Activity) -> AdjustmentManager:
+    builds = SqlPlanBuildStore(engine)
+    return AdjustmentManager(
         adjust.proposer,
         SqlAdjustmentStore(engine),
-        plans,
+        SqlPlanStore(engine),
         builds=builds,
         syncs=adjust.syncs,
         reps=adjust.reps,
-        activities=FakeActivityLookup(done),
+        activities=FakeActivityLookup(*done),
         hr_zones=adjust.hr_zones,
         zones=PaceZoneManager(adjust.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
         settings=adjust.settings,
@@ -1164,7 +1169,6 @@ def _sql(engine: Engine, answer: AdjustmentProposal) -> tuple[Adjust, Adjustment
         local_now=lambda: adjust.local_now,
         now=lambda: AT,
     )
-    return adjust, manager
 
 
 def _stored(engine: Engine, *tables: str) -> object:
@@ -1954,10 +1958,21 @@ def _shorter_in_the_database(_: Adjust, engine: Engine) -> None:
         )
 
 
+def _rolled(_: Adjust, engine: Engine) -> None:
+    """The weekly review rolls the maintenance plan: a new plan holds the kept sessions."""
+    plan = SqlPlanStore(engine).active()
+    assert plan is not None
+    reviews = SqlWeeklyReviewStore(engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-1", plan.id, AT)
+    assert review is not None
+    reviews.roll(review, plan.id, 1, added=Proposal((), ()), baseline_m=0, reason="-", at=AT)
+
+
 @pytest.mark.parametrize(
     ("meanwhile", "sentence"),
     [
         pytest.param(_shorter_in_the_database, UNDO_STALE, id="changed since"),
+        pytest.param(_rolled, UNDO_REPLACED, id="rolled"),
         pytest.param(_harness(_on(day(3, 1))), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
         pytest.param(
             _harness(_on(day(4, 0))), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"
@@ -1985,6 +2000,52 @@ def test_a_refused_undo_writes_no_row_of_the_database(
 
     assert str(refused.value) == sentence
     assert _stored(migrated_engine, "adjustment") == before
+
+
+def _extended(engine: Engine) -> tuple[AdjustmentManager, int, Plan]:
+    """Weeks 1 to 3 of the seed plan as the active event plan, with week 3's Monday easy run
+    moved to Friday by an applied adjustment, and then a weekly review that adds week 4's
+    sessions in place. Give a manager on the database, the adjustment's id, and the plan."""
+    builds, plans = SqlPlanBuildStore(engine), SqlPlanStore(engine)
+    build = builds.start(HALF, AT)
+    builds.finish(build.id, BuildState.READY, AT)
+    seed = _seed_plan()
+    fresh = tuple(replace(s, id=None) for s in seed.sessions if week_of(STARTS_ON, s.on) < 4)
+    pending = plans.add_pending(
+        build.id, Proposal(seed.weeks, fresh), STARTS_ON, 0, AT, detail_through=3
+    )
+    plan = plans.approve(pending.id, AT)
+    monday = next(s for s in plan.sessions if s.on == day(3, 0))
+    store = SqlAdjustmentStore(engine)
+    moved = store.start(Trigger(TriggerKind.PACE, "activity:7", monday), plan.id, AT)
+    assert moved is not None
+    friday = AdjustedSession(monday, replace(monday, on=day(3, 4)))
+    store.apply(moved, plan.id, [friday], AdjustmentKind.MINOR, "-")
+    reviews = SqlWeeklyReviewStore(engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-2", plan.id, AT)
+    assert review is not None
+    week_4 = tuple(replace(s, on=s.on + timedelta(weeks=1)) for s in fresh[-3:])
+    reviews.extend(review, plan.id, 3, 4, added=Proposal((), week_4), reason="Week 4.")
+    extended = plans.active()
+    assert extended is not None
+    return _sql_manager(engine, Adjust(VALID)), moved, extended
+
+
+def test_an_undo_after_a_weekly_review_keeps_the_sessions_that_the_review_added(
+    migrated_engine: Engine,
+) -> None:
+    """The review extends the plan in place and touches no session of the adjustment."""
+    manager, moved, extended = _extended(migrated_engine)
+
+    undone = manager.undo(moved)
+
+    after = SqlPlanStore(migrated_engine).active()
+    assert after is not None
+    friday = next(s for s in extended.sessions if s.on == day(3, 4))
+    back = {s.id: s for s in extended.sessions} | {friday.id: replace(friday, on=day(3, 0))}
+    assert {s.id: s for s in after.sessions} == back
+    assert (after.id, after.weeks, after.detail_through) == (extended.id, extended.weeks, 4)
+    assert (undone.undoes_id, len(after.sessions)) == (moved, 9)
 
 
 def test_an_undo_a_rejected_proposal_and_added_sessions_cannot_be_undone() -> None:
