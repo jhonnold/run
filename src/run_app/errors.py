@@ -84,7 +84,7 @@ class PlanNotFoundError(Exception):
 
 
 class SessionNotFoundError(Exception):
-    """No lifting session has the id."""
+    """No session of the plan, run or lift, has the id."""
 
 
 class LiftNotChangeableError(Exception):

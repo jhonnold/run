@@ -567,7 +567,8 @@ def test_the_missed_session_of_the_trigger_may_only_move() -> None:
 
 
 def _swap(proposal: Proposal, session: RunSession) -> Proposal:
-    """The proposal with `session` in place of the session with its id."""
+    """The proposal with `session` in place of the session with its id, which it must have."""
+    assert session.id is not None
     sessions = tuple(session if s.id == session.id else s for s in proposal.sessions)
     return replace(proposal, sessions=sessions)
 
