@@ -4225,6 +4225,16 @@ describe("Adjustments", () => {
           },
         },
         { before: LONG_RUN, after: { ...LONG_RUN, on: "2026-12-20" } },
+        {
+          before: { ...threshold, id: 10, on: "2026-12-23" },
+          after: {
+            ...threshold,
+            id: 10,
+            on: "2026-12-23",
+            runType: "easy",
+            description: "",
+          },
+        },
       ],
       weeks: [],
       rules: ["goal"],
@@ -4250,6 +4260,7 @@ describe("Adjustments", () => {
     ).toEqual([
       "Wed Dec 16 Hill reps 5.0 mi → Thu Dec 17 Easy run 5.0 mi",
       "Sat Dec 19 Long run → Sun Dec 20",
+      "Wed Dec 23 Hill reps 5.0 mi → Easy run 5.0 mi",
     ]);
   });
 
