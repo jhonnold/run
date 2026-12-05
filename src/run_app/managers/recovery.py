@@ -11,10 +11,9 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
-from run_app.disruptions import apply_rules
 from run_app.errors import BuildInProgressError, GuardrailsFailedError, MissingPlanInputError
 from run_app.guardrails import check
-from run_app.managers.plans import NO_DISRUPTIONS, DisruptionSource
+from run_app.managers.plans import NO_DISRUPTIONS, DisruptionSource, ruled
 from run_app.models import (
     Activity,
     BuildState,
@@ -210,15 +209,24 @@ class RecoveryManager:
         weeks = block_weeks(self._settings.recovery_length(), event.distance_m)
         starts_on = block_start(event.run_on)
         peak_m = max((w.volume_m for w in plan.weeks), default=0) or plan.baseline_weekly_m
-        disruptions = self._disruptions.disruptions()
-        block = apply_rules(
+        disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
+        unit = self._settings.units().distance
+        block = ruled(
             recovery_block(starts_on, weeks, template, zones, peak_m, today=today),
             disruptions,
+            niggles,
             zones,
-            self._settings.units().distance,
+            unit,
         )
         context = GuardrailContext(
-            None, starts_on, template, peak_m, zones, disruptions=disruptions, recovery_weeks=weeks
+            None,
+            starts_on,
+            template,
+            peak_m,
+            zones,
+            disruptions=disruptions,
+            recovery_weeks=weeks,
+            niggles=niggles,
         )
         failures = self._checker(block, context)
         if failures:

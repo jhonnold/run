@@ -12,7 +12,7 @@ from run_app.adjustments import added_failures, hand_move
 from run_app.disruptions import apply_rules, inside
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.guardrail_limits import weekly_aims
-from run_app.guardrails import check, session_minutes
+from run_app.guardrails import HARD_RUNS, check, session_minutes
 from run_app.lifting import FULL_GYM, suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
@@ -38,6 +38,7 @@ from run_app.models import (
     AdjustmentStatus,
     BaselineCorrections,
     BaselineValues,
+    BodyPart,
     BuildState,
     Disruption,
     DisruptionMode,
@@ -47,6 +48,7 @@ from run_app.models import (
     GuardrailContext,
     HandMark,
     HomeGym,
+    Niggle,
     PaceZones,
     Plan,
     PlanKind,
@@ -57,11 +59,13 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionState,
+    Side,
     TriggerFacts,
     TriggerKind,
     Weekday,
     WeeklyTemplate,
 )
+from run_app.niggles import apply_niggles, breaks, from_today
 from run_app.pace_zones import pace_zones
 from run_app.plan import (
     MAINTENANCE_WEEKS,
@@ -92,6 +96,7 @@ from tests.fakes import (
     FakeAnsweringProposer,
     FakeDisruptions,
     FakeDuringWindowProposer,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeProposer,
@@ -772,6 +777,7 @@ class Weekly:
         self.activities = FakeActivityLookup(*activities)
         self.local_now = local_now
         self.disruptions = FakeDisruptions()
+        self.niggles = FakeNiggles()
         self.manager = self.restart()
 
     def restart(self) -> WeeklyReviewManager:
@@ -806,7 +812,7 @@ class Weekly:
             restart=plans,
             local_now=lambda: self.local_now,
             now=lambda: NOW,
-            disruptions=HardInputs(self.disruptions, today),
+            disruptions=HardInputs(self.disruptions, today, self.niggles),
         )
 
 
@@ -1526,6 +1532,49 @@ def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() ->
     }
     assert {s.run_type for s in week_5 if inside(reduced, s.on)} == {RunType.EASY}
     assert all((session_minutes(s, SEED_ZONES) or 0) <= 30 for s in week_5 if inside(reduced, s.on))
+
+
+def _niggled(plan: Plan, niggle: Niggle, zones: PaceZones) -> Plan:
+    """The plan as saving the niggle left it: its limits from today, Sunday of week 2, on."""
+    ruled = apply_niggles(
+        Proposal(plan.weeks, plan.sessions, plan.lifts),
+        from_today((niggle,), SUNDAY_2.date()),
+        zones,
+        DistanceUnit.MILES,
+    )
+    return replace(plan, sessions=ruled.sessions, lifts=ruled.lifts)
+
+
+ACHILLES_7 = Niggle(date(2026, 12, 14), BodyPart.ACHILLES, Side.LEFT, 7, 1)
+
+
+@pytest.mark.parametrize("path", ["extend", "roll"])
+def test_the_weeks_that_a_review_adds_get_the_limits_of_an_open_niggle(path: str) -> None:
+    """A roll copies a week that the niggle eased, at its aim: the copy breaks the light quality
+    share, and Claude's week follows, ruled as the code's copy would be."""
+    stores = _stores(None)
+    if path == "extend":
+        _stored(stores, _niggled(_half_plan(), ACHILLES_7, ZONES))
+        weekly = Weekly(stores, windows=[_answer((3, 4))])
+    else:
+        built = _built(SEED_TEMPLATE, SEED_ZONES, 20, 25)[0]
+        _stored(stores, _niggled(built, ACHILLES_7, SEED_ZONES))
+        weekly = Weekly(stores, template=SEED_TEMPLATE, result=SEED_RESULT)
+        weekly.proposer = FakeAnsweringProposer(GeneratedProposer().propose)
+    weekly.niggles.rows.append(ACHILLES_7)
+    weekly.manager = weekly.restart()
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    (row,) = weekly.store.list()
+    assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 1)
+    added = [s for s in active.sessions if s.on >= day(3, 0)]
+    zones = ZONES if path == "extend" else SEED_ZONES
+    assert added
+    assert not [s for s in added if s.run_type in HARD_RUNS]
+    assert not [s for s in added if breaks(s, from_today((ACHILLES_7,), day(2, 6)), zones)]
 
 
 def _disrupted_meanwhile(weekly: Weekly, off: Disruption) -> None:

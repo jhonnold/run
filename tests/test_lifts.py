@@ -13,12 +13,15 @@ from run_app.errors import (
     LiftRebuildFailedError,
     SessionNotFoundError,
 )
+from run_app.guardrail_limits import NIGGLE_EXERCISES
 from run_app.guardrails import check
 from run_app.lifting import FULL_GYM
 from run_app.managers.lifts import LiftManager, LiftProposer
 from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.plans import HardInputs
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    BodyPart,
     EquipmentProfile,
     ExerciseKey,
     Guardrail,
@@ -28,6 +31,7 @@ from run_app.models import (
     LiftExercise,
     LiftingSession,
     MobilitySession,
+    Niggle,
     Plan,
     PlanKind,
     PlanState,
@@ -35,13 +39,16 @@ from run_app.models import (
     Result,
     RunType,
     SessionState,
+    Side,
     WeightUnit,
 )
 from run_app.plan import MAINTENANCE_WEEKS
 from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
+    FakeDisruptions,
     FakeLiftProposer,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeResultStore,
@@ -115,6 +122,7 @@ class Setup:
         settings.template = TEMPLATE
         settings.home_gym = HomeGym(GEAR)
         results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
+        self.niggles = FakeNiggles()
         self.manager = LiftManager(
             self.proposer,
             self.plans,
@@ -122,6 +130,7 @@ class Setup:
             settings=SettingsManager(settings),
             today=lambda: today,
             now=lambda: NOW,
+            disruptions=HardInputs(FakeDisruptions(), lambda: today, self.niggles),
         )
 
     def lift(self, session_id: int) -> LiftingSession:
@@ -340,6 +349,30 @@ def test_unmark() -> None:
         SessionState.COMPLETED,
         "w1",
     )
+
+
+def test_a_switch_and_an_unmark_leave_no_exercise_that_an_open_niggle_rules_out() -> None:
+    setup = Setup()
+    knee = Niggle(TODAY, BodyPart.KNEE, Side.RIGHT, 3, 1)
+    setup.niggles.rows.append(knee)
+
+    setup.manager.switch_profile(MONDAY, GYM)
+
+    # Claude's gym session has a leg press and a back squat: code removes them, as a build does.
+    switched = setup.lift(MONDAY)
+    assert switched.profile == GYM
+    assert switched.exercises
+    assert _keys(switched).isdisjoint(NIGGLE_EXERCISES[BodyPart.KNEE])
+    assert switched.description.endswith("fewer, for the niggle")
+    # A lift marked before the niggle and unmarked after it is planned with its limits.
+    marked = Setup()
+    marked.manager.mark(FRIDAY, 40)
+    marked.niggles.rows.append(replace(knee, body_part=BodyPart.ACHILLES))
+    marked.manager.unmark(FRIDAY)
+    unmarked = marked.lift(FRIDAY)
+    assert unmarked.state is SessionState.PLANNED
+    assert {_X.REVERSE_LUNGE, _X.SINGLE_LEG_CALF_RAISE} <= _keys(setup.before[0].lifts[1])
+    assert _keys(unmarked).isdisjoint(NIGGLE_EXERCISES[BodyPart.ACHILLES])
 
 
 def test_only_a_planned_lift_of_the_active_plan_can_be_marked() -> None:

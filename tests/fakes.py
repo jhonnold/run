@@ -1762,6 +1762,16 @@ class FakeNiggleStore:
         return stored
 
 
+class FakeNiggles:
+    """The niggles in `rows`, open and resolved, for `HardInputs`."""
+
+    def __init__(self, *rows: Niggle) -> None:
+        self.rows = list(rows)
+
+    def open(self) -> tuple[Niggle, ...]:
+        return tuple(n for n in self.rows if n.resolved_on is None)
+
+
 class FakeDisruptions:
     """Give the disruptions in `rows`, for a manager that only reads them."""
 

@@ -19,7 +19,13 @@ from run_app.disruptions import (
 )
 from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
 from run_app.guardrails import check
-from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_context
+from run_app.managers.plans import (
+    NO_DISRUPTIONS,
+    NiggleSource,
+    PaceZoneSource,
+    SettingsSource,
+    guardrail_context,
+)
 from run_app.models import (
     AdjustedSession,
     Adjustment,
@@ -39,6 +45,7 @@ from run_app.models import (
     SavedDisruption,
     SessionState,
 )
+from run_app.niggles import niggled
 
 PENDING = "A new plan waits for your approval. Approve or reject it first."
 BUILDING = "A plan build is running. Try again when it ends."
@@ -139,6 +146,7 @@ class DisruptionManager:
         settings: SettingsSource,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        niggles: NiggleSource = NO_DISRUPTIONS,
     ) -> None:
         self._store = store
         self._plans = plans
@@ -147,6 +155,7 @@ class DisruptionManager:
         self._settings = settings
         self._today = today
         self._now = now
+        self._niggles = niggles
 
     def list(self) -> tuple[Disruption, ...]:
         return self._store.disruptions()
@@ -205,6 +214,7 @@ class DisruptionManager:
         restored, kept = restore_changes(
             plan, rows, stored, today, rolled_from=self._rolled_from(plan)
         )
+        restored = self._niggled(restored, zones)
         others = as_of([d for d in self._store.disruptions() if d.id != disruption_id], today)
         _no_run_on_run(plan, restored)
         self._check(plan, zones, restored, others, RESTORE_BREAKS, own=None)
@@ -313,6 +323,7 @@ class DisruptionManager:
             # nothing writes them, so a session linked or missed since stays as it is.
             changes = (c for row in rows for c in row.changes)
             past = tuple(c for c in changes if c.after is not None and c.after.on < from_day)
+        restored = self._niggled(restored, zones)
         base = written(plan, restored)
         unit = self._settings.units().distance
         new = rule_changes(base, cleaned, zones, unit, today)
@@ -328,6 +339,19 @@ class DisruptionManager:
         self._check(plan, zones, writes, as_of(others, today), BREAKS, own=cleaned)
         kept = kept_in_range(base, cleaned, today)
         return _Ruled(plan, cleaned, moved, final, writes, logged, kept)
+
+    def _niggled(
+        self, restored: Sequence[AdjustedSession], zones: PaceZones
+    ) -> tuple[AdjustedSession, ...]:
+        """The sessions that come back, each within the limits of the open niggles, as a build
+        would rule them: the runner can always delete or edit a disruption. A session that the
+        limits leave as it is now does not change."""
+        niggles, unit = self._niggles.niggles(), self._settings.units().distance
+        ruled = (
+            replace(c, after=niggled(c.after, niggles, zones, unit)) if c.after else c
+            for c in restored
+        )
+        return tuple(c for c in ruled if c.after != c.before)
 
     def _check(  # noqa: PLR0913 - the plan, its changes, the ranges and the sentence
         self,
@@ -355,6 +379,7 @@ class DisruptionManager:
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
             disruptions=others if own is None else (*others, own),
+            niggles=self._niggles.niggles(),
         )
         had = {
             (f.guardrail, f.week)

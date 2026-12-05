@@ -41,8 +41,10 @@ from run_app.managers.disruptions import (
     PENDING,
     SICK_ENTRY,
     DisruptionManager,
+    written,
 )
 from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.plans import HardInputs
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sick import SickManager
 from run_app.models import (
@@ -50,6 +52,7 @@ from run_app.models import (
     Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
+    BodyPart,
     DeletedDisruption,
     Disruption,
     DisruptionMode,
@@ -58,6 +61,7 @@ from run_app.models import (
     HandMark,
     LiftingSession,
     MobilitySession,
+    Niggle,
     Plan,
     PlanKind,
     PlanSession,
@@ -68,10 +72,12 @@ from run_app.models import (
     RunType,
     SavedDisruption,
     SessionState,
+    Side,
     TriggerKind,
     Units,
     WeightUnit,
 )
+from run_app.niggles import NIGGLE_RUN, breaks, niggle_changes
 from run_app.plan import ZONE_OF, maintenance_weeks
 from run_app.recovery import recovery_block
 from run_app.sick import (
@@ -89,6 +95,7 @@ from tests.fakes import (
     FakeAdjustmentStore,
     FakeChangedDisruptionStore,
     FakeDisruptionStore,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeResultStore,
@@ -104,6 +111,7 @@ from tests.plans import (
     TEMPLATE,
     ZONES,
     active,
+    context,
     day,
     design_plan,
     maintenance_context,
@@ -437,6 +445,7 @@ class Disrupt:
         settings.template = TEMPLATE
         settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
         zones = PaceZoneManager(self.results, FakeActivityLookup(), lambda: TODAY, lambda: AT)
+        self.niggles = FakeNiggles()
         self.manager = DisruptionManager(
             self.store,
             self.plans,
@@ -445,6 +454,7 @@ class Disrupt:
             settings=SettingsManager(settings),
             today=lambda: self.today,
             now=lambda: AT,
+            niggles=HardInputs(self.store, lambda: self.today, self.niggles),
         )
 
 
@@ -617,6 +627,38 @@ def test_a_deleted_disruption_that_has_not_started_puts_the_sessions_back(
     assert _status(disrupt, saved.proposal_row_id) == (AdjustmentStatus.FAILED, REMOVED)
     with pytest.raises(DisruptionNotFoundError):
         disrupt.manager.delete(saved.disruption.id or 0)
+
+
+ACHILLES_7 = Niggle(TODAY, BodyPart.ACHILLES, Side.LEFT, 7, 1)
+
+
+@pytest.mark.parametrize("change", ["delete", "edit"])
+def test_the_sessions_that_come_back_hold_the_limits_of_an_open_niggle(change: str) -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(replace(WEEK_1, mode=OFF))
+    # The niggle is saved after the disruption: its rules leave the skipped sessions as they are.
+    [plan] = disrupt.plans.plans
+    disrupt.plans.plans[0] = ruled = written(
+        plan, niggle_changes(plan, (ACHILLES_7,), ZONES, DistanceUnit.MILES, TODAY)
+    )
+    disrupt.niggles.rows.append(ACHILLES_7)
+
+    if change == "delete":
+        disrupt.manager.delete(saved.disruption.id or 0)
+    else:
+        disrupt.manager.edit(saved.disruption.id or 0, WEEK_1)
+
+    [plan] = disrupt.plans.plans
+    week_1 = [s for s in (*plan.sessions, *plan.lifts) if inside(WEEK_1, s.on)]
+    # The threshold run of Wednesday comes back an easy run, not the hard session it was.
+    assert [s.run_type for s in plan.sessions if s.on == day(1, 2)] == [RunType.EASY]
+    assert not [s for s in week_1 if breaks(s, (ACHILLES_7,), ZONES)]
+    # Nothing outside the restored sessions changes, and the plan passes.
+    others = [s for s in (*plan.sessions, *plan.lifts) if not inside(WEEK_1, s.on)]
+    assert others == [s for s in (*ruled.sessions, *ruled.lifts) if not inside(WEEK_1, s.on)]
+    kept = () if change == "delete" else (replace(WEEK_1, id=1, revision=2),)
+    limited = replace(context(), disruptions=kept, niggles=(ACHILLES_7,))
+    assert check(Proposal(plan.weeks, plan.sessions, plan.lifts), limited) == []
 
 
 def test_a_session_linked_since_the_rules_stays_when_the_disruption_goes() -> None:
@@ -1077,6 +1119,7 @@ class Sick:
         zones = PaceZoneManager(
             FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: TODAY, lambda: AT
         )
+        self.niggles = FakeNiggles()
         self.manager = SickManager(
             self.store,
             self.plans,
@@ -1084,6 +1127,7 @@ class Sick:
             settings=SettingsManager(self.settings),
             today=lambda: self.today,
             now=lambda: AT,
+            niggles=HardInputs(self.store, lambda: self.today, self.niggles),
         )
         self.disruptions = DisruptionManager(
             self.store,
@@ -1175,6 +1219,24 @@ def test_well_again_ends_the_entry_today_and_ramps_back_as_the_preview_showed() 
     assert len(sick.log.list()) == 2
     with pytest.raises(DisruptionNotFoundError):
         sick.manager.well()
+
+
+def test_the_ramp_keeps_nothing_that_an_open_niggle_rules_out() -> None:
+    plan = _plan()
+    strides = tuple(
+        replace(s, description="Easy with 6 strides") if s.on == day(1, 3) else s
+        for s in plan.sessions
+    )
+    sick = Sick(replace(plan, sessions=strides))
+    sick.manager.start(day(1, 0))
+    niggle = replace(ACHILLES_7, severity=3, starts_on=SICK_DAY)
+    sick.niggles.rows.append(niggle)
+
+    well = sick.manager.well()
+
+    eased = {c.after.on: c.after for c in well.ramp.changes if isinstance(c.after, RunSession)}
+    assert eased[day(1, 3)].description == NIGGLE_RUN
+    assert not [s for s in eased.values() if breaks(s, (niggle,), ZONES)]
 
 
 def test_a_ramp_that_would_break_a_guardrail_ends_the_entry_with_no_ramp() -> None:
