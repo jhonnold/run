@@ -54,7 +54,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 25. As the runner, I get minor adjustments with no approval step.
 26. As the runner, I approve or reject each major adjustment before it applies.
-27. As the runner, I see a log of every adjustment with its reason.
+27. As the runner, I see a log of every adjustment with its reason, and I undo an adjustment from it.
 28. As the runner, I ask for an adjustment in plain text, for example a request for less load.
 29. As the runner, I change the event or the goal, and the plan rebuilds.
 
@@ -166,6 +166,9 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - A major adjustment waits for your approval and does not change the plan. Today and the Adjustments page show it with the changed sessions day by day, and the skeleton chart shows the proposed weeks. The Adjustments entry shows the number of waiting proposals.
 - Approve applies exactly the changes shown. If the plan changed since, or a guardrail now fails, nothing changes and the log shows the failure. A waiting proposal ends as failed when its first changed day comes, or when another plan becomes active.
 - Reject leaves the plan as it was. With a note, Claude makes one new proposal that reads the note.
+- You can undo an applied or approved adjustment from the log. The undo puts each changed session, and each skeleton week that the adjustment changed, back as it was before. A session that is completed, partial or skipped since, that has a link or a hand mark, or whose day has passed, stays as it is. The guardrails check the result, as for any adjustment. The undo calls no Claude.
+- The log shows the undo as its own row, and the adjustment as undone. An undo cannot be undone, and neither can a weekly review.
+- The app refuses an undo, says why, and changes nothing when a later adjustment or a waiting proposal changed the same sessions, the plan changed since, another plan is active, a session would go back to a day that has passed, or the result breaks a guardrail.
 - The app logs every adjustment with its trigger, its reason and the sessions that changed.
 - An adjustment changes the detail window first. It changes the skeleton only when that is necessary.
 - The weekly review runs one time for each week, also after a restart. When the app was down on Sunday evening, it runs at the next start, one time, for the latest week. It scores the week: the sessions completed, and the run distance done against the distance planned. A review that fails leaves the plan as it was, and the log shows it. It is not tried again: the next review adds every week that has not entered. A recovery block has no weekly review.

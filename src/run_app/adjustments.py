@@ -4,7 +4,8 @@ A minor adjustment only moves open sessions to a later day of their own week. Th
 distance, description, exercises and link of each session stay as they are. The trigger's own
 missed session may move too: that reschedules it, and it becomes planned. Code, not
 Claude, classifies the result; anything that is not such a move is major. `major_rules` says
-which rules of the specification make it major.
+which rules of the specification make it major. An undo puts the open sessions of an
+adjustment back from the before that the log keeps.
 """
 
 import re
@@ -14,12 +15,14 @@ from dataclasses import replace
 from datetime import date, timedelta
 from math import fsum
 
-from run_app.errors import InvalidProposalError, PlanChangedError
+from run_app.errors import InvalidProposalError, InvalidUndoError, PlanChangedError
 from run_app.guardrails import HARD_RUNS, check
 from run_app.models import (
     AdjustedSession,
+    Adjustment,
     AdjustmentKind,
     AdjustmentProposal,
+    AdjustmentStatus,
     DistanceUnit,
     Guardrail,
     GuardrailContext,
@@ -36,6 +39,8 @@ from run_app.models import (
     SessionState,
     SkeletonWeek,
     Trigger,
+    Undo,
+    UndoProblem,
     WeekChange,
     Weekday,
 )
@@ -457,3 +462,101 @@ def _logged[S: RunSession | LiftingSession](session: S) -> S:
     """The session as the log keeps it: no link and no hand mark."""
     session = replace(session, activity=None, manual_link=False)
     return replace(session, mark=None) if isinstance(session, LiftingSession) else session
+
+
+UNDOABLE = frozenset({AdjustmentStatus.APPLIED, AdjustmentStatus.APPROVED})
+
+
+def undoable(row: Adjustment) -> bool:
+    """Whether the runner may undo the adjustment: it is applied or approved, it is not an undo
+    itself, and each change keeps the session before and after with its id. A row from before
+    the ids were stored, and a change that adds or removes a session, cannot be undone."""
+    return (
+        row.status in UNDOABLE
+        and row.undoes_id is None
+        and bool(row.changes)
+        and all(
+            c.before is not None
+            and c.after is not None
+            and c.before.id is not None
+            and c.before.id == c.after.id
+            for c in row.changes
+        )
+    )
+
+
+def _ids(row: Adjustment) -> frozenset[int]:
+    return frozenset(
+        s.id for c in row.changes for s in (c.before, c.after) if s is not None and s.id is not None
+    )
+
+
+def undo_blocker(
+    row: Adjustment, later: Sequence[Adjustment], waiting: Sequence[Adjustment]
+) -> Adjustment | None:
+    """The adjustment that stops the undo of `row`: a later applied or approved one of its plan
+    that changed one of its sessions, or else a waiting proposal that holds one. An undone
+    adjustment and an undo do not count: their sessions are back where they found them."""
+    ids = _ids(row)
+    applied = [r for r in later if r.id > row.id and r.status in UNDOABLE and r.undoes_id is None]
+    return next(
+        (r for r in (*applied, *waiting) if r.plan_id == row.plan_id and _ids(r) & ids), None
+    )
+
+
+def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
+    """The undo of an adjustment of the plan: each changed session that is still open goes back
+    to its stored before, with its date, state and content. A session that is done, linked or
+    marked since, or whose day has passed, stays as it is. A skeleton week goes back to its
+    stored before when each change of that week goes back; any other week follows its sessions.
+
+    Raise `PlanChangedError` when a session is gone, or its content is not its stored after any
+    more. Raise `InvalidUndoError` when an open session would go back to a day before today,
+    unless it was missed there, or when every session stays."""
+    now = {s.id: s for s in (*plan.sessions, *plan.lifts) if s.id is not None}
+    found: list[tuple[PlanSession, PlanSession]] = []
+    for change in row.changes:
+        before, after = change.before, change.after
+        current = None if after is None or after.id is None else now.get(after.id)
+        if (
+            before is None
+            or after is None
+            or current is None
+            or type(current) is not type(after)
+            or replace(_logged(current), state=after.state) != after
+        ):
+            raise PlanChangedError
+        found.append((before, current))
+    changes: list[AdjustedSession] = []
+    stays: set[int] = set()
+    for before, current in found:
+        if _stays(current, today):
+            stays |= {week_of(plan.starts_on, before.on), week_of(plan.starts_on, current.on)}
+        elif before.on < today and before.state is not SessionState.MISSED:
+            raise InvalidUndoError(UndoProblem.PAST_DAY)
+        else:
+            changes.append(AdjustedSession(_logged(current), before))
+    if not changes:
+        raise InvalidUndoError(UndoProblem.NOTHING_LEFT)
+    undone = follow_weeks(plan, replay(plan, changes, ()))
+    stored = {w.number: w for w in row.weeks if w.number not in stays}
+
+    def back(week: SkeletonWeek, followed: SkeletonWeek) -> SkeletonWeek:
+        w = stored.get(week.number)
+        if w is None or (week.volume_m, week.long_run_m) != (w.volume_after_m, w.long_run_after_m):
+            return followed
+        return replace(week, volume_m=w.volume_before_m, long_run_m=w.long_run_before_m)
+
+    weeks = tuple(back(w, f) for w, f in zip(plan.weeks, undone.weeks, strict=True))
+    kept = len(found) - len(changes)
+    return Undo(tuple(changes), changed_weeks(plan, replace(undone, weeks=weeks)), kept)
+
+
+def _stays(session: PlanSession, today: date) -> bool:
+    """Done, partial, skipped or missed, linked or marked, or its day has passed."""
+    return (
+        session.state is not SessionState.PLANNED
+        or session.activity is not None
+        or (isinstance(session, LiftingSession) and session.mark is not None)
+        or session.on < today
+    )

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from run_app.models import GuardrailFailure
+from run_app.models import GuardrailFailure, UndoProblem
 
 
 class DatabaseUnavailableError(Exception):
@@ -182,3 +182,11 @@ class ProposalNotAppliedError(Exception):
 
 class InvalidNoteError(Exception):
     """The runner's note with a reject is longer than the limit."""
+
+
+class InvalidUndoError(Exception):
+    """The undo puts nothing back. `problem` says why."""
+
+    def __init__(self, problem: UndoProblem) -> None:
+        super().__init__(problem.value)
+        self.problem = problem

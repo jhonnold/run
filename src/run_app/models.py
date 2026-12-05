@@ -1253,6 +1253,8 @@ class Adjustment:
     reject_note: str | None = None
     """The runner's note with the reject of this adjustment. It starts the next one, whose
     `note` it becomes."""
+    undoes_id: int | None = None
+    """The adjustment that this undo puts back. An undo itself cannot be undone."""
 
 
 @dataclass(frozen=True)
@@ -1280,6 +1282,8 @@ class AdjustmentLog:
 
     adjustments: tuple[Adjustment, ...]
     calls_7_days: int
+    plan_id: int | None = None
+    """The active plan: only its adjustments can be undone."""
 
 
 @dataclass(frozen=True)
@@ -1288,6 +1292,25 @@ class RejectOutcome:
 
     rejected: Adjustment
     follow_up_id: int | None
+
+
+class UndoProblem(StrEnum):
+    """Why an undo puts nothing back: a session would go back to a day that has passed, or every
+    session is done or past since."""
+
+    PAST_DAY = "past_day"
+    NOTHING_LEFT = "nothing_left"
+
+
+@dataclass(frozen=True)
+class Undo:
+    """What an undo writes: each open session from now back to its stored before, and each
+    skeleton week from now to its value after the undo. `kept` counts the sessions that stay as
+    they are: done, past, linked or marked since."""
+
+    changes: tuple[AdjustedSession, ...]
+    weeks: tuple[WeekChange, ...]
+    kept: int
 
 
 class NoCheck(StrEnum):
