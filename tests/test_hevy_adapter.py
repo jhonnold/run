@@ -389,6 +389,9 @@ def test_a_kept_workout_body_reads_back_and_another_body_is_unavailable() -> Non
     assert isinstance(workout, HevyWorkout)
 
     assert parse_workout(workout.body) == workout
+    kept = json.loads(parse_workout(workout.body).body)  # the fields the app does not read too
+    assert kept["exercises"][0]["sets"][1]["rpe"] == 8
+    assert kept["exercises"][1]["notes"] == "Left side first"
     with pytest.raises(HevyUnavailableError):
         parse_workout('{"id": "w1"}')
 

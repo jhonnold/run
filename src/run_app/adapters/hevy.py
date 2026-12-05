@@ -22,7 +22,7 @@ import logging
 from datetime import UTC, datetime
 
 import requests
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from run_app.errors import (
     HevyKeyRejectedError,
@@ -120,6 +120,11 @@ class _Error(BaseModel):
 
 
 class _Set(BaseModel):
+    """`extra="allow"` here and in `_Exercise` and `_Workout` keeps the fields that the app does
+    not read, such as `rpe` and `notes`, in the kept body."""
+
+    model_config = ConfigDict(extra="allow")
+
     kind: str = Field(alias="type")
     reps: int | None = None
     duration_s: int | None = Field(default=None, alias="duration_seconds")
@@ -127,6 +132,8 @@ class _Set(BaseModel):
 
 
 class _Exercise(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     template_id: str = Field(alias="exercise_template_id")
     title: str
     sets: list[_Set]
@@ -135,6 +142,8 @@ class _Exercise(BaseModel):
 class _Workout(BaseModel):
     """The one place for the ASSUMED names of a Hevy workout. The app keeps a workout as this
     model writes it, so `parse_workout` reads it back with the same names."""
+
+    model_config = ConfigDict(extra="allow")
 
     id: str
     title: str
