@@ -46,7 +46,7 @@ from run_app.models import (
     SkeletonWeek,
     Weekday,
 )
-from run_app.plan import detail_weeks, plan_weeks, week_count, week_of
+from run_app.plan import plan_weeks, week_count, week_of, window_end
 
 HARD_RUNS = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 """The run types of a hard session. A long run is not a hard session."""
@@ -325,8 +325,10 @@ def _skeleton_weeks(proposal: Proposal, context: GuardrailContext) -> list[Guard
 
 
 def _window(context: GuardrailContext) -> range:
-    """The week numbers of the detail window. Every week of a recovery block has sessions."""
-    return range(1, (context.recovery_weeks or detail_weeks(context.event)) + 1)
+    """The week numbers of the detail window: to the plan's stored end, else that of a new plan.
+    Every week of a recovery block has sessions."""
+    end = window_end(context.event, context.detail_through)
+    return range(1, (context.recovery_weeks or end) + 1)
 
 
 def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int, list[RunSession]]:

@@ -10,6 +10,7 @@ from run_app.models import (
     LiftingSession,
     PaceZoneName,
     Phase,
+    Plan,
     Proposal,
     RunSession,
     RunType,
@@ -17,7 +18,8 @@ from run_app.models import (
 )
 
 DETAIL_WEEKS = 2
-"""The weeks of the detail window of an event plan, from week 1."""
+"""The weeks of the detail window of an event plan: weeks 1 to 2 when it starts, then the 2 weeks
+after each weekly review."""
 MAINTENANCE_WEEKS = 4
 """The weeks of a maintenance plan. Each of them has full sessions."""
 MAX_TRIES = 3
@@ -99,8 +101,43 @@ def plan_weeks(starts_on: date, event: Event | None) -> int:
 
 
 def detail_weeks(event: Event | None) -> int:
-    """The weeks of the detail window, from week 1. A maintenance plan has no skeleton."""
+    """The weeks of the detail window of a new plan, from week 1. A maintenance plan has no
+    skeleton."""
     return MAINTENANCE_WEEKS if event is None else DETAIL_WEEKS
+
+
+def window_end(event: Event | None, detail_through: int | None) -> int:
+    """The last week of a plan's detail window: the stored one, else that of a new plan. Weeks 1
+    to it have full sessions, and later weeks none, apart from fixed sessions."""
+    return detail_through or detail_weeks(event)
+
+
+def split_at(plan: Plan, first_week: int) -> tuple[Proposal, Proposal]:
+    """The weeks of the plan before `first_week`, and the weeks from it, with their sessions and
+    lifts as they are."""
+
+    def part(*, before: bool) -> Proposal:
+        def keep(on: date) -> bool:
+            return (week_of(plan.starts_on, on) < first_week) == before
+
+        return Proposal(
+            tuple(week for week in plan.weeks if (week.number < first_week) == before),
+            tuple(s for s in plan.sessions if keep(s.on)),
+            tuple(lift for lift in plan.lifts if keep(lift.on)),
+        )
+
+    return part(before=True), part(before=False)
+
+
+def merged(kept: Proposal | None, proposal: Proposal) -> Proposal:
+    """The kept weeks of a rebuild, then the weeks that Claude proposed."""
+    if kept is None:
+        return proposal
+    return Proposal(
+        (*kept.weeks, *proposal.weeks),
+        (*kept.sessions, *proposal.sessions),
+        (*kept.lifts, *proposal.lifts),
+    )
 
 
 def maintenance_weeks(

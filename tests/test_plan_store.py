@@ -153,9 +153,12 @@ def test_a_pending_plan_round_trips(migrated_engine: Engine) -> None:
 def test_one_plan_is_pending_and_one_is_active(migrated_engine: Engine) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     first = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
-    second = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    second = plans.add_pending(
+        _built(builds), design_plan(), STARTS_ON, BASELINE_M, AT, detail_through=4
+    )
 
     assert plans.pending() == second
+    assert (first.detail_through, second.detail_through) == (None, 4)
     assert plans.get(first.id) == replace(first, state=PlanState.REJECTED)
 
     later = AT + timedelta(hours=1)
@@ -437,9 +440,13 @@ def test_links_states_and_marks_survive_a_rebuild_under_new_ids(
     assert (linked.sessions[0].manual_link, linked.sessions[1].manual_link) == (True, False)
     # The rebuild keeps every week. The pending plan holds the same links, as a copy.
     kept = Proposal(linked.weeks, linked.sessions, linked.lifts)
-    rebuild = plans.add_pending(_built(builds, kind), kept, STARTS_ON, BASELINE_M, AT)
+    rebuild = plans.add_pending(
+        _built(builds, kind), kept, STARTS_ON, BASELINE_M, AT, detail_through=4
+    )
 
     active = plans.approve(rebuild.id, AT, kept)
+
+    assert active.detail_through == 4
 
     assert _without_ids(Proposal(active.weeks, active.sessions, active.lifts)) == _without_ids(kept)
     assert not {s.id for s in (*active.sessions, *active.lifts)} & {

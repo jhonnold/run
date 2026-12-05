@@ -1839,6 +1839,7 @@ describe("the plans client", () => {
     lifts: [lift],
     created_at: "2026-12-04T18:00:00",
     approved_at: null,
+    detail_through: 2,
   };
 
   it("reads the active and the pending plan in camel case", async () => {
@@ -1924,6 +1925,7 @@ describe("the plans client", () => {
         createdAt: "2026-12-04T18:00:00",
         approvedAt: null,
         mobility: [],
+        detailThrough: 2,
       },
     });
   });
@@ -2217,6 +2219,7 @@ describe("the plans client", () => {
       kind: "maintenance",
       event: null,
       weekly_target_m: 32_186.88,
+      detail_through: 4,
     };
     stubFetch(() =>
       Promise.resolve(Response.json({ active: maintenance, pending: null })),
@@ -2228,7 +2231,17 @@ describe("the plans client", () => {
       kind: "maintenance",
       event: null,
       weeklyTargetM: 32_186.88,
+      detailThrough: 4,
     });
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({
+          active: { ...plan, detail_through: undefined },
+          pending: null,
+        }),
+      ),
+    );
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
     stubFetch(() =>
       Promise.resolve(
         Response.json({ active: { ...plan, kind: "taper" }, pending: null }),

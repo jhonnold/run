@@ -472,6 +472,16 @@ def test_approval_fails_when_the_runner_unapproved_an_exercise_since_the_build()
     assert setup.plans.plans[1].state is PlanState.PENDING
 
 
+def test_approval_checks_the_detail_window_that_the_plan_stores() -> None:
+    setup = Setup()
+    setup.plans.plans[1] = replace(setup.plans.plans[1], detail_through=1)
+
+    with pytest.raises(GuardrailsFailedError) as error:
+        setup.manager.approve(2)
+
+    assert {(f.guardrail, f.week) for f in error.value.failures} == {(Guardrail.DETAIL_WINDOW, 2)}
+
+
 def test_a_rejected_plan_leaves_the_active_plan() -> None:
     setup = Setup()
 

@@ -485,6 +485,7 @@ const PLAN: Plan = {
   createdAt: "2026-11-29T16:00:00",
   approvedAt: null,
   mobility: [],
+  detailThrough: 2,
 };
 
 const NO_PLANS: Plans = { active: null, pending: null };
@@ -2118,6 +2119,17 @@ describe("Plan", () => {
     ).toBeInTheDocument();
   });
 
+  it("labels the weeks of the detail window that the plan stores", async () => {
+    const plan = { ...PLAN, detailThrough: 4 };
+    renderAt("/plan", { plans: plansWith({ active: null, pending: plan }) });
+
+    const rows = within(
+      await screen.findByRole("region", { name: "Skeleton by week" }),
+    ).getAllByRole("row");
+    expect(rows[4]).toHaveTextContent("4Mon 12/21Base3310.0Detail window");
+    expect(rows[5]).toHaveTextContent("5Mon 12/28Base288.0Skeleton");
+  });
+
   it("shows the sessions of the detail weeks alone, in kilometers", async () => {
     renderAt("/plan", {
       paceZones: paceZonesWith(ZONES_10K),
@@ -3349,6 +3361,7 @@ describe("Maintenance plan", () => {
     state: "active",
     event: null,
     weeklyTargetM: 20 * METERS_PER_MILE,
+    detailThrough: 4,
     weeks: PLAN.weeks.slice(0, 4).map((week) => ({ ...week, phase: "base" })),
     sessions: [0, 1, 2, 3].flatMap((index) => [
       run(day(index, 1), "easy", 5, "easy"),

@@ -917,6 +917,8 @@ class Plan:
     lifts: tuple[LiftingSession, ...] = ()
     weekly_target_m: float | None = None
     mobility: tuple[MobilitySession, ...] = ()
+    detail_through: int | None = None
+    """The last week of the detail window. None: the default of the kind, from `window_end`."""
 
 
 @dataclass(frozen=True)
@@ -1025,6 +1027,8 @@ class GuardrailContext:
     count. Failures with no week always count."""
     recovery_weeks: int | None = None
     """A recovery block of this many weeks. It has no event, and takes the rules of its kind."""
+    detail_through: int | None = None
+    """The last week of the plan's detail window, as `Plan.detail_through`."""
 
 
 @dataclass(frozen=True)

@@ -447,3 +447,32 @@ def test_a_downgrade_to_0021_drops_the_major_adjustments(database_path: Path) ->
     columns = {c["name"] for c in inspect(engine).get_columns("adjustment")}
     assert not columns & {"weeks", "rules", "note", "follows_id", "reject_note"}
     engine.dispose()
+
+
+def test_the_detail_window_of_each_stored_plan_stays_as_it_was(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011 + _BUILD_0011)
+    _upgrade(engine, "0014", _MAINTENANCE_0014)
+    _upgrade(
+        engine,
+        "0021",
+        """
+        INSERT INTO plan (id, kind, state, event_id, starts_on, baseline_weekly_m, created_at)
+            VALUES (3, 'recovery', 'replaced', 1, '2027-03-29', 64000, '2027-03-29 05:00:00');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0023")
+        windows = connection.execute(text("SELECT id, detail_through FROM plan ORDER BY id"))
+        # An event plan has weeks 1 to 2, a maintenance plan all 4, and a recovery block none.
+        assert windows.all() == [(1, 2), (2, 4), (3, None)]
+        command.downgrade(config, "0022")
+
+    tables = inspect(engine)
+    assert "detail_through" not in {c["name"] for c in tables.get_columns("plan")}
+    # The major adjustments of 0022 stay.
+    assert "weeks" in {c["name"] for c in tables.get_columns("adjustment")}
+    engine.dispose()

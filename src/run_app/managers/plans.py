@@ -60,7 +60,9 @@ from run_app.plan import (
     MIN_RUN_DAYS,
     MIN_TARGET_M,
     first_open_week,
+    merged,
     plan_start,
+    split_at,
     week_count,
     week_of,
     with_tune_ups,
@@ -86,15 +88,18 @@ class Proposer(Protocol):
 
 
 class PlanStore(Protocol):
-    def add_pending(
+    def add_pending(  # noqa: PLR0913 - the plan's values, and its window by keyword
         self,
         build_id: int,
         proposal: Proposal,
         starts_on: date,
         baseline_weekly_m: float,
         at: datetime,
+        *,
+        detail_through: int | None = None,
     ) -> Plan:
-        """Store the proposal as the build's pending plan. Reject an older pending plan."""
+        """Store the proposal as the build's pending plan, with the last week of its detail
+        window: None for the default of its kind. Reject an older pending plan."""
         ...
 
     def get(self, plan_id: int) -> Plan | None: ...
@@ -373,7 +378,7 @@ class PlanManager:
                 races = with_tune_ups(
                     proposal, request.event, request.starts_on, request.first_week
                 )
-                plan = _merged(request.kept, races)
+                plan = merged(request.kept, races)
                 failures = tuple(check(plan, context))
                 if not failures:
                     self._store(build_id, request, plan)
@@ -423,23 +428,24 @@ class PlanManager:
             zones,
             weekly_target_m=plan.weekly_target_m,
             first_week=first_week,
+            detail_through=plan.detail_through,
         )
         whole = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        merged = (
+        rebuild = (
             None
             if first_week == 1 or active is None
-            else _merged(_split(active, first_week)[0], _split(plan, first_week)[1])
+            else merged(split_at(active, first_week)[0], split_at(plan, first_week)[1])
         )
         if (
             active is not None
-            and merged is not None
+            and rebuild is not None
             and _kept_races(plan, first_week) != _kept_races(active, first_week)
         ):
             msg = "This plan is out of date. Build it again."
             raise MissingPlanInputError(msg)
         if (
             active is not None
-            and merged is not None
+            and rebuild is not None
             and plan.event is not None
             and active.event is not None
             and _moved(plan.event, active.event)
@@ -450,10 +456,10 @@ class PlanManager:
                 "the event again."
             )
             raise MissingPlanInputError(msg)
-        failures = check(whole if merged is None else merged, context)
+        failures = check(whole if rebuild is None else rebuild, context)
         if failures:
             raise GuardrailsFailedError(failures)
-        return self._plans.approve(plan_id, self._now(), merged)
+        return self._plans.approve(plan_id, self._now(), rebuild)
 
     def _first_week_to_check(self, plan: Plan, active: Plan | None) -> int:
         """The first week that approval checks. A plan with no base plan keeps no week, so all
@@ -530,7 +536,7 @@ class PlanManager:
         values = replace(values, weekly_distance_m=base.baseline_weekly_m)
         weeks = week_count(base.starts_on, event.run_on)
         request = self._runner_request(event, base.starts_on, weeks, zones, values)
-        kept = _split(base, first)[0] if first > 1 else None
+        kept = split_at(base, first)[0] if first > 1 else None
         return replace(request, first_week=first, kept=kept)
 
     def _maintenance_request(
@@ -565,7 +571,7 @@ class PlanManager:
             return replace(request, weekly_target_m=weekly_target_m)
         baseline = replace(baseline, weekly_distance_m=base.baseline_weekly_m)
         request = self._runner_request(None, base.starts_on, MAINTENANCE_WEEKS, zones, baseline)
-        kept = _split(base, first)[0] if first > 1 else None
+        kept = split_at(base, first)[0] if first > 1 else None
         return replace(request, weekly_target_m=weekly_target_m, first_week=first, kept=kept)
 
     def _inputs(self) -> tuple[PaceZones, BaselineValues, Baseline]:
@@ -615,9 +621,10 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
     *,
     weekly_target_m: float | None = None,
     first_week: int = 1,
+    detail_through: int | None = None,
 ) -> GuardrailContext:
     """The context with the weekly template and the exercises that each equipment profile
-    allows now."""
+    allows now. A stored plan passes its `detail_through`, the end of its detail window."""
     return GuardrailContext(
         event,
         starts_on,
@@ -628,6 +635,7 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
         gym_exercises=frozenset(e.key for e in settings.gym_exercises()),
         weekly_target_m=weekly_target_m,
         first_week=first_week,
+        detail_through=detail_through,
     )
 
 
@@ -641,38 +649,10 @@ def gear_names(home_gym: HomeGym) -> tuple[str, ...]:
     return (*(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear), *home_gym.custom_gear)
 
 
-def _split(plan: Plan, first_week: int) -> tuple[Proposal, Proposal]:
-    """The weeks of the plan before `first_week`, and the weeks from it, with their sessions and
-    lifts as they are."""
-
-    def part(*, before: bool) -> Proposal:
-        def keep(on: date) -> bool:
-            return (week_of(plan.starts_on, on) < first_week) == before
-
-        return Proposal(
-            tuple(week for week in plan.weeks if (week.number < first_week) == before),
-            tuple(s for s in plan.sessions if keep(s.on)),
-            tuple(lift for lift in plan.lifts if keep(lift.on)),
-        )
-
-    return part(before=True), part(before=False)
-
-
 def _kept_races(plan: Plan, first_week: int) -> frozenset[TuneUpRace]:
     """The tune-up races of the plan's event in the weeks before `first_week`."""
     races = () if plan.event is None else plan.event.tune_ups
     return frozenset(race for race in races if week_of(plan.starts_on, race.run_on) < first_week)
-
-
-def _merged(kept: Proposal | None, proposal: Proposal) -> Proposal:
-    """The kept weeks of a rebuild, then the weeks that Claude proposed."""
-    if kept is None:
-        return proposal
-    return Proposal(
-        (*kept.weeks, *proposal.weeks),
-        (*kept.sessions, *proposal.sessions),
-        (*kept.lifts, *proposal.lifts),
-    )
 
 
 def _fitness(baseline: Baseline, zones: PaceZones) -> CurrentFitness:

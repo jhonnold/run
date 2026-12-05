@@ -690,15 +690,18 @@ class SqlPlanStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def add_pending(
+    def add_pending(  # noqa: PLR0913 - the plan's values, and its window by keyword
         self,
         build_id: int,
         proposal: Proposal,
         starts_on: date,
         baseline_weekly_m: float,
         at: datetime,
+        *,
+        detail_through: int | None = None,
     ) -> Plan:
-        """Store the proposal as the build's pending plan. Reject an older pending plan."""
+        """Store the proposal as the build's pending plan, with the last week of its detail
+        window. Reject an older pending plan."""
         try:
             with Session(self._engine) as session, session.begin():
                 build = session.get_one(PlanBuildRow, build_id)
@@ -711,6 +714,7 @@ class SqlPlanStore:
                     baseline_weekly_m=baseline_weekly_m,
                     created_at=_to_db(at),
                     weekly_target_m=build.weekly_target_m,
+                    detail_through=detail_through,
                 )
                 session.add(row)
                 session.flush()
@@ -1284,6 +1288,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         ),
         weekly_target_m=row.weekly_target_m,
         mobility=tuple(_mobility(s) for s in sessions if s.kind == "mobility"),
+        detail_through=row.detail_through,
     )
 
 

@@ -336,6 +336,8 @@ def test_removing_the_event_builds_a_maintenance_plan(generated: TestClient) -> 
     assert (started.json()["kind"], started.json()["event"]) == ("maintenance", None)
     plans = generated.get("/api/plans").json()
     assert (plans["active"]["kind"], plans["pending"]["kind"]) == ("event", "maintenance")
+    # The window of a new event plan is weeks 1 to 2, and of a maintenance plan all 4.
+    assert (plans["active"]["detail_through"], plans["pending"]["detail_through"]) == (2, 4)
     assert plans["pending"]["weekly_target_m"] == pytest.approx(20 * MILE_M)
     assert generated.get("/api/maintenance-target").json() == _target(20)
     assert _post(generated, "event-removal", _target(22))[0] == 409
@@ -737,7 +739,8 @@ def test_each_session_has_its_linked_activity(client: TestClient, migrated_engin
     SqlActivityStore(migrated_engine).upsert([run, strength])
     build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
     plans = SqlPlanStore(migrated_engine)
-    plan = plans.approve(plans.add_pending(build.id, design_plan(), STARTS_ON, 0, NOW).id, NOW)
+    pending = plans.add_pending(build.id, design_plan(), STARTS_ON, 0, NOW, detail_through=4)
+    plan = plans.approve(pending.id, NOW)
     session, lift = plan.sessions[0], plan.lifts[0]
     plans.save_links(
         plan.id,
@@ -749,6 +752,8 @@ def test_each_session_has_its_linked_activity(client: TestClient, migrated_engin
 
     first_run, *runs = active["sessions"]
     first_lift, *lifts = active["lifts"]
+    # The plan sends the window it stores, not the default of its kind.
+    assert active["detail_through"] == 4
     assert (first_run["state"], first_run["activity"]) == (
         "partial",
         {"garmin_id": 31, "name": "Easy run", "distance_m": 6470.0, "duration_s": 2227.0},
@@ -1220,6 +1225,7 @@ def test_a_recovery_block_has_no_event_and_its_mobility_sessions(
     assert refused.json() == {"detail": "This plan is not waiting for approval."}
 
     assert (active["kind"], active["event"], active["weekly_target_m"]) == ("recovery", None, None)
+    assert active["detail_through"] == 1
     assert {s["run_type"] for s in active["sessions"]} == {"easy"}
     assert active["lifts"] == []
     assert active["mobility"] == [

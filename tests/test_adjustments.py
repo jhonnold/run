@@ -1038,6 +1038,27 @@ def test_a_plan_changed_while_claude_answered_stays_and_fails() -> None:
     assert adjust.plans.plans == adjust.before
 
 
+@pytest.mark.parametrize(
+    ("detail_through", "status"),
+    [(None, AdjustmentStatus.APPLIED), (4, AdjustmentStatus.FAILED)],
+)
+def test_a_move_keeps_the_rules_of_the_detail_window_that_the_plan_stores(
+    detail_through: int | None, status: AdjustmentStatus
+) -> None:
+    """The seed plan as an event plan: week 3's long run to Friday breaks the long run day only
+    when week 3 is in the plan's detail window. A new plan's window ends at week 2."""
+    plan = replace(_seed_plan(), kind=PlanKind.EVENT, event=HALF, detail_through=detail_through)
+    long_run_to_friday = AdjustmentProposal((SessionMove(3, FRI),), "-")
+    adjust = Adjust(*[long_run_to_friday] * 3, plans=FakePlanStore(FakePlanBuildStore(), plan))
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert row.status is status
+    failed = {f.guardrail for t in row.failures for f in t.failures}
+    assert failed == ({Guardrail.LONG_RUN_DAY} if detail_through else set())
+
+
 def test_a_move_into_another_plan_week_waits_for_approval() -> None:
     """A plan that starts on a Thursday: the move of a 1 m easy run to Friday crosses into the
     next plan week with no guardrail failure, so only the classifier finds it. It fires no rule."""

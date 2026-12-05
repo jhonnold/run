@@ -42,6 +42,7 @@ from run_app.models import (
     SessionState,
     TuneUpRace,
 )
+from run_app.plan import window_end
 
 router = APIRouter()
 
@@ -210,6 +211,9 @@ class PlanBody(BaseModel):
     created_at: datetime
     approved_at: datetime | None
     mobility: list[MobilitySessionBody]
+    detail_through: int
+    """The last week with full sessions: of its stored detail window, or every week of a recovery
+    block."""
 
 
 class PlansBody(BaseModel):
@@ -391,6 +395,9 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
             )
             for m in plan.mobility
         ],
+        detail_through=len(plan.weeks)
+        if plan.kind is PlanKind.RECOVERY
+        else window_end(plan.event, plan.detail_through),
     )
 
 

@@ -10,9 +10,6 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 
-/** The weeks of the plan with full sessions. */
-export const DETAIL_WEEKS = 2;
-
 /** The name of each phase. */
 export const PHASES = {
   base: "Base",
@@ -39,9 +36,9 @@ function volumes(change: WeekChange, unit: DistanceUnit): [string, string] {
   ];
 }
 
-function status(week: SkeletonWeek, last: number): string {
+function status(week: SkeletonWeek, last: number, plan: Plan): string {
   if (week.number === last) return "Event week";
-  return week.number <= DETAIL_WEEKS ? "Detail window" : "Skeleton";
+  return week.number <= plan.detailThrough ? "Detail window" : "Skeleton";
 }
 
 interface SkeletonChartProps {
@@ -184,7 +181,7 @@ export function Skeleton({
                   </td>
                   <td className="num">{inUnit(week.volumeM, unit, 0)}</td>
                   <td className="num">{longRunText(plan, week, unit)}</td>
-                  <td>{status(week, last)}</td>
+                  <td>{status(week, last, plan)}</td>
                 </tr>
               ))}
             </tbody>
