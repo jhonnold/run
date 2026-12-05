@@ -90,11 +90,11 @@ class ClaudeProposer:
         return parse_lift(answer, request)
 
     def propose_adjustment(self, request: AdjustmentRequest) -> AdjustmentProposal:
-        """Ask for moves of the sessions of `request.movable`, numbered from 1."""
+        """Ask for moves and edits of the sessions of `request.movable`, numbered from 1."""
         count = len(request.movable)
         prompt = adjust_user_prompt(request)
         answer = self._ask(prompt, adjust_system_prompt(), adjustment_schema(count))
-        return parse_adjustment(answer, count)
+        return parse_adjustment(answer, count, request.unit)
 
     def _ask(self, prompt: str, system: str, schema: dict[str, JsonValue]) -> object:
         self._cwd.mkdir(parents=True, exist_ok=True)
