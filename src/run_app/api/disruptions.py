@@ -15,6 +15,7 @@ from run_app.api.adjustments import (
 from run_app.errors import (
     DatabaseUnavailableError,
     DisruptionNotFoundError,
+    DisruptionOverlapError,
     DisruptionRefusedError,
     InvalidDisruptionError,
 )
@@ -137,6 +138,8 @@ AdjustmentManagerDep = Annotated[AdjustmentManager, Depends(adjustment_manager)]
 
 def _refused(error: Exception) -> HTTPException:
     """The status and the plain sentence of a refused disruption."""
+    if isinstance(error, DisruptionOverlapError):
+        return HTTPException(status.HTTP_409_CONFLICT, detail=str(error))
     if isinstance(error, InvalidDisruptionError):
         return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error))
     if isinstance(error, DisruptionRefusedError):

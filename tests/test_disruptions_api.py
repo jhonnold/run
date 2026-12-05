@@ -160,5 +160,13 @@ def test_a_refused_change_is_a_conflict_with_its_sentence(
     response = client.post("/api/disruptions", json=DRAFT)
 
     assert (response.status_code, response.json()) == (409, {"detail": PENDING})
+    disrupt.plans.plans.pop()
+    disrupt.store.rows[2] = Disruption(date(2026, 12, 13), date(2026, 12, 14), id=2, reason="Ski")
+    overlap = client.post("/api/disruptions", json=DRAFT)
+    assert (overlap.status_code, overlap.json()) == (
+        409,
+        {"detail": "This range overlaps the disruption of Dec 13 to Dec 14."},
+    )
+    del disrupt.store.rows[2]
     assert client.put("/api/disruptions/9", json=DRAFT).status_code == 404
     assert (disrupt.store.rows, proposals.started) == ({}, [])

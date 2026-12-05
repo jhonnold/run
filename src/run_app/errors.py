@@ -245,3 +245,7 @@ class DisruptionNotFoundError(Exception):
 class DisruptionRefusedError(Exception):
     """The app refuses to save the disruption now, and nothing changed. The message is the plain
     sentence for the runner."""
+
+
+class DisruptionOverlapError(InvalidDisruptionError):
+    """The range overlaps another disruption: a conflict with a stored one, not a bad draft."""
