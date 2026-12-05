@@ -392,6 +392,7 @@ def test_a_kept_workout_body_reads_back_and_another_body_is_unavailable() -> Non
 
     assert parse_workout(workout.body) == workout
     kept = json.loads(parse_workout(workout.body).body)  # the fields the app does not read too
+    assert kept["created_at"] == "2026-12-09T01:13:05Z"
     assert kept["exercises"][0]["sets"][1]["rpe"] == 8
     assert kept["exercises"][1]["notes"] == "Left side first"
     with pytest.raises(HevyUnavailableError):
