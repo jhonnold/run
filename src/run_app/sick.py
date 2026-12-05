@@ -132,16 +132,22 @@ def ramp_changes(
     """The ramp of the `SICK_RAMP_DAYS` days after today, the end day of the sick entry `ended`.
     Each open run there, planned with no link and not a race nor on a day of the `others`
     disruptions, is scaled by one share: at most `SICK_RAMP_SHARE`, and so that the runs add up
-    to at most that share of the week before the entry (`ramp_level`). Each distance is floored
+    to at most that share of the week before the entry (`ramp_level`), less the races of those
+    days, which stay as they are. Each distance is floored
     to 0.1 of the unit, and a run that floors to 0 is skipped. A hard session becomes an easy run.
     A long run stays a long run, shorter. With no open run there is no change."""
     runs = ramp_runs(plan.sessions, replace(ended, ends_on=today), others)
     level, planned = ramp_level(plan, ended), sum(s.distance_m for s in runs)
     if planned <= 0:
         return Ramp((), level, 0.0)
-    share = (
-        SICK_RAMP_SHARE if level <= 0 else min(SICK_RAMP_SHARE, SICK_RAMP_SHARE * level / planned)
+    last = today + timedelta(days=SICK_RAMP_DAYS)
+    races = sum(
+        s.distance_m
+        for s in plan.sessions
+        if s.run_type is RunType.RACE and s.state is SessionState.PLANNED and today < s.on <= last
     )
+    budget = max(0.0, SICK_RAMP_SHARE * level - races)
+    share = SICK_RAMP_SHARE if level <= 0 else min(SICK_RAMP_SHARE, budget / planned)
     per = meters_per(unit)
     pairs: list[AdjustedSession] = []
     for s in sorted(runs, key=lambda s: s.on):

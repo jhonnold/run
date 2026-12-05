@@ -105,6 +105,7 @@ from tests.plans import (
     maintenance_context,
     maintenance_plan,
     race,
+    tune_up_plan,
 )
 
 TODAY = date(2026, 12, 4)
@@ -1006,6 +1007,18 @@ def test_a_hard_session_ramps_to_an_easy_run_and_a_tiny_run_is_skipped() -> None
         "Well again after 2 day(s) sick: 4 run(s) easier and shorter for the next 7 days, at "
         "most 70% of the week before, by rule with no approval."
     )
+
+
+def test_a_race_on_a_ramp_day_stays_and_takes_its_part_of_the_ramp() -> None:
+    plan = active(tune_up_plan())
+    ended = _d(day(1, 0), day(1, 1), SICK_MODE)
+
+    ramp = ramp_changes(plan, ended, (), DistanceUnit.MILES, day(1, 1))
+
+    # Race A, 10K on Sunday, stays as it is, and the eased runs fit in what is left of 70%.
+    assert RACE_A.run_on not in {c.before.on for c in ramp.changes if c.before}
+    assert ramp.ramp_m > 0
+    assert ramp.ramp_m + RACE_A.distance_m <= 0.7 * ramp.level_m
 
 
 def test_with_no_open_run_or_no_week_before_the_ramp_is_plain() -> None:
