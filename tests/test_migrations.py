@@ -478,7 +478,7 @@ def test_the_detail_window_of_each_stored_plan_stays_as_it_was(database_path: Pa
     engine.dispose()
 
 
-def test_a_downgrade_to_0022_drops_the_undo_and_keeps_the_rows(database_path: Path) -> None:
+def test_a_downgrade_to_0023_drops_the_undo_and_keeps_the_rows(database_path: Path) -> None:
     engine = create_db_engine(f"sqlite:///{database_path}")
     _upgrade(engine, "0011", _PLAN_0011)
     _upgrade(
@@ -496,7 +496,7 @@ def test_a_downgrade_to_0022_drops_the_undo_and_keeps_the_rows(database_path: Pa
 
     with engine.begin() as connection:
         config.attributes["connection"] = connection
-        command.downgrade(config, "0022")
+        command.downgrade(config, "0023")
         reasons = connection.execute(text("SELECT reason FROM adjustment")).scalars().all()
 
     assert reasons == ["Cut.", "Put back."]
