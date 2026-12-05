@@ -524,7 +524,8 @@ export function Adjustments({
           Claude is still drafting your request. The result shows in the log.
         </p>
       )}
-      {asking && (
+      {/* Once the log is read, so that a running request opens as it runs. */}
+      {asking && state.kind !== "loading" && (
         <AskDialog
           running={request}
           onClose={(stillDrafting) => {

@@ -5695,16 +5695,19 @@ describe("Adjustments", () => {
       );
     });
 
-    it("opens from the phone menu on the Adjustments page", async () => {
-      renderAt("/");
+    it("opens from the phone menu on the Adjustments page, on a running request", async () => {
+      renderAt("/", { adjustments: logWith(ASKED) });
 
       fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
       fireEvent.click(
         screen.getByRole("button", { name: "Ask for an adjustment" }),
       );
 
+      const dialog = await screen.findByRole("dialog", {
+        name: "Working on it",
+      });
       expect(
-        await screen.findByRole("dialog", { name: "Ask for an adjustment" }),
+        within(dialog).getByRole("button", { name: "Cancel request" }),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("heading", { level: 1, name: "Adjustments" }),
