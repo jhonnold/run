@@ -1203,16 +1203,21 @@ describe("Today", () => {
     return screen.findByRole("region", { name: "Today's session" });
   }
 
-  it("shows the oldest waiting proposal before today's session, and an approval reads the plan again", async () => {
+  it("shows the proposal that expires first before today's session, and an approval reads the plan again", async () => {
     const get = vi.fn(() => Promise.resolve(PLAN_PLANS));
-    const second: Adjustment = { ...WAITING, id: 8, reason: "Second." };
-    const waiting = waitingWith([WAITING, second], [second]);
+    const second: Adjustment = {
+      ...WAITING,
+      id: 8,
+      reason: "Second.",
+      expiresOn: "2026-12-17",
+    };
+    const waiting = waitingWith([WAITING, second], [WAITING]);
     await sessionOn(5, { plans: { ...plansWith(PLAN_PLANS), get }, waiting });
 
     const card = await screen.findByRole("region", {
       name: "Adjustment waiting for approval",
     });
-    expect(card).toHaveTextContent(WAITING.reason);
+    expect(card).toHaveTextContent("Second.");
     expect(
       within(card)
         .getAllByRole("button")
@@ -1238,7 +1243,7 @@ describe("Today", () => {
     expect(
       await screen.findByText("Approved: the plan has the changes."),
     ).toBeInTheDocument();
-    expect(waiting.approved).toEqual([6]);
+    expect(waiting.approved).toEqual([8]);
     await waitFor(() => {
       expect(get).toHaveBeenCalledTimes(2);
     });
@@ -1246,8 +1251,59 @@ describe("Today", () => {
       await screen.findByRole("region", {
         name: "Adjustment waiting for approval",
       }),
-    ).toHaveTextContent("Second.");
+    ).toHaveTextContent(WAITING.reason);
     expect(screen.queryByRole("link", { name: /more proposal/ })).toBeNull();
+  });
+
+  it("points to the new proposal of a note when another one shows on Today", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const answer: Adjustment = {
+      ...WAITING,
+      id: 9,
+      followsId: 6,
+      expiresOn: "2026-12-26",
+    };
+    const sooner: Adjustment = {
+      ...WAITING,
+      id: 8,
+      reason: "Sooner.",
+      expiresOn: "2026-12-18",
+    };
+    const lists = [[WAITING], [], [answer, sooner]];
+    const waiting = {
+      ...waitingWith(),
+      list: () => Promise.resolve([...(lists.shift() ?? [answer, sooner])]),
+    };
+    await sessionOn(5, { waiting });
+
+    fireEvent.click(
+      within(
+        await screen.findByRole("region", {
+          name: "Adjustment waiting for approval",
+        }),
+      ).getByRole("button", { name: "Reject" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Why\?/ }), {
+      target: { value: "Less" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The new proposal waits for you on the Adjustments page.",
+      );
+    });
+    expect(
+      screen.getByRole("region", { name: "Adjustment waiting for approval" }),
+    ).toHaveTextContent("Sooner.");
+    expect(
+      within(screen.getByRole("status")).getByRole("link", {
+        name: "Adjustments",
+      }),
+    ).toHaveAttribute("href", "/adjustments");
+    vi.useRealTimers();
   });
 
   it("shows no waiting card when nothing waits, and a waiting one on a maintenance plan", async () => {

@@ -172,7 +172,7 @@ export function Today({
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
-      {/* The oldest proposal that waits, beside today's session on a desk. */}
+      {/* The proposal that expires first, beside today's session on a desk. */}
       {plan !== null && <WaitingCards titleOf={triggerText} max={1} />}
       {plan !== null && (
         <TodaySession plan={plan} zones={zones} unit={units.distance} />
