@@ -15,7 +15,7 @@ function messageOf(failure: unknown): string {
 }
 
 /** Escape closes the dialog, unless `close` does nothing while it saves. */
-function useEscape(close: () => void): void {
+export function useEscape(close: () => void): void {
   useEffect(() => {
     function closeOnEscape(key: KeyboardEvent): void {
       if (key.key === "Escape") close();
@@ -36,7 +36,7 @@ interface FrameProps {
 }
 
 /** A dialog over the page, and a sheet from the bottom on a phone. */
-function Frame({
+export function Frame({
   title,
   close,
   children,
