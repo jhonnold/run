@@ -423,7 +423,7 @@ def test_a_downgrade_deletes_the_recovery_blocks_and_mobility_and_keeps_the_even
     engine.dispose()
 
 
-def test_a_downgrade_to_0020_drops_the_major_adjustments(database_path: Path) -> None:
+def test_a_downgrade_to_0021_drops_the_major_adjustments(database_path: Path) -> None:
     engine = create_db_engine(f"sqlite:///{database_path}")
     _upgrade(engine, "0011", _PLAN_0011)
     _upgrade(
@@ -440,7 +440,7 @@ def test_a_downgrade_to_0020_drops_the_major_adjustments(database_path: Path) ->
 
     with engine.begin() as connection:
         config.attributes["connection"] = connection
-        command.downgrade(config, "0020")
+        command.downgrade(config, "0021")
         triggers = connection.execute(text("SELECT trigger FROM adjustment")).scalars().all()
 
     assert triggers == ["partial"]
