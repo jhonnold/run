@@ -275,3 +275,8 @@ class HevyBusyError(Exception):
 class HevyUnreachableError(HevyUnavailableError):
     """Hevy did not answer in time, or the connection failed. A send run ends at it; a server
     error or a body of another shape fails only its item."""
+
+
+class HevySendRefusedError(Exception):
+    """The routine of the lifting session is not sent again, and nothing changed. The message is
+    the plain sentence for the runner."""

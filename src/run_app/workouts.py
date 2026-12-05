@@ -34,6 +34,17 @@ class ExerciseResult:
     outcome: Outcome
 
 
+@dataclass(frozen=True)
+class LiftReview:
+    """A lifting session with its Hevy workout, if any, the comparison of the two, and the Hevy
+    workouts of its plan week that link to no lifting session."""
+
+    lift: LiftingSession
+    workout: HevyWorkout | None
+    results: tuple[ExerciseResult, ...]
+    unlinked: tuple[HevyWorkout, ...]
+
+
 def done_at_load(done: DoneSet, planned: LiftExercise, *, timed: bool) -> bool:
     """Whether a done set meets one planned set: the reps, or the seconds of a timed exercise,
     and the load within LOAD_TOLERANCE_KG. A body weight exercise needs no load."""
