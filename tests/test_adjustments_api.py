@@ -108,6 +108,12 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
             }
         ],
         "failures": [],
+        "weeks": [],
+        "rules": [],
+        "note": None,
+        "follows_id": None,
+        "reject_note": None,
+        "expires_on": None,
     }
     # A failed row has no kind, no change, and the guardrails of each try.
     assert (second["kind"], second["status"], second["tries"]) == (None, "failed", 3)
@@ -143,9 +149,13 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
             connection.execute(text("DROP TABLE activity"))
         response = client.get("/api/adjustments")
         check = client.get("/api/adjustments/activities/1")
+        waiting = client.get("/api/adjustments/waiting")
+        approve = client.post("/api/adjustments/1/approve")
+        reject = client.post("/api/adjustments/1/reject", json={})
 
-    assert (response.status_code, response.json()) == (503, {"detail": "Database unavailable"})
-    assert (check.status_code, check.json()) == (503, {"detail": "Database unavailable"})
+    unavailable = {"detail": "Database unavailable"}
+    for answer in (response, check, waiting, approve, reject):
+        assert (answer.status_code, answer.json()) == (503, unavailable)
 
 
 @pytest.mark.usefixtures("migrated_engine")

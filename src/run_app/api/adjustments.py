@@ -1,14 +1,21 @@
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 
 from run_app import links, trigger_limits
 from run_app.api.activities import ActivitySessionBody, session_body
 from run_app.api.plans import BuildTryBody, FailureBody
-from run_app.errors import ActivityNotFoundError, DatabaseUnavailableError
-from run_app.managers.adjustments import AdjustmentManager
+from run_app.errors import (
+    ActivityNotFoundError,
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
+    DatabaseUnavailableError,
+    InvalidNoteError,
+    ProposalNotAppliedError,
+)
+from run_app.managers.adjustments import NOTE_MAX, AdjustmentManager, first_changed_day
 from run_app.models import (
     ActivityCheck,
     AdjustedSession,
@@ -16,6 +23,7 @@ from run_app.models import (
     AdjustmentKind,
     AdjustmentStatus,
     HeartRateCheck,
+    MajorRule,
     NoCheck,
     PaceCheck,
     PaceZoneName,
@@ -23,6 +31,7 @@ from run_app.models import (
     RunType,
     TriggerFacts,
     TriggerKind,
+    WeekChange,
 )
 
 router = APIRouter()
@@ -62,9 +71,22 @@ class TriggerFactsBody(BaseModel):
     heart_rate: HeartRateFactsBody | None
 
 
+class WeekChangeBody(BaseModel):
+    """A skeleton week before and after an adjustment, in meters."""
+
+    number: int
+    volume_before_m: float
+    volume_after_m: float
+    long_run_before_m: float
+    long_run_after_m: float
+
+
 class AdjustmentBody(BaseModel):
     """One row of the log. `kind` is null with no result; `tries` counts the calls to Claude, and
-    `failures` lists the failed tries with the guardrails that each broke."""
+    `failures` lists the failed tries with the guardrails that each broke. A major adjustment has
+    the skeleton `weeks` it changes and the `rules` that make it major. `note` is the runner's
+    note that it answers, after `follows_id` was rejected; `reject_note` the note sent with its
+    own reject. A waiting proposal expires on `expires_on`, its first changed day."""
 
     id: int
     at: datetime
@@ -79,6 +101,12 @@ class AdjustmentBody(BaseModel):
     sessions_changed: int
     changes: list[AdjustmentChangeBody]
     failures: list[BuildTryBody]
+    weeks: list[WeekChangeBody]
+    rules: list[MajorRule]
+    note: str | None
+    follows_id: int | None
+    reject_note: str | None
+    expires_on: date | None
 
 
 class TriggerLimitsBody(BaseModel):
@@ -231,6 +259,12 @@ def _adjustment(adjustment: Adjustment) -> AdjustmentBody:
             )
             for t in adjustment.failures
         ],
+        weeks=[_week(w) for w in sorted(adjustment.weeks, key=lambda w: w.number)],
+        rules=[rule for rule in MajorRule if rule in adjustment.rules],
+        note=adjustment.note,
+        follows_id=adjustment.follows_id,
+        reject_note=adjustment.reject_note,
+        expires_on=_expires_on(adjustment),
     )
 
 
@@ -279,3 +313,109 @@ def _change(change: AdjustedSession) -> AdjustmentChangeBody:
         before=None if before is None else session_body(before),
         after=None if after is None else session_body(after),
     )
+
+
+def _week(week: WeekChange) -> WeekChangeBody:
+    return WeekChangeBody(
+        number=week.number,
+        volume_before_m=week.volume_before_m,
+        volume_after_m=week.volume_after_m,
+        long_run_before_m=week.long_run_before_m,
+        long_run_after_m=week.long_run_after_m,
+    )
+
+
+class WaitingResponse(BaseModel):
+    """The proposals of the active plan that wait for approval, oldest first."""
+
+    adjustments: list[AdjustmentBody]
+
+
+class RejectBody(BaseModel):
+    """The runner's note, if any. A note asks Claude for one new proposal that reads it. The
+    manager cleans it and then allows `NOTE_MAX` characters. A body far over that is refused
+    before cleaning."""
+
+    note: str | None = Field(default=None, max_length=4 * NOTE_MAX)
+
+
+class RejectResponse(BaseModel):
+    """The rejected proposal, and the id of the new one that its note started, or null."""
+
+    rejected: AdjustmentBody
+    follow_up_id: int | None
+
+
+def _expires_on(adjustment: Adjustment) -> date | None:
+    """The first changed day of a waiting proposal, on which it expires, or None."""
+    first = first_changed_day(adjustment)
+    waits = adjustment.status is AdjustmentStatus.WAITING
+    return first if waits and first != date.max else None
+
+
+def _refused(error: Exception) -> HTTPException:
+    """The status and the plain sentence of a decision that the manager refused."""
+    if isinstance(error, AdjustmentNotFoundError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such adjustment.")
+    if isinstance(error, AdjustmentNotWaitingError | ProposalNotAppliedError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+    if isinstance(error, InvalidNoteError):
+        return HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"A note may hold {NOTE_MAX} characters at most.",
+        )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
+    )
+
+
+DECISION_ERRORS = (
+    AdjustmentNotFoundError,
+    AdjustmentNotWaitingError,
+    ProposalNotAppliedError,
+    InvalidNoteError,
+    DatabaseUnavailableError,
+)
+
+
+@router.get("/adjustments/waiting")
+def get_waiting(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
+) -> WaitingResponse:
+    """The proposals that wait for approval: the cards and the count of the badge. It never
+    calls Claude."""
+    try:
+        waiting = manager.waiting()
+    except DatabaseUnavailableError as error:
+        raise _refused(error) from error
+    return WaitingResponse(adjustments=[_adjustment(a) for a in waiting])
+
+
+@router.post("/adjustments/{adjustment_id}/approve")
+def approve_adjustment(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)], adjustment_id: int
+) -> AdjustmentBody:
+    """Apply exactly the changes of a waiting proposal. It never calls Claude."""
+    try:
+        approved = manager.approve(adjustment_id)
+    except DECISION_ERRORS as error:
+        raise _refused(error) from error
+    return _adjustment(approved)
+
+
+@router.post("/adjustments/{adjustment_id}/reject")
+def reject_adjustment(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
+    adjustment_id: int,
+    body: RejectBody,
+    tasks: BackgroundTasks,
+) -> RejectResponse:
+    """Reject a waiting proposal; the plan stays as it was. A note starts one new proposal in
+    the background: the answer comes before Claude does."""
+    try:
+        outcome = manager.reject(adjustment_id, body.note)
+    except DECISION_ERRORS as error:
+        raise _refused(error) from error
+    if outcome.follow_up_id is not None:
+        tasks.add_task(manager.propose_again, outcome.follow_up_id)
+    return RejectResponse(rejected=_adjustment(outcome.rejected), follow_up_id=outcome.follow_up_id)

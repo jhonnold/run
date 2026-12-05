@@ -789,6 +789,10 @@ def test_a_waiting_adjustment_keeps_its_full_change_and_leaves_the_plan(
         None,
         None,
     )
+    # Only a waiting row of the active plan counts for the badge.
+    assert adjustments.active_waiting() == (row,)
+    plans.approve(copy.id, AT)
+    assert (adjustments.active_waiting(), adjustments.waiting()) == ((), (row,))
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

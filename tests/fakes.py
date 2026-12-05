@@ -835,6 +835,10 @@ class FakeAdjustmentStore:
         rows = [row for row in self.rows.values() if row.status is AdjustmentStatus.WAITING]
         return tuple(sorted(rows, key=lambda a: (a.at, a.id)))
 
+    def active_waiting(self) -> tuple[Adjustment, ...]:
+        active = self._plans.active()
+        return tuple(r for r in self.waiting() if active is not None and r.plan_id == active.id)
+
     def get(self, adjustment_id: int) -> Adjustment | None:
         return self.rows.get(adjustment_id)
 

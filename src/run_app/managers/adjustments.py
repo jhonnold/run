@@ -145,6 +145,10 @@ class AdjustmentStore(Protocol):
         """The waiting adjustments of every plan, oldest first."""
         ...
 
+    def active_waiting(self) -> tuple[Adjustment, ...]:
+        """The waiting adjustments of the active plan, oldest first."""
+        ...
+
     def end_waiting(self, adjustment_id: int, status: AdjustmentStatus, reason: str) -> bool:
         """End the adjustment only while it waits. False when it no longer waits."""
         ...
@@ -243,11 +247,11 @@ class AdjustmentManager:
         return AdjustmentLog(self._store.list(), calls)
 
     def waiting(self) -> tuple[Adjustment, ...]:
-        """The proposals of the active plan that wait for approval, oldest first."""
-        plan = self._plans.active()
-        if plan is None:
-            return ()
-        return tuple(row for row in self._store.waiting() if row.plan_id == plan.id)
+        """The proposals of the active plan that wait for approval, oldest first, from one
+        query. A proposal whose first changed day has come is left out: approve refuses it, and
+        the next check ends it."""
+        today = self._local_now().date()
+        return tuple(r for r in self._store.active_waiting() if first_changed_day(r) > today)
 
     def approve(self, adjustment_id: int) -> Adjustment:
         """Apply exactly the changes of a waiting proposal, after the runner's approval. It does

@@ -1553,6 +1553,145 @@ def test_a_note_over_the_limit_is_refused_and_the_proposal_waits() -> None:
     assert adjust.manager.reject(row.id, "x" * 300).follow_up_id is not None
 
 
+def _client(adjust: Adjust) -> TestClient:
+    """The app, with the adjustments of the harness."""
+    app = build_app()
+    app.dependency_overrides[adjustment_manager] = lambda: adjust.manager
+    return TestClient(app)
+
+
+def test_the_api_lists_a_waiting_proposal_and_applies_its_approval_once() -> None:
+    adjust, row = _waiting(HOLD)
+
+    with _client(adjust) as client:
+        [waiting] = client.get("/api/adjustments/waiting").json()["adjustments"]
+        approved = client.post(f"/api/adjustments/{row.id}/approve")
+        again = client.post(f"/api/adjustments/{row.id}/approve")
+        unknown = client.post("/api/adjustments/999/approve")
+        after = client.get("/api/adjustments/waiting").json()["adjustments"]
+
+    [change] = waiting["changes"]
+    saturday = day(3, 5).isoformat()
+    assert (change["before"]["on"], change["before"]["distance_m"]) == (saturday, 16e3)
+    assert change["after"]["distance_m"] == pytest.approx(14_400)
+    [week] = row.weeks
+    assert {k: waiting[k] for k in ("status", "kind", "reason", "rules", "weeks")} == {
+        "status": "waiting",
+        "kind": "major",
+        "reason": "Hold the long run.",
+        "rules": ["volume", "long_run"],
+        "weeks": [
+            {
+                "number": 3,
+                "volume_before_m": week.volume_before_m,
+                "volume_after_m": week.volume_after_m,
+                "long_run_before_m": 16e3,
+                "long_run_after_m": pytest.approx(14_400),
+            }
+        ],
+    }
+    assert (waiting["note"], waiting["follows_id"], waiting["reject_note"]) == (None, None, None)
+    assert waiting["expires_on"] == saturday
+    assert approved.status_code == 200
+    assert (approved.json()["status"], approved.json()["expires_on"]) == ("approved", None)
+    [plan] = adjust.plans.plans
+    assert plan.sessions[6].distance_m == pytest.approx(14_400)
+    assert (again.status_code, again.json()) == (409, {"detail": "This proposal no longer waits."})
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "No such adjustment."})
+    assert after == []
+    assert len(adjust.proposer.requests) == 1
+
+
+def test_the_api_refuses_an_expired_proposal_with_a_plain_sentence() -> None:
+    adjust, row = _waiting(HOLD)
+    adjust.local_now = datetime.combine(day(3, 5), time(7))
+
+    with _client(adjust) as client:
+        waiting = client.get("/api/adjustments/waiting").json()["adjustments"]
+        refused = client.post(f"/api/adjustments/{row.id}/approve")
+
+    # The list leaves out a proposal whose first changed day has come, before the sweep.
+    assert waiting == []
+    assert (refused.status_code, refused.json()) == (409, {"detail": EXPIRED})
+    assert adjust.plans.plans == adjust.before
+
+
+def test_the_api_refuses_an_approval_with_no_pace_zones_and_the_proposal_waits() -> None:
+    adjust, row = _waiting(HOLD)
+    adjust.results.results.clear()
+
+    with _client(adjust) as client:
+        refused = client.post(f"/api/adjustments/{row.id}/approve")
+        waiting = client.get("/api/adjustments/waiting").json()["adjustments"]
+
+    assert (refused.status_code, refused.json()) == (409, {"detail": NO_ZONES})
+    assert [a["id"] for a in waiting] == [row.id]
+
+
+def test_the_api_refuses_a_reject_of_an_expired_proposal_and_starts_nothing() -> None:
+    adjust, row = _waiting(HOLD, HOLD)
+    adjust.local_now = datetime.combine(day(3, 5), time(7))
+
+    with _client(adjust) as client:
+        refused = client.post(f"/api/adjustments/{row.id}/reject", json={"note": "Less"})
+
+    assert (refused.status_code, refused.json()) == (409, {"detail": EXPIRED})
+    assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.FAILED]
+    assert len(adjust.proposer.requests) == 1
+
+
+def test_the_api_rejects_and_the_log_shows_rejected() -> None:
+    adjust, row = _waiting(HOLD)
+
+    with _client(adjust) as client:
+        rejected = client.post(f"/api/adjustments/{row.id}/reject", json={})
+        unknown = client.post("/api/adjustments/999/reject", json={"note": None})
+        log = client.get("/api/adjustments").json()["adjustments"]
+
+    assert rejected.status_code == 200
+    assert rejected.json()["follow_up_id"] is None
+    assert rejected.json()["rejected"]["status"] == "rejected"
+    assert [a["status"] for a in log] == ["rejected"]
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "No such adjustment."})
+    assert adjust.plans.plans == adjust.before
+    assert len(adjust.proposer.requests) == 1
+
+
+def test_the_api_starts_one_new_proposal_for_a_note_in_the_background() -> None:
+    adjust, row = _waiting(HOLD, HOLD)
+    # Over the limit as typed, and under it once cleaned: the manager decides.
+    note = "  Keep\nthe long run" + " " * 300
+
+    with _client(adjust) as client:
+        too_long = client.post(f"/api/adjustments/{row.id}/reject", json={"note": "x" * 301})
+        huge = client.post(f"/api/adjustments/{row.id}/reject", json={"note": " " * 1201})
+        rejected = client.post(f"/api/adjustments/{row.id}/reject", json={"note": note})
+        twice = client.post(f"/api/adjustments/{row.id}/reject", json={"note": note})
+        [waiting] = client.get("/api/adjustments/waiting").json()["adjustments"]
+
+    assert (too_long.status_code, too_long.json()) == (
+        422,
+        {"detail": "A note may hold 300 characters at most."},
+    )
+    # A body far over the limit is refused before cleaning, even when it would clean blank.
+    assert huge.status_code == 422
+    assert huge.json()["detail"][0]["type"] == "string_too_long"
+    assert rejected.status_code == 200
+    follow_up = rejected.json()["follow_up_id"]
+    assert rejected.json()["rejected"]["reject_note"] == "Keep the long run"
+    assert (twice.status_code, twice.json()) == (409, {"detail": "This proposal no longer waits."})
+    # The background task asked Claude once, and its proposal waits.
+    assert len(adjust.proposer.requests) == 2
+    assert adjust.proposer.requests[1].note == "Keep the long run"
+    assert (waiting["id"], waiting["note"], waiting["follows_id"]) == (
+        follow_up,
+        "Keep the long run",
+        row.id,
+    )
+    assert len(adjust.store.list()) == 2
+    assert adjust.plans.plans == adjust.before
+
+
 def _partial_gone(adjust: Adjust) -> None:
     adjust.plans.plans[0] = _session(adjust.plans.plans[0], 3, on=day(2, 0))
 
