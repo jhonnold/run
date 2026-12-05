@@ -260,6 +260,8 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
         for session in proposal.sessions:
             if not inside(disruption, session.on) or session.state is not SessionState.PLANNED:
                 continue
+            if session.run_type is RunType.RACE:  # A fixed session: the runner decides.
+                continue
             minutes = session_minutes(session, context.zones)
             if disruption.mode != DisruptionMode.REDUCED:
                 detail = f"A session on {session.on} is in the {disruption.mode} disruption."
@@ -574,8 +576,10 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
                     number,
                 )
             )
+        # The ramp after a sick entry shortens the long run of its week: never longer, then.
         if any(
             _off_by(s.distance_m, week.long_run_m, LONG_RUN_MATCH)
+            and not (s.distance_m < week.long_run_m and _disrupted(context, number))
             for s in sessions
             if s.run_type == RunType.LONG
         ):
@@ -788,7 +792,8 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
 def _disrupted(context: GuardrailContext, number: int) -> bool:
     """Whether week `number` has a day in a disruption. The rules of a disruption skip and
     shorten its sessions, so such a week may hold less than its skeleton: less volume, no hard
-    session and no long run. It may never hold more, and every other rule applies to it."""
+    session, and no long run or a shorter one. It may never hold more, and every other rule
+    applies to it. The ramp after a sick entry counts as its days."""
     return disrupted_week(context.starts_on, context.disruptions, number)
 
 

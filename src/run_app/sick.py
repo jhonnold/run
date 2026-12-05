@@ -2,16 +2,18 @@
 skipped when the day comes. A sick entry is a disruption in sick mode with no end date."""
 
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from math import floor
 
-from run_app.disruptions import overlap
+from run_app.disruptions import disrupted_day, overlap
 from run_app.errors import DisruptionOverlapError, InvalidDisruptionError
-from run_app.guardrail_limits import SICK_BACKDATE_DAYS
+from run_app.guardrail_limits import SICK_BACKDATE_DAYS, SICK_RAMP_DAYS, SICK_RAMP_SHARE
 from run_app.models import (
     AdjustedSession,
     Disruption,
     DisruptionMode,
+    DistanceUnit,
     LiftingSession,
     Plan,
     PlanSession,
@@ -19,10 +21,17 @@ from run_app.models import (
     RunType,
     SessionState,
 )
+from run_app.plan import ZONE_OF, week_of
+from run_app.units import meters_per
 
 FUTURE_START = "Pick a start date up to today."
 OLD_START = f"Pick a start date in the last {SICK_BACKDATE_DAYS} days."
 OPEN = "You are sick since {on}. Mark well again first."
+
+RAMP_RUN = "Easy, to ramp back after sick"
+"""The description of a hard session that the ramp made an easy run."""
+
+_HARD = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 
 
 def open_entry(disruptions: Sequence[Disruption]) -> Disruption | None:
@@ -69,3 +78,78 @@ def sick_changes(plan: Plan, entry: Disruption, today: date) -> tuple[AdjustedSe
         if entry.starts_on <= s.on <= last and skippable(s)
     ]
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max))
+
+
+@dataclass(frozen=True)
+class Ramp:
+    """The changes of the ramp after a sick entry, the volume of the week before it, and what
+    the runs of the ramp days add up to after the changes. Distances in meters."""
+
+    changes: tuple[AdjustedSession, ...]
+    level_m: float
+    ramp_m: float
+
+
+def ramp_level(plan: Plan, entry: Disruption) -> float:
+    """The skeleton volume of the plan week before the week that the sick entry started in, or
+    the baseline weekly volume when that week is not in the plan."""
+    number = week_of(plan.starts_on, entry.starts_on) - 1
+    week = next((w for w in plan.weeks if w.number == number), None)
+    return plan.baseline_weekly_m if week is None else week.volume_m
+
+
+def ramp_changes(
+    plan: Plan,
+    ended: Disruption,
+    others: Sequence[Disruption],
+    unit: DistanceUnit,
+    today: date,
+) -> Ramp:
+    """The ramp of the `SICK_RAMP_DAYS` days after today, the end day of the sick entry `ended`.
+    Each open run there, planned with no link and not a race nor on a day of the `others`
+    disruptions, is scaled by one share: at most `SICK_RAMP_SHARE`, and so that the runs add up
+    to at most that share of the week before the entry (`ramp_level`). Each distance is floored
+    to 0.1 of the unit, and a run that floors to 0 is skipped. A hard session becomes an easy run.
+    A long run stays a long run, shorter. With no open run there is no change."""
+    last = today + timedelta(days=SICK_RAMP_DAYS)
+    runs = [
+        s
+        for s in plan.sessions
+        if today < s.on <= last and skippable(s) and s.state is SessionState.PLANNED
+        if not disrupted_day(s.on, others)
+    ]
+    level, planned = ramp_level(plan, ended), sum(s.distance_m for s in runs)
+    if planned <= 0:
+        return Ramp((), level, 0.0)
+    share = (
+        SICK_RAMP_SHARE if level <= 0 else min(SICK_RAMP_SHARE, SICK_RAMP_SHARE * level / planned)
+    )
+    per = meters_per(unit)
+    pairs: list[AdjustedSession] = []
+    for s in sorted(runs, key=lambda s: s.on):
+        after = s
+        if s.run_type in _HARD:
+            after = replace(
+                s, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description=RAMP_RUN
+            )
+        tenths = floor(s.distance_m * share / per * 10 + 1e-9)
+        after = replace(after, distance_m=tenths / 10 * per)
+        if tenths == 0:
+            after = replace(after, distance_m=s.distance_m, state=SessionState.SKIPPED)
+        pairs.append(AdjustedSession(s, after))
+    ramp_m = sum(
+        c.after.distance_m
+        for c in pairs
+        if isinstance(c.after, RunSession) and c.after.state is SessionState.PLANNED
+    )
+    return Ramp(tuple(pairs), level, ramp_m)
+
+
+def ramp_reason(ended: Disruption, ramp: Ramp) -> str:
+    """The log text of the end of a sick entry and its ramp."""
+    days = ((ended.ends_on or ended.starts_on) - ended.starts_on).days + 1
+    return (
+        f"Well again after {days} day(s) sick: {len(ramp.changes)} run(s) easier and shorter "
+        f"for the next {SICK_RAMP_DAYS} days, at most {SICK_RAMP_SHARE:.0%} of the week before, "
+        "by rule with no approval."
+    )

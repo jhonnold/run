@@ -1,13 +1,14 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date
 
 import pytest
 
-from run_app.disruptions import apply_rules
+from run_app.disruptions import apply_rules, as_of
 from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
+    AdjustedSession,
     Disruption,
     DisruptionMode,
     DistanceUnit,
@@ -20,6 +21,7 @@ from run_app.models import (
     LiftingSession,
     PaceZoneName,
     Phase,
+    Plan,
     Proposal,
     RunSession,
     RunType,
@@ -29,6 +31,7 @@ from run_app.models import (
 )
 from run_app.plan import week_of
 from run_app.recovery import recovery_block
+from run_app.sick import ramp_changes, sick_changes
 from tests.plans import (
     GEAR,
     HALF,
@@ -39,6 +42,7 @@ from tests.plans import (
     RACE_B,
     STARTS_ON,
     ZONES,
+    active,
     allowed,
     context,
     day,
@@ -866,7 +870,8 @@ def test_a_disrupted_week_keeps_every_rule_but_three() -> None:
             id="second hard session",
         ),
         pytest.param(
-            with_run(maintenance_plan(), day(2, 5), RunType.LONG, 2.5),
+            # As long as the long run: a shorter one would pass the volume match here.
+            with_run(maintenance_plan(), day(2, 5), RunType.LONG, 7.5),
             maintenance_context(),
             day(2, 0),
             Guardrail.LONG_RUN_DAY,
@@ -898,3 +903,77 @@ def test_a_disrupted_week_may_hold_less_than_its_skeleton_but_never_more(
 
     assert guardrail in failures
     assert failures == {f.guardrail for f in check(proposal, guardrail_context)}
+
+
+def _written(plan: Plan, changes: Sequence[AdjustedSession]) -> Plan:
+    after = {c.after.id: c.after for c in changes if c.after is not None}
+    runs = tuple(a if isinstance(a := after.get(s.id), RunSession) else s for s in plan.sessions)
+    lifts = tuple(a if isinstance(a := after.get(s.id), LiftingSession) else s for s in plan.lifts)
+    return replace(plan, sessions=runs, lifts=lifts)
+
+
+def _proposal(plan: Plan) -> Proposal:
+    return Proposal(plan.weeks, plan.sessions, plan.lifts)
+
+
+def _states(proposal: Proposal, ons: set[date], state: SessionState) -> Proposal:
+    def at[S: RunSession | LiftingSession](s: S) -> S:
+        return replace(s, state=state) if s.on in ons else s
+
+    return replace(
+        proposal,
+        sessions=tuple(at(s) for s in proposal.sessions),
+        lifts=tuple(at(s) for s in proposal.lifts),
+    )
+
+
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context", "lost"),
+    [
+        # Sick Monday and Tuesday of week 1: the ramp eases Wednesday to Tuesday of week 2.
+        pytest.param(design_plan(), context(), {Guardrail.VOLUME_MATCH}, id="event"),
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            {Guardrail.VOLUME_MATCH, Guardrail.LIGHT_QUALITY},
+            id="maintenance",
+        ),
+    ],
+)
+def test_the_ramp_after_sick_passes_every_guardrail_in_its_eased_weeks(
+    proposal: Proposal, guardrail_context: GuardrailContext, lost: set[Guardrail]
+) -> None:
+    ended = Disruption(day(1, 0), day(1, 1), DisruptionMode.SICK)
+    plan = active(proposal)
+    others = guardrail_context.disruptions
+    sick = sick_changes(plan, ended, day(1, 1))
+    ramp = ramp_changes(_written(plan, sick), ended, others, DistanceUnit.MILES, day(1, 1))
+    eased = replace(guardrail_context, disruptions=(*others, ended))
+    skipped = _proposal(_written(plan, sick))
+
+    ramped = _proposal(_written(plan, (*sick, *ramp.changes)))
+
+    assert (check(skipped, eased), check(ramped, eased)) == ([], [])
+    # With no sick entry, the ramp breaks the volume match and a light quality session.
+    plain = {f.guardrail for f in check(skipped, guardrail_context)}
+    assert {f.guardrail for f in check(ramped, guardrail_context)} - plain == lost
+    # A long run longer than its skeleton long run still fails in an eased week.
+    longer = with_run(ramped, day(1, 6), RunType.LONG, 9)
+    assert [f.guardrail for f in check(longer, eased)] == [Guardrail.VOLUME_MATCH]
+
+
+def test_an_open_sick_entry_rules_up_to_today_and_never_a_race() -> None:
+    open_entry = Disruption(day(1, 3), None, DisruptionMode.SICK)
+    today = day(1, 6)
+    raw = replace(tune_up_context(), disruptions=(*context().disruptions, open_entry))
+    up_to_today = replace(raw, disruptions=as_of(raw.disruptions, today))
+    # Thursday to Saturday are skipped; Sunday, today, holds race A, which stays planned.
+    proposal = _states(tune_up_plan(), {day(1, 3), day(1, 4), day(1, 5)}, SessionState.SKIPPED)
+
+    assert check(proposal, up_to_today) == []
+    # A planned run on a sick day fails. Read raw, every later day would fail too.
+    planned = _states(proposal, {day(1, 5)}, SessionState.PLANNED)
+    assert [(f.guardrail, f.week) for f in check(planned, up_to_today)] == [
+        (Guardrail.DISRUPTIONS, 1)
+    ]
+    assert {f.week for f in check(proposal, raw) if f.guardrail is Guardrail.DISRUPTIONS} == {2}

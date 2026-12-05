@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -72,7 +72,15 @@ from run_app.models import (
 )
 from run_app.plan import ZONE_OF, maintenance_weeks
 from run_app.recovery import recovery_block
-from run_app.sick import FUTURE_START, OLD_START, check_sick, sick_changes
+from run_app.sick import (
+    FUTURE_START,
+    OLD_START,
+    RAMP_RUN,
+    check_sick,
+    ramp_changes,
+    ramp_reason,
+    sick_changes,
+)
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
@@ -399,6 +407,9 @@ def test_a_week_is_disrupted_when_one_of_its_days_is_in_a_range() -> None:
 
     assert [disrupted_week(STARTS_ON, (weekend,), n) for n in (1, 2, 3)] == [True, True, False]
     assert [disrupted_week(STARTS_ON, (sick,), n) for n in (2, 3, 30)] == [False, True, True]
+    # An ended sick entry eases the 7 days of its ramp too.
+    ended = replace(sick, ends_on=day(3, 6))
+    assert [disrupted_week(STARTS_ON, (ended,), n) for n in (3, 4, 5)] == [True, True, False]
 
 
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -912,3 +923,99 @@ def test_each_sick_day_skips_its_open_sessions_and_later_days_stay_planned() -> 
     assert [c.before.id for c in sick_changes(plan, OPEN, day(1, 3)) if c.before] == [1, 2, 3]
     ended = replace(OPEN, ends_on=day(1, 1))
     assert [c.before.id for c in sick_changes(plan, ended, day(1, 3)) if c.before] == [1]
+
+
+def _ramped(plan: Plan, ended: Disruption, *others: Disruption) -> tuple[Plan, float]:
+    """The plan after the ramp from the end day of `ended`, and the volume of the week before."""
+    ramp = ramp_changes(plan, ended, others, DistanceUnit.MILES, ended.ends_on or TODAY)
+    after = _applied(plan, ramp.changes)
+    last = (ended.ends_on or TODAY) + timedelta(days=7)
+    days = [s for s in after.sessions if (ended.ends_on or TODAY) < s.on <= last]
+    planned = sum(s.distance_m for s in days if s.state is SessionState.PLANNED)
+    assert ramp.ramp_m == pytest.approx(planned)
+    return after, ramp.level_m
+
+
+@pytest.mark.parametrize(
+    ("plan", "ended", "level_mi", "ramp_mi"),
+    [
+        # Sick in week 1: the week before is the baseline, 24 mi, and the 7 days hold 26 mi.
+        pytest.param(_plan(), _d(day(1, 0), day(1, 1), SICK_MODE), 24, 16.5, id="event"),
+        pytest.param(
+            active(maintenance_plan()),
+            _d(day(2, 1), day(2, 1), SICK_MODE),
+            24,
+            16.6,
+            id="maintenance",
+        ),
+        # A light week before: 12 mi for 24 mi in the 7 days, so each run is 35% of its own.
+        pytest.param(
+            active(maintenance_plan((12, 24, 24, 24))),
+            _d(day(2, 0), day(2, 1), SICK_MODE),
+            12,
+            8.1,
+            id="light week before",
+        ),
+    ],
+)
+def test_the_ramp_after_sick_holds_less_than_the_week_before(
+    plan: Plan, ended: Disruption, level_mi: float, ramp_mi: float
+) -> None:
+    after, level = _ramped(plan, ended)
+
+    last = (ended.ends_on or TODAY) + timedelta(days=7)
+    runs = [s for s in after.sessions if (ended.ends_on or TODAY) < s.on <= last]
+    # AC4: the first week after the sick entry has less volume than the week before it.
+    assert level == pytest.approx(level_mi * MILE_M)
+    assert sum(s.distance_m for s in runs) == pytest.approx(ramp_mi * MILE_M)
+    assert sum(s.distance_m for s in runs) <= 0.7 * level
+    assert all(s.run_type not in HARD_RUNS for s in runs)
+    assert [s.run_type for s in runs if s.run_type is RunType.LONG] == [RunType.LONG]
+    # Every other session stays as it was, and so does the skeleton.
+    old = {s.id: s for s in plan.sessions}
+    assert [s for s in after.sessions if s not in runs] == [
+        old[s.id] for s in after.sessions if s not in runs
+    ]
+    assert after.weeks == plan.weeks
+
+
+def test_a_hard_session_ramps_to_an_easy_run_and_a_tiny_run_is_skipped() -> None:
+    plan = active(maintenance_plan((12, 24, 24, 24)))
+    tiny = replace(plan.sessions[7], distance_m=0.2 * MILE_M)
+    plan = replace(plan, sessions=(*plan.sessions[:7], tiny, *plan.sessions[8:]))
+    ended = _d(day(2, 0), day(2, 1), SICK_MODE)
+    # Saturday is in an off range: it stays as it is.
+    off = _d(day(2, 5), day(2, 5), OFF)
+
+    ramp = ramp_changes(plan, ended, (off,), DistanceUnit.MILES, day(2, 1))
+
+    by_day = {c.before.on: c.after for c in ramp.changes if c.before}
+    threshold = by_day[day(2, 2)]
+    assert isinstance(threshold, RunSession)
+    assert (threshold.run_type, threshold.pace_zone, threshold.description) == (
+        RunType.EASY,
+        ZONE_OF[RunType.EASY],
+        RAMP_RUN,
+    )
+    assert day(2, 5) not in by_day
+    # Thursday's 0.2 mi at 49% floors to 0: the run is skipped as it was.
+    assert by_day[tiny.on] == replace(tiny, state=SessionState.SKIPPED)
+    assert ramp_reason(ended, ramp) == (
+        "Well again after 2 day(s) sick: 4 run(s) easier and shorter for the next 7 days, at "
+        "most 70% of the week before, by rule with no approval."
+    )
+
+
+def test_with_no_open_run_or_no_week_before_the_ramp_is_plain() -> None:
+    plan = _plan()
+    ended = _d(day(2, 6), day(2, 6), SICK_MODE)
+
+    # The design plan holds no session after week 2.
+    empty = ramp_changes(plan, ended, (), DistanceUnit.MILES, day(2, 6))
+    assert (empty.changes, empty.ramp_m) == ((), 0.0)
+    # With no baseline, sick in week 1 ramps at 70%: AC4 cannot hold with no earlier volume.
+    none = replace(plan, baseline_weekly_m=0)
+    ramp = ramp_changes(
+        none, _d(day(1, 0), day(1, 1), SICK_MODE), (), DistanceUnit.MILES, day(1, 1)
+    )
+    assert (ramp.level_m, round(ramp.ramp_m / MILE_M, 1)) == (0, 18.2)
