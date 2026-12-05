@@ -291,15 +291,19 @@ def test_a_session_changed_since_the_rules_stays_and_counts() -> None:
     linked = replace(ruled.sessions[0], state=SessionState.COMPLETED, activity=a_run(1, 8))
     moved = replace(ruled.sessions[1], on=day(2, 1), state=SessionState.PLANNED)
     planned = replace(ruled.lifts[0], state=SessionState.PLANNED)
+    # Linked before the link job set its state: it is done, and stays.
+    unset = replace(ruled.sessions[2], activity=a_run(2, 10))
     changed = replace(
-        ruled, sessions=(linked, moved, *ruled.sessions[2:]), lifts=(planned, ruled.lifts[1])
+        ruled,
+        sessions=(linked, moved, unset, *ruled.sessions[3:]),
+        lifts=(planned, ruled.lifts[1]),
     )
 
     pairs, kept = restore_changes(changed, [_rule_row(*rules)], d, TODAY, rolled_from=())
 
-    assert kept == 3
-    assert [c.before.id for c in pairs if c.before] == [3, 12, 4, 5]
-    assert _applied(changed, pairs).sessions[2:] == plan.sessions[2:]
+    assert kept == 4
+    assert [c.before.id for c in pairs if c.before] == [12, 4, 5]
+    assert _applied(changed, pairs).sessions[3:] == plan.sessions[3:]
 
 
 @pytest.mark.parametrize("mode", [OFF, REDUCED])
