@@ -16,7 +16,7 @@ from run_app.guardrails import check, session_minutes
 from run_app.lifting import FULL_GYM, suggest
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import NOT_LOGGED_IN, PlanManager
+from run_app.managers.plans import NOT_LOGGED_IN, HardInputs, PlanManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.weekly_review import (
     FIRST_WEEK,
@@ -806,7 +806,7 @@ class Weekly:
             restart=plans,
             local_now=lambda: self.local_now,
             now=lambda: NOW,
-            disruptions=self.disruptions,
+            disruptions=HardInputs(self.disruptions, today),
         )
 
 
@@ -1463,6 +1463,39 @@ def test_the_weeks_that_enter_the_window_get_the_rules_of_a_disruption() -> None
     assert active.id == plan.id
     (row,) = weekly.store.list()
     assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 1)
+
+
+def test_while_sick_the_weeks_that_enter_the_window_stay_planned_and_the_sick_days_skipped() -> (
+    None
+):
+    stores = _stores(None)
+    sick_days = {day(2, 4), day(2, 5), day(2, 6)}
+    half = _half_plan()
+    # Sick since Friday of week 2 and still open on Sunday: its sessions so far are skipped.
+    skipped = replace(
+        half,
+        sessions=tuple(
+            replace(s, state=SessionState.SKIPPED) if s.on in sick_days else s
+            for s in half.sessions
+        ),
+    )
+    _stored(stores, skipped)
+    weekly = Weekly(stores, windows=[_answer((3, 4))])
+    weekly.disruptions.rows.append(Disruption(day(2, 4), None, DisruptionMode.SICK, 1))
+
+    weekly.manager.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    (row,) = weekly.store.list()
+    assert (row.status, weekly.proposer.requests) == (AdjustmentStatus.APPLIED, [])
+    # Read up to today, the open entry neither skips nor rules the weeks that enter.
+    added = [s for s in (*active.sessions, *active.lifts) if s.on >= day(3, 0)]
+    assert added
+    assert {s.state for s in added} == {SessionState.PLANNED}
+    sick = [s for s in active.sessions if s.on in sick_days]
+    assert sick
+    assert {s.state for s in sick} == {SessionState.SKIPPED}
 
 
 def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() -> None:

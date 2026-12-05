@@ -78,6 +78,7 @@ from run_app.managers.adjustments import (
     MOVE_HELD,
     MOVE_NO_PLAN,
     MOVE_PROBLEMS,
+    MOVE_SICK,
     MOVE_STALE,
     NO_PLAN,
     NO_VALID,
@@ -104,8 +105,9 @@ from run_app.managers.adjustments import (
 )
 from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import NOT_LOGGED_IN
+from run_app.managers.plans import NOT_LOGGED_IN, HardInputs
 from run_app.managers.settings import SettingsManager
+from run_app.managers.sick import SickManager
 from run_app.models import (
     Activity,
     ActivityType,
@@ -160,7 +162,6 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
     FakeAdjustmentStore,
-    FakeDisruptionStore,
     FakeHeartRateZoneStore,
     FakePlanBuildStore,
     FakePlanStore,
@@ -169,6 +170,7 @@ from tests.fakes import (
     FakeRepSource,
     FakeResultStore,
     FakeSettingsStore,
+    FakeSickStore,
     FakeStaleAdjustmentStore,
     FakeStaleMoveStore,
     FakeSyncHistory,
@@ -1027,7 +1029,7 @@ class Adjust:
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
         self.before = list(self.plans.plans)
         self.store = store(self.plans)
-        self.disruptions = FakeDisruptionStore(self.plans, self.store)
+        self.disruptions = FakeSickStore(self.plans, self.store)
         self.reps = FakeRepSource(reps)
         self.builds, self.syncs = FakePlanBuildStore(), FakeSyncHistory()
         self.local_now = local_now
@@ -1053,8 +1055,11 @@ class Adjust:
             calls=self.store,
             local_now=lambda: self.local_now,
             now=lambda: now,
-            disruptions=self.disruptions,
+            disruptions=HardInputs(self.disruptions, self._today),
         )
+
+    def _today(self) -> date:
+        return self.local_now.date()
 
     def row(self) -> Adjustment:
         [row] = self.store.list()
@@ -4200,3 +4205,100 @@ def test_a_failed_proposal_near_a_disruption_keeps_the_plan_and_the_rule_changes
     assert len(adjust.proposer.requests) == max(tries, 0)
     assert adjust.plans.plans == ruled
     assert adjust.store.get(saved.rule_row_id or 0) is not None
+
+
+def _sick_from(adjust: Adjust, starts_on: date) -> SickManager:
+    """The runner logs sick from `starts_on`: the open sessions of the days so far are skipped."""
+
+    def today() -> date:
+        return adjust.local_now.date()
+
+    sick = SickManager(
+        adjust.disruptions,
+        adjust.plans,
+        zones=PaceZoneManager(adjust.results, FakeActivityLookup(), today, lambda: AT),
+        settings=adjust.settings,
+        today=today,
+        now=lambda: AT,
+    )
+    sick.start(starts_on)
+    return sick
+
+
+def _not_sick(row: Adjustment) -> bool:
+    return row.trigger is not TriggerKind.DISRUPTION
+
+
+def _no_planned_sick_day(adjust: Adjust, starts_on: date) -> None:
+    """No session from the start of the open sick entry to today is planned."""
+    [plan] = adjust.plans.plans
+    sick_days = [s for s in plan.sessions if starts_on <= s.on <= adjust.local_now.date()]
+    assert sick_days
+    assert {s.state for s in sick_days} == {SessionState.SKIPPED}
+
+
+def test_while_sick_a_trigger_moves_no_session_of_a_sick_day_and_later_days_stay_movable() -> None:
+    adjust = Adjust(VALID)
+    # Sick since Saturday of week 1, open on Wednesday of week 2: its long run is skipped.
+    _sick_from(adjust, day(1, 5))
+
+    adjust.manager.check()
+
+    [row] = [r for r in adjust.store.list() if _not_sick(r)]
+    [request] = adjust.proposer.requests
+    assert (row.trigger, row.status) == (TriggerKind.MISSED, AdjustmentStatus.APPLIED)
+    assert not [s for s in request.movable if s.on <= SEED_TODAY]
+    # Read up to today only, the open entry leaves the later days movable.
+    [plan] = adjust.plans.plans
+    assert next(s.on for s in plan.sessions if s.id == MONDAY_3) == day(3, 4)
+    _no_planned_sick_day(adjust, day(1, 5))
+
+
+def test_while_sick_a_request_changes_no_session_of_a_sick_day() -> None:
+    adjust = Adjust(VALID)
+    _sick_from(adjust, day(1, 5))
+
+    row = _asked(adjust, SWAP)
+
+    [request] = adjust.proposer.requests
+    assert row.status is AdjustmentStatus.APPLIED
+    assert not [s for s in request.movable if s.on <= SEED_TODAY]
+    _no_planned_sick_day(adjust, day(1, 5))
+
+
+def test_while_sick_a_move_by_hand_puts_no_session_on_a_sick_day() -> None:
+    # Thursday of week 3, sick since Monday: Monday's and Wednesday's runs are skipped.
+    adjust = Adjust(local_now=datetime.combine(day(3, 3), time(7)))
+    _sick_from(adjust, day(3, 0))
+
+    with pytest.raises(HandMoveRefusedError) as onto_today:
+        adjust.manager.move(6, day(3, 5), day(3, 3))
+    with pytest.raises(HandMoveRefusedError) as skipped:
+        adjust.manager.move(WEDNESDAY_3, day(3, 2), day(3, 4))
+    adjust.manager.move(6, day(3, 5), day(3, 4))
+
+    detail = "A session on 2026-12-24 is in the sick disruption."
+    assert str(onto_today.value) == _breaks_disruptions(detail)
+    assert str(skipped.value) == MOVE_SICK
+    # A later day is not sick yet: the long run moves to Friday.
+    [plan] = adjust.plans.plans
+    assert next(s.on for s in plan.sessions if s.id == 6) == day(3, 4)
+    _no_planned_sick_day(adjust, day(3, 0))
+
+
+def test_the_ramp_days_after_well_again_take_an_easy_run_and_no_hard_session() -> None:
+    # Sick Monday of week 2, well again Tuesday: the ramp eases Wednesday to Tuesday of week 3.
+    adjust = Adjust(local_now=datetime.combine(day(2, 1), time(7)))
+    ramp = _sick_from(adjust, day(2, 0)).well().ramp
+    assert ([c.before.id for c in ramp.changes if c.before], ramp.level_m > 0) == ([MONDAY_3], True)
+    [ramped] = adjust.plans.plans
+
+    with pytest.raises(HandMoveRefusedError) as hard:
+        adjust.manager.move(WEDNESDAY_3, day(3, 2), day(3, 1))
+    assert adjust.plans.plans == [ramped]
+    adjust.manager.move(MONDAY_3, day(3, 0), day(3, 1))
+
+    detail = "The run on 2026-12-22 is in the ramp after sick: only easy runs."
+    assert str(hard.value) == _breaks_disruptions(detail)
+    [plan] = adjust.plans.plans
+    assert next(s.on for s in plan.sessions if s.id == MONDAY_3) == day(3, 1)
