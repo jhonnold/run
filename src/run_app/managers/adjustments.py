@@ -25,6 +25,7 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
+from run_app.disruptions import disrupted_day
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
@@ -45,7 +46,14 @@ from run_app.errors import (
     UndoRefusedError,
 )
 from run_app.managers.claude import CALLS_WINDOW, CallCounter
-from run_app.managers.plans import NOT_LOGGED_IN, PaceZoneSource, SettingsSource, guardrail_context
+from run_app.managers.plans import (
+    NO_DISRUPTIONS,
+    NOT_LOGGED_IN,
+    DisruptionSource,
+    PaceZoneSource,
+    SettingsSource,
+    guardrail_context,
+)
 from run_app.managers.review import RUN_SPORTS, ActivityLookup, HeartRateZoneLookup
 from run_app.models import (
     ActivityCheck,
@@ -58,6 +66,7 @@ from run_app.models import (
     AdjustmentRequest,
     AdjustmentStatus,
     BuildState,
+    Disruption,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
@@ -68,6 +77,7 @@ from run_app.models import (
     Plan,
     PlanBuild,
     PlanKind,
+    PlanSession,
     Proposal,
     RejectOutcome,
     ReviewLap,
@@ -128,6 +138,9 @@ CANCELLED_TEXT = "You cancelled the request. Nothing changed."
 NOT_A_REQUEST = "Only a request can be cancelled."
 WAITS = "The proposal waits for your approval. Reject it if you do not want it."
 MOVE_NO_PLAN = "The plan has no session that can move."
+MOVE_DISRUPTED = (
+    "A disruption rules this session, so it cannot move. Edit or delete the disruption first."
+)
 MOVE_HELD = "A waiting proposal holds this session. Approve or reject it first."
 MOVE_STALE = "The plan changed since the page loaded. Nothing changed."
 MOVE_PROBLEMS = {
@@ -302,6 +315,7 @@ class AdjustmentManager:
         calls: CallCounter,
         local_now: Callable[[], datetime],
         now: Callable[[], datetime],
+        disruptions: DisruptionSource = NO_DISRUPTIONS,
     ) -> None:
         self._proposer = proposer
         self._store = store
@@ -316,6 +330,7 @@ class AdjustmentManager:
         self._calls = calls
         self._local_now = local_now
         self._now = now
+        self._disruptions = disruptions
         self._lock = threading.Lock()
         self._started = False
         self._synced: datetime | None = None
@@ -449,7 +464,8 @@ class AdjustmentManager:
         showed it, to the day `on` of its own week, and give the log's row of the move: "Your
         change", applied and minor. A session that is no longer on `from_on` gives `MOVE_STALE`.
         The runner's choice of day skips the weekly template for that session; every other
-        guardrail checks the result.
+        guardrail checks the result, the disruptions too. A session on a day in a disruption
+        never moves: the disruption rules it.
         It calls no Claude and, as `approve`, does not wait for a check: the store's transaction
         checks again.
 
@@ -462,6 +478,9 @@ class AdjustmentManager:
         shown = next((s for s in (*plan.sessions, *plan.lifts) if s.id == session_id), None)
         if shown is not None and shown.on != from_on:
             raise HandMoveRefusedError(MOVE_STALE)
+        disruptions = self._disruptions.disruptions()
+        if shown is not None and disrupted_day(shown.on, disruptions):
+            raise HandMoveRefusedError(MOVE_DISRUPTED)
         try:
             change = hand_move(plan, session_id, on, self._local_now().date())
         except InvalidMoveError as error:
@@ -473,10 +492,12 @@ class AdjustmentManager:
         if zones is None:
             raise HandMoveRefusedError(NO_ZONES)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        context = hand_context(self._context(plan, zones), (change,))
+        context = hand_context(self._context(plan, zones, disruptions), (change,))
         failures = added_failures(before, moved_plan(plan, change), context)
         if failures:
-            raise HandMoveRefusedError(_move_breaks(failures[0]))
+            # A disruption is a hard input: its rule is the one to name.
+            first = min(failures, key=lambda f: f.guardrail is not Guardrail.DISRUPTIONS)
+            raise HandMoveRefusedError(_move_breaks(first))
         try:
             move_id = self._store.move(plan.id, change, _move_reason(change), self._now())
         except PlanChangedError:
@@ -787,15 +808,18 @@ class AdjustmentManager:
         ask: str | None = None,
     ) -> bool:
         """False when Claude could not answer. With no trigger, the runner's request `ask`: an
-        answer with no change is valid, and skips the adjustment after one call."""
-        movable = movable_sessions(plan, today, trigger, self._held(plan))
+        answer with no change is valid, and skips the adjustment after one call. A session in a
+        disruption never moves or changes. The disruptions stay as at the start: a save during
+        the calls fails the adjustment."""
+        disruptions = self._disruptions.disruptions()
+        movable = _outside(movable_sessions(plan, today, trigger, self._held(plan)), disruptions)
         if not change_possible(movable, today):
-            free = change_possible(movable_sessions(plan, today, trigger), today)
-            reason = HELD if free else NOTHING_MOVES
+            free = _outside(movable_sessions(plan, today, trigger), disruptions)
+            reason = HELD if change_possible(free, today) else NOTHING_MOVES
             self._store.finish(adjustment_id, AdjustmentStatus.SKIPPED, reason)
             return True
         settings = self._settings
-        context = self._context(plan, zones)
+        context = self._context(plan, zones, disruptions)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         unit, template = settings.units().distance, settings.weekly_template()
         request = AdjustmentRequest(
@@ -826,7 +850,7 @@ class AdjustmentManager:
                     failures = added_failures(before, after, context)
                     if not failures:
                         self._store.add_try(adjustment_id, ())
-                        self._apply(adjustment_id, plan, after, answer.reason)
+                        self._apply(adjustment_id, plan, after, answer.reason, disruptions)
                         return True
                 request = replace(request, previous=answer)
             self._store.add_try(adjustment_id, failures)
@@ -844,7 +868,12 @@ class AdjustmentManager:
                 return
             yield number
 
-    def _context(self, plan: Plan, zones: PaceZones) -> GuardrailContext:
+    def _context(
+        self, plan: Plan, zones: PaceZones, disruptions: Sequence[Disruption] | None = None
+    ) -> GuardrailContext:
+        """The context of every check of a change to the active plan, with the stored
+        disruptions: triggers, approve, a follow-up after a reject, undo, the runner's request,
+        and the runner's hand move (#29), which must check through it too."""
         return guardrail_context(
             self._settings,
             plan.event,
@@ -853,11 +882,23 @@ class AdjustmentManager:
             zones,
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
+            disruptions=self._disruptions.disruptions() if disruptions is None else disruptions,
         )
 
-    def _apply(self, adjustment_id: int, plan: Plan, after: Proposal, reason: str) -> None:
+    def _apply(
+        self,
+        adjustment_id: int,
+        plan: Plan,
+        after: Proposal,
+        reason: str,
+        disruptions: Sequence[Disruption],
+    ) -> None:
         """Apply a minor result at once. A major one waits for approval, and the plan stays. A
-        request cancelled during the call keeps its cancel: the answer is discarded."""
+        request cancelled during the call keeps its cancel: the answer is discarded. A
+        disruption saved during the calls fails the adjustment: the result did not see it."""
+        if self._disruptions.disruptions() != tuple(disruptions):
+            self._store.end_running(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+            return
         kind = classify(plan, after)
         changes = changed_sessions(plan, after)
         try:
@@ -870,6 +911,13 @@ class AdjustmentManager:
             return
         except PlanChangedError:
             self._store.finish(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+
+
+def _outside(
+    movable: Sequence[PlanSession], disruptions: Sequence[Disruption]
+) -> tuple[PlanSession, ...]:
+    """The sessions on a day in no disruption."""
+    return tuple(s for s in movable if not disrupted_day(s.on, disruptions))
 
 
 def first_changed_day(adjustment: Adjustment) -> date:

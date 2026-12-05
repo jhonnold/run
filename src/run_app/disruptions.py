@@ -60,6 +60,12 @@ def inside(disruption: Disruption, on: date) -> bool:
     return disruption.starts_on <= on and (ends_on is None or on <= ends_on)
 
 
+def disrupted_day(on: date, disruptions: Sequence[Disruption]) -> bool:
+    """Whether the day is in a disruption. A session on it is ruled by the disruption: no
+    adjustment moves or edits it, a hand move included."""
+    return any(inside(d, on) for d in disruptions)
+
+
 def disrupted_week(starts_on: date, disruptions: Sequence[Disruption], number: int) -> bool:
     """Whether week `number` of a plan that starts on `starts_on` has a day in a disruption."""
     monday = starts_on + timedelta(weeks=number - 1)

@@ -73,6 +73,7 @@ from run_app.managers.adjustments import (
     CANCELLED_TEXT,
     EXPIRED,
     HELD,
+    MOVE_DISRUPTED,
     MOVE_HELD,
     MOVE_NO_PLAN,
     MOVE_PROBLEMS,
@@ -155,6 +156,7 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
     FakeAdjustmentStore,
+    FakeDisruptionStore,
     FakeHeartRateZoneStore,
     FakePlanBuildStore,
     FakePlanStore,
@@ -1003,6 +1005,7 @@ class Adjust:
         self.plans = plans or FakePlanStore(FakePlanBuildStore(), _seed_plan())
         self.before = list(self.plans.plans)
         self.store = store(self.plans)
+        self.disruptions = FakeDisruptionStore(self.plans, self.store)
         self.reps = FakeRepSource(reps)
         self.builds, self.syncs = FakePlanBuildStore(), FakeSyncHistory()
         self.local_now = local_now
@@ -1028,6 +1031,7 @@ class Adjust:
             calls=self.store,
             local_now=lambda: self.local_now,
             now=lambda: now,
+            disruptions=self.disruptions,
         )
 
     def row(self) -> Adjustment:
@@ -3749,3 +3753,230 @@ def test_the_api_sends_the_check_of_an_activity() -> None:
     assert (threshold["pace"], threshold["pace_not_checked"]) == (None, "no_reps")
     assert threshold["heart_rate_not_checked"] == "hard_session"
     assert missing.status_code == 404
+
+
+OFF_FRIDAY = Disruption(day(3, 4), day(3, 4), DisruptionMode.OFF, 1, "Travel")
+"""Week 3's Friday, the free run day that `VALID` moves Monday's easy run to."""
+THRESHOLD_TO_FRIDAY = AdjustmentProposal((SessionMove(2, FRI),), "-")
+"""Week 3's Wednesday threshold run to Friday."""
+
+
+def _failed(row: Adjustment) -> set[Guardrail]:
+    return {f.guardrail for t in row.failures for f in t.failures}
+
+
+def _with_range(adjust: Adjust, disruption: Disruption) -> Adjust:
+    adjust.disruptions.rows[disruption.id or 0] = disruption
+    return adjust
+
+
+def _with_lift() -> FakePlanStore:
+    """The seed plan with a lifting session on Tuesday of week 3, the second movable session."""
+    lift = replace(design_plan().lifts[0], on=day(3, 1), id=99)
+    return FakePlanStore(FakePlanBuildStore(), replace(_seed_plan(), lifts=(lift,)))
+
+
+@pytest.mark.parametrize(
+    ("answer", "mode", "plans"),
+    [
+        (VALID, DisruptionMode.OFF, None),
+        (THRESHOLD_TO_FRIDAY, DisruptionMode.REDUCED, None),
+        (THRESHOLD_TO_FRIDAY, DisruptionMode.REDUCED, _with_lift),
+    ],
+    ids=[
+        "a run into an off range",
+        "a hard session into a reduced range",
+        "a lift into a reduced range",
+    ],
+)
+def test_a_trigger_cannot_move_a_session_into_a_disruption(
+    answer: AdjustmentProposal,
+    mode: DisruptionMode,
+    plans: Callable[[], FakePlanStore] | None,
+) -> None:
+    free = Adjust(*[answer] * 3, plans=None if plans is None else plans())
+    free.manager.check()
+    adjust = Adjust(*[answer] * 3, plans=None if plans is None else plans())
+    adjust = _with_range(adjust, replace(OFF_FRIDAY, mode=mode))
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, NO_VALID, 3)
+    assert _failed(row) - _failed(free.row()) == {Guardrail.DISRUPTIONS}
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_session_in_a_disruption_is_never_movable() -> None:
+    wednesday = replace(OFF_FRIDAY, starts_on=day(3, 2), ends_on=day(3, 2))
+    adjust = _with_range(Adjust(VALID), wednesday)
+
+    adjust.manager.check()
+
+    [request] = adjust.proposer.requests
+    threshold = adjust.before[0].sessions[4]
+    assert threshold.on == day(3, 2)
+    assert threshold not in request.movable
+    assert [s.on for s in request.movable if day(3, 0) <= s.on <= day(3, 6)] == [
+        day(3, 0),
+        day(3, 5),
+    ]
+    assert adjust.row().status is AdjustmentStatus.APPLIED
+
+
+LIFT_3 = 99
+"""The id of the lift that `_with_lift` puts on Tuesday of week 3."""
+
+
+def _breaks_disruptions(detail: str) -> str:
+    return f"The move breaks disruptions in week 3: {detail} Nothing changed."
+
+
+@pytest.mark.parametrize(
+    ("mode", "range_on", "session_id", "from_on", "sentence"),
+    [
+        pytest.param(
+            DisruptionMode.REDUCED, day(3, 0), MONDAY_3, day(3, 0), MOVE_DISRUPTED, id="ruled"
+        ),
+        pytest.param(
+            DisruptionMode.OFF,
+            day(3, 4),
+            MONDAY_3,
+            day(3, 0),
+            _breaks_disruptions("A session on 2026-12-25 is in the off disruption."),
+            id="into an off range",
+        ),
+        pytest.param(
+            DisruptionMode.REDUCED,
+            day(3, 4),
+            WEDNESDAY_3,
+            day(3, 2),
+            _breaks_disruptions(
+                "The run on 2026-12-25 is in a reduced disruption: only easy runs of 30 min at "
+                "most."
+            ),
+            id="a hard session into a reduced range",
+        ),
+        pytest.param(
+            DisruptionMode.REDUCED,
+            day(3, 4),
+            LIFT_3,
+            day(3, 1),
+            _breaks_disruptions("A lifting session on 2026-12-25 is in the reduced disruption."),
+            id="a lift into a reduced range",
+        ),
+    ],
+)
+def test_a_move_by_hand_never_moves_a_session_out_of_or_into_a_disruption(
+    mode: DisruptionMode, range_on: date, session_id: int, from_on: date, sentence: str
+) -> None:
+    adjust = Adjust(plans=_with_lift())
+    _with_range(adjust, replace(OFF_FRIDAY, starts_on=range_on, ends_on=range_on, mode=mode))
+    plans, log = list(adjust.plans.plans), adjust.store.list()
+
+    with pytest.raises(HandMoveRefusedError) as refused:
+        adjust.manager.move(session_id, from_on, day(3, 4))
+
+    assert str(refused.value) == sentence
+    assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+
+
+def test_the_api_refuses_a_move_by_hand_into_or_out_of_a_disruption() -> None:
+    adjust = _with_range(Adjust(), replace(OFF_FRIDAY, starts_on=day(3, 4), ends_on=day(3, 5)))
+
+    with _client(adjust) as client:
+        into = client.post(
+            f"/api/sessions/{MONDAY_3}/move",
+            json={"from_on": day(3, 0).isoformat(), "on": day(3, 4).isoformat()},
+        )
+        out = client.post(
+            "/api/sessions/6/move",
+            json={"from_on": day(3, 5).isoformat(), "on": day(3, 6).isoformat()},
+        )
+
+    detail = "A session on 2026-12-25 is in the off disruption."
+    assert (into.status_code, into.json()) == (409, {"detail": _breaks_disruptions(detail)})
+    assert (out.status_code, out.json()) == (409, {"detail": MOVE_DISRUPTED})
+    assert adjust.plans.plans == adjust.before
+
+
+def test_approve_refuses_a_proposal_that_now_moves_a_session_into_a_disruption() -> None:
+    adjust, row = _waiting(MOVE_AND_HOLD)
+    _with_range(adjust, OFF_FRIDAY)
+
+    with pytest.raises(ProposalNotAppliedError, match="breaks disruptions in week 3"):
+        adjust.manager.approve(row.id)
+
+    assert adjust.plans.plans == adjust.before
+
+
+def test_the_follow_up_of_a_reject_cannot_move_a_session_into_a_disruption() -> None:
+    adjust, row = _waiting(HOLD, *[VALID] * 3)
+    _with_range(adjust, OFF_FRIDAY)
+
+    follow_up = adjust.manager.reject(row.id, "Move a run instead").follow_up_id
+    assert follow_up is not None
+    adjust.manager.propose_again(follow_up)
+
+    new = adjust.store.get(follow_up)
+    assert new is not None
+    assert (new.status, new.reason, _failed(new)) == (
+        AdjustmentStatus.FAILED,
+        NO_VALID,
+        {Guardrail.DISRUPTIONS},
+    )
+    assert adjust.plans.plans == adjust.before
+
+
+def _moved_twice() -> tuple[Adjust, Adjustment]:
+    """Monday's easy run moved by hand to Thursday, off the template, then on to Friday."""
+    adjust = Adjust()
+    adjust.manager.move(MONDAY_3, day(3, 0), day(3, 3))
+    return adjust, adjust.manager.move(MONDAY_3, day(3, 3), day(3, 4))
+
+
+@pytest.mark.parametrize(
+    ("done", "off_on"),
+    [(_approved, day(3, 0)), (_moved_twice, day(3, 3))],
+    ids=["approved", "moved by hand off the template"],
+)
+def test_an_undo_cannot_put_a_session_back_into_a_disruption(
+    done: Callable[[], tuple[Adjust, Adjustment]], off_on: date
+) -> None:
+    adjust, row = done()
+    # Monday's easy run moved to Friday, or the runner's Thursday run to Friday; its old day is
+    # off since. The undo's wider template for that day waives no disruption.
+    _with_range(adjust, replace(OFF_FRIDAY, starts_on=off_on, ends_on=off_on))
+    approved = list(adjust.plans.plans)
+
+    with pytest.raises(UndoRefusedError, match="The undo would break disruptions in week 3"):
+        adjust.manager.undo(row.id)
+
+    assert adjust.plans.plans == approved
+
+
+def test_a_request_cannot_move_a_session_into_a_disruption() -> None:
+    adjust = _with_range(Adjust(*[VALID] * 3), OFF_FRIDAY)
+
+    row = _asked(adjust, SWAP)
+
+    assert (row.status, row.reason, _failed(row)) == (
+        AdjustmentStatus.FAILED,
+        NO_VALID,
+        {Guardrail.DISRUPTIONS},
+    )
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_disruption_saved_while_claude_answers_fails_the_adjustment() -> None:
+    def saved_meanwhile() -> AdjustmentProposal:
+        _with_range(adjust, replace(OFF_FRIDAY, starts_on=day(4, 0), ends_on=day(4, 0)))
+        return VALID
+
+    adjust = Adjust(saved_meanwhile)
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+    assert adjust.plans.plans == adjust.before
