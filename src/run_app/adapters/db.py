@@ -1273,6 +1273,7 @@ def _add_sessions(
 
 def _fill_lift_row(row: PlanSessionRow, lift: LiftingSession) -> None:
     row.description = lift.description
+    row.ruled_out = _ruled_out_json(lift)
     row.state = lift.state.value
     row.profile = lift.profile.value
     row.marked_at = None if lift.mark is None else _to_db(lift.mark.at)
@@ -1350,6 +1351,7 @@ def _lift(
         row.manual_link,
         row.hevy_workout_id,
         row.hevy_manual_link,
+        tuple(_exercise(_ExerciseJson.model_validate(e)) for e in row.ruled_out),
     )
 
 
@@ -1818,6 +1820,7 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
         # A niggle removes exercises and says so in the description. The new rows take the
         # positions of the old ones, as in `save_lift`, so the old ones go first.
         row.description = after.description
+        row.ruled_out = _ruled_out_json(after)
         session.execute(delete(PlanExerciseRow).where(PlanExerciseRow.session_id == row.id))
         session.flush()
         session.add_all(_exercise_rows(row.id, after))
@@ -3044,6 +3047,7 @@ def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
                 garmin_id=s.garmin_id,
                 manual_link=s.manual_link,
                 minutes=s.minutes,
+                ruled_out=s.ruled_out,
             )
             session.add(new)
             session.flush()
@@ -3094,6 +3098,7 @@ class _LiftJson(BaseModel):
     description: str
     profile: EquipmentProfile
     exercises: list[_ExerciseJson]
+    ruled_out: list[_ExerciseJson] = []
 
 
 class _ChangeJson(BaseModel):
@@ -3117,18 +3122,27 @@ def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
         )
     if s is None:
         return None
-    exercises = [
-        _ExerciseJson(exercise=e.exercise, sets=e.sets, reps=e.reps, load_kg=e.load_kg)
-        for e in s.exercises
-    ]
     return _LiftJson(
         id=s.id,
         state=s.state,
         on=s.on,
         description=s.description,
         profile=s.profile,
-        exercises=exercises,
+        exercises=[_exercise_json(e) for e in s.exercises],
+        ruled_out=[_exercise_json(e) for e in s.ruled_out],
     )
+
+
+def _exercise_json(e: LiftExercise) -> _ExerciseJson:
+    return _ExerciseJson(exercise=e.exercise, sets=e.sets, reps=e.reps, load_kg=e.load_kg)
+
+
+def _exercise(e: _ExerciseJson) -> LiftExercise:
+    return LiftExercise(e.exercise, e.sets, e.reps, e.load_kg)
+
+
+def _ruled_out_json(lift: LiftingSession) -> list[dict[str, JsonValue]]:
+    return [_exercise_json(e).model_dump(mode="json") for e in lift.ruled_out]
 
 
 def _change_json(change: AdjustedSession) -> dict[str, JsonValue]:
@@ -3150,9 +3164,14 @@ def _session(snap: _RunJson | _LiftJson | None) -> PlanSession | None:
         )
     if snap is None:
         return None
-    exercises = tuple(LiftExercise(e.exercise, e.sets, e.reps, e.load_kg) for e in snap.exercises)
     return LiftingSession(
-        snap.on, exercises, snap.description, snap.id, snap.state, profile=snap.profile
+        snap.on,
+        tuple(_exercise(e) for e in snap.exercises),
+        snap.description,
+        snap.id,
+        snap.state,
+        profile=snap.profile,
+        ruled_out=tuple(_exercise(e) for e in snap.ruled_out),
     )
 
 

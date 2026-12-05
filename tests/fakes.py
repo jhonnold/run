@@ -1498,7 +1498,11 @@ class FakeDisruptionStore:
                 )
             if isinstance(s, LiftingSession) and isinstance(new, LiftingSession):
                 return replace(
-                    s, state=new.state, exercises=new.exercises, description=new.description
+                    s,
+                    state=new.state,
+                    exercises=new.exercises,
+                    description=new.description,
+                    ruled_out=new.ruled_out,
                 )
             return s if new is None else replace(s, state=new.state)
 
