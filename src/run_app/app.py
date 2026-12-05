@@ -36,6 +36,8 @@ from run_app.adapters.garmin import (
     GarminHeartRateZoneSource,
     GarminKeyChecker,
 )
+from run_app.adapters.garmin_health import GarminHealthSignalSource
+from run_app.adapters.health_signals_db import SqlHealthSignalStore
 from run_app.adapters.hevy import HevyApi
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.adapters.hevy_fake import FakeHevyApi
@@ -64,6 +66,7 @@ from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
+from run_app.managers.health_signals import HealthSignalsManager
 from run_app.managers.hevy import HevyManager
 from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
@@ -74,6 +77,7 @@ from run_app.managers.poller import (
     advance_plans,
     link_once,
     link_sessions,
+    poll_each,
     poll_garmin,
     poll_hevy,
     review_weekly,
@@ -302,11 +306,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.hevy_manager = hevy_manager = HevyManager(
         _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
     )
-    # The recovery job and the weekly review wait for the end of the first Garmin poll, which
-    # `polled` marks.
+    health_signals_manager = HealthSignalsManager(
+        GarminHealthSignalSource(token_cache, now),
+        keys,
+        SqlHealthSignalStore(engine),
+        SqlSyncLog(engine),
+        today=date.today,
+        now=now,
+    )
+    app.state.health_signals_manager = health_signals_manager
+
+    # One task for both reads, so they never refresh the bearer token at the same time.
+    activities, health = poll_each(sync_manager.poll), poll_each(health_signals_manager.poll)
+    # The recovery job and the weekly review wait for the end of the first activity poll, which
+    # `polled` marks. It is set before the health read, which can take minutes at first.
     polled = asyncio.Event() if minutes > 0 else None
     poller = (
-        asyncio.create_task(poll_garmin(sync_manager.poll, polled=polled)) if minutes > 0 else None
+        asyncio.create_task(poll_garmin(activities, polled=polled, then=health))
+        if minutes > 0
+        else None
     )
     # The first link runs before the app answers, so that downtime is caught up at once.
     linker = None

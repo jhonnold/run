@@ -19,6 +19,7 @@ from run_app.errors import (
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     BuildInProgressError,
+    DatabaseUnavailableError,
     DisruptionNotFoundError,
     DisruptionOverlapError,
     GarminKeyRejectedError,
@@ -26,6 +27,7 @@ from run_app.errors import (
     RequestRunningError,
     SessionNotFoundError,
 )
+from run_app.health_signals import HealthFetch, HealthValue
 from run_app.hevy import (
     CustomTemplate,
     HevyFolder,
@@ -1796,3 +1798,30 @@ class FakeResultLog(FakeResultStore):
     def save(self, result: Result, logged_at: datetime) -> None:
         self.saved.append(result)
         super().save(result, logged_at)
+
+
+class FakeHealthSignalSource:
+    """Return the given values in one raw response, or raise the given error."""
+
+    def __init__(
+        self, values: tuple[HealthValue, ...] = (), error: Exception | None = None
+    ) -> None:
+        self.values = values
+        self.error = error
+        self.windows: list[tuple[date, date]] = []
+
+    def fetch(self, api_key: str, start: date, end: date) -> HealthFetch:
+        self.windows.append((start, end))
+        if self.error is not None:
+            raise self.error
+        del api_key
+        response = GarminResponse("/health", FakeClock.START, "{}")
+        return HealthFetch(responses=(response,), values=self.values)
+
+
+class UnavailableResponseLog:
+    """A response log whose database is down."""
+
+    def add_responses(self, responses: Sequence[GarminResponse]) -> None:
+        del responses
+        raise DatabaseUnavailableError

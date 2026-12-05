@@ -10,14 +10,29 @@ CHECK_SECONDS = 60
 logger = logging.getLogger(__name__)
 
 
+def poll_each(*polls: Callable[[], None]) -> Callable[[], None]:
+    """One poll that calls each of `polls` in turn. An error in one is logged, so that the others
+    still run."""
+
+    def poll() -> None:
+        for each in polls:
+            try:
+                each()
+            except Exception:
+                logger.exception("A Garmin poll failed")
+
+    return poll
+
+
 async def poll_garmin(
     poll: Callable[[], None],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     polled: asyncio.Event | None = None,
+    then: Callable[[], None] | None = None,
 ) -> None:
-    """Call `poll` in a worker thread every minute until the task is cancelled.
+    """Call `poll`, then `then`, in a worker thread every minute until the task is cancelled.
 
-    `polled` is set once each poll has ended, with or without an error."""
+    `polled` is set once each `poll` has ended, with or without an error, before `then` starts."""
     while True:
         try:
             await asyncio.to_thread(poll)
@@ -26,6 +41,8 @@ async def poll_garmin(
         finally:
             if polled is not None:
                 polled.set()
+        if then is not None:
+            await asyncio.to_thread(then)
         await sleep(CHECK_SECONDS)
 
 

@@ -106,8 +106,9 @@ def test_with_the_job_on_the_app_starts_the_block_and_records_the_race_the_day_a
         poll: Callable[[], None],
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         polled: asyncio.Event | None = None,
+        then: Callable[[], None] | None = None,
     ) -> None:
-        del poll
+        del poll, then
         await sleep(0.3)
         SqlActivityStore(migrated_engine).upsert([race])
         if polled is not None:
