@@ -525,7 +525,9 @@ def test_the_manager_stores_the_hevy_workout_of_a_lift_once_and_a_deletion_reope
     assert lifts() == [(None, SessionState.MISSED), (None, SessionState.PLANNED)]
 
 
-def _hevy_manager(plans: FakePlanStore, *starts: date) -> tuple[LinkManager, FakeHevyWorkouts]:
+def _hevy_manager(
+    plans: FakePlanStore, *starts: date, activities: Sequence[Activity] = ()
+) -> tuple[LinkManager, FakeHevyWorkouts]:
     """A link manager with a 40-minute Hevy workout `w<n>` at 18:00 UTC on each date."""
     hevy = FakeHevyWorkouts(
         *(
@@ -534,8 +536,9 @@ def _hevy_manager(plans: FakePlanStore, *starts: date) -> tuple[LinkManager, Fak
         )
     )
     hevy.unplanned = plans.unplanned_workouts.keys()  # the removals that the plan store holds
+    lookup = FakeActivityLookup(*activities)
     manager = LinkManager(
-        plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
+        plans, lookup, today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
     )
     return manager, hevy
 
@@ -556,6 +559,21 @@ def test_a_hevy_workout_of_a_strength_activity_linked_by_hand_moves_only_with_it
         manager.change_workout("w0", 151)
     manager.change_workout("w0", 150)
     assert _hevy_lifts(plans)[0] == ("w0", DONE, True)
+
+
+def test_a_strength_activity_of_a_hevy_workout_linked_by_hand_moves_only_with_it() -> None:
+    """The reverse: Monday's Hevy workout is linked by hand to Friday's lift, so the strength
+    activity of the same session may not go to Monday's lift. The preview refuses too."""
+    plans = _store()
+    manager, hevy = _hevy_manager(plans, activities=[a_strength(9, MON, 40)])
+    hevy.known = [a_workout("w0", datetime.combine(MON, time(23), UTC), 40)]
+    manager.change_workout("w0", 151)
+    saved = (len(plans.saved_links), plans.get(1))
+
+    for attempt in (manager.preview, manager.change):
+        with pytest.raises(LinkNotChangeableError, match=r"Hevy workout is linked to Friday's"):
+            attempt(9, 150)
+    assert (len(plans.saved_links), plans.get(1)) == saved
 
 
 def _hevy_lifts(plans: FakePlanStore) -> list[tuple[str | None, SessionState, bool]]:

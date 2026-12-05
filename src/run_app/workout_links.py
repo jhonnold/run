@@ -140,6 +140,25 @@ def held_by_hand(lifts: Sequence[LiftingSession], workout: HevyWorkout) -> Lifti
     )
 
 
+def held_by_workout(
+    lifts: Sequence[LiftingSession], activity: Activity, workouts: Sequence[HevyWorkout]
+) -> LiftingSession | None:
+    """The lift with the Hevy workout that the runner linked by hand at the time of the strength
+    activity: the session the activity records."""
+    by_id = {w.id: w for w in workouts}
+    return next(
+        (
+            s
+            for s in lifts
+            if activity.type is ActivityType.STRENGTH
+            and s.hevy_manual_link
+            and (w := by_id.get(s.hevy_workout_id or ""))
+            and _overlap(activity, w)
+        ),
+        None,
+    )
+
+
 def _overlap(activity: Activity, workout: HevyWorkout) -> bool:
     end = activity.started_at_utc + timedelta(seconds=activity.duration_s)
     return activity.started_at_utc < workout.ended_at and workout.started_at < end

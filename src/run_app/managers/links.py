@@ -43,6 +43,7 @@ from run_app.workout_links import (
     WorkoutPreview,
     choose_workout,
     held_by_hand,
+    held_by_workout,
     link_workouts,
     local_date,
 )
@@ -377,10 +378,15 @@ class LinkManager:
         """The runner's choice, checked, then the full recompute of the active plan."""
         plan, activity = self._read(garmin_id)
         _choice(plan, activity, session_id)
+        read = self._read_workouts(plan)
+        held = None if read is None else held_by_workout(plan.lifts, activity, read)
+        if held is not None and session_id is not None and held.id != session_id:
+            message = f"Its Hevy workout is linked to {held.on:%A}'s session. {FIRST}"
+            raise LinkNotChangeableError(message)  # one session completes one lift
         runs, lifts, removed = choose_link(
             plan.sessions, plan.lifts, activity, session_id, self._plans.unplanned_by_hand()
         )
-        return (plan, activity, *self._recompute(plan, runs, lifts, removed))
+        return (plan, activity, *self._recompute(plan, runs, lifts, removed, read))
 
     def _recompute(  # noqa: PLR0913 - the Hevy workouts read and the unplanned set are optional
         self,
