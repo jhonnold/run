@@ -138,6 +138,9 @@ CANCELLED_TEXT = "You cancelled the request. Nothing changed."
 NOT_A_REQUEST = "Only a request can be cancelled."
 WAITS = "The proposal waits for your approval. Reject it if you do not want it."
 MOVE_NO_PLAN = "The plan has no session that can move."
+MOVE_DISRUPTED = (
+    "A disruption rules this session, so it cannot move. Edit or delete the disruption first."
+)
 MOVE_HELD = "A waiting proposal holds this session. Approve or reject it first."
 MOVE_STALE = "The plan changed since the page loaded. Nothing changed."
 MOVE_PROBLEMS = {
@@ -461,7 +464,8 @@ class AdjustmentManager:
         showed it, to the day `on` of its own week, and give the log's row of the move: "Your
         change", applied and minor. A session that is no longer on `from_on` gives `MOVE_STALE`.
         The runner's choice of day skips the weekly template for that session; every other
-        guardrail checks the result.
+        guardrail checks the result, the disruptions too. A session on a day in a disruption
+        never moves: the disruption rules it.
         It calls no Claude and, as `approve`, does not wait for a check: the store's transaction
         checks again.
 
@@ -474,6 +478,9 @@ class AdjustmentManager:
         shown = next((s for s in (*plan.sessions, *plan.lifts) if s.id == session_id), None)
         if shown is not None and shown.on != from_on:
             raise HandMoveRefusedError(MOVE_STALE)
+        disruptions = self._disruptions.disruptions()
+        if shown is not None and disrupted_day(shown.on, disruptions):
+            raise HandMoveRefusedError(MOVE_DISRUPTED)
         try:
             change = hand_move(plan, session_id, on, self._local_now().date())
         except InvalidMoveError as error:
@@ -485,10 +492,12 @@ class AdjustmentManager:
         if zones is None:
             raise HandMoveRefusedError(NO_ZONES)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        context = hand_context(self._context(plan, zones), (change,))
+        context = hand_context(self._context(plan, zones, disruptions), (change,))
         failures = added_failures(before, moved_plan(plan, change), context)
         if failures:
-            raise HandMoveRefusedError(_move_breaks(failures[0]))
+            # A disruption is a hard input: its rule is the one to name.
+            first = min(failures, key=lambda f: f.guardrail is not Guardrail.DISRUPTIONS)
+            raise HandMoveRefusedError(_move_breaks(first))
         try:
             move_id = self._store.move(plan.id, change, _move_reason(change), self._now())
         except PlanChangedError:

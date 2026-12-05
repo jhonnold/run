@@ -73,6 +73,7 @@ from run_app.managers.adjustments import (
     CANCELLED_TEXT,
     EXPIRED,
     HELD,
+    MOVE_DISRUPTED,
     MOVE_HELD,
     MOVE_NO_PLAN,
     MOVE_PROBLEMS,
@@ -3821,6 +3822,82 @@ def test_a_session_in_a_disruption_is_never_movable() -> None:
         day(3, 5),
     ]
     assert adjust.row().status is AdjustmentStatus.APPLIED
+
+
+LIFT_3 = 99
+"""The id of the lift that `_with_lift` puts on Tuesday of week 3."""
+
+
+def _breaks_disruptions(detail: str) -> str:
+    return f"The move breaks disruptions in week 3: {detail} Nothing changed."
+
+
+@pytest.mark.parametrize(
+    ("mode", "range_on", "session_id", "from_on", "sentence"),
+    [
+        pytest.param(
+            DisruptionMode.REDUCED, day(3, 0), MONDAY_3, day(3, 0), MOVE_DISRUPTED, id="ruled"
+        ),
+        pytest.param(
+            DisruptionMode.OFF,
+            day(3, 4),
+            MONDAY_3,
+            day(3, 0),
+            _breaks_disruptions("A session on 2026-12-25 is in the off disruption."),
+            id="into an off range",
+        ),
+        pytest.param(
+            DisruptionMode.REDUCED,
+            day(3, 4),
+            WEDNESDAY_3,
+            day(3, 2),
+            _breaks_disruptions(
+                "The run on 2026-12-25 is in a reduced disruption: only easy runs of 30 min at "
+                "most."
+            ),
+            id="a hard session into a reduced range",
+        ),
+        pytest.param(
+            DisruptionMode.REDUCED,
+            day(3, 4),
+            LIFT_3,
+            day(3, 1),
+            _breaks_disruptions("A lifting session on 2026-12-25 is in the reduced disruption."),
+            id="a lift into a reduced range",
+        ),
+    ],
+)
+def test_a_move_by_hand_never_moves_a_session_out_of_or_into_a_disruption(
+    mode: DisruptionMode, range_on: date, session_id: int, from_on: date, sentence: str
+) -> None:
+    adjust = Adjust(plans=_with_lift())
+    _with_range(adjust, replace(OFF_FRIDAY, starts_on=range_on, ends_on=range_on, mode=mode))
+    plans, log = list(adjust.plans.plans), adjust.store.list()
+
+    with pytest.raises(HandMoveRefusedError) as refused:
+        adjust.manager.move(session_id, from_on, day(3, 4))
+
+    assert str(refused.value) == sentence
+    assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+
+
+def test_the_api_refuses_a_move_by_hand_into_or_out_of_a_disruption() -> None:
+    adjust = _with_range(Adjust(), replace(OFF_FRIDAY, starts_on=day(3, 4), ends_on=day(3, 5)))
+
+    with _client(adjust) as client:
+        into = client.post(
+            f"/api/sessions/{MONDAY_3}/move",
+            json={"from_on": day(3, 0).isoformat(), "on": day(3, 4).isoformat()},
+        )
+        out = client.post(
+            "/api/sessions/6/move",
+            json={"from_on": day(3, 5).isoformat(), "on": day(3, 6).isoformat()},
+        )
+
+    detail = "A session on 2026-12-25 is in the off disruption."
+    assert (into.status_code, into.json()) == (409, {"detail": _breaks_disruptions(detail)})
+    assert (out.status_code, out.json()) == (409, {"detail": MOVE_DISRUPTED})
+    assert adjust.plans.plans == adjust.before
 
 
 def test_approve_refuses_a_proposal_that_now_moves_a_session_into_a_disruption() -> None:
