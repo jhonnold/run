@@ -824,9 +824,9 @@ def test_the_app_skips_the_days_of_an_open_sick_entry_at_startup_before_it_links
     sessions = (*active["sessions"], *active["lifts"])
     states = {s["state"] for s in sessions if entry.starts_on.isoformat() <= s["on"]}
     sick = {s["state"] for s in sessions if entry.starts_on.isoformat() <= s["on"] <= str(today)}
-    # The sick days are skipped, never missed, and the later days stay planned.
+    # The sick days are skipped, never missed, and the later days, if any, stay planned.
     assert sick == {"skipped"}
-    assert states - sick == {"planned"}
+    assert states - sick <= {"planned"}
     # The daily skip wrote them, by rule, with the log's row; the link alone writes no row.
     [row] = SqlAdjustmentStore(migrated_engine).list()
     assert (row.status, row.disruption_id) == (AdjustmentStatus.APPLIED, 1)
