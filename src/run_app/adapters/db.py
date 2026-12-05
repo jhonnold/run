@@ -52,7 +52,7 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.adjustments import undo_blocker, undoable
-from run_app.disruptions import inside, overlap
+from run_app.disruptions import WAITING_ENDED, inside, overlap
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1598,10 +1598,6 @@ class SqlDisruptionStore:
                 return SavedDisruption(saved, rule_id, proposal_id)
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
-
-
-WAITING_ENDED = "A disruption changed these sessions. Nothing changed."
-"""The reason of a waiting proposal that a saved disruption ended."""
 
 
 def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> None:

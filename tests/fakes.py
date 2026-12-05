@@ -3,9 +3,8 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
-from run_app.adapters.db import WAITING_ENDED
 from run_app.adjustments import run_clash, undo_blocker, undoable
-from run_app.disruptions import inside, overlap
+from run_app.disruptions import WAITING_ENDED, inside, overlap
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,

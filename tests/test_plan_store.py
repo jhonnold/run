@@ -11,7 +11,6 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from run_app.adapters.db import (
-    WAITING_ENDED,
     SqlActivityStore,
     SqlAdjustmentStore,
     SqlDisruptionStore,
@@ -31,7 +30,7 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
-from run_app.disruptions import rule_changes
+from run_app.disruptions import WAITING_ENDED, rule_changes
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
