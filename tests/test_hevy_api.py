@@ -1,7 +1,7 @@
 import json
 import logging
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -34,7 +34,7 @@ from run_app.hevy import (
 )
 from run_app.managers.hevy import HevyManager
 from run_app.managers.links import LinkManager
-from run_app.models import ExerciseKey, HandMark, SessionState
+from run_app.models import ExerciseKey, HandMark, LiftingSession, RunSession, SessionState
 from tests.fakes import FakeHevyClient
 from tests.test_hevy_send import LIFTS, approved
 
@@ -386,6 +386,46 @@ def test_a_hevy_workout_is_linked_by_hand_to_a_lift_of_its_week_and_its_link_rem
         (409, "Pick a session in the week of the activity."),
         (404, "This session is not in the active plan."),
     ]
+
+
+class _Refusing(SqlPlanStore):
+    """A plan store whose save of a Hevy link change is refused, as after a change meanwhile."""
+
+    def save_workout_change(
+        self,
+        plan_id: int,
+        workout_id: str,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        *,
+        removed_at: datetime | None,
+    ) -> bool:
+        del plan_id, workout_id, runs, lifts, removed_at
+        return False
+
+
+def test_a_hevy_link_change_that_the_store_refuses_is_a_conflict(migrated_engine: Engine) -> None:
+    store = SqlHevyStore(migrated_engine)
+    store.save_key(StoredHevyKey(KEY, "u1"), NOW)
+    store.save_workouts([parse_workout(_workout_body("w1", "2026-12-07T18:00:00Z", [8]))], NOW)
+    friday = approved(migrated_engine).lifts[1]
+    manager = LinkManager(
+        _Refusing(migrated_engine),
+        SqlActivityStore(migrated_engine),
+        today=lambda: TODAY,
+        now=lambda: NOW,
+        workouts=store,
+        tz=UTC,
+    )
+    app = build_app()
+    app.dependency_overrides[link_manager] = lambda: manager
+    with TestClient(app) as client:
+        saved = client.put("/api/hevy/workouts/w1/link", json={"session_id": friday.id})
+
+    assert (saved.status_code, saved.json()["detail"]) == (
+        409,
+        "The plan changed. Open the link again.",
+    )
 
 
 def test_send_again_sends_the_routine_of_a_planned_lift_now(migrated_engine: Engine) -> None:
