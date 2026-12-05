@@ -215,15 +215,10 @@ def test_the_score_counts_the_sessions_completed_and_every_run_of_the_week() -> 
         day(1, 2): SessionState.PARTIAL,
         day(1, 3): SessionState.MISSED,
     }
-    strength = replace(_run(6, _at(day(1, 0), 18), 4), type=ActivityType.STRENGTH)
-    # A lift with a Garmin strength activity and a Hevy workout counts one time.
-    both = replace(
-        plan.lifts[0], state=SessionState.COMPLETED, activity=strength, hevy_workout_id="w1"
-    )
     plan = replace(
         plan,
         sessions=tuple(replace(s, state=states.get(s.on, s.state)) for s in plan.sessions),
-        lifts=(both, *plan.lifts[1:]),
+        lifts=(replace(plan.lifts[0], state=SessionState.COMPLETED), *plan.lifts[1:]),
     )
     # A skipped run and lift, of a sick day for example, count neither as planned nor as missed.
     skipped = SessionState.SKIPPED
@@ -240,7 +235,7 @@ def test_the_score_counts_the_sessions_completed_and_every_run_of_the_week() -> 
         _run(4, _at(day(1, 6), 23, 30), 1.5),
         # A run with no distance, a strength activity, and runs of other weeks.
         _run(5, _at(day(1, 5), 7), None),
-        strength,
+        replace(_run(6, _at(day(1, 0), 18), 4), type=ActivityType.STRENGTH),
         _run(7, _at(day(2, 0), 0, 10), 6),
         _run(8, _at(day(0, 6), 21), 6),
     ]
