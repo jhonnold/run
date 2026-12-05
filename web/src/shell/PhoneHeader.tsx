@@ -4,6 +4,7 @@ import { NavLink } from "react-router";
 import { formatAge } from "../format";
 import { NAV_ENTRIES } from "../nav";
 import { syncSummary, useSync } from "../sync";
+import { useWaiting } from "../waiting";
 import { Icon } from "./Icon";
 
 export const PHONE_MENU_ID = "phone-menu";
@@ -17,6 +18,7 @@ export function PhoneHeader({
   menuOpen,
   onOpenMenu,
 }: PhoneHeaderProps): ReactElement {
+  const count = useWaiting().waiting.length;
   return (
     <header className="phone-header">
       <div className="phone-bar">
@@ -26,12 +28,17 @@ export function PhoneHeader({
           <button
             type="button"
             className="icon-button"
-            aria-label="Open menu"
+            aria-label={
+              count > 0
+                ? `Open menu, ${String(count)} waiting for approval`
+                : "Open menu"
+            }
             aria-expanded={menuOpen}
             aria-controls={PHONE_MENU_ID}
             onClick={onOpenMenu}
           >
             <Icon path="M4 6h16M4 12h16M4 18h16" size={22} />
+            {count > 0 && <span className="menu-dot" aria-hidden="true" />}
           </button>
         </div>
       </div>

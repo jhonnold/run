@@ -17,6 +17,7 @@ import {
   predictionsClient,
   settingsClient,
   syncClient,
+  waitingClient,
 } from "./api";
 import type {
   ActivitiesClient,
@@ -33,6 +34,7 @@ import type {
   RunReviewClient,
   SettingsClient,
   SyncClient,
+  WaitingClient,
 } from "./api";
 import { GarminProvider, useGarmin } from "./garmin";
 import { HevyProvider } from "./hevy";
@@ -56,6 +58,7 @@ import { ExpiryBanner } from "./shell/ExpiryBanner";
 import { PhoneHeader } from "./shell/PhoneHeader";
 import { PhoneMenu } from "./shell/PhoneMenu";
 import { SyncProvider } from "./sync";
+import { WaitingProvider } from "./waiting";
 
 interface AppProps {
   garmin?: GarminClient;
@@ -76,6 +79,7 @@ interface AppProps {
   clock?: () => Date;
   adjustments?: AdjustmentsClient;
   adjustmentCheck?: AdjustmentCheckClient;
+  waiting?: WaitingClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -107,6 +111,7 @@ export function App({
   clock = systemClock,
   adjustments = fetchAdjustments,
   adjustmentCheck = fetchAdjustmentCheck,
+  waiting = waitingClient,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -127,7 +132,13 @@ export function App({
                 />
               }
             />
-            <Route element={<Shell hevy={hevy} />}>
+            <Route
+              element={
+                <WaitingProvider client={waiting}>
+                  <Shell hevy={hevy} />
+                </WaitingProvider>
+              }
+            >
               <Route
                 index
                 element={

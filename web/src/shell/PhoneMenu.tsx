@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { NavLink } from "react-router";
 
 import { NAV_ENTRIES } from "../nav";
+import { WaitingBadge } from "../waiting";
 import { Icon } from "./Icon";
 import { PHONE_MENU_ID } from "./PhoneHeader";
 
@@ -45,6 +46,7 @@ export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
             onClick={onClose}
           >
             {entry.label}
+            {entry.path === "/adjustments" && <WaitingBadge />}
           </NavLink>
         ))}
       </nav>

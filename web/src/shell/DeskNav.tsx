@@ -5,6 +5,7 @@ import { formatDate } from "../format";
 import { useGarmin } from "../garmin";
 import { NAV_ENTRIES } from "../nav";
 import { syncSummary, useSync } from "../sync";
+import { WaitingBadge } from "../waiting";
 import { Icon } from "./Icon";
 
 export function DeskNav(): ReactElement {
@@ -25,6 +26,7 @@ export function DeskNav(): ReactElement {
         >
           <Icon path={entry.icon} />
           {entry.deskLabel ?? entry.label}
+          {entry.path === "/adjustments" && <WaitingBadge />}
         </NavLink>
       ))}
       {(synced !== null || expiresOn !== null) && (

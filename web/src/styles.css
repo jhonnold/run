@@ -2747,3 +2747,37 @@ a.activity-name:hover {
   align-self: flex-start;
   margin-top: 4px;
 }
+
+/* The number of waiting proposals on the Adjustments entry, and the dot on the menu button. */
+
+.nav-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warn);
+  color: var(--bg);
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.phone-bar .icon-button {
+  position: relative;
+}
+
+.menu-dot {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--bg);
+  border-radius: 999px;
+  background: var(--warn);
+}
