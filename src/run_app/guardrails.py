@@ -37,6 +37,7 @@ from run_app.models import (
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
+    LiftingSession,
     PaceZoneName,
     PaceZones,
     Phase,
@@ -803,10 +804,31 @@ def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailur
     disruption may hold less than its skeleton (`_disrupted`).
     """
     rules = {**GUARDRAILS, **STRUCTURE_RULES, **_kind_rules(context)}
+    run = _without_excused(proposal, context)
     return [
         failure
         for guardrail in Guardrail
         if (rule := rules.get(guardrail)) is not None
-        for failure in rule(proposal, context)
+        for failure in rule(run if guardrail in EXCUSED_RULES else proposal, context)
         if _counts(failure, context)
     ]
+
+
+EXCUSED_RULES = frozenset(
+    {Guardrail.HARD_DAYS, Guardrail.HEAVY_LEGS, Guardrail.SESSION_LENGTH, Guardrail.LIGHT_QUALITY}
+)
+"""The rules on hard sessions and session length. They leave out a session that a disruption
+skipped: it will not be run. The volume and shape rules still count it as planned."""
+
+
+def _without_excused(proposal: Proposal, context: GuardrailContext) -> Proposal:
+    """The proposal with no session that is skipped on a day in a disruption."""
+
+    def excused(s: RunSession | LiftingSession) -> bool:
+        return s.state is SessionState.SKIPPED and any(inside(d, s.on) for d in context.disruptions)
+
+    return replace(
+        proposal,
+        sessions=tuple(s for s in proposal.sessions if not excused(s)),
+        lifts=tuple(s for s in proposal.lifts if not excused(s)),
+    )

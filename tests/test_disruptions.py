@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from run_app.adapters.db import PROPOSAL_ENDED, REMOVED
 from run_app.disruptions import (
     END_BEFORE_START,
     ENDED,
@@ -23,11 +24,16 @@ from run_app.disruptions import (
     restore_changes,
     rule_changes,
 )
-from run_app.errors import DisruptionRefusedError, InvalidDisruptionError
-from run_app.guardrails import HARD_RUNS, session_minutes
+from run_app.errors import (
+    DisruptionNotFoundError,
+    DisruptionRefusedError,
+    InvalidDisruptionError,
+)
+from run_app.guardrails import HARD_RUNS, check, session_minutes
 from run_app.managers.disruptions import (
     BUILDING,
     CHANGED,
+    HAS_STARTED,
     NO_ZONES,
     PENDING,
     DisruptionManager,
@@ -39,9 +45,11 @@ from run_app.models import (
     Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
+    DeletedDisruption,
     Disruption,
     DisruptionMode,
     DistanceUnit,
+    Guardrail,
     HandMark,
     LiftingSession,
     MobilitySession,
@@ -53,11 +61,13 @@ from run_app.models import (
     Result,
     RunSession,
     RunType,
+    SavedDisruption,
     SessionState,
     TriggerKind,
     Units,
     WeightUnit,
 )
+from run_app.plan import ZONE_OF, maintenance_weeks
 from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
@@ -80,6 +90,7 @@ from tests.plans import (
     active,
     day,
     design_plan,
+    maintenance_context,
     maintenance_plan,
     race,
 )
@@ -392,9 +403,11 @@ HALF_RESULT = Result(21_097.5, 6300, date(2026, 11, 1), "Half")
 
 
 class Disrupt:
-    """The design plan active on Friday before week 1, with the runner's settings in miles."""
+    """The design plan active on Friday before week 1 (`today`), with the runner's settings in
+    miles."""
 
     def __init__(self, *plans: Plan, changed: bool = False) -> None:
+        self.today = TODAY
         self.builds = FakePlanBuildStore()
         self.plans = FakePlanStore(self.builds, *plans)
         self.log = FakeAdjustmentStore(self.plans)
@@ -411,7 +424,7 @@ class Disrupt:
             builds=self.builds,
             zones=zones,
             settings=SettingsManager(settings),
-            today=lambda: TODAY,
+            today=lambda: self.today,
             now=lambda: AT,
         )
 
@@ -524,6 +537,9 @@ def test_a_plan_that_changed_before_the_save_refuses_the_disruption() -> None:
 
     with pytest.raises(DisruptionRefusedError, match=CHANGED):
         disrupt.manager.add(WEEK_1)
+    disrupt.store.rows[1] = replace(WEEK_1, id=1)
+    with pytest.raises(DisruptionRefusedError, match=CHANGED):
+        disrupt.manager.delete(1)
 
 
 def test_with_no_active_plan_a_disruption_is_stored_and_changes_nothing() -> None:
@@ -548,3 +564,228 @@ def test_a_range_with_no_session_yet_previews_empty_and_logs_no_row() -> None:
 
     assert saved.rule_row_id is None
     assert (disrupt.plans.plans, disrupt.log.list()) == ([_plan()], ())
+
+
+def _waits(disrupt: Disrupt, adjustment_id: int | None) -> None:
+    """Claude's proposal waits, with a change to week 2: outside the range of week 1."""
+    week_2 = _plan().sessions[5]
+    disrupt.log.wait(adjustment_id or 0, [AdjustedSession(week_2, week_2)], (), (), "Ramp.")
+
+
+def _status(disrupt: Disrupt, adjustment_id: int | None) -> tuple[AdjustmentStatus, str]:
+    row = disrupt.log.get(adjustment_id or 0)
+    assert row is not None
+    return row.status, row.reason
+
+
+@pytest.mark.parametrize("mode", [REDUCED, OFF])
+def test_a_deleted_disruption_that_has_not_started_puts_the_sessions_back(
+    mode: DisruptionMode,
+) -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(replace(WEEK_1, mode=mode))
+    _waits(disrupt, saved.proposal_row_id)
+
+    deleted = disrupt.manager.delete(saved.disruption.id or 0)
+
+    # AC5: the plan is the plan from before, with its ids, contents and states.
+    assert (deleted, disrupt.plans.plans, disrupt.store.rows) == (
+        DeletedDisruption(7, 0),
+        [_plan()],
+        {},
+    )
+    assert _status(disrupt, saved.rule_row_id)[0] is AdjustmentStatus.UNDONE
+    assert _status(disrupt, saved.proposal_row_id) == (AdjustmentStatus.FAILED, REMOVED)
+    with pytest.raises(DisruptionNotFoundError):
+        disrupt.manager.delete(saved.disruption.id or 0)
+
+
+def test_a_session_linked_since_the_rules_stays_when_the_disruption_goes() -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(replace(WEEK_1, mode=OFF))
+    [plan] = disrupt.plans.plans
+    linked = replace(plan.sessions[0], state=SessionState.COMPLETED, activity=a_run(1, 8))
+    disrupt.plans.plans[0] = replace(plan, sessions=(linked, *plan.sessions[1:]))
+
+    deleted = disrupt.manager.delete(saved.disruption.id or 0)
+
+    assert deleted == DeletedDisruption(6, 1)
+    [plan] = disrupt.plans.plans
+    assert plan.sessions == (linked, *_plan().sessions[1:])
+
+
+def _seed() -> Plan:
+    """The e2e seed: a maintenance plan whose weeks 1, 3 and 4 hold an easy run on Monday, an
+    8 km threshold run on Wednesday and a long run on Saturday, and weeks 3 and 4 lifts on
+    Tuesday and Thursday. The threshold run is 28% of its week: the plan breaks light quality
+    before any disruption."""
+    week = [(0, RunType.EASY, 5_000.0), (2, RunType.THRESHOLD, 8_000.0), (5, RunType.LONG, 16e3)]
+    runs = tuple(RunSession(day(w, d), t, m, ZONE_OF[t]) for w in (1, 3, 4) for d, t, m in week)
+    lifts = tuple(s for s in maintenance_plan().lifts if s.on >= day(3, 0))
+    plan = active(Proposal(maintenance_weeks(STARTS_ON, range(1, 5), runs, lifts), runs, lifts))
+    return replace(plan, kind=PlanKind.MAINTENANCE, event=None, weekly_target_m=29_000)
+
+
+SEED_WEEK_3 = Disruption(day(3, 0), day(3, 4), REDUCED, reason="Travel")
+
+
+def test_a_plan_that_broke_a_rule_before_can_switch_its_disruption_to_off_or_delete_it() -> None:
+    off = Disrupt(_seed())
+    saved = off.manager.add(SEED_WEEK_3)
+    edited = off.manager.edit(1, replace(saved.disruption, mode=OFF))
+    assert edited.disruption.mode is OFF
+    # The skipped threshold run will not be run: light quality leaves it out of week 3.
+    [ruled] = off.plans.plans
+    context = replace(maintenance_context(), disruptions=(edited.disruption,))
+    failures = check(Proposal(ruled.weeks, ruled.sessions, ruled.lifts), context)
+    assert (Guardrail.LIGHT_QUALITY, 3) not in {(f.guardrail, f.week) for f in failures}
+    gone = Disrupt(_seed())
+    gone.manager.add(SEED_WEEK_3)
+
+    deleted = gone.manager.delete(1)
+
+    assert (deleted, gone.plans.plans) == (DeletedDisruption(4, 0), [_seed()])
+
+
+def test_a_delete_that_puts_a_hard_session_next_to_one_moved_since_is_refused() -> None:
+    disrupt = Disrupt(_seed())
+    disrupt.manager.add(_d(day(3, 2), day(3, 2)))
+    # Since the rules, Monday's easy run became an interval run on Thursday, next to Wednesday.
+    [plan] = disrupt.plans.plans
+    moved = replace(plan.sessions[3], on=day(3, 3), run_type=RunType.INTERVAL)
+    disrupt.plans.plans[0] = replace(plan, sessions=(*plan.sessions[:3], moved, *plan.sessions[4:]))
+    before = list(disrupt.plans.plans)
+
+    with pytest.raises(DisruptionRefusedError, match="break hard days in week 3"):
+        disrupt.manager.delete(1)
+
+    assert disrupt.plans.plans == before
+
+
+def _new_ids(plan: Plan) -> Plan:
+    """The plan as a roll copies it: id 2, new session ids."""
+    return replace(
+        plan,
+        id=2,
+        sessions=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.sessions),
+        lifts=tuple(replace(s, id=(s.id or 0) + 100) for s in plan.lifts),
+        rolled_from_id=1,
+    )
+
+
+@pytest.mark.parametrize("rolled", [False, True], ids=["a rebuild", "a roll"])
+def test_after_a_rebuild_a_delete_writes_nothing_of_the_old_plan_and_after_a_roll_it_does(
+    *, rolled: bool
+) -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(WEEK_1)
+    [old] = disrupt.plans.plans
+    new = _new_ids(old) if rolled else _rebuilt(_long_runs(design_plan()), WEEK_1, 101)
+    disrupt.plans.plans = [replace(old, state=PlanState.REPLACED), new]
+
+    deleted = disrupt.manager.delete(saved.disruption.id or 0)
+
+    active = disrupt.plans.active()
+    if rolled:
+        assert (deleted, active) == (DeletedDisruption(7, 0), _new_ids(_plan()))
+        return
+    # Only the rebuilt plan's own skipped lifts come back; its 5 reduced runs stay.
+    assert deleted == DeletedDisruption(2, 5)
+    assert active is not None
+    assert active.sessions == new.sessions
+    assert all(s.state is SessionState.PLANNED for s in active.lifts)
+
+
+def test_an_edit_from_reduced_to_off_puts_the_runs_back_then_skips_them() -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(WEEK_1)
+    _waits(disrupt, saved.proposal_row_id)
+    off = replace(WEEK_1, mode=OFF)
+
+    preview = disrupt.manager.preview(off, saved.disruption.id)
+    edited = disrupt.manager.edit(saved.disruption.id or 0, off)
+
+    [plan] = disrupt.plans.plans
+    assert [*plan.sessions, *plan.lifts] == _after(_plan(), off)
+    assert edited.disruption == replace(off, id=1, revision=2)
+    # The dialog shows the reduced runs as they are now, then skipped.
+    assert [c.before for c in preview.changes] == [
+        s for s in _after(_plan(), WEEK_1) if s.on <= day(1, 6) and isinstance(s, RunSession)
+    ]
+    assert (_status(disrupt, saved.rule_row_id)[0], _status(disrupt, saved.proposal_row_id)) == (
+        AdjustmentStatus.UNDONE,
+        (AdjustmentStatus.FAILED, PROPOSAL_ENDED),
+    )
+    rule = disrupt.log.get(edited.rule_row_id or 0)
+    assert rule is not None
+    assert rule.changes == rule_changes(_plan(), off, ZONES, DistanceUnit.MILES, TODAY)
+    proposal = disrupt.log.by_key("disruption:1:2")
+    assert proposal is not None
+    assert (proposal.id, proposal.status) == (edited.proposal_row_id, AdjustmentStatus.RUNNING)
+    assert preview.proposes
+
+
+def test_a_started_disruption_ends_early_and_its_past_days_stay() -> None:
+    thursday = day(1, 3)
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(WEEK_1)
+    disrupt.today = WEEK_1.starts_on
+    with pytest.raises(DisruptionRefusedError, match=HAS_STARTED):
+        disrupt.manager.delete(1)
+    disrupt.today = thursday
+    early = replace(saved.disruption, ends_on=thursday)
+
+    edited = disrupt.manager.edit(1, early)
+
+    # The new rule row logs the changes of Monday to Wednesday again: they still hold.
+    old_row, new_row = (
+        disrupt.log.get(saved.rule_row_id or 0),
+        disrupt.log.get(edited.rule_row_id or 0),
+    )
+    assert old_row is not None
+    assert new_row is not None
+    past = [c for c in old_row.changes if c.after is not None and c.after.on < thursday]
+    assert len(past) == 3
+    assert [c for c in new_row.changes if c.after is not None and c.after.on < thursday] == past
+    # Monday to Wednesday stay reduced; Thursday stays in the range; the weekend comes back.
+    [plan] = disrupt.plans.plans
+    reduced = {s.id: s for s in _after(_plan(), WEEK_1)}
+    expected = [
+        reduced[s.id] if s.on <= thursday else s for s in (*_plan().sessions, *_plan().lifts)
+    ]
+    assert [*plan.sessions, *plan.lifts] == expected
+    with pytest.raises(DisruptionRefusedError, match=HAS_STARTED):
+        disrupt.manager.delete(1)
+
+
+def test_a_new_reason_changes_no_session_and_starts_no_proposal() -> None:
+    disrupt = Disrupt(_plan())
+    saved = disrupt.manager.add(WEEK_1)
+    before = (list(disrupt.plans.plans), disrupt.log.list())
+
+    edited = disrupt.manager.edit(1, replace(saved.disruption, reason="Work trip"))
+
+    assert edited == SavedDisruption(replace(saved.disruption, reason="Work trip"), None, None)
+    assert (list(disrupt.plans.plans), disrupt.log.list()) == before
+
+
+@pytest.mark.parametrize("change", [_pending, _building, _no_zones])
+def test_a_refused_edit_or_delete_changes_nothing(change: Callable[[Disrupt], None]) -> None:
+    disrupt = Disrupt(_plan())
+    disrupt.manager.add(WEEK_1)
+    change(disrupt)
+    before = (list(disrupt.plans.plans), dict(disrupt.store.rows), disrupt.log.list())
+
+    with pytest.raises(DisruptionRefusedError):
+        disrupt.manager.edit(1, replace(WEEK_1, mode=OFF))
+    with pytest.raises(DisruptionRefusedError):
+        disrupt.manager.delete(1)
+    with pytest.raises(DisruptionNotFoundError):
+        disrupt.manager.edit(9, WEEK_1)
+    # A sick entry changes from its own entry, never here.
+    disrupt.store.rows[2] = replace(OTHER, mode=SICK_MODE)
+    with pytest.raises(DisruptionRefusedError, match=SICK):
+        disrupt.manager.delete(2)
+    del disrupt.store.rows[2]
+
+    assert (disrupt.plans.plans, disrupt.store.rows, disrupt.log.list()) == before
