@@ -35,7 +35,12 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
-from run_app.api.adjustments import adjustment_manager
+from run_app.api.adjustments import (
+    INVALID_REQUEST,
+    REQUEST_ENDED,
+    REQUEST_RUNNING,
+    adjustment_manager,
+)
 from run_app.app import build_app
 from run_app.errors import (
     ActivityNotFoundError,
@@ -789,6 +794,11 @@ def test_the_fake_answers_a_request_with_a_move_an_edit_or_no_change() -> None:
     _, nothing = _ask("Nothing less, add a 20 mile run")
     empty = GeneratedProposer().propose_adjustment(nothing)
     assert (empty.moves, empty.edits) == ((), ())
+
+    # The slow fake of the end-to-end tests answers the same, after one wait.
+    waits: list[float] = []
+    slow = GeneratedProposer(delay_s=3, sleep=waits.append).propose_adjustment(swap)
+    assert (slow, waits) == (GeneratedProposer().propose_adjustment(swap), [3])
 
 
 def _seed_plan_with_partial() -> Plan:
@@ -2332,7 +2342,10 @@ def test_a_request_the_plan_cannot_take_is_refused_with_no_row_and_no_call(
 
     with pytest.raises(error, match=sentence):
         adjust.manager.ask(LESS)
+    with _client(adjust) as client:
+        refused = client.post("/api/adjustments/requests", json={"text": LESS})
 
+    assert (refused.status_code, refused.json()) == (409, {"detail": sentence or REQUEST_RUNNING})
     assert (adjust.store.list(), adjust.proposer.requests) == (rows, [])
 
 
@@ -2779,6 +2792,75 @@ def test_the_api_starts_one_new_proposal_for_a_note_in_the_background() -> None:
     )
     assert len(adjust.store.list()) == 2
     assert adjust.plans.plans == adjust.before
+
+
+def test_the_api_takes_a_request_and_claude_answers_it_in_the_background() -> None:
+    adjust = Adjust(VALID)
+
+    with _client(adjust) as client:
+        asked = client.post(
+            "/api/adjustments/requests", json={"text": " Swap Thursday\nand Friday"}
+        )
+        adjustment_id = asked.json()["id"]
+        row = client.get(f"/api/adjustments/{adjustment_id}").json()
+        [listed] = client.get("/api/adjustments").json()["adjustments"]
+        waiting = client.get("/api/adjustments/waiting")
+        ended = client.post(f"/api/adjustments/{adjustment_id}/cancel")
+        unknown = [client.get("/api/adjustments/999"), client.post("/api/adjustments/999/cancel")]
+
+    # The answer holds the id only; the background task ran before the next call.
+    assert (asked.status_code, asked.json()) == (202, {"id": adjustment_id})
+    assert {k: row[k] for k in ("trigger", "status", "kind", "note", "tries")} == {
+        "trigger": "request",
+        "status": "applied",
+        "kind": "minor",
+        "note": SWAP,
+        "tries": 1,
+    }
+    # Only the log says whether a row can be undone; one row alone says false, as approve's does.
+    assert listed == {**row, "undoable": True}
+    assert (waiting.status_code, waiting.json()) == (200, {"adjustments": []})
+    assert (ended.status_code, ended.json()) == (409, {"detail": REQUEST_ENDED})
+    for answer in unknown:
+        assert (answer.status_code, answer.json()) == (404, {"detail": "No such adjustment."})
+
+
+def test_the_api_refuses_a_blank_or_long_request_and_never_echoes_it() -> None:
+    adjust = Adjust(VALID)
+    # The last is short once cleaned: only the check of the raw length refuses it.
+    texts = (" \n\t ", "x" * (REQUEST_MAX + 1), "y" * (4 * REQUEST_MAX + 1), "Swap" + " " * 1300)
+
+    with _client(adjust) as client:
+        answers = [client.post("/api/adjustments/requests", json={"text": t}) for t in texts]
+
+    for answer in answers:
+        assert (answer.status_code, answer.json()) == (422, {"detail": INVALID_REQUEST})
+    assert (adjust.store.list(), adjust.proposer.requests) == ((), [])
+
+
+def test_the_api_cancels_a_running_request_and_claude_is_not_called() -> None:
+    adjust = Adjust(VALID, VALID)
+    adjustment_id = adjust.manager.ask(SWAP)
+    adjust.manager.check()
+    trigger = next(r for r in adjust.store.list() if r.trigger is not TriggerKind.REQUEST)
+
+    with _client(adjust) as client:
+        cancelled = client.post(f"/api/adjustments/{adjustment_id}/cancel")
+        again = client.post(f"/api/adjustments/{adjustment_id}/cancel")
+        not_a_request = client.post(f"/api/adjustments/{trigger.id}/cancel")
+
+    assert cancelled.status_code == 200
+    assert {k: cancelled.json()[k] for k in ("status", "reason", "note", "tries")} == {
+        "status": "cancelled",
+        "reason": CANCELLED_TEXT,
+        "note": SWAP,
+        "tries": 0,
+    }
+    assert (again.status_code, again.json()) == (409, {"detail": REQUEST_ENDED})
+    assert (not_a_request.status_code, not_a_request.json()) == (409, {"detail": NOT_A_REQUEST})
+    # The queued run finds the request cancelled, and calls no one.
+    adjust.manager.run_request(adjustment_id)
+    assert len(adjust.proposer.requests) == 1
 
 
 def _partial_gone(adjust: Adjust) -> None:

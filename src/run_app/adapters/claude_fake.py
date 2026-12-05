@@ -5,7 +5,8 @@ Tests and end-to-end runs use it in place of Claude (`RUN_PROPOSER=fake` or `fak
 a login probe that runs no CLI.
 """
 
-from collections.abc import Collection, Sequence
+import time
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -104,10 +105,21 @@ class GeneratedProposer:
     An adjustment moves an easy run, or holds the long run progression after a partial long run.
     A runner's request reads its text: "nothing" gives no change, "less" shortens a long run (a
     major adjustment), and any other text moves an easy run (a minor one).
+
+    With `delay_s`, each adjustment answer comes after that many seconds, as a slow call to
+    Claude does: the end-to-end tests cancel a request during it.
     """
 
-    def __init__(self, *, retry: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        retry: bool = False,
+        delay_s: float = 0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self._retry = retry
+        self._delay_s = delay_s
+        self._sleep = sleep
 
     def propose(self, request: ProposalRequest) -> Proposal:
         event = request.event
@@ -187,6 +199,8 @@ class GeneratedProposer:
         move and no edit; with "less" it shortens the first long run after today, as `_hold`;
         any other text moves an easy run as above.
         """
+        if self._delay_s:
+            self._sleep(self._delay_s)
         first = self._retry and request.previous is None and not request.failures
         trigger = request.trigger
         ask = (request.ask or "").lower()

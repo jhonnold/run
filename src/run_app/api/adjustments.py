@@ -11,14 +11,23 @@ from run_app.api.plans import BuildTryBody, FailureBody
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     DatabaseUnavailableError,
     InvalidNoteError,
+    InvalidRequestError,
     ProposalNotAppliedError,
+    RequestRefusedError,
+    RequestRunningError,
     UndoRefusedError,
 )
-from run_app.managers.adjustments import NOTE_MAX, AdjustmentManager, first_changed_day
+from run_app.managers.adjustments import (
+    NOTE_MAX,
+    REQUEST_MAX,
+    AdjustmentManager,
+    first_changed_day,
+)
 from run_app.models import (
     ActivityCheck,
     AdjustedSession,
@@ -363,6 +372,24 @@ class RejectResponse(BaseModel):
     follow_up_id: int | None
 
 
+class AskBody(BaseModel):
+    """The runner's request in plain text. The manager cleans it and then allows `REQUEST_MAX`
+    characters. A text far over that is refused before cleaning, with no echo of it."""
+
+    text: str
+
+
+class AskResponse(BaseModel):
+    """The id of the request's adjustment: poll it until it is no longer running."""
+
+    id: int
+
+
+INVALID_REQUEST = f"Type a request of at most {REQUEST_MAX} characters."
+REQUEST_RUNNING = "A request is already running. Wait for it, or cancel it."
+REQUEST_ENDED = "The request has ended."
+
+
 def _expires_on(adjustment: Adjustment) -> date | None:
     """The first changed day of a waiting proposal, on which it expires, or None."""
     first = first_changed_day(adjustment)
@@ -374,22 +401,34 @@ def _refused(error: Exception) -> HTTPException:
     """The status and the plain sentence of a decision that the manager refused."""
     if isinstance(error, AdjustmentNotFoundError):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such adjustment.")
-    if isinstance(
-        error,
-        AdjustmentNotWaitingError
-        | ProposalNotAppliedError
-        | AdjustmentNotUndoableError
-        | UndoRefusedError,
-    ):
-        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
-    if isinstance(error, InvalidNoteError):
+    if isinstance(error, CONFLICTS):
+        detail = SENTENCES.get(type(error), str(error))
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+    if isinstance(error, InvalidNoteError | InvalidRequestError):
         return HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"A note may hold {NOTE_MAX} characters at most.",
+            detail=SENTENCES.get(type(error), INVALID_REQUEST),
         )
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
     )
+
+
+CONFLICTS = (
+    AdjustmentNotWaitingError,
+    ProposalNotAppliedError,
+    RequestRefusedError,
+    RequestRunningError,
+    AdjustmentNotRunningError,
+    AdjustmentNotUndoableError,
+    UndoRefusedError,
+)
+SENTENCES: dict[type[Exception], str] = {
+    RequestRunningError: REQUEST_RUNNING,
+    AdjustmentNotRunningError: REQUEST_ENDED,
+    InvalidNoteError: f"A note may hold {NOTE_MAX} characters at most.",
+}
+"""The sentences of the errors that hold none."""
 
 
 DECISION_ERRORS = (
@@ -399,6 +438,10 @@ DECISION_ERRORS = (
     InvalidNoteError,
     AdjustmentNotUndoableError,
     UndoRefusedError,
+    RequestRefusedError,
+    RequestRunningError,
+    AdjustmentNotRunningError,
+    InvalidRequestError,
     DatabaseUnavailableError,
 )
 
@@ -414,6 +457,48 @@ def get_waiting(
     except DatabaseUnavailableError as error:
         raise _refused(error) from error
     return WaitingResponse(adjustments=[_adjustment(a) for a in waiting])
+
+
+@router.post("/adjustments/requests", status_code=status.HTTP_202_ACCEPTED)
+def ask_for_adjustment(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
+    body: AskBody,
+    tasks: BackgroundTasks,
+) -> AskResponse:
+    """Store the runner's request and give its id at once: Claude answers in the background.
+    Refused with no row and no call when the plan cannot take a request now, or while another
+    request runs."""
+    if len(body.text) > 4 * REQUEST_MAX:
+        raise _refused(InvalidRequestError())
+    try:
+        adjustment_id = manager.ask(body.text)
+    except DECISION_ERRORS as error:
+        raise _refused(error) from error
+    tasks.add_task(manager.run_request, adjustment_id)
+    return AskResponse(id=adjustment_id)
+
+
+@router.get("/adjustments/{adjustment_id}")
+def get_adjustment(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)], adjustment_id: int
+) -> AdjustmentBody:
+    """One adjustment: the web polls a running request with it. It never calls Claude."""
+    try:
+        return _adjustment(manager.get(adjustment_id))
+    except DECISION_ERRORS as error:
+        raise _refused(error) from error
+
+
+@router.post("/adjustments/{adjustment_id}/cancel")
+def cancel_request(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)], adjustment_id: int
+) -> AdjustmentBody:
+    """Cancel a running request: nothing changes. A call to Claude that has started still
+    counts, and its answer is discarded."""
+    try:
+        return _adjustment(manager.cancel(adjustment_id))
+    except DECISION_ERRORS as error:
+        raise _refused(error) from error
 
 
 @router.post("/adjustments/{adjustment_id}/approve")

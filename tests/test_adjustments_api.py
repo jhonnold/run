@@ -180,9 +180,11 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
         approve = client.post("/api/adjustments/1/approve")
         reject = client.post("/api/adjustments/1/reject", json={})
         undo = client.post("/api/adjustments/1/undo")
+        one = client.get("/api/adjustments/1")
+        cancel = client.post("/api/adjustments/1/cancel")
 
     unavailable = {"detail": "Database unavailable"}
-    for answer in (response, check, waiting, approve, reject, undo):
+    for answer in (response, check, waiting, approve, reject, undo, one, cancel):
         assert (answer.status_code, answer.json()) == (503, unavailable)
 
 
