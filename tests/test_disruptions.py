@@ -80,7 +80,9 @@ def _d(starts_on: date, ends_on: date | None, mode: DisruptionMode = REDUCED) ->
             ENDED,
         ),
         (replace(STARTED, ends_on=date(2026, 12, 2)), STARTED, PAST_END),
+        (replace(_d(day(1, 0), day(1, 2)), reason="x" * 60), None, None),
         (_d(day(1, 0), date(2027, 1, 4)), None, TOO_LONG),
+        (_d(date(2027, 12, 4), date(2027, 12, 5)), None, None),
         (_d(date(2027, 12, 5), date(2027, 12, 6)), None, TOO_FAR),
         (_d(day(1, 6), day(2, 0)), None, "overlaps the disruption of Dec 14 to Dec 18."),
         (replace(OTHER, ends_on=day(2, 6)), OTHER, None),
@@ -158,6 +160,12 @@ def test_a_short_easy_run_stays_as_it_is_in_reduced_mode() -> None:
     saturday = next(s for s in plan.sessions if s.on == day(2, 5))
 
     assert saturday.id not in _changed(plan, _d(day(2, 5), day(2, 5)))
+    # A short threshold run becomes easy and keeps its own distance, below the cap.
+    short = replace(saturday, run_type=RunType.THRESHOLD, distance_m=2 * MILE_M)
+    plan = replace(plan, sessions=tuple(short if s == saturday else s for s in plan.sessions))
+    eased = _changed(plan, _d(day(2, 5), day(2, 5)))[saturday.id or 0]
+    assert isinstance(eased, RunSession)
+    assert (eased.run_type, eased.distance_m) == (RunType.EASY, 2 * MILE_M)
 
 
 def test_off_mode_skips_each_session_in_the_range_and_keeps_its_content() -> None:
