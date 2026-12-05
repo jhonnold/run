@@ -260,6 +260,10 @@ class GuardrailLimitsBody(BaseModel):
     sick_ramp_days: int
     sick_ramp_share: float
     """After sick, the runs of the ramp days add up to at most this share of the week before."""
+    niggle_hard_severity: int
+    """From this severity, a niggle removes every hard session and caps every run."""
+    niggle_long_run_max_min: int
+    niggle_severe_run_max_min: int
 
 
 class TargetBody(BaseModel):
@@ -610,6 +614,9 @@ def get_guardrails() -> GuardrailLimitsBody:
         disruption_nearby_weeks=guardrail_limits.DISRUPTION_NEARBY_WEEKS,
         sick_ramp_days=guardrail_limits.SICK_RAMP_DAYS,
         sick_ramp_share=guardrail_limits.SICK_RAMP_SHARE,
+        niggle_hard_severity=guardrail_limits.NIGGLE_HARD_SEVERITY,
+        niggle_long_run_max_min=guardrail_limits.NIGGLE_LONG_RUN_MAX_MIN,
+        niggle_severe_run_max_min=guardrail_limits.NIGGLE_SEVERE_RUN_MAX_MIN,
     )
 
 

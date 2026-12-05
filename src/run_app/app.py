@@ -55,6 +55,7 @@ from run_app.api import (
     hevy,
     lifts,
     links,
+    niggles,
     pace_zones,
     plans,
     predictions,
@@ -76,6 +77,7 @@ from run_app.managers.hevy import HevyManager
 from run_app.managers.hevy_workouts import HevyWorkoutManager
 from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
+from run_app.managers.niggles import NiggleManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs, PlanManager
 from run_app.managers.poller import (
@@ -265,6 +267,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         now=now,
         niggles=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
+    app.state.niggle_manager = NiggleManager(
+        SqlNiggleStore(engine),
+        SqlPlanStore(engine),
+        builds=builds,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        today=date.today,
+        now=now,
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
+    )
     app.state.lift_manager = LiftManager(
         proposer,
         SqlPlanStore(engine),
@@ -436,6 +448,7 @@ def build_app() -> FastAPI:
     app.include_router(predictions.router, prefix="/api")
     app.include_router(claude.router, prefix="/api")
     app.include_router(adjustments.router, prefix="/api")
+    app.include_router(niggles.router, prefix="/api")
     app.include_router(weekly_review.router, prefix="/api")
     app.include_router(links.router, prefix="/api")
     app.include_router(hevy.router, prefix="/api")

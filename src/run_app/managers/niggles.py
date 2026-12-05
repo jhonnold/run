@@ -104,6 +104,10 @@ class NiggleManager:
         """Every niggle, open and resolved, newest first."""
         return self._store.niggles()
 
+    def days(self, niggle: Niggle) -> int:
+        """The days of the niggle, to its resolve or to today while it is open."""
+        return ((niggle.resolved_on or self._today()) - niggle.starts_on).days + 1
+
     def preview(self, draft: Niggle, editing_id: int | None = None) -> NigglePreview:
         """The limits of the open niggles with the draft, each change that `add`, or `update`
         of `editing_id`, would make, and the sessions that stay. It never writes. Raise as
