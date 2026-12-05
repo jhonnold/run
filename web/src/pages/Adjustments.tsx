@@ -23,7 +23,7 @@ import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { isoDate } from "../weeks";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
-import { WaitingCard, changeLine } from "./WaitingCard";
+import { WaitingCards, changeLine } from "./WaitingCard";
 
 type Filter = "all" | "major" | "minor" | "failed";
 type TriggerFilter = "any" | "session" | "target";
@@ -300,7 +300,7 @@ export function Adjustments({
 }): ReactElement {
   const id = useId();
   const sync = useSync();
-  const { waiting, revision } = useWaiting();
+  const { revision } = useWaiting();
   const [state, setState] = useState<LogState>({ kind: "loading" });
   const [filter, setFilter] = useState<Filter>("all");
   const [trigger, setTrigger] = useState<TriggerFilter>("any");
@@ -342,13 +342,7 @@ export function Adjustments({
         )}
       </header>
 
-      {waiting.map((adjustment) => (
-        <WaitingCard
-          key={adjustment.id}
-          adjustment={adjustment}
-          title={triggerText(adjustment)}
-        />
-      ))}
+      <WaitingCards titleOf={triggerText} />
 
       <section aria-label="Adjustment log" className="card card--flush">
         <div className="toolbar adjustment-toolbar">

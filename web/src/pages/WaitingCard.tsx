@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ReactElement } from "react";
 
 import type {
@@ -9,8 +10,10 @@ import type {
 } from "../api";
 import { formatDay, formatMonthDay, metersPer } from "../format";
 import { useSettings } from "../settings";
+import { useWaiting } from "../waiting";
 import { isoDate } from "../weeks";
 import { sessionName } from "./ChangeLinkDialog";
+import { ApproveDialog } from "./DecisionDialogs";
 import { inUnit } from "./DetailWindow";
 
 /** "Sat Dec 19". */
@@ -86,20 +89,44 @@ function tiles(adjustment: Adjustment, unit: DistanceUnit): string[] {
   ];
 }
 
+/** The totals that change and each changed session day by day (the backend sends them by
+ * date): the card and the approve dialog show the same. */
+function WaitingChanges({
+  adjustment,
+}: {
+  adjustment: Adjustment;
+}): ReactElement {
+  const unit = useSettings().units.distance;
+  return (
+    <>
+      <ul className="waiting-card__tiles">
+        {tiles(adjustment, unit).map((tile) => (
+          <li key={tile}>{tile}</li>
+        ))}
+      </ul>
+      <ul className="waiting-card__changes" aria-label="Changed sessions">
+        {adjustment.changes.map((change, index) => (
+          <li key={index}>{changeLine(change, unit)}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 interface WaitingCardProps {
   adjustment: Adjustment;
   /** What fired, for example "Partial long run · Wed Dec 2". */
   title: string;
+  onApprove: () => void;
 }
 
 /** A major adjustment that waits for the runner: what fired, Claude's reason, why it is major,
- * the totals and each changed session day by day (the backend sends them by date), the note it
- * answers and when it expires. The buttons to approve and reject come with their dialogs. */
+ * the note it answers, the changes, when it expires, and the button to approve it. */
 export function WaitingCard({
   adjustment,
   title,
+  onApprove,
 }: WaitingCardProps): ReactElement {
-  const unit = useSettings().units.distance;
   const since = formatMonthDay(isoDate(new Date(adjustment.at)));
   return (
     <section
@@ -114,23 +141,70 @@ export function WaitingCard({
       {adjustment.note !== null && (
         <p className="muted">Your note: “{adjustment.note}”</p>
       )}
-      <ul className="waiting-card__tiles">
-        {tiles(adjustment, unit).map((tile) => (
-          <li key={tile}>{tile}</li>
-        ))}
-      </ul>
       <p className="muted">{rulesText(adjustment.rules)}</p>
-      <ul className="waiting-card__changes" aria-label="Changed sessions">
-        {adjustment.changes.map((change, index) => (
-          <li key={index}>{changeLine(change, unit)}</li>
-        ))}
-      </ul>
+      <WaitingChanges adjustment={adjustment} />
       {adjustment.expiresOn !== null && (
         <p className="muted">
           Decide before {day(adjustment.expiresOn)}: on that day the proposal
           expires and nothing changes.
         </p>
       )}
+      <div className="waiting-card__actions">
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={onApprove}
+        >
+          Approve
+        </button>
+      </div>
     </section>
+  );
+}
+
+/** The waiting proposals as cards, and the dialog to approve one. The dialog keeps its
+ * proposal, so a refusal still shows after the card goes. */
+export function WaitingCards({
+  titleOf,
+}: {
+  titleOf: (adjustment: Adjustment) => string;
+}): ReactElement {
+  const { waiting } = useWaiting();
+  const [open, setOpen] = useState<Adjustment | null>(null);
+  const [approved, setApproved] = useState(false);
+  const close = (): void => {
+    setOpen(null);
+  };
+  return (
+    <>
+      {approved && (
+        <p role="status" className="card waiting-asked">
+          Approved: the plan has the changes.
+        </p>
+      )}
+      {waiting.map((adjustment) => (
+        <WaitingCard
+          key={adjustment.id}
+          adjustment={adjustment}
+          title={titleOf(adjustment)}
+          onApprove={() => {
+            setOpen(adjustment);
+          }}
+        />
+      ))}
+      {open !== null && (
+        <ApproveDialog
+          adjustment={open}
+          title={titleOf(open)}
+          onClose={close}
+          onApproved={() => {
+            setApproved(true);
+            close();
+          }}
+        >
+          <WaitingChanges adjustment={open} />
+        </ApproveDialog>
+      )}
+    </>
   );
 }

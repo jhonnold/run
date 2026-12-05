@@ -4199,8 +4199,127 @@ describe("Adjustments", () => {
         .map((item) => item.textContent),
     ).toEqual(["Sat Dec 19 Long run 9.9 → 8.9 mi"]);
     expect(card).toHaveTextContent("Decide before Sat Dec 19");
-    // The buttons come with their dialogs.
-    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Approve"]);
+  });
+
+  /** Open the dialog of the card's button "Approve". */
+  async function openDecision(button: string): Promise<HTMLElement> {
+    const card = await screen.findByRole("region", {
+      name: "Adjustment waiting for approval",
+    });
+    fireEvent.click(within(card).getByRole("button", { name: button }));
+    return screen.getByRole("dialog");
+  }
+
+  it("approves a proposal after showing what changes, and the log shows it approved", async () => {
+    const approved: Adjustment = {
+      ...WAITING,
+      status: "approved",
+      expiresOn: null,
+    };
+    const log = vi
+      .fn<AdjustmentsClient>(logWith(approved))
+      .mockImplementationOnce(logWith());
+    const waiting = waitingWith([WAITING], []);
+    renderAt("/adjustments", { adjustments: log, waiting });
+
+    const dialog = await openDecision("Approve");
+    expect(dialog).toHaveAccessibleName("Approve and apply this change?");
+    expect(dialog).toHaveTextContent("Trigger: Partial long run · Wed Dec 2");
+    for (const tile of [
+      "Week 3 · 18.0 → 17.0 mi",
+      "Long run · 9.9 → 8.9 mi",
+      "Goal chance · unchanged",
+    ]) {
+      expect(within(dialog).getByText(tile)).toBeInTheDocument();
+    }
+    expect(
+      within(within(dialog).getByRole("list", { name: "Changed sessions" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sat Dec 19 Long run 9.9 → 8.9 mi"]);
+    expect(dialog).toHaveTextContent(
+      "Adds no guardrail failure · goal chance unchanged",
+    );
+    const apply = within(dialog).getByRole("button", {
+      name: "Approve and apply",
+    });
+    fireEvent.click(apply);
+    fireEvent.click(apply);
+
+    expect(
+      await screen.findByText("Approved: the plan has the changes."),
+    ).toBeInTheDocument();
+    expect(waiting.approved).toEqual([6]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
+    ).not.toBeInTheDocument();
+    const row = within(await table()).getByRole("row", {
+      name: /Partial long run/,
+    });
+    expect(row).toHaveTextContent("Approved");
+    expect(document.querySelector(".nav-badge")).toBeNull();
+  });
+
+  it("shows the backend's refusal of an approval, and the card goes with the refresh", async () => {
+    const sentence = "The plan changed since the proposal. Nothing changed.";
+    const waiting = {
+      ...waitingWith([WAITING], []),
+      approve: () => Promise.reject(new DecisionError(sentence)),
+    };
+    renderAt("/adjustments", { waiting });
+
+    const dialog = await openDecision("Approve");
+    const apply = within(dialog).getByRole("button", {
+      name: "Approve and apply",
+    });
+    fireEvent.click(apply);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", {
+          name: "Adjustment waiting for approval",
+        }),
+      ).not.toBeInTheDocument();
+    });
+    expect(apply).toBeDisabled();
+    expect(screen.queryByText(/Approved/)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps the dialog open while it saves, and Cancel or Escape approves nothing", async () => {
+    const approve = vi.fn(() => new Promise<Adjustment>(() => undefined));
+    const waiting = { ...waitingWith([WAITING]), approve };
+    renderAt("/adjustments", { waiting });
+
+    fireEvent.click(
+      within(await openDecision("Approve")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await openDecision("Approve");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(approve).not.toHaveBeenCalled();
+
+    const dialog = await openDecision("Approve");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Approve and apply" }),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(dialog).toBeInTheDocument();
+    expect(approve).toHaveBeenCalledTimes(1);
   });
 
   it("shows a proposal that may change the goal, with the note it answers", async () => {

@@ -2859,3 +2859,33 @@ a.activity-name:hover {
   background: transparent;
   color: var(--muted);
 }
+
+/* The buttons of a waiting proposal, and its dialogs: a sheet from the bottom on a phone. */
+
+.waiting-card__tiles,
+.waiting-card__changes {
+  margin: 0;
+}
+
+.waiting-card__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.waiting-asked {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+@media (width < 1024px) {
+  .dialog-backdrop:has(> .dialog--sheet) {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .dialog--sheet {
+    border-bottom: 0;
+    border-radius: 16px 16px 0 0;
+  }
+}
