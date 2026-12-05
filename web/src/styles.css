@@ -3100,3 +3100,59 @@ a.activity-name:hover {
   margin: 0;
   font-size: 18px;
 }
+
+.disruption-track {
+  position: relative;
+  height: 64px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.disruption-track__week {
+  position: absolute;
+  bottom: 4px;
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.disruption-track__bar {
+  position: absolute;
+  top: 10px;
+  height: 22px;
+  overflow: hidden;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #4c82ff;
+  color: #0b0d10;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.disruption-track__bar--off {
+  background: #5b6573;
+}
+
+.disruption-track__bar--sick {
+  background: #ff7a93;
+}
+
+.disruption-track__today {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+.disruption-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

@@ -3,15 +3,18 @@ import type { ReactElement, ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import type { Disruption, DisruptionList, DisruptionsClient } from "../api";
-import { formatDay } from "../format";
+import { formatDay, formatMonthDay } from "../format";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
-import { fromIsoDate, isoDate } from "../weeks";
+import { fromIsoDate, isoDate, weekStart } from "../weeks";
 import { DisruptionDialog } from "./DisruptionDialog";
 import { waitingCardId } from "./WaitingCard";
 
 /** How often the page reads the disruptions while Claude drafts a proposal for one. */
 export const DISRUPTION_POLL_MS = 2000;
+
+/** The weeks that the timeline shows, from this Monday. */
+const TIMELINE_WEEKS = 12;
 
 const DAY_MS = 86_400_000;
 
@@ -135,7 +138,110 @@ function DisruptionCard({
   );
 }
 
-/** The disruptions: the active and upcoming ones as cards, and the
+/** The disruptions from this Monday on, as bars on a track of 12 weeks. */
+function Timeline({
+  disruptions,
+  today,
+}: {
+  disruptions: Disruption[];
+  today: string;
+}): ReactElement {
+  const monday = isoDate(weekStart(fromIsoDate(today)));
+  const span = TIMELINE_WEEKS * 7;
+  const at = (on: string): number =>
+    Math.min(Math.max(daysBetween(monday, on), 0), span);
+  const after = isoDate(
+    new Date(fromIsoDate(monday).getTime() + span * DAY_MS),
+  );
+  const shown = disruptions.filter(
+    (d) => (d.endsOn === null || d.endsOn >= monday) && d.startsOn < after,
+  );
+  const label = [
+    `Timeline of ${String(TIMELINE_WEEKS)} weeks from ${day(monday)}.`,
+    ...shown.map((d) => `${d.reason}, ${d.mode}, ${datesText(d)}.`),
+  ].join(" ");
+  const weeks = [0, 4, 8].map((w) =>
+    isoDate(new Date(fromIsoDate(monday).getTime() + w * 7 * DAY_MS)),
+  );
+  return (
+    <section className="card" aria-label="Timeline">
+      <span className="label">Timeline</span>
+      <div role="img" aria-label={label} className="disruption-track">
+        {weeks.map((on) => (
+          <span
+            key={on}
+            className="disruption-track__week"
+            style={{ left: `${String((at(on) / span) * 100)}%` }}
+          >
+            {formatMonthDay(on)}
+          </span>
+        ))}
+        {shown.map((d) => {
+          const start = at(d.startsOn);
+          const end = d.endsOn === null ? at(today) + 1 : at(d.endsOn) + 1;
+          return (
+            <span
+              key={d.id}
+              className={`disruption-track__bar disruption-track__bar--${d.mode}`}
+              style={{
+                left: `${String((start / span) * 100)}%`,
+                width: `${String((Math.max(end - start, 1) / span) * 100)}%`,
+              }}
+            >
+              {d.reason}
+            </span>
+          );
+        })}
+        <span
+          className="disruption-track__today"
+          style={{ left: `${String((at(today) / span) * 100)}%` }}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** A row of the history. Other entries (a sick entry, a niggle) add rows of their own. */
+export interface HistoryRow {
+  key: string;
+  kind: string;
+  dates: string;
+  detail: string;
+  changed: string;
+}
+
+function historyRow(d: Disruption): HistoryRow {
+  return {
+    key: `disruption-${String(d.id)}`,
+    kind: MODE_NAMES[d.mode],
+    dates: datesText(d),
+    detail: d.reason,
+    changed: changedText(d),
+  };
+}
+
+function History({ rows }: { rows: HistoryRow[] }): ReactElement {
+  return (
+    <section className="card" aria-label="History">
+      <span className="label">History</span>
+      {rows.length === 0 ? (
+        <p className="muted">No disruption has ended yet.</p>
+      ) : (
+        <ul className="disruption-history">
+          {rows.map((row) => (
+            <li key={row.key}>
+              <span className="chip">{row.kind}</span> {row.dates} ·{" "}
+              <b>{row.detail}</b>
+              <span className="muted"> · {row.changed}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** The disruptions: the active and upcoming ones as cards, a timeline and the history, and the
  * dialog to add one, from the header or from the phone menu's `?add=1`. */
 export function Disruptions({
   client,
@@ -187,6 +293,7 @@ export function Disruptions({
   }, [drafting, refresh]);
 
   const open = all.filter((d) => d.state !== "ended");
+  const ended = all.filter((d) => d.state === "ended").reverse();
   return (
     <>
       <header className="page-header">
@@ -232,6 +339,8 @@ export function Disruptions({
               </section>
             )}
           </div>
+          <Timeline disruptions={all} today={today} />
+          <History rows={ended.map(historyRow)} />
           {adding && (
             <DisruptionDialog
               client={client}

@@ -10446,15 +10446,21 @@ describe("Disruptions", () => {
     skipped: 1,
   };
 
-  it("shows the active and the upcoming disruption, not an ended one, and the limits", async () => {
+  it("shows the active and the upcoming disruption, the timeline, the history and the limits", async () => {
     const waiting = {
       ...TRAVEL,
       shortened: 3,
       skipped: 2,
       proposal: { id: 31, status: "waiting" as const, kind: "major" as const },
     };
+    const older = {
+      ...ENDED,
+      id: 2,
+      startsOn: "2026-09-07",
+      endsOn: "2026-09-08",
+    };
     renderAt("/disruptions", {
-      disruptions: disruptionsWith([ENDED, ACTIVE, waiting]),
+      disruptions: disruptionsWith([older, ENDED, ACTIVE, waiting]),
     });
 
     const active = await screen.findByRole("region", {
@@ -10476,9 +10482,41 @@ describe("Disruptions", () => {
       within(upcoming).getByRole("link", { name: "waiting for your approval" }),
     ).toHaveAttribute("href", "/adjustments#waiting-31");
     expect(
+      screen.getByRole("img", {
+        name: /^Timeline of 12 weeks from Mon Nov 23\./,
+      }),
+    ).toHaveAccessibleName(
+      "Timeline of 12 weeks from Mon Nov 23. Holiday, off, Fri Nov 27 to Tue Dec 1. Travel, reduced, Mon Dec 14 to Fri Dec 18.",
+    );
+    const history = screen.getByRole("region", { name: "History" });
+    // Newest first.
+    expect(
+      within(history)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Reduced Mon Oct 12 to Wed Oct 14 · Work trip · 2 runs made short and easy, 1 session skipped",
+      "Reduced Mon Sep 7 to Tue Sep 8 · Work trip · 2 runs made short and easy, 1 session skipped",
+    ]);
+    expect(
       screen.getByText(/A disruption lasts 28 days at most. From 4 days on/),
     ).toBeVisible();
-    expect(screen.queryByText(/Work trip/)).toBeNull();
+  });
+
+  it("leaves out of the timeline a disruption that starts after its 12 weeks", async () => {
+    const later = {
+      ...TRAVEL,
+      id: 8,
+      startsOn: "2027-02-15",
+      endsOn: "2027-02-16",
+    };
+    renderAt("/disruptions", { disruptions: disruptionsWith([TRAVEL, later]) });
+
+    expect(
+      await screen.findByRole("img", { name: /^Timeline of 12 weeks/ }),
+    ).toHaveAccessibleName(
+      "Timeline of 12 weeks from Mon Nov 23. Travel, reduced, Mon Dec 14 to Fri Dec 18.",
+    );
   });
 
   it("says 1 day for a disruption of one day", async () => {
