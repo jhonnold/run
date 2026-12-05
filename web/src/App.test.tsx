@@ -5042,6 +5042,20 @@ describe("Adjustments", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("names a minor adjustment in its undo dialog", async () => {
+    const minor: Adjustment = { ...UNDOABLE, kind: "minor", weeks: [] };
+    renderAt("/adjustments", {
+      adjustments: logWith(minor),
+      waiting: waitingWith([]),
+    });
+
+    fireEvent.click(
+      within(await table()).getByRole("button", { name: /^Undo/ }),
+    );
+
+    expect(screen.getByRole("dialog")).toHaveTextContent("Minor adjustment");
+  });
+
   // Each sentence that the API can send with a refused undo.
   it.each([
     "No such adjustment.",
