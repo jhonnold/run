@@ -802,6 +802,7 @@ def test_a_lift_done_in_full_in_hevy_raises_next_weeks_lower_load_once() -> None
     manager.link()
     manager.link()
 
+    assert hevy.reads == 2  # once a link pass
     linked = plans.get(1)
     assert linked is not None
     assert linked.lifts[0].hevy_workout_id == "w1"

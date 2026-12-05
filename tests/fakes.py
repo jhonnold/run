@@ -1953,8 +1953,10 @@ class FakeHevyWorkouts:
         self.slots: dict[str, RoutineSlot] = {}
         self.unplanned: set[str] = set()
         self.known_templates: dict[ExerciseKey, HevyTemplate] = {}
+        self.reads = 0
 
     def workouts(self, since: date) -> list[HevyWorkout]:
+        self.reads += 1
         return [w for w in self.known if w.started_at.date() >= since]
 
     def routine_slots(self) -> dict[str, RoutineSlot]:
