@@ -14,7 +14,10 @@ models `_Workout`, `_Exercise` and `_Set` below, so a wrong name is fixed in one
   `duration_seconds` and `weight_kg` of each set; `weight_kg` is per implement, as the app sends;
 - an edit in Hevy gives an `updated` event, a delete a `deleted` event with the workout's `id`;
   an event of another type fails the read, so a wrong name never reads as no workouts;
-- `since` filters the events by the time of the event.
+- `since` filters the events by the time of the event, from that time on; the time of an
+  `updated` event is the workout's `updated_at` (`hevy.event_at`);
+- the pages give the events newest first. A read with more pages than it takes relies on it to
+  go on from its oldest pages; with times in another order it does not move its cursor.
 """
 
 import json
