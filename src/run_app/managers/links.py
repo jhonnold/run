@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date, datetime
 from typing import Protocol
 
+from run_app.disruptions import inside, skips
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
 from run_app.links import (
     choose_link,
@@ -16,6 +17,7 @@ from run_app.links import (
 from run_app.models import (
     Activity,
     ActivityType,
+    Disruption,
     LiftingSession,
     LinkChoices,
     LinkPreview,
@@ -90,6 +92,10 @@ class ActivityList(Protocol):
     def get(self, garmin_id: int) -> Activity | None: ...
 
 
+class DisruptionList(Protocol):
+    def disruptions(self) -> tuple[Disruption, ...]: ...
+
+
 class LinkManager:
     """Link the activities to the sessions of the active plan, again from the start each time.
 
@@ -104,9 +110,11 @@ class LinkManager:
         *,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        disruptions: DisruptionList | None = None,
     ) -> None:
         self._plans = plans
         self._activities = activities
+        self._disruptions = disruptions
         self._today = today
         self._now = now
         self._lock = threading.Lock()
@@ -221,11 +229,23 @@ class LinkManager:
         removed: frozenset[int],
     ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
         """The link function over the activities of the plan. It takes no lock. Week 1 of a
-        recovery block is optional."""
+        recovery block is optional. A session that a disruption skips stays skipped when it
+        loses its link."""
         activities = self._activities.list(since=plan.starts_on)
-        return link_sessions(
+        runs, lifts = link_sessions(
             runs, lifts, activities, self._today(), removed, excused_through=optional_through(plan)
         )
+        ds = () if self._disruptions is None else self._disruptions.disruptions()
+        return tuple(_excused(s, ds) for s in runs), tuple(_excused(s, ds) for s in lifts)
+
+
+def _excused[S: RunSession | LiftingSession](s: S, disruptions: Sequence[Disruption]) -> S:
+    """A session with no link in a range whose rules skip it is skipped, never missed or
+    planned."""
+    unlinked = s.state in {SessionState.PLANNED, SessionState.MISSED}
+    if unlinked and any(inside(d, s.on) and skips(s, d) for d in disruptions):
+        return replace(s, state=SessionState.SKIPPED)
+    return s
 
 
 def _changed[S: RunSession | LiftingSession](old: Sequence[S], new: Sequence[S]) -> list[S]:

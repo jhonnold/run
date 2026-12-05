@@ -169,6 +169,14 @@ def _reduced_m(zones: PaceZones, unit: DistanceUnit) -> float:
     return tenths / 10 * per
 
 
+def skips(session: RunSession | LiftingSession, disruption: Disruption) -> bool:
+    """Whether the rules of the disruption skip the session: a lifting session, and a run other
+    than a race in off or sick mode."""
+    if isinstance(session, RunSession) and session.run_type is RunType.RACE:
+        return False
+    return isinstance(session, LiftingSession) or disruption.mode is not DisruptionMode.REDUCED
+
+
 def ruled[S: RunSession | LiftingSession](
     session: S, disruption: Disruption, zones: PaceZones, unit: DistanceUnit
 ) -> S:

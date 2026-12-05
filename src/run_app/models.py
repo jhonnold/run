@@ -1307,6 +1307,14 @@ class AdjustmentLog:
 
 
 @dataclass(frozen=True)
+class SavedDisruption:
+    """A saved disruption, and the log row of its rule changes, None with no change."""
+
+    disruption: Disruption
+    rule_row_id: int | None
+
+
+@dataclass(frozen=True)
 class RejectOutcome:
     """The rejected adjustment, and the one that its note starts, None with no note."""
 

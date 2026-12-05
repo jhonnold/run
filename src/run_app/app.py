@@ -16,6 +16,7 @@ from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlAdjustmentStore,
+    SqlDisruptionStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
     SqlPlanBuildStore,
@@ -246,7 +247,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         zones=pace_zone_manager,
         now=now,
     )
-    link_manager = LinkManager(SqlPlanStore(engine), activities, today=date.today, now=now)
+    link_manager = LinkManager(
+        SqlPlanStore(engine),
+        activities,
+        today=date.today,
+        now=now,
+        disruptions=SqlDisruptionStore(engine),
+    )
     app.state.link_manager = link_manager
     sync_manager = SyncManager(
         GarminActivitySource(token_cache, now),

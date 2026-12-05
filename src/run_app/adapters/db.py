@@ -109,6 +109,7 @@ from run_app.models import (
     Result,
     RunSession,
     RunType,
+    SavedDisruption,
     SessionState,
     SkeletonWeek,
     StoredGarminKey,
@@ -1057,6 +1058,10 @@ class SqlPlanStore:
             raise DatabaseUnavailableError from error
 
 
+_UNDONE = frozenset({SessionState.PLANNED, SessionState.MISSED})
+"""The states of a session that no activity or mark completes."""
+
+
 def _write_links(
     session: Session,
     plan_id: int,
@@ -1084,7 +1089,10 @@ def _write_links(
     for row, s in rows:
         row.garmin_id = None if s.activity is None else s.activity.garmin_id
         row.manual_link = s.manual_link
-        if row.marked_at is None or s.state is SessionState.COMPLETED:
+        # A snapshot read before a disruption skipped the session does not plan it again. A link
+        # still completes it.
+        stale = row.state == SessionState.SKIPPED.value and s.state in _UNDONE
+        if (row.marked_at is None or s.state is SessionState.COMPLETED) and not stale:
             row.state = s.state.value
     for m in mobility:
         row = None if m.id is None else session.get(PlanSessionRow, m.id)
@@ -1551,6 +1559,98 @@ class SqlDisruptionStore:
                 return _disruption(_save_disruption(session, disruption, at))
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+    def save(
+        self,
+        disruption: Disruption,
+        plan_id: int,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        at: datetime,
+    ) -> SavedDisruption:
+        """Save the disruption and its rule changes in one transaction, after the write lock:
+        the row as `save_row`; each session of `writes` in place to its after, with its state
+        and a run's content; and the applied rule row with `writes`, when there are any.
+
+        Raise `PlanChangedError`, and write nothing, when the plan is not active, or a session is
+        not exactly its before any more, or is linked or marked."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                plan = session.get(PlanRow, plan_id)
+                if plan is None or plan.state != PlanState.ACTIVE.value:
+                    raise PlanChangedError
+                saved = _disruption(_save_disruption(session, disruption, at))
+                for change in writes:
+                    _set_session(session, plan, change)
+                rule_id = _rule_row(session, plan_id, saved, writes, reason=reason, at=at)
+                return SavedDisruption(saved, rule_id)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+
+def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> None:
+    """Write a rule change in place: the state, and a run's content. Unlike `_write_change`, it
+    keeps the date and writes any state. Raise `PlanChangedError` when the session is not of
+    the plan, is linked or marked, or is not exactly its before."""
+    before, after = change.before, change.after
+    row = None if before is None or before.id is None else session.get(PlanSessionRow, before.id)
+    if (
+        row is None
+        or after is None
+        or row.plan_id != plan.id
+        or row.garmin_id is not None
+        or row.marked_at is not None
+        or after.on != row.on_date
+        or _stored(session, row) != before
+    ):
+        raise PlanChangedError
+    row.state = after.state.value
+    if isinstance(after, RunSession):
+        row.run_type = after.run_type.value
+        row.distance_m = after.distance_m
+        row.pace_zone = after.pace_zone.value
+        row.description = after.description
+
+
+def _disruption_row(plan_id: int, d: Disruption, at: datetime) -> AdjustmentRow:
+    return AdjustmentRow(
+        at=_to_db(at),
+        plan_id=plan_id,
+        trigger=TriggerKind.DISRUPTION.value,
+        trigger_on=d.starts_on,
+        reason="",
+        tries=0,
+        failures=[],
+        changes=[],
+        disruption_id=d.id,
+    )
+
+
+def _rule_row(  # noqa: PLR0913 - the row's plan, disruption, changes, reason and time
+    session: Session,
+    plan_id: int,
+    d: Disruption,
+    writes: Sequence[AdjustedSession],
+    *,
+    reason: str,
+    at: datetime,
+) -> int | None:
+    """The applied log row of the rule changes. None, and no row, with no change."""
+    if not writes:
+        return None
+    row = _disruption_row(plan_id, d, at)
+    row.kind = AdjustmentKind.MAJOR.value
+    row.status = AdjustmentStatus.APPLIED.value
+    row.reason = reason
+    row.changes = [_change_json(change) for change in writes]
+    row.rules = []
+    session.add(row)
+    session.flush()
+    return row.id
 
 
 def _save_disruption(session: Session, disruption: Disruption, at: datetime) -> DisruptionRow:
