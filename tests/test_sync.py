@@ -521,7 +521,23 @@ def test_a_failed_poll_does_not_stop_the_other_one(failing: str) -> None:
         if len(calls) == 4:
             raise asyncio.CancelledError
 
+    activities, health = poll_each(poll_of("activities")), poll_each(poll_of("health"))
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(poll_garmin(poll_each(poll_of("activities"), poll_of("health")), sleep))
+        asyncio.run(poll_garmin(activities, sleep, then=health))
 
     assert calls == ["activities", "health", "activities", "health"]
+
+
+def test_the_end_of_the_activity_poll_is_marked_before_the_health_read_starts() -> None:
+    polled = asyncio.Event()
+    marked: list[bool] = []
+
+    async def sleep(_seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            poll_garmin(lambda: None, sleep, polled, then=lambda: marked.append(polled.is_set()))
+        )
+
+    assert marked == [True]

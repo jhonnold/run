@@ -28,10 +28,11 @@ async def poll_garmin(
     poll: Callable[[], None],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     polled: asyncio.Event | None = None,
+    then: Callable[[], None] | None = None,
 ) -> None:
-    """Call `poll` in a worker thread every minute until the task is cancelled.
+    """Call `poll`, then `then`, in a worker thread every minute until the task is cancelled.
 
-    `polled` is set once each poll has ended, with or without an error."""
+    `polled` is set once each `poll` has ended, with or without an error, before `then` starts."""
     while True:
         try:
             await asyncio.to_thread(poll)
@@ -40,6 +41,8 @@ async def poll_garmin(
         finally:
             if polled is not None:
                 polled.set()
+        if then is not None:
+            await asyncio.to_thread(then)
         await sleep(CHECK_SECONDS)
 
 

@@ -317,11 +317,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.health_signals_manager = health_signals_manager
 
     # One task for both reads, so they never refresh the bearer token at the same time.
-    poll = poll_each(sync_manager.poll, health_signals_manager.poll)
-    # The recovery job and the weekly review wait for the end of the first Garmin poll, which
-    # `polled` marks.
+    activities, health = poll_each(sync_manager.poll), poll_each(health_signals_manager.poll)
+    # The recovery job and the weekly review wait for the end of the first activity poll, which
+    # `polled` marks. It is set before the health read, which can take minutes at first.
     polled = asyncio.Event() if minutes > 0 else None
-    poller = asyncio.create_task(poll_garmin(poll, polled=polled)) if minutes > 0 else None
+    poller = (
+        asyncio.create_task(poll_garmin(activities, polled=polled, then=health))
+        if minutes > 0
+        else None
+    )
     # The first link runs before the app answers, so that downtime is caught up at once.
     linker = None
     if config.link_job():
