@@ -14,7 +14,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from math import fsum
 
-from run_app.errors import InvalidProposalError
+from run_app.errors import InvalidProposalError, PlanChangedError
 from run_app.guardrails import HARD_RUNS, check
 from run_app.models import (
     AdjustedSession,
@@ -407,3 +407,53 @@ def changed_weeks(before: Plan, after: Proposal) -> tuple[WeekChange, ...]:
         if (a := later.get(w.number)) is not None
         and (a.volume_m, a.long_run_m) != (w.volume_m, w.long_run_m)
     )
+
+
+def replay(plan: Plan, changes: Sequence[AdjustedSession], weeks: Sequence[WeekChange]) -> Proposal:
+    """The plan with the stored change of a waiting proposal in place: each session after, by
+    its id, and each skeleton week after. Raise `PlanChangedError` when a session no longer
+    equals its stored before, has a link or a hand mark, or is not planned or missed, or when a
+    week's volume or long run is not its stored before. The store checks the same."""
+    now = {s.id: s for s in (*plan.sessions, *plan.lifts) if s.id is not None}
+    after: dict[int, PlanSession] = {}
+    for change in changes:
+        before, new = change.before, change.after
+        session = None if before is None else now.get(before.id or 0)
+        if (
+            session is None
+            or new is None
+            or type(new) is not type(session)
+            or session.state not in {SessionState.PLANNED, SessionState.MISSED}
+            or session.activity is not None
+            or (isinstance(session, LiftingSession) and session.mark is not None)
+            or _logged(session) != before
+        ):
+            raise PlanChangedError
+        after[session.id or 0] = new
+    skeleton = {w.number: w for w in plan.weeks}
+    for week in weeks:
+        current = skeleton.get(week.number)
+        if current is None or (current.volume_m, current.long_run_m) != (
+            week.volume_before_m,
+            week.long_run_before_m,
+        ):
+            raise PlanChangedError
+        skeleton[week.number] = replace(
+            current, volume_m=week.volume_after_m, long_run_m=week.long_run_after_m
+        )
+
+    def at[S: RunSession | LiftingSession](s: S) -> S:
+        new = after.get(s.id or 0)
+        return new if isinstance(new, type(s)) else s
+
+    return Proposal(
+        tuple(skeleton[w.number] for w in plan.weeks),
+        tuple(at(s) for s in plan.sessions),
+        tuple(at(s) for s in plan.lifts),
+    )
+
+
+def _logged[S: RunSession | LiftingSession](session: S) -> S:
+    """The session as the log keeps it: no link and no hand mark."""
+    session = replace(session, activity=None, manual_link=False)
+    return replace(session, mark=None) if isinstance(session, LiftingSession) else session

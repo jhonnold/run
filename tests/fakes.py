@@ -988,6 +988,15 @@ class FakeAdjustmentStore:
         )
 
 
+class FakeStaleAdjustmentStore(FakeAdjustmentStore):
+    """`approve` finds the plan changed, as when a session changes after the manager's check and
+    before the store's transaction."""
+
+    def approve(self, adjustment_id: int) -> None:
+        del adjustment_id
+        raise PlanChangedError
+
+
 class FakeRacingAdjustmentStore(FakeAdjustmentStore):
     """`taken` and `start` disagree, as when another run takes a cause between them. With
     `taken_first`, `taken` gives every key and `start` still starts. Otherwise `taken` gives
