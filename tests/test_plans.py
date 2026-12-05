@@ -282,6 +282,12 @@ def test_a_build_rules_the_open_niggles_approve_checks_them_and_a_resolved_one_l
     resolved.build()
     built = resolved.plans.plans[-1]
     assert [*built.sessions, *built.lifts] == [*design_plan().sessions, *design_plan().lifts]
+    # Every build reads the open niggles from today at the latest, so a backdated one never
+    # rules a day before today. A build's days all come after today, so read them directly.
+    backdated = replace(ACHILLES_7, starts_on=date(2026, 11, 20))
+    resolved.niggles.rows[:] = [backdated, replace(ACHILLES_7, id=2, resolved_on=TODAY)]
+    inputs = HardInputs(resolved.disruptions, lambda: TODAY, resolved.niggles)
+    assert inputs.niggles() == (replace(backdated, starts_on=TODAY),)
 
 
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:

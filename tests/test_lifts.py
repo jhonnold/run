@@ -368,9 +368,13 @@ def test_a_switch_and_an_unmark_leave_no_exercise_that_an_open_niggle_rules_out(
     marked = Setup()
     marked.manager.mark(FRIDAY, 40)
     marked.niggles.rows.append(replace(knee, body_part=BodyPart.ACHILLES))
-    marked.manager.unmark(FRIDAY)
+    answer = marked.manager.unmark(FRIDAY)
     unmarked = marked.lift(FRIDAY)
     assert unmarked.state is SessionState.PLANNED
+    # The answer carries the lift as the limits left it, so the runner sees the change.
+    assert answer.active is not None
+    assert unmarked in answer.active.lifts
+    assert unmarked.description.endswith("fewer, for the niggle")
     assert {_X.REVERSE_LUNGE, _X.SINGLE_LEG_CALF_RAISE} <= _keys(setup.before[0].lifts[1])
     assert _keys(unmarked).isdisjoint(NIGGLE_EXERCISES[BodyPart.ACHILLES])
 
