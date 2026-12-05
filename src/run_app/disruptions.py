@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from math import floor
 
-from run_app.errors import InvalidDisruptionError
+from run_app.errors import DisruptionOverlapError, InvalidDisruptionError
 from run_app.guardrail_limits import (
     DISRUPTION_MAX_AHEAD_DAYS,
     DISRUPTION_MAX_DAYS,
@@ -149,12 +149,13 @@ def check_draft(
     """The draft with its reason cleaned. `others` holds the stored disruptions, `event` the goal
     event of the active plan, and `editing` the stored disruption that the draft changes.
 
-    Raise `InvalidDisruptionError` with the sentence of the first problem."""
-    problem = (
-        _shape(draft)
-        or _dates(draft, editing, today)
-        or _clash(draft, [o for o in others if editing is None or o.id != editing.id], event)
-    )
+    Raise `InvalidDisruptionError` with the sentence of the first problem, and its subclass
+    `DisruptionOverlapError` for an overlap."""
+    rest = [o for o in others if editing is None or o.id != editing.id]
+    problem = _shape(draft) or _dates(draft, editing, today)
+    if problem is None and (clash := overlap(draft, rest)) is not None:
+        raise DisruptionOverlapError(clash)
+    problem = problem or _clash(draft, event)
     if problem is not None:
         raise InvalidDisruptionError(problem)
     return replace(draft, reason=clean_reason(draft.reason))
@@ -191,11 +192,10 @@ def _dates(draft: Disruption, editing: Disruption | None, today: date) -> str | 
     return TOO_FAR if draft.starts_on > today + timedelta(days=DISRUPTION_MAX_AHEAD_DAYS) else None
 
 
-def _clash(draft: Disruption, others: Sequence[Disruption], event: Event | None) -> str | None:
-    """The first other disruption, tune-up race or goal event day in the range."""
-    problem = overlap(draft, others)
-    if problem is not None or event is None:
-        return problem
+def _clash(draft: Disruption, event: Event | None) -> str | None:
+    """The first tune-up race or goal event day in the range."""
+    if event is None:
+        return None
     for race in event.tune_ups:
         if inside(draft, race.run_on):
             return TUNE_UP.format(name=race.name, on=_day(race.run_on))

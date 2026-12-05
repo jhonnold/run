@@ -1,12 +1,17 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
 
+from run_app.api.adjustments import adjustment_manager
 from run_app.api.disruptions import disruption_manager
 from run_app.app import build_app
-from run_app.models import Disruption, DisruptionMode
+from run_app.disruptions import END_BEFORE_START
+from run_app.errors import PlanChangedError
+from run_app.managers.disruptions import CHANGED, PENDING
+from run_app.models import Disruption, DisruptionMode, PlanState
 from tests.plans import active, design_plan
 from tests.test_disruptions import WEEK_1, Disrupt
 
@@ -16,10 +21,26 @@ def disrupt() -> Disrupt:
     return Disrupt(active(design_plan()))
 
 
+class Proposals:
+    """Record the proposal rows that the endpoints start in the background."""
+
+    def __init__(self) -> None:
+        self.started: list[int] = []
+
+    def propose_near_disruption(self, adjustment_id: int) -> None:
+        self.started.append(adjustment_id)
+
+
 @pytest.fixture
-def client(disrupt: Disrupt) -> Iterator[TestClient]:
+def proposals() -> Proposals:
+    return Proposals()
+
+
+@pytest.fixture
+def client(disrupt: Disrupt, proposals: Proposals) -> Iterator[TestClient]:
     app = build_app()
     app.dependency_overrides[disruption_manager] = lambda: disrupt.manager
+    app.dependency_overrides[adjustment_manager] = lambda: proposals
     with TestClient(app) as client:
         yield client
 
@@ -77,3 +98,96 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
         "proposal_min_days": 4,
         "nearby_weeks": 1,
     }
+
+
+DRAFT = {"starts_on": "2026-12-07", "ends_on": "2026-12-13", "reason": " Travel "}
+
+
+def test_the_runner_adds_previews_edits_and_deletes_a_disruption(
+    client: TestClient, disrupt: Disrupt, proposals: Proposals
+) -> None:
+    preview = client.post("/api/disruptions/preview", json=DRAFT).json()
+    added = client.post("/api/disruptions", json=DRAFT)
+
+    assert (len(preview["changes"]), preview["kept"], preview["proposes"]) == (7, [], True)
+    changes = preview["changes"]
+    assert (changes[0]["after"]["state"], changes[1]["after"]["run_type"]) == ("skipped", "easy")
+    assert (added.status_code, added.json()) == (
+        201,
+        {"id": 1, "revision": 1, "rule_row_id": 1, "proposal_id": 2},
+    )
+    # Claude's proposal starts in the background, after the answer.
+    assert proposals.started == [2]
+
+    off = {**DRAFT, "mode": "off"}
+    edit_preview = client.post("/api/disruptions/preview", json={**off, "editing_id": 1}).json()
+    edited = client.put("/api/disruptions/1", json=off).json()
+    # A new reason starts no proposal.
+    renamed = client.put("/api/disruptions/1", json={**off, "reason": "Work"}).json()
+    deleted = client.delete("/api/disruptions/1")
+
+    # The reduced runs are skipped; the lifts already were.
+    assert len(edit_preview["changes"]) == 5
+    assert (edited["revision"], edited["proposal_id"], proposals.started) == (2, 4, [2, 4])
+    assert (renamed["revision"], renamed["proposal_id"]) == (2, None)
+    assert (deleted.status_code, deleted.json()) == (200, {"restored": 7, "kept": 0})
+    assert disrupt.plans.plans == [active(design_plan())]
+    assert client.delete("/api/disruptions/1").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("body", "detail"),
+    [
+        ({**DRAFT, "ends_on": "2026-12-06"}, END_BEFORE_START),
+        ({**DRAFT, "mode": "sick"}, None),
+        ({**DRAFT, "reason": "x" * 241}, None),
+    ],
+)
+def test_a_draft_that_cannot_save_is_unprocessable_and_stores_nothing(
+    client: TestClient, disrupt: Disrupt, body: dict[str, str], detail: str | None
+) -> None:
+    for path in ("/api/disruptions", "/api/disruptions/preview"):
+        response = client.post(path, json=body)
+        assert response.status_code == 422
+        if detail is not None:
+            # AC3: the sentence that the dialog shows.
+            assert response.json() == {"detail": detail}
+
+    assert (disrupt.store.rows, disrupt.plans.plans) == ({}, [active(design_plan())])
+
+
+def test_a_refused_change_is_a_conflict_with_its_sentence(
+    client: TestClient, disrupt: Disrupt, proposals: Proposals
+) -> None:
+    disrupt.plans.plans.append(replace(active(design_plan()), id=2, state=PlanState.PENDING))
+
+    response = client.post("/api/disruptions", json=DRAFT)
+
+    assert (response.status_code, response.json()) == (409, {"detail": PENDING})
+    disrupt.plans.plans.pop()
+    disrupt.store.rows[2] = Disruption(date(2026, 12, 13), date(2026, 12, 14), id=2, reason="Ski")
+    overlap = client.post("/api/disruptions", json=DRAFT)
+    assert (overlap.status_code, overlap.json()) == (
+        409,
+        {"detail": "This range overlaps the disruption of Dec 13 to Dec 14."},
+    )
+    del disrupt.store.rows[2]
+    assert client.put("/api/disruptions/9", json=DRAFT).status_code == 404
+    assert (disrupt.store.rows, proposals.started) == ({}, [])
+
+
+class _Changed:
+    """A manager that lets the store's `PlanChangedError` through."""
+
+    def delete(self, disruption_id: int) -> None:
+        del disruption_id
+        raise PlanChangedError
+
+
+def test_a_plan_that_changed_under_the_manager_is_a_conflict_not_an_error() -> None:
+    app = build_app()
+    app.dependency_overrides[disruption_manager] = _Changed
+    with TestClient(app) as client:
+        response = client.delete("/api/disruptions/1")
+
+    assert (response.status_code, response.json()) == (409, {"detail": CHANGED})

@@ -70,7 +70,7 @@ from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
     DisruptionNotFoundError,
-    InvalidDisruptionError,
+    DisruptionOverlapError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -1562,7 +1562,7 @@ class SqlDisruptionStore:
 
     def save_row(self, disruption: Disruption, at: datetime) -> Disruption:
         """Add the disruption, or change the one with its id, and give it as stored. A change of
-        the dates or the mode takes the next revision. Raise `InvalidDisruptionError`, and write
+        the dates or the mode takes the next revision. Raise `DisruptionOverlapError`, and write
         nothing, when it overlaps another one, or `DisruptionNotFoundError`."""
         try:
             with Session(self._engine) as session, session.begin():
@@ -1798,7 +1798,7 @@ def _save_disruption(session: Session, disruption: Disruption, at: datetime) -> 
     ]
     problem = overlap(disruption, others)
     if problem is not None:
-        raise InvalidDisruptionError(problem)
+        raise DisruptionOverlapError(problem)
     row = None if disruption.id is None else session.get(DisruptionRow, disruption.id)
     if disruption.id is not None and row is None:
         raise DisruptionNotFoundError

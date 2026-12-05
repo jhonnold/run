@@ -20,8 +20,8 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     BuildInProgressError,
     DisruptionNotFoundError,
+    DisruptionOverlapError,
     GarminKeyRejectedError,
-    InvalidDisruptionError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -1308,7 +1308,7 @@ class FakeDisruptionStore:
         del at
         problem = overlap(disruption, [d for d in self.rows.values() if d.id != disruption.id])
         if problem is not None:
-            raise InvalidDisruptionError(problem)
+            raise DisruptionOverlapError(problem)
         old = None if disruption.id is None else self.rows.get(disruption.id)
         if disruption.id is not None and old is None:
             raise DisruptionNotFoundError
@@ -1413,7 +1413,7 @@ class FakeDisruptionStore:
         """Like the database: every check first, then the row, the sessions and the log."""
         problem = overlap(disruption, [d for d in self.rows.values() if d.id != disruption.id])
         if problem is not None:
-            raise InvalidDisruptionError(problem)
+            raise DisruptionOverlapError(problem)
         old = None if disruption.id is None else self.rows.get(disruption.id)
         if disruption.id is not None and old is None:
             raise DisruptionNotFoundError
