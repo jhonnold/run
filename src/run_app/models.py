@@ -595,6 +595,8 @@ class TriggerKind(StrEnum):
     HAND_MOVE = "hand_move"
     """Your change: a move of a session by hand. It is a trigger in the log only and never calls
     Claude."""
+    DISRUPTION = "disruption"
+    """The runner added or changed a disruption. It has no session."""
 
 
 @dataclass(frozen=True)

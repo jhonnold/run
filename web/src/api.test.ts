@@ -1874,6 +1874,9 @@ describe("the adjustments client", () => {
     const running = await waitingClient.get(12);
     expect(fetch).toHaveBeenCalledWith("/api/adjustments/12", undefined);
     expect([running.trigger, running.status]).toEqual(["request", "running"]);
+    // The rule changes of a disruption log with their own trigger.
+    serve({ ...applied, id: 13, trigger: "disruption", facts: null });
+    expect((await waitingClient.get(13)).trigger).toBe("disruption");
 
     serve({ ...request, status: "cancelled", kind: null });
     const cancelled = await waitingClient.cancel(12);

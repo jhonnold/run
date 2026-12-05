@@ -32,7 +32,8 @@ import { UndoDialog } from "./DecisionDialogs";
 import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
 
 type Filter = "all" | "major" | "minor" | "failed";
-type TriggerFilter = "any" | "session" | "target" | "review" | "request";
+type TriggerFilter =
+  "any" | "session" | "target" | "review" | "request" | "disruption";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
@@ -69,6 +70,7 @@ const TRIGGER_FILTERS: Record<
   target: ["pace", "heart_rate"],
   review: ["weekly_review"],
   request: ["request"],
+  disruption: ["disruption"],
 };
 
 /** "Thu Dec 10". */
@@ -102,6 +104,7 @@ function firedText(adjustment: Adjustment): string {
     weekly_review: "Weekly review",
     request: "Your request",
     hand_move: "Your change",
+    disruption: "Disruption",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }
@@ -139,6 +142,7 @@ export function factsText(
         : `${String(facts.completed)} of ${String(facts.sessions)} sessions completed · ${shortOf(doneM ?? 0, plannedM, unit)} run`;
     case "request":
     case "hand_move":
+    case "disruption":
       return null;
   }
 }
@@ -586,7 +590,8 @@ export function Adjustments({
                   value === "session" ||
                     value === "target" ||
                     value === "review" ||
-                    value === "request"
+                    value === "request" ||
+                    value === "disruption"
                     ? value
                     : "any",
                 );
@@ -597,6 +602,7 @@ export function Adjustments({
               <option value="target">Pace or HR off target</option>
               <option value="review">Weekly review</option>
               <option value="request">Your request</option>
+              <option value="disruption">Disruption, sick or niggle</option>
             </select>
           </div>
         </div>

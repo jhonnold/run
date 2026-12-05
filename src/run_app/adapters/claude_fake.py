@@ -366,6 +366,7 @@ def _trigger_name(trigger: Trigger | None) -> str:
         TriggerKind.PACE: f"{run} off its pace",
         TriggerKind.HEART_RATE: f"{run} with a high heart rate",
         TriggerKind.REQUEST: "your request",
+        TriggerKind.DISRUPTION: "new disruption",
     }
     return names[trigger.kind]
 
