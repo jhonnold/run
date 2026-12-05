@@ -1028,6 +1028,25 @@ def test_a_race_on_a_ramp_day_stays_and_takes_its_part_of_the_ramp() -> None:
     assert ramp.ramp_m + RACE_A.distance_m <= 0.7 * ramp.level_m
 
 
+def test_a_second_ramp_never_eases_a_run_that_the_first_ramp_eased() -> None:
+    first = _d(day(1, 0), day(1, 1), SICK_MODE)
+    eased, _ = _ramped(_plan(), first)
+    # Sick again on Friday, in the first ramp, and well again the same day.
+    second = _d(day(1, 4), day(1, 4), SICK_MODE)
+    sick = _applied(eased, sick_changes(eased, second, day(1, 4)))
+
+    ramp = ramp_changes(sick, second, (first,), DistanceUnit.MILES, day(1, 4))
+
+    # The days left of the first ramp keep its runs; the runs after it are eased once.
+    changed = sorted(c.before.on for c in ramp.changes if c.before)
+    assert changed[0] > day(1, 8)
+    after = _applied(sick, ramp.changes)
+    runs = [s for s in after.sessions if day(1, 4) < s.on <= day(1, 11)]
+    planned = sum(s.distance_m for s in runs if s.state is SessionState.PLANNED)
+    assert ramp.ramp_m == pytest.approx(planned)
+    assert planned <= 0.7 * ramp.level_m
+
+
 def test_with_no_open_run_or_no_week_before_the_ramp_is_plain() -> None:
     plan = _plan()
     ended = _d(day(2, 6), day(2, 6), SICK_MODE)

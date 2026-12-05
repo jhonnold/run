@@ -141,11 +141,14 @@ def ramp_changes(  # noqa: PLR0913 - the ramp reads each of them
     Each open run there, planned with no link and not a race nor on a day of the `others`
     disruptions, is scaled by one share: at most `SICK_RAMP_SHARE`, and so that the runs add up
     to at most that share of the week before the entry (`ramp_level`), less the races of those
-    days and the runs before `keep_until`, which all stay as they are. Each distance is floored
-    to 0.1 of the unit, and a run that floors to 0 is skipped. A hard session becomes an easy run.
-    A long run stays a long run, shorter. With no open run there is no change."""
+    days, the runs that the ramp of an earlier sick entry eased and the runs before `keep_until`,
+    which all stay as they are. Each distance is floored to 0.1 of the unit, and a run that floors
+    to 0 is skipped. A hard session becomes an easy run. A long run stays a long run, shorter.
+    With no open run there is no change."""
     runs = ramp_runs(plan.sessions, replace(ended, ends_on=today), others)
-    kept = [s for s in runs if keep_until is not None and s.on < keep_until]
+    kept = [
+        s for s in runs if _ramped(s.on, others) or (keep_until is not None and s.on < keep_until)
+    ]
     runs = [s for s in runs if s not in kept]
     kept_m = sum(s.distance_m for s in kept)
     level, planned = ramp_level(plan, ended), sum(s.distance_m for s in runs)
@@ -178,6 +181,16 @@ def ramp_changes(  # noqa: PLR0913 - the ramp reads each of them
         if isinstance(c.after, RunSession) and c.after.state is SessionState.PLANNED
     )
     return Ramp(tuple(pairs), level, ramp_m + kept_m)
+
+
+def _ramped(on: date, others: Sequence[Disruption]) -> bool:
+    """Whether the day is in the ramp of an earlier sick entry: its runs are eased already."""
+    return any(
+        o.ends_on < on <= last
+        for o in others
+        if o.mode is DisruptionMode.SICK and not o.still_open
+        if o.ends_on is not None and (last := eased_until(o)) is not None
+    )
 
 
 def ramp_reason(ended: Disruption, ramp: Ramp) -> str:
