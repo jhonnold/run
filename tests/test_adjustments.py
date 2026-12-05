@@ -1483,6 +1483,26 @@ def test_a_minor_new_proposal_after_a_reject_applies_at_once() -> None:
     assert change.after in adjust.plans.plans[0].sessions
 
 
+@pytest.mark.parametrize(
+    ("meanwhile", "reason"),
+    [
+        pytest.param(_replaced, REPLACED, id="another plan"),
+        pytest.param(_past, EXPIRED, id="first day passed"),
+    ],
+)
+def test_a_reject_of_a_proposal_that_can_no_longer_apply_starts_nothing(
+    meanwhile: Callable[[Adjust], None], reason: str
+) -> None:
+    adjust, row = _waiting(MOVE_AND_HOLD, HOLD)
+    meanwhile(adjust)
+
+    with pytest.raises(ProposalNotAppliedError, match=reason):
+        adjust.manager.reject(row.id, "Less")
+
+    assert adjust.store.list() == (replace(row, status=AdjustmentStatus.FAILED, reason=reason),)
+    assert len(adjust.proposer.requests) == 1
+
+
 def test_a_note_cannot_make_a_change_that_code_refuses() -> None:
     longer = AdjustmentProposal((), "As asked.", (SessionEdit(3, 16e3 + 20 * MILE_M),))
     adjust, row = _waiting(HOLD, longer, longer, longer)

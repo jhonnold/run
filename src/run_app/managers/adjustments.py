@@ -293,9 +293,22 @@ class AdjustmentManager:
         proposal that reads it: run `propose_again` with the follow-up id. Each note starts one,
         so a double submit starts one. It does not wait for a check.
 
-        Raise `AdjustmentNotFoundError`, `AdjustmentNotWaitingError`, or `InvalidNoteError` for
-        a note over `NOTE_MAX` characters."""
-        follow_up_id = self._store.reject(adjustment_id, clean_note(note), self._now())
+        Raise `AdjustmentNotFoundError`, `AdjustmentNotWaitingError`, `InvalidNoteError` for
+        a note over `NOTE_MAX` characters, or `ProposalNotAppliedError`, as `approve`, when
+        another plan is active or the first changed day has come: then the proposal ends as
+        failed and no new one starts."""
+        cleaned = clean_note(note)
+        row = self._store.get(adjustment_id)
+        if row is None:
+            raise AdjustmentNotFoundError
+        if row.status is not AdjustmentStatus.WAITING:
+            raise AdjustmentNotWaitingError
+        plan = self._plans.active()
+        if plan is None or plan.id != row.plan_id:
+            self._refuse(row, REPLACED)
+        if first_changed_day(row) <= self._local_now().date():
+            self._refuse(row, EXPIRED)
+        follow_up_id = self._store.reject(adjustment_id, cleaned, self._now())
         rejected = self._store.get(adjustment_id)
         if rejected is None:
             raise AdjustmentNotFoundError
