@@ -105,13 +105,15 @@ class GeneratedProposer:
         broken = max(last, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
         races = event.tune_ups
+        # The day before the event is easy too, as before a tune-up race.
+        easy_before = (*races, TuneUpRace(event.name, 0, event.run_on))
         sessions = [
             s
             for week in weeks[:last]
             for s in (
                 _event_week(request, week, event)
                 if week.number == request.weeks
-                else _sessions(request, week, races)
+                else _sessions(request, week, easy_before)
             )
         ]
         hard_or_long = {s.on for s in sessions if s.run_type != RunType.EASY}

@@ -296,6 +296,7 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
     assert "Tune-up race" not in maintenance_system_prompt()
     assert "Event week: give runs only before the event day, and no long run" in prompt
     assert "Give no lifting session on or after the event day." in prompt
+    assert "Give no hard run in the 1 day before the event." in prompt
     assert "legs and core first, a small amount of upper body" in prompt
 
 

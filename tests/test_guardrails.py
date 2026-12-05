@@ -513,6 +513,11 @@ def _easy_runs(*runs: tuple[int, float]) -> Callable[[Proposal], Proposal]:
     return change
 
 
+def _hard_thursday(proposal: Proposal) -> Proposal:
+    """An easy run on Tuesday and intervals on Thursday, 3 days before the event."""
+    return _with(_easy_runs((1, 2))(proposal), run(day(16, 3), RunType.INTERVAL, 2))
+
+
 def _saturday_event(context: GuardrailContext) -> GuardrailContext:
     return replace(context, event=replace(HALF, run_on=day(16, 5)))
 
@@ -529,6 +534,10 @@ EVENT_WEEK_BREAKERS: dict[Guardrail, list[Breaker]] = {
     ],
     # Runs of 6.9 mi and the 13.1 mi event are 111% of the 18 mi of week 16.
     Guardrail.VOLUME_MATCH: [_plan(_easy_runs((1, 3.45), (3, 3.45)))],
+    # A 3 mi long run on Thursday: the event is the long run of its week.
+    Guardrail.LONG_RUN_DAY: [_plan(lambda p: _with(p, run(day(16, 3), RunType.LONG, 3)))],
+    # 1.5 mi of intervals on Saturday, the day before the event.
+    Guardrail.HARD_DAYS: [_plan(lambda p: _with(p, run(day(16, 5), RunType.INTERVAL, 1.5)))],
 }
 """Each adds a session to the event week of the design plan, in its detail window."""
 
@@ -653,6 +662,8 @@ def test_the_detail_window_ends_at_the_week_that_the_plan_stores() -> None:
         pytest.param(_easy_runs((1, 3), (3, 2)), 18, id="runs before the event"),
         # 14.1 of 18 mi with the event, 22% under: there is no lower bound.
         pytest.param(_easy_runs((2, 1)), 18, id="under"),
+        # Intervals on Thursday, 3 days before the event.
+        pytest.param(_hard_thursday, 18, id="a hard run 3 days before"),
         # A light event week of 11 mi that the event alone passes.
         pytest.param(_easy_runs(), 11, id="the event over the volume"),
     ],

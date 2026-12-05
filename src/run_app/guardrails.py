@@ -141,6 +141,19 @@ def _hard_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailF
                 )
             )
         previous = day
+    event = context.event
+    if event is not None and _event_week(context) in _window(context):
+        # The goal event, as a tune-up race, has no hard session in the days before it.
+        failures.extend(
+            GuardrailFailure(
+                Guardrail.HARD_DAYS,
+                f"A hard session on {s.on.strftime('%A')} {s.on}, before the event {event.name} "
+                f"on {event.run_on}.",
+                week_of(context.starts_on, s.on),
+            )
+            for s in proposal.sessions
+            if s.run_type in HARD_RUNS and 0 < (event.run_on - s.on).days <= TUNE_UP_EASY_DAYS
+        )
     return failures
 
 
@@ -428,16 +441,30 @@ def _lifting_days(proposal: Proposal, context: GuardrailContext) -> list[Guardra
 
 
 def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """A week with a tune-up race may have no long run. The event is the long run of its week."""
+    """A week with a tune-up race may have no long run. The event is the long run of its week,
+    which has no long run session."""
     day = context.template.long_run_day
     event_week = _event_week(context)
-    return [
+    weeks = _sessions_by_week(proposal, context)
+    failures: list[GuardrailFailure] = []
+    if event_week in _window(context) and any(
+        s.run_type == RunType.LONG for s in weeks.get(event_week or 0, [])
+    ):
+        failures.append(
+            GuardrailFailure(
+                Guardrail.LONG_RUN_DAY,
+                f"Week {event_week} is the event week: the event is its long run, so it has no "
+                "long run session.",
+                event_week,
+            )
+        )
+    return failures + [
         GuardrailFailure(
             Guardrail.LONG_RUN_DAY,
             f"Week {number} must have one long run, on {day.capitalize()}.",
             number,
         )
-        for number, sessions in sorted(_sessions_by_week(proposal, context).items())
+        for number, sessions in sorted(weeks.items())
         if number in _window(context)
         and number != event_week
         and (longs := [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG]) != [day]

@@ -1007,16 +1007,26 @@ def test_the_generated_proposal_passes_and_its_first_retry_try_breaks_one_long_r
             switched = rebuilt
 
 
+SUNDAY_HARD = replace(
+    TEMPLATE,
+    run_days=frozenset({Weekday.WEDNESDAY, Weekday.SATURDAY, Weekday.SUNDAY}),
+    long_run_day=Weekday.SATURDAY,
+)
+"""A template whose threshold run falls on Sunday, the day before a Monday event."""
+
+
 @pytest.mark.parametrize("retry", [False, True], ids=["fake", "fake-retry"])
 @pytest.mark.parametrize(
     "weekday", [Weekday.SUNDAY, Weekday.SATURDAY, Weekday.TUESDAY, Weekday.MONDAY]
 )
 @pytest.mark.parametrize("distance_m", [5000, HALF.distance_m])
+@pytest.mark.parametrize("template", [TEMPLATE, SUNDAY_HARD], ids=["template", "sunday-hard"])
 def test_the_generated_event_week_in_the_detail_window_passes(
-    distance_m: float, weekday: Weekday, *, retry: bool
+    distance_m: float, weekday: Weekday, template: WeeklyTemplate, *, retry: bool
 ) -> None:
     """A 4-week plan whose detail window runs to the event week: easy runs before the event
-    day only, with one run day before it on Wednesday, or none on Monday or Tuesday."""
+    day only, with one run day before it on Wednesday, or none on Monday or Tuesday. No long run
+    in the event week, and no hard run on the day before the event."""
     run_on = STARTS_ON + timedelta(weeks=3, days=list(Weekday).index(weekday))
     event = Event("Race", distance_m, run_on, 3600)
     baseline = BaselineValues(24 * MILE_M, 5, 10 * MILE_M, 372.8)
@@ -1028,14 +1038,14 @@ def test_the_generated_event_week_in_the_detail_window_passes(
         DistanceUnit.MILES,
         baseline,
         ZONES,
-        TEMPLATE,
+        template,
         exercises=exercises,
         detail_through=4,
     )
     context = GuardrailContext(
         event,
         STARTS_ON,
-        TEMPLATE,
+        template,
         baseline.weekly_distance_m,
         ZONES,
         frozenset(e.key for e in exercises),
@@ -1050,6 +1060,9 @@ def test_the_generated_event_week_in_the_detail_window_passes(
     assert {s.run_type for s in proposal.sessions if week_of(STARTS_ON, s.on) == 4} <= {
         RunType.EASY
     }
+    assert not [
+        s for s in proposal.sessions if s.run_type in HARD_RUNS and (run_on - s.on).days == 1
+    ]
 
 
 def _check_edited(request: ProposalRequest) -> None:

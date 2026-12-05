@@ -490,10 +490,10 @@ each of them has sessions.
 - Volume match: the sessions of a week add up to its volume, ±{_percent(VOLUME_MATCH)}. Its long \
 run session is its skeleton long run, ±{_percent(LONG_RUN_MATCH)}. The sets of its lifting \
 sessions add up to its lift_sets, ±{_percent(VOLUME_MATCH)}.
-- Event week: give runs only before the event day, and no long run; the event counts as the long \
-run and in the week's volume, so its runs and the event add up to at most its volume, \
-+{_percent(VOLUME_MATCH)}. Give no lifting session on or after the event day. The event week may \
-have no session.
+- Event week: give runs only before the event day, and no long run session; the event counts as \
+the long run and in the week's volume, so its runs and the event add up to at most its volume, \
++{_percent(VOLUME_MATCH)}. Give no hard run in the {TUNE_UP_EASY_DAYS} day before the event. Give \
+no lifting session on or after the event day. The event week may have no session.
 
 The long run of the event week is the event itself."""
 
