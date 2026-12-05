@@ -373,7 +373,7 @@ function TriggerLimitsCard({
     ["Sessions that count", `the last ${String(limits.lookbackDays)} days`],
     [
       `Disruption of ${String(limits.disruptionProposalMinDays)} days or more`,
-      `Claude proposes the weeks near it (${String(limits.disruptionNearbyWeeks)} week each side)`,
+      `Claude proposes the weeks near it (${String(limits.disruptionNearbyWeeks)} week${limits.disruptionNearbyWeeks === 1 ? "" : "s"} each side)`,
     ],
   ];
   return (

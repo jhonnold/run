@@ -5629,6 +5629,26 @@ describe("Adjustments", () => {
     ]);
   });
 
+  it("says weeks for more than one week near a disruption", async () => {
+    const limits = { ...TRIGGER_LIMITS, disruptionNearbyWeeks: 2 };
+    renderAt("/adjustments", {
+      adjustments: () =>
+        Promise.resolve({
+          adjustments: [],
+          calls7Days: 3,
+          limits,
+          jobOn: true,
+        }),
+    });
+
+    const card = await screen.findByRole("region", { name: "Trigger limits" });
+    expect(
+      within(card).getByText(
+        "Claude proposes the weeks near it (2 weeks each side)",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("says when no trigger has fired yet", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
 
