@@ -4,7 +4,7 @@ enter the detail window of an event plan, and the roll of a maintenance plan.
 Times are naive local time, as `datetime.now()` gives them.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 
@@ -23,6 +23,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionState,
+    Weekday,
     WeeklyTemplate,
 )
 from run_app.plan import (
@@ -172,6 +173,43 @@ def _longest_m(session: RunSession, template: WeeklyTemplate, zones: PaceZones) 
     return minutes * 60 / slow * 1000
 
 
+_WEEKDAYS = tuple(Weekday)
+
+
+def _free(on: date, days: Collection[Weekday], taken: Collection[date]) -> date | None:
+    """The first of `days`, in week order, in the week of `on` that is not in `taken`."""
+    monday = on - timedelta(days=on.weekday())
+    week = (monday + timedelta(days=index) for index, day in enumerate(_WEEKDAYS) if day in days)
+    return next((day for day in week if day not in taken), None)
+
+
+def _run_on_template(
+    run: RunSession, runs: Sequence[RunSession], template: WeeklyTemplate
+) -> RunSession:
+    """A copy of a run that the runner moved by hand, back on the weekly template: a long run on
+    the long run day, any other run on the first run day that is not the long run day. It stays
+    when no such day is free of runs."""
+    weekday = _WEEKDAYS[run.on.weekday()]
+    long = run.run_type is RunType.LONG
+    if run.run_type is RunType.RACE or (
+        weekday == template.long_run_day if long else weekday in template.run_days
+    ):
+        return run
+    days = {template.long_run_day} if long else template.run_days - {template.long_run_day}
+    on = _free(run.on, days, {other.on for other in runs})
+    return run if on is None else replace(run, on=on)
+
+
+def _lift_on_template(
+    lift: LiftingSession, lifts: Sequence[LiftingSession], template: WeeklyTemplate
+) -> LiftingSession:
+    """A copy of a lift that the runner moved by hand, back on the first free lifting day."""
+    if _WEEKDAYS[lift.on.weekday()] in template.lifting_days:
+        return lift
+    on = _free(lift.on, template.lifting_days, {other.on for other in lifts})
+    return lift if on is None else replace(lift, on=on)
+
+
 def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrails
     proposal: Proposal,
     starts_on: date,
@@ -180,12 +218,14 @@ def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrai
     target_m: float,
     template: WeeklyTemplate,
     zones: PaceZones,
+    moved: Collection[int] = (),
 ) -> Proposal:
     """The week after the last week of `proposal`, a plan from `starts_on`: a copy of the last
     week 7 days later, planned, with no link, mark or id. Every run grows or shrinks by the same
     share, the aim of the new week from `weekly_aims` over the last week's volume, so that the
     long run share and the light quality share stay. The share is lower when a run would pass
-    its session length: the week then falls short of its aim."""
+    its session length: the week then falls short of its aim. The copy of a session whose id is
+    in `moved`, one that the runner moved by hand, goes back to the days of the template."""
     last = max(proposal.weeks, key=lambda week: week.number)
     number = last.number + 1
     volumes = [(week.number, week.volume_m) for week in proposal.weeks]
@@ -202,22 +242,35 @@ def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrai
             *(_longest_m(s, template, zones) / s.distance_m for s in sources if s.distance_m > 0),
         ]
     )
-    runs = tuple(
+    runs = [
         RunSession(s.on + week, s.run_type, s.distance_m * scale, s.pace_zone, s.description)
         for s in sources
-    )
-    lifts = tuple(
+    ]
+    for index, source in enumerate(sources):
+        if source.id in moved:
+            runs[index] = _run_on_template(runs[index], runs, template)
+    lift_sources = [lift for lift in proposal.lifts if copied(lift.on)]
+    lifts = [
         LiftingSession(lift.on + week, lift.exercises, lift.description, profile=lift.profile)
-        for lift in proposal.lifts
-        if copied(lift.on)
-    )
-    return Proposal(maintenance_weeks(starts_on, (number,), runs, lifts), runs, lifts)
+        for lift in lift_sources
+    ]
+    for index, source in enumerate(lift_sources):
+        if source.id in moved:
+            lifts[index] = _lift_on_template(lifts[index], lifts, template)
+    return Proposal(maintenance_weeks(starts_on, (number,), runs, lifts), tuple(runs), tuple(lifts))
 
 
-def rolled(plan: Plan, by: int, template: WeeklyTemplate, zones: PaceZones) -> RolledPlan | None:
+def rolled(
+    plan: Plan,
+    by: int,
+    template: WeeklyTemplate,
+    zones: PaceZones,
+    moved: Collection[int] = (),
+) -> RolledPlan | None:
     """The maintenance plan from week `by` + 1: it drops the `by` weeks before, keeps the rest,
-    and adds `by` weeks with `next_week`, so that it holds 4 weeks again. None when no week is
-    left to keep, or with no weekly volume target."""
+    and adds `by` weeks with `next_week`, so that it holds 4 weeks again. `moved` holds the ids
+    of the sessions that the runner moved by hand. None when no week is left to keep, or with no
+    weekly volume target."""
     target = plan.weekly_target_m
     if by >= MAINTENANCE_WEEKS or target is None:
         return None
@@ -228,7 +281,13 @@ def rolled(plan: Plan, by: int, template: WeeklyTemplate, zones: PaceZones) -> R
     weeks, added = kept, Proposal((), ())
     for _ in range(by):
         week = next_week(
-            weeks, starts_on, baseline_m=baseline_m, target_m=target, template=template, zones=zones
+            weeks,
+            starts_on,
+            baseline_m=baseline_m,
+            target_m=target,
+            template=template,
+            zones=zones,
+            moved=moved,
         )
         weeks, added = merged(weeks, week), merged(added, week)
     return RolledPlan(starts_on, baseline_m, kept, added)
