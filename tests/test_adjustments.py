@@ -2392,9 +2392,13 @@ def _cancelled_during(*answers: AdjustmentProposal) -> tuple[Adjust, Adjustment]
 
 @pytest.mark.parametrize("answer", [VALID, HOLD], ids=["minor", "major"])
 def test_a_request_cancelled_during_the_call_changes_nothing_and_the_call_counts(
-    answer: AdjustmentProposal,
+    answer: AdjustmentProposal, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     adjust, row = _cancelled_during(answer)
+
+    # A cancel is not an error: the discarded answer logs nothing.
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
     assert (row.status, row.reason, row.tries, row.changes) == (
         AdjustmentStatus.CANCELLED,
