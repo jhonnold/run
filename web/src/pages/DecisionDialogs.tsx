@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 
 import type { Adjustment, RejectOutcome } from "../api";
@@ -14,17 +14,23 @@ function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : "Unknown error.";
 }
 
-/** Escape closes the dialog, unless `close` does nothing while it saves. */
+/** Escape closes the dialog, unless `close` does nothing while it saves. One listener calls
+ * the `close` of the latest render, so an Escape pressed just after a commit, before the
+ * effects run, still reaches it. */
 export function useEscape(close: () => void): void {
+  const latest = useRef(close);
+  useLayoutEffect(() => {
+    latest.current = close;
+  });
   useEffect(() => {
     function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") close();
+      if (key.key === "Escape") latest.current();
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => {
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [close]);
+  }, []);
 }
 
 interface FrameProps {

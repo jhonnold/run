@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,7 @@ import {
   ActivitiesError,
   AdjustmentsError,
   DecisionError,
+  DisruptionError,
   GarminError,
   PaceZonesError,
   PlansError,
@@ -36,6 +37,9 @@ import type {
   ClaudeClient,
   ClaudeStatus,
   CurrentFitness,
+  Disruption,
+  DisruptionLimits,
+  DisruptionsClient,
   ExerciseChoice,
   GarminClient,
   GarminConnection,
@@ -85,8 +89,11 @@ import { KG_PER_LB, METERS_PER_MILE, parseDuration } from "./format";
 import { HevyError } from "./hevyApi";
 import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
+import { SettingsProvider } from "./settings";
 import { SyncProvider, useSync } from "./sync";
 import { WaitingProvider, useWaiting } from "./waiting";
+import { useEscape } from "./pages/DecisionDialogs";
+import { DisruptionDialog } from "./pages/DisruptionDialog";
 import { isoDate, weekStart } from "./weeks";
 
 const NOT_CONNECTED: GarminConnection = {
@@ -962,6 +969,47 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
     undone,
     asked,
     cancelled,
+  };
+}
+
+const DISRUPTION_LIMITS: DisruptionLimits = {
+  maxDays: 28,
+  maxAheadDays: 365,
+  reasonMax: 60,
+  reducedRunMaxMin: 30,
+  proposalMinDays: 4,
+  nearbyWeeks: 1,
+};
+
+/** Travel, reduced, from Mon Dec 14 to Fri Dec 18, with nothing changed yet. */
+const TRAVEL: Disruption = {
+  id: 7,
+  startsOn: "2026-12-14",
+  endsOn: "2026-12-18",
+  mode: "reduced",
+  reason: "Travel",
+  revision: 1,
+  days: 5,
+  state: "upcoming",
+  shortened: 0,
+  skipped: 0,
+  proposal: null,
+};
+
+/** A disruptions client that saves every draft. Tests replace the calls they check. */
+function disruptionsWith(
+  disruptions: Disruption[] = [],
+  calls: Partial<DisruptionsClient> = {},
+): DisruptionsClient {
+  const saved = { id: 7, revision: 1, ruleRowId: 30, proposalId: null };
+  return {
+    list: () => Promise.resolve({ disruptions, limits: DISRUPTION_LIMITS }),
+    preview: () =>
+      Promise.resolve({ changes: [], kept: [], proposes: false, empty: true }),
+    add: () => Promise.resolve(saved),
+    edit: () => Promise.resolve(saved),
+    remove: () => Promise.resolve({ restored: 0, kept: 0 }),
+    ...calls,
   };
 }
 
@@ -2965,11 +3013,6 @@ describe("a move by hand", () => {
     expect(screen.queryByRole("status")).toBeNull();
     // A refusal may come from a plan that changed since the page loaded.
     expect(loads).toBe(2);
-    // Escape takes effect once the refusal has settled: `useEscape` swaps its handler in a
-    // passive effect, after the alert shows.
-    await act(async () => {
-      await Promise.resolve();
-    });
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -10033,5 +10076,165 @@ describe("a recovery block", () => {
       screen.queryByRole("region", { name: "Lifting session" }),
     ).toBeNull();
     expect(screen.queryByText(/Lifting session|Hevy/)).toBeNull();
+  });
+});
+
+describe("Escape in a dialog", () => {
+  it("reaches the close of the latest render, even before the effects run", () => {
+    const closed: string[] = [];
+    function Probe(): ReactElement {
+      const [saving, setSaving] = useState(true);
+      useEscape(() => {
+        closed.push(saving ? "while saving" : "after saving");
+      });
+      // Escape right after the commit that ends the save, before the passive effects.
+      useLayoutEffect(() => {
+        if (!saving) {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape" }),
+          );
+        }
+      }, [saving]);
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            setSaving(false);
+          }}
+        >
+          Done
+        </button>
+      );
+    }
+    render(<Probe />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(closed).toEqual(["after saving"]);
+  });
+});
+
+describe("Disruption dialog", () => {
+  function renderDialog(
+    client: DisruptionsClient,
+    editing: Disruption | null = null,
+  ): { onClose: () => void; onSaved: () => void } {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    render(
+      <SettingsProvider client={settingsWith()}>
+        <SyncProvider client={syncWith(NEVER_SYNCED)} clock={() => NOW}>
+          <DisruptionDialog
+            client={client}
+            limits={DISRUPTION_LIMITS}
+            editing={editing}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
+        </SyncProvider>
+      </SettingsProvider>,
+    );
+    return { onClose, onSaved };
+  }
+
+  function enter(label: string, value: string): void {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+
+  it("does not save an end date before the start date, and then adds the disruption", async () => {
+    const add = vi.fn(() =>
+      Promise.resolve({ id: 7, revision: 1, ruleRowId: 30, proposalId: 31 }),
+    );
+    const { onSaved } = renderDialog(disruptionsWith([], { add }));
+    const dialog = screen.getByRole("dialog", { name: "Add a disruption" });
+    const save = within(dialog).getByRole("button", { name: "Add disruption" });
+
+    enter("From", "2026-12-14");
+    enter("To", "2026-12-13");
+    enter("Reason", "Travel");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "The end date is before the start date.",
+    );
+    expect(screen.getByLabelText("To")).toHaveAttribute("aria-invalid", "true");
+    expect(save).toBeDisabled();
+    expect(within(dialog).getByText("6 of 60 characters")).toBeVisible();
+    expect(
+      within(dialog).getByRole("radio", { name: /Reduced \(default\)/ }),
+    ).toBeChecked();
+    expect(
+      within(dialog).getByText(
+        "No lifting. Each run becomes an easy run of at most 30 minutes.",
+      ),
+    ).toBeVisible();
+
+    enter("To", "2026-12-18");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledWith({
+        id: 7,
+        revision: 1,
+        ruleRowId: 30,
+        proposalId: 31,
+      });
+    });
+    expect(add).toHaveBeenCalledWith({
+      startsOn: "2026-12-14",
+      endsOn: "2026-12-18",
+      mode: "reduced",
+      reason: "Travel",
+    });
+  });
+
+  it("shows the refusal of the server, stays open while it saves, and then closes with Escape", async () => {
+    const sentence = "This range overlaps the disruption of Dec 13 to Dec 14.";
+    let refuse: (reason: Error) => void = () => undefined;
+    const add = vi.fn(
+      () =>
+        new Promise<never>((_, reject) => {
+          refuse = reject;
+        }),
+    );
+    const { onClose } = renderDialog(disruptionsWith([], { add }));
+    enter("From", "2026-12-14");
+    enter("To", "2026-12-18");
+    enter("Reason", "Travel");
+    fireEvent.click(screen.getByRole("button", { name: "Add disruption" }));
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    refuse(new DisruptionError(sentence));
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("edits a started disruption: its start date stays, and the mode and end change", async () => {
+    const edit = vi.fn(() =>
+      Promise.resolve({ id: 7, revision: 2, ruleRowId: 32, proposalId: null }),
+    );
+    renderDialog(disruptionsWith([], { edit }), {
+      ...TRAVEL,
+      startsOn: "2026-11-27",
+      state: "current",
+    });
+    const dialog = screen.getByRole("dialog", { name: "Edit the disruption" });
+
+    expect(screen.getByLabelText("From")).toBeDisabled();
+    expect(screen.getByLabelText("Reason")).toHaveValue("Travel");
+    enter("To", "2026-12-01");
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Off/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(edit).toHaveBeenCalledWith(7, {
+        startsOn: "2026-11-27",
+        endsOn: "2026-12-01",
+        mode: "off",
+        reason: "Travel",
+      });
+    });
   });
 });
