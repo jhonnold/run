@@ -6,8 +6,9 @@ from typing import Protocol
 from run_app.adjustments import added_failures, change_possible, movable_sessions, run_clash
 from run_app.disruptions import (
     ENDED,
-    SICK,
+    as_of,
     check_draft,
+    disrupted_day,
     kept_in_range,
     nearby,
     planned_again,
@@ -47,6 +48,7 @@ RESTORE_RUN_ON_RUN = "A run would go back to {day}, which has another run now. N
 BREAKS = "The disruption would break {rule}{week}. Nothing changed."
 RESTORE_BREAKS = "Putting the sessions back would break {rule}{week}. Nothing changed."
 HAS_STARTED = "This disruption has started. Move its end date to end it early."
+SICK_ENTRY = "Mark well again from the sick entry."
 
 
 @dataclass(frozen=True)
@@ -203,7 +205,7 @@ class DisruptionManager:
         restored, kept = restore_changes(
             plan, rows, stored, today, rolled_from=self._rolled_from(plan)
         )
-        others = [d for d in self._store.disruptions() if d.id != disruption_id]
+        others = as_of([d for d in self._store.disruptions() if d.id != disruption_id], today)
         _no_run_on_run(plan, restored)
         self._check(plan, zones, restored, others, RESTORE_BREAKS, own=None)
         try:
@@ -219,7 +221,7 @@ class DisruptionManager:
         if stored is None:
             raise DisruptionNotFoundError
         if not by_hand(stored):
-            raise DisruptionRefusedError(SICK)
+            raise DisruptionRefusedError(SICK_ENTRY)
         return stored
 
     def _save(self, r: _Ruled) -> SavedDisruption:
@@ -253,7 +255,9 @@ class DisruptionManager:
         if plan is None or not proposes(disruption) or plan.kind is PlanKind.RECOVERY:
             return False
         today = self._today()
-        ranges = (*(d for d in self._store.disruptions() if d.id != disruption.id), disruption)
+        ranges = as_of(
+            (*(d for d in self._store.disruptions() if d.id != disruption.id), disruption), today
+        )
         movable = nearby(movable_sessions(plan, today, None), disruption, ranges)
         return change_possible(movable, today)
 
@@ -296,6 +300,15 @@ class DisruptionManager:
             from_day = max(today, editing.starts_on)
             rolled_from = self._rolled_from(plan)
             restored, _ = restore_changes(plan, rows, editing, from_day, rolled_from=rolled_from)
+            # A session that a sick entry skipped today stays skipped: the sick entry wins.
+            sick = [d for d in as_of(others, today) if d.mode is DisruptionMode.SICK]
+            restored = tuple(
+                c
+                for c in restored
+                if c.before is None
+                or c.before.state is not SessionState.SKIPPED
+                or not disrupted_day(c.before.on, sick)
+            )
             # The changes of the past days still hold: the new rule row logs them again, and
             # nothing writes them, so a session linked or missed since stays as it is.
             changes = (c for row in rows for c in row.changes)
@@ -312,7 +325,7 @@ class DisruptionManager:
             if s != now[s.id]
         )
         _no_run_on_run(plan, writes)
-        self._check(plan, zones, writes, others, BREAKS, own=cleaned)
+        self._check(plan, zones, writes, as_of(others, today), BREAKS, own=cleaned)
         kept = kept_in_range(base, cleaned, today)
         return _Ruled(plan, cleaned, moved, final, writes, logged, kept)
 

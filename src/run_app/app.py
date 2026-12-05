@@ -24,6 +24,7 @@ from run_app.adapters.db import (
     SqlResultStore,
     SqlSchemaProbe,
     SqlSettingsStore,
+    SqlSickStore,
     SqlSyncLog,
     SqlWeeklyReviewStore,
     create_db_engine,
@@ -72,12 +73,13 @@ from run_app.managers.hevy import HevyManager
 from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import PlanManager
+from run_app.managers.plans import HardInputs, PlanManager
 from run_app.managers.poller import (
     adjust_plan,
     advance_plans,
     link_once,
     link_sessions,
+    link_tick,
     poll_each,
     poll_garmin,
     poll_hevy,
@@ -87,6 +89,7 @@ from run_app.managers.predictions import PredictionManager
 from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
+from run_app.managers.sick import SickManager
 from run_app.managers.sync import SyncManager
 from run_app.managers.weekly_review import WeeklyReviewManager
 
@@ -147,7 +150,7 @@ def _adjustment_manager(
         calls=builds,
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
-        disruptions=SqlDisruptionStore(engine),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
     )
     manager.abandon_running()
     return manager
@@ -176,7 +179,7 @@ def _weekly_review_manager(  # noqa: PLR0913 - a review reads from each of them
         restart=plans,
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
-        disruptions=SqlDisruptionStore(engine),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
     )
 
 
@@ -222,7 +225,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
-        disruptions=SqlDisruptionStore(engine),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
@@ -235,13 +238,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         maintenance=plan_manager,
         today=date.today,
         now=now,
-        disruptions=SqlDisruptionStore(engine),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
     )
     app.state.recovery_manager = recovery_manager
     app.state.disruption_manager = DisruptionManager(
         SqlDisruptionStore(engine),
         SqlPlanStore(engine),
         builds=builds,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        today=date.today,
+        now=now,
+    )
+    app.state.sick_manager = sick_manager = SickManager(
+        SqlSickStore(engine),
+        SqlPlanStore(engine),
         zones=pace_zone_manager,
         settings=settings_manager,
         today=date.today,
@@ -254,7 +265,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
-        disruptions=SqlDisruptionStore(engine),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
     )
     review_manager = ReviewManager(
         activities,
@@ -273,7 +284,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         activities,
         today=date.today,
         now=now,
-        disruptions=SqlDisruptionStore(engine),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
     )
     app.state.link_manager = link_manager
     sync_manager = SyncManager(
@@ -327,11 +338,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         if minutes > 0
         else None
     )
-    # The first link runs before the app answers, so that downtime is caught up at once.
+    # The first link runs before the app answers, so that downtime is caught up at once. Each
+    # tick skips the sick days first, so that none becomes missed.
     linker = None
     if config.link_job():
-        link_once(link_manager.link)
-        linker = asyncio.create_task(link_sessions(link_manager.link))
+        tick = link_tick(sick_manager.skip_days, link_manager.link)
+        link_once(tick)
+        linker = asyncio.create_task(link_sessions(tick))
     hevy_sender = (
         asyncio.create_task(poll_hevy(hevy_manager.send, seconds=config.hevy_send_seconds()))
         if config.hevy_send()

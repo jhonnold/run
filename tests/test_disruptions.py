@@ -39,6 +39,7 @@ from run_app.managers.disruptions import (
     HAS_STARTED,
     NO_ZONES,
     PENDING,
+    SICK_ENTRY,
     DisruptionManager,
 )
 from run_app.managers.pace_zones import PaceZoneManager
@@ -834,7 +835,7 @@ def test_a_refused_edit_or_delete_changes_nothing(change: Callable[[Disrupt], No
         disrupt.manager.edit(9, WEEK_1)
     # A sick entry changes from its own entry, never here.
     disrupt.store.rows[2] = replace(OTHER, mode=SICK_MODE)
-    with pytest.raises(DisruptionRefusedError, match=SICK):
+    with pytest.raises(DisruptionRefusedError, match=SICK_ENTRY):
         disrupt.manager.delete(2)
     del disrupt.store.rows[2]
 
@@ -1185,3 +1186,28 @@ def test_a_recovery_block_or_no_plan_has_no_ramp(plans: tuple[Plan, ...]) -> Non
     # A recovery block's sick days are skipped too; with no plan only the entry is stored.
     assert (well.ramp.changes, well.entry.ends_on) == ((), SICK_DAY)
     assert len(sick.log.list()) == len(plans)
+
+
+def test_a_disruption_added_while_sick_reads_the_sick_entry_up_to_today() -> None:
+    disrupt = Disrupt(_plan())
+    # Sick since Wednesday before week 1, and still open.
+    disrupt.store.rows[9] = Disruption(date(2026, 12, 2), None, SICK_MODE, 9)
+
+    preview = disrupt.manager.preview(WEEK_1)
+
+    # Read raw, the open entry would hold every later day: nothing near would be movable.
+    assert (len(preview.changes), preview.proposes) == (7, True)
+
+
+def test_an_edit_while_sick_keeps_today_skipped() -> None:
+    disrupt = Disrupt(_plan())
+    off = replace(WEEK_1, starts_on=day(1, 1), mode=OFF)
+    disrupt.manager.add(off)
+    disrupt.today = day(1, 3)
+    # Sick since today, Thursday: its run, skipped by the off range, stays skipped.
+    disrupt.store.rows[9] = Disruption(day(1, 3), None, SICK_MODE, 9)
+
+    disrupt.manager.edit(1, replace(off, id=1, mode=REDUCED))
+
+    states = {s.on: s.state for s in disrupt.plans.plans[0].sessions if s.on <= day(1, 6)}
+    assert [states[day(1, n)] for n in (3, 5)] == [SessionState.SKIPPED, SessionState.PLANNED]

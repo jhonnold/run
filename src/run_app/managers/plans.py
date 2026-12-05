@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from run_app.baseline import effective_values
-from run_app.disruptions import apply_rules
+from run_app.disruptions import apply_rules, as_of
 from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
@@ -199,6 +199,18 @@ class _NoDisruptions:
 
 NO_DISRUPTIONS: DisruptionSource = _NoDisruptions()
 """The source of a manager that is given no disruptions."""
+
+
+class HardInputs:
+    """The disruptions as every plan change reads them: an open sick entry ends today
+    (`as_of`), so that its later days stay planned until they come. The store keeps it open."""
+
+    def __init__(self, source: DisruptionSource, today: Callable[[], date]) -> None:
+        self._source = source
+        self._today = today
+
+    def disruptions(self) -> tuple[Disruption, ...]:
+        return as_of(self._source.disruptions(), self._today())
 
 
 class PlanManager:

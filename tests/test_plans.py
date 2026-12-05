@@ -24,7 +24,13 @@ from run_app.errors import (
 from run_app.guardrails import check
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import NOT_LOGGED_IN, RESTARTED, UNEXPECTED, PlanManager
+from run_app.managers.plans import (
+    NOT_LOGGED_IN,
+    RESTARTED,
+    UNEXPECTED,
+    HardInputs,
+    PlanManager,
+)
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
@@ -144,7 +150,7 @@ class Setup:
             settings=SettingsManager(settings),
             today=lambda: self.today,
             now=lambda: NOW,
-            disruptions=self.disruptions,
+            disruptions=HardInputs(self.disruptions, lambda: self.today),
         )
 
     def build(self, event: Event = HALF) -> int:
@@ -209,6 +215,13 @@ def test_a_build_over_a_disruption_applies_its_rules_and_approve_checks_them() -
     assert [s.state for s in after if inside(off, s.on)] == [SessionState.SKIPPED] * 2
     assert [replace(s, state=SessionState.PLANNED) for s in after] == planned
     assert setup.manager.approve(pending.id).state is PlanState.ACTIVE
+    # An open sick entry holds the days up to today only: the plan's days stay planned.
+    sick = Setup(design_plan())
+    sick.disruptions.rows[2] = Disruption(date(2026, 12, 3), None, DisruptionMode.SICK, 2)
+    sick.build()
+    built = sick.plans.plans[-1]
+    assert {s.state for s in (*built.sessions, *built.lifts)} == {SessionState.PLANNED}
+    assert sick.manager.approve(built.id).state is PlanState.ACTIVE
     # A plan built before the disruption was saved is refused on approve.
     late = Setup(design_plan())
     late.build()

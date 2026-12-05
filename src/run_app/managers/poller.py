@@ -63,6 +63,20 @@ async def link_sessions(
         await asyncio.to_thread(link_once, link)
 
 
+def link_tick(skip: Callable[[], None], link: Callable[[], None]) -> Callable[[], None]:
+    """A tick of the link job: the sick days first, so that a sick day is skipped before the link
+    could make it missed, then the link. An error of the skip is logged, and the link runs."""
+
+    def tick() -> None:
+        try:
+            skip()
+        except Exception:  # Every error is logged, and the next tick tries again.
+            logger.exception("Skipping the sick days failed")
+        link()
+
+    return tick
+
+
 def link_once(link: Callable[[], None]) -> None:
     """Call `link` and log any error, so that a bug in linking never ends the job or the app."""
     try:

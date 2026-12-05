@@ -30,6 +30,7 @@ from run_app.managers.poller import (
     adjust_plan,
     advance_plans,
     link_sessions,
+    link_tick,
     poll_each,
     poll_garmin,
     poll_hevy,
@@ -343,6 +344,23 @@ def test_the_link_job_keeps_linking_after_any_error() -> None:
 
     assert linker.calls == 2
     assert waits == [LINK_SECONDS] * 3
+
+
+def test_each_link_tick_skips_the_sick_days_first_and_links_after_any_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[str] = []
+
+    def skip() -> None:
+        calls.append("skip")
+        raise KeyError
+
+    tick = link_tick(skip, lambda: calls.append("link"))
+    tick()
+    tick()
+
+    assert calls == ["skip", "link", "skip", "link"]
+    assert "Skipping the sick days failed" in caplog.text
 
 
 @pytest.mark.parametrize("value", ["0", "0.5", "-1", "nan"])
