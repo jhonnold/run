@@ -18,9 +18,10 @@ from run_app.errors import (
     DisruptionOverlapError,
     DisruptionRefusedError,
     InvalidDisruptionError,
+    PlanChangedError,
 )
 from run_app.managers.adjustments import AdjustmentManager
-from run_app.managers.disruptions import DisruptionManager
+from run_app.managers.disruptions import CHANGED, DisruptionManager
 from run_app.models import (
     Disruption,
     DisruptionMode,
@@ -120,6 +121,7 @@ ERRORS = (
     InvalidDisruptionError,
     DisruptionRefusedError,
     DisruptionNotFoundError,
+    PlanChangedError,
     DatabaseUnavailableError,
 )
 
@@ -146,6 +148,8 @@ def _refused(error: Exception) -> HTTPException:
         return HTTPException(status.HTTP_409_CONFLICT, detail=str(error))
     if isinstance(error, DisruptionNotFoundError):
         return HTTPException(status.HTTP_404_NOT_FOUND, detail=NOT_FOUND)
+    if isinstance(error, PlanChangedError):
+        return HTTPException(status.HTTP_409_CONFLICT, detail=CHANGED)
     return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable")
 
 

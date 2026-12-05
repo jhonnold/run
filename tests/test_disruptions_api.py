@@ -9,7 +9,8 @@ from run_app.api.adjustments import adjustment_manager
 from run_app.api.disruptions import disruption_manager
 from run_app.app import build_app
 from run_app.disruptions import END_BEFORE_START
-from run_app.managers.disruptions import PENDING
+from run_app.errors import PlanChangedError
+from run_app.managers.disruptions import CHANGED, PENDING
 from run_app.models import Disruption, DisruptionMode, PlanState
 from tests.plans import active, design_plan
 from tests.test_disruptions import WEEK_1, Disrupt
@@ -170,3 +171,20 @@ def test_a_refused_change_is_a_conflict_with_its_sentence(
     del disrupt.store.rows[2]
     assert client.put("/api/disruptions/9", json=DRAFT).status_code == 404
     assert (disrupt.store.rows, proposals.started) == ({}, [])
+
+
+class _Changed:
+    """A manager that lets the store's `PlanChangedError` through."""
+
+    def delete(self, disruption_id: int) -> None:
+        del disruption_id
+        raise PlanChangedError
+
+
+def test_a_plan_that_changed_under_the_manager_is_a_conflict_not_an_error() -> None:
+    app = build_app()
+    app.dependency_overrides[disruption_manager] = _Changed
+    with TestClient(app) as client:
+        response = client.delete("/api/disruptions/1")
+
+    assert (response.status_code, response.json()) == (409, {"detail": CHANGED})
