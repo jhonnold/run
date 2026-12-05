@@ -522,7 +522,8 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
 
     Raise `PlanChangedError` when a session is gone, or its content is not its stored after any
     more. Raise `InvalidUndoError` when an open session would go back to a day before today,
-    unless it was missed there, or when every session stays."""
+    unless it was missed there, when a run would go back to a day that has another run now, or
+    when every session stays."""
     now = {s.id: s for s in (*plan.sessions, *plan.lifts) if s.id is not None}
     found: list[tuple[PlanSession, PlanSession]] = []
     for change in row.changes:
@@ -548,6 +549,8 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
             changes.append(AdjustedSession(_logged(current), before))
     if not changes:
         raise InvalidUndoError(UndoProblem.NOTHING_LEFT)
+    if run_clash(plan, changes):
+        raise InvalidUndoError(UndoProblem.RUN_ON_RUN)
     undone = follow_weeks(plan, replay(plan, changes, ()))
     stored = {w.number: w for w in row.weeks if w.number not in stays}
 
@@ -560,6 +563,14 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
     weeks = tuple(back(w, f) for w, f in zip(plan.weeks, undone.weeks, strict=True))
     kept = len(found) - len(changes)
     return Undo(tuple(changes), changed_weeks(plan, replace(undone, weeks=weeks)), kept)
+
+
+def run_clash(plan: Plan, changes: Sequence[AdjustedSession]) -> bool:
+    """Whether a run of the changes lands on a day that already has another run of the plan, one
+    that the changes do not move. An undo and an approve check it, as a move does."""
+    ids = {c.after.id for c in changes if c.after is not None}
+    days = {s.on for s in plan.sessions if s.id not in ids}
+    return any(isinstance(c.after, RunSession) and c.after.on in days for c in changes)
 
 
 def _stays(session: PlanSession, today: date) -> bool:
@@ -614,21 +625,22 @@ def moved_plan(plan: Plan, change: AdjustedSession) -> Proposal:
     return replay(plan, (change,), ())
 
 
-def hand_context(context: GuardrailContext, change: AdjustedSession) -> GuardrailContext:
-    """The context of the check of a move by hand: the runner's own choice of day skips the
-    weekly template for that weekday. A run's new weekday becomes a run day, and a long run's the
-    long run day; a lift's new weekday becomes a lifting day. Every other guardrail stays, "one
-    lift a day" too. The check compares the plan before and after in the same context, so the
-    wider template only hides the failures of a session on that weekday."""
-    session = change.after
-    if session is None:
-        return context
-    weekday = DAYS[session.on.weekday()]
+def hand_context(context: GuardrailContext, changes: Sequence[AdjustedSession]) -> GuardrailContext:
+    """The context of the check of a move by hand or an undo: the day of each session after skips
+    the weekly template for its weekday, as the runner chose it or the plan held it. A run's
+    weekday becomes a run day, and a long run's the long run day; a lift's weekday becomes a
+    lifting day. Every other guardrail stays, "one lift a day" too. The check compares the plan
+    before and after in the same context, so the wider template only hides the failures of a
+    session on such a weekday."""
     template = context.template
-    if isinstance(session, LiftingSession):
-        template = replace(template, lifting_days=template.lifting_days | {weekday})
-    else:
-        template = replace(template, run_days=template.run_days | {weekday})
-        if session.run_type is RunType.LONG:
-            template = replace(template, long_run_day=weekday)
+    for session in (c.after for c in changes):
+        if session is None:
+            continue
+        weekday = DAYS[session.on.weekday()]
+        if isinstance(session, LiftingSession):
+            template = replace(template, lifting_days=template.lifting_days | {weekday})
+        else:
+            template = replace(template, run_days=template.run_days | {weekday})
+            if session.run_type is RunType.LONG:
+                template = replace(template, long_run_day=weekday)
     return replace(context, template=template)

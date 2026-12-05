@@ -228,3 +228,7 @@ class InvalidMoveError(Exception):
     def __init__(self, problem: MoveProblem) -> None:
         super().__init__(problem.value)
         self.problem = problem
+
+
+class HandMoveRefusedError(Exception):
+    """The move by hand changed nothing. The message is the plain sentence for the runner."""

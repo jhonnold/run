@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
-from run_app.adjustments import undo_blocker, undoable
+from run_app.adjustments import run_clash, undo_blocker, undoable
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -815,6 +815,8 @@ class FakeAdjustmentStore:
         self.stale_undo = False
         """When set, `undo` raises `PlanChangedError`, as when the plan changed after the checks
         of the manager."""
+        self.approves = 0
+        """The calls of `approve`."""
 
     @property
     def calls(self) -> int:
@@ -944,9 +946,10 @@ class FakeAdjustmentStore:
 
     def approve(self, adjustment_id: int) -> None:
         """Like the database: the stored after, or `PlanChangedError` and nothing written."""
+        self.approves += 1
         row = self._waiting(adjustment_id)
         plan = self._plans.get(row.plan_id)
-        if plan is None or plan.state is not PlanState.ACTIVE:
+        if plan is None or plan.state is not PlanState.ACTIVE or run_clash(plan, row.changes):
             raise PlanChangedError
         after: dict[int, RunSession | LiftingSession] = {}
         for change in row.changes:
@@ -1060,7 +1063,7 @@ class FakeAdjustmentStore:
             raise PlanChangedError
         others = [r for r in self.rows.values() if r.id != target.id]
         waiting = [r for r in others if r.status is AdjustmentStatus.WAITING]
-        if undo_blocker(target, others, waiting) is not None:
+        if undo_blocker(target, others, waiting) is not None or run_clash(plan, undo.changes):
             raise PlanChangedError
         back = _undone_sessions(plan, undo, today)
         weeks = {w.number: w for w in plan.weeks}
@@ -1224,6 +1227,15 @@ class FakeAdjustmentStore:
         )
         self._keys[move_id] = None
         return move_id
+
+
+class FakeStaleMoveStore(FakeAdjustmentStore):
+    """`move` finds the plan changed, as when a session changes after the manager's check and
+    before the store's transaction."""
+
+    def move(self, plan_id: int, change: AdjustedSession, reason: str, at: datetime) -> int:
+        del plan_id, change, reason, at
+        raise PlanChangedError
 
 
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):

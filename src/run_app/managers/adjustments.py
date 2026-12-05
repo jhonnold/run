@@ -13,9 +13,13 @@ from run_app.adjustments import (
     changed_sessions,
     changed_weeks,
     classify,
+    hand_context,
+    hand_move,
     major_rules,
     movable_sessions,
+    moved_plan,
     replay,
+    run_clash,
     undo_blocker,
     undo_of,
     undoable,
@@ -28,6 +32,8 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    HandMoveRefusedError,
+    InvalidMoveError,
     InvalidNoteError,
     InvalidProposalError,
     InvalidRequestError,
@@ -55,6 +61,7 @@ from run_app.models import (
     GuardrailContext,
     GuardrailFailure,
     MajorRule,
+    MoveProblem,
     NoCheck,
     PaceZones,
     Plan,
@@ -103,6 +110,9 @@ UNDO_PROBLEMS = {
     UndoProblem.NOTHING_LEFT: (
         "Each session of this adjustment is done or its day has passed. Nothing changed."
     ),
+    UndoProblem.RUN_ON_RUN: (
+        "A run would go back to a day that has another run now. Nothing changed."
+    ),
 }
 BUSY = "Another request was running, so the note started no new proposal. Ask again when it ends."
 REQUEST_MAX = 300
@@ -115,6 +125,19 @@ NO_CHANGE = "Claude made no change: {reason}"
 CANCELLED_TEXT = "You cancelled the request. Nothing changed."
 NOT_A_REQUEST = "Only a request can be cancelled."
 WAITS = "The proposal waits for your approval. Reject it if you do not want it."
+MOVE_NO_PLAN = "The plan has no session that can move."
+MOVE_HELD = "A waiting proposal holds this session. Approve or reject it first."
+MOVE_STALE = "The plan changed since the page loaded. Nothing changed."
+MOVE_PROBLEMS = {
+    MoveProblem.RACE: "A tune-up race is a fixed session. It cannot move.",
+    MoveProblem.DONE: "Only a planned session can move. A done, missed or skipped one stays.",
+    MoveProblem.PAST_SESSION: "A session before today cannot move.",
+    MoveProblem.PAST_DAY: "A session cannot move to a day before today.",
+    MoveProblem.OTHER_WEEK: "A session can only move to another day of its own week.",
+    MoveProblem.SAME_DAY: "The session is already on that day.",
+    MoveProblem.RUN_ON_RUN: "{day} already has a run.",
+}
+"""The sentence of each refused move by hand. `{day}` is the weekday of the new day."""
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +237,13 @@ class AdjustmentStore(Protocol):
         one transaction, and give its id. Raise `AdjustmentNotFoundError`,
         `AdjustmentNotUndoableError`, or `PlanChangedError`, and write nothing, when a check of
         the undo fails in the transaction."""
+        ...
+
+    def move(self, plan_id: int, change: AdjustedSession, reason: str, at: datetime) -> int:
+        """Move one session by hand and log the move as its own applied minor row, in one
+        transaction, and give its id. Raise `PlanChangedError`, and write nothing, when the plan
+        is not active, the session is not as before, a waiting proposal holds it, or another
+        run is on a run's new day."""
         ...
 
     def list(self) -> tuple[Adjustment, ...]: ...
@@ -339,6 +369,8 @@ class AdjustmentManager:
             after = replay(plan, row.changes, row.weeks)
         except PlanChangedError:
             self._refuse(row, STALE)
+        if run_clash(plan, row.changes):
+            self._refuse(row, STALE)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         failures = added_failures(before, after, self._context(plan, zones))
         if failures:
@@ -379,7 +411,8 @@ class AdjustmentManager:
     def undo(self, adjustment_id: int) -> Adjustment:
         """Put the sessions of an applied or approved adjustment back as they were before it,
         and give the undo's own row. A session done, linked or marked since, or whose day has
-        passed, stays. The guardrails check the result. It calls no Claude and, as `approve`,
+        passed, stays. The guardrails check the result, and the weekly template does not block
+        a day that a session goes back to. It calls no Claude and, as `approve`,
         does not wait for a check: the store's transaction checks again.
 
         Raise `AdjustmentNotFoundError`, `AdjustmentNotUndoableError`, or `UndoRefusedError`
@@ -395,7 +428,9 @@ class AdjustmentManager:
             raise UndoRefusedError(NO_ZONES)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         after = replay(plan, undo.changes, undo.weeks)
-        failures = added_failures(before, after, self._context(plan, zones))
+        # An undo puts back days that the plan held: the weekly template does not block them.
+        context = hand_context(self._context(plan, zones), undo.changes)
+        failures = added_failures(before, after, context)
         if failures:
             raise UndoRefusedError(_undo_breaks(failures[0]))
         try:
@@ -406,6 +441,43 @@ class AdjustmentManager:
         if undone is None:
             raise AdjustmentNotFoundError
         return undone
+
+    def move(self, session_id: int, on: date) -> Adjustment:
+        """Move a run or lift of the active plan by hand to the day `on` of its own week, and
+        give the log's row of the move: "Your change", applied and minor. The runner's choice of
+        day skips the weekly template for that session; every other guardrail checks the result.
+        It calls no Claude and, as `approve`, does not wait for a check: the store's transaction
+        checks again.
+
+        Raise `SessionNotFoundError` when the plan has no such run or lift, or
+        `HandMoveRefusedError` with a sentence for the runner. A refused move changes nothing
+        and logs nothing."""
+        plan = self._plans.active()
+        if plan is None or plan.kind is PlanKind.RECOVERY:
+            raise HandMoveRefusedError(MOVE_NO_PLAN)
+        try:
+            change = hand_move(plan, session_id, on, self._local_now().date())
+        except InvalidMoveError as error:
+            sentence = MOVE_PROBLEMS[error.problem].format(day=f"{on:%A}")
+            raise HandMoveRefusedError(sentence) from None
+        if session_id in self._held(plan):
+            raise HandMoveRefusedError(MOVE_HELD)
+        zones = self._zones.current()
+        if zones is None:
+            raise HandMoveRefusedError(NO_ZONES)
+        before = Proposal(plan.weeks, plan.sessions, plan.lifts)
+        context = hand_context(self._context(plan, zones), (change,))
+        failures = added_failures(before, moved_plan(plan, change), context)
+        if failures:
+            raise HandMoveRefusedError(_move_breaks(failures[0]))
+        try:
+            move_id = self._store.move(plan.id, change, _move_reason(change), self._now())
+        except PlanChangedError:
+            raise HandMoveRefusedError(MOVE_STALE) from None
+        moved = self._store.get(move_id)
+        if moved is None:
+            raise AdjustmentNotFoundError
+        return moved
 
     def _undo_of(self, row: Adjustment) -> tuple[Plan, Undo, date]:
         """The active plan, the undo of the row, and today. Raise `UndoRefusedError` when
@@ -808,6 +880,18 @@ def _undo_breaks(failure: GuardrailFailure) -> str:
     rule = failure.guardrail.replace("_", " ")
     week = "" if failure.week is None else f" in week {failure.week}"
     return f"The undo would break {rule}{week}. Nothing changed."
+
+
+def _move_breaks(failure: GuardrailFailure) -> str:
+    rule = failure.guardrail.replace("_", " ")
+    week = "" if failure.week is None else f" in week {failure.week}"
+    return f"The move breaks {rule}{week}: {failure.detail} Nothing changed."
+
+
+def _move_reason(change: AdjustedSession) -> str:
+    """For example: You moved this session from Thu Dec 10 to Fri Dec 11."""
+    days = [f"{s.on:%a} {s.on:%b} {s.on.day}" for s in (change.before, change.after) if s]
+    return f"You moved this session from {days[0]} to {days[-1]}."
 
 
 def _undo_later(blocker: Adjustment) -> str:

@@ -5191,6 +5191,7 @@ describe("Adjustments", () => {
     "The plan changed since the adjustment. Nothing changed.",
     "A session would go back to a day that has passed. Nothing changed.",
     "Each session of this adjustment is done or its day has passed. Nothing changed.",
+    "A run would go back to a day that has another run now. Nothing changed.",
     "No pace zones. Nothing changed.",
     "The undo would break hard days in week 3. Nothing changed.",
   ])(

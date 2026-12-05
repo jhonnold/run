@@ -134,8 +134,17 @@ def _keys(lift: LiftingSession) -> set[ExerciseKey]:
     return {e.exercise for e in lift.exercises}
 
 
+_RUNS = design_plan().sessions
+HAND_MOVED = replace(
+    design_plan(), sessions=(*_RUNS[:2], replace(_RUNS[2], on=day(1, 4)), *_RUNS[3:])
+)
+"""The design plan with Thursday's easy run moved by hand to Friday, which is not a run day."""
+
+
 @pytest.mark.parametrize(
-    "proposal", [design_plan(), maintenance_plan()], ids=["event", "maintenance"]
+    "proposal",
+    [design_plan(), maintenance_plan(), HAND_MOVED],
+    ids=["event", "maintenance", "a run moved by hand"],
 )
 @pytest.mark.parametrize("session_id", [MONDAY, 250])
 def test_switch_to_gym_changes_that_session_only(session_id: int, proposal: Proposal) -> None:

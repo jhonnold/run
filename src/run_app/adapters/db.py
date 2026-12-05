@@ -1770,15 +1770,7 @@ class SqlAdjustmentStore:
                     for s in (c.before, c.after)
                     if s is not None
                 }
-                clash = select(PlanSessionRow.id).where(
-                    PlanSessionRow.plan_id == plan_id,
-                    PlanSessionRow.kind == "run",
-                    PlanSessionRow.on_date == after.on,
-                    PlanSessionRow.id != before.id,
-                )
-                if before.id in held or (
-                    isinstance(after, RunSession) and session.scalars(clash).first() is not None
-                ):
+                if before.id in held or _run_clash(session, plan_id, [change]):
                     raise PlanChangedError
                 weeks = {
                     w.number: w.id
@@ -1857,8 +1849,9 @@ class SqlAdjustmentStore:
         its stored volume and long run after. Ids, links, manual flags and hand marks stay.
 
         Raise `AdjustmentNotFoundError` or `AdjustmentNotWaitingError` for the row. Raise
-        `PlanChangedError`, and write nothing, when the plan is not active, or a session or a
-        week is not exactly as stored before: its content, date and state, with no link or mark.
+        `PlanChangedError`, and write nothing, when the plan is not active, a session or a week
+        is not exactly as stored before: its content, date and state, with no link or mark, or a
+        run would land on a day with another run.
         """
         try:
             with Session(self._engine) as session, session.begin():
@@ -1873,7 +1866,10 @@ class SqlAdjustmentStore:
                     )
                 }
                 week_ids = {number: week.id for number, week in weeks.items()}
-                for change in (_change(item) for item in row.changes):
+                changes = [_change(item) for item in row.changes]
+                if _run_clash(session, plan.id, changes):
+                    raise PlanChangedError
+                for change in changes:
                     _write_change(session, plan, week_ids, change)
                 for change in _WEEKS.validate_python(row.weeks or []):
                     week = weeks.get(change.number)
@@ -1957,8 +1953,8 @@ class SqlAdjustmentStore:
         Raise `AdjustmentNotFoundError`, or `AdjustmentNotUndoableError` when the adjustment
         cannot be undone (any more). Raise `PlanChangedError`, and write nothing, when its plan is
         not active, a later adjustment or a waiting proposal changed one of its sessions, a
-        session is on a past day or would go back to one where it was not missed, or a session
-        or week is not as the undo found it.
+        session is on a past day or would go back to one where it was not missed, a run would go
+        back to a day with another run, or a session or week is not as the undo found it.
         """
         try:
             with Session(self._engine) as session, session.begin():
@@ -1977,7 +1973,11 @@ class SqlAdjustmentStore:
                 )
                 others = [_adjustment(r) for r in session.scalars(query)]
                 waiting = [r for r in others if r.status is AdjustmentStatus.WAITING]
-                if undo_blocker(target, others, waiting) is not None or _past(undo.changes, today):
+                if (
+                    undo_blocker(target, others, waiting) is not None
+                    or _past(undo.changes, today)
+                    or _run_clash(session, plan.id, undo.changes)
+                ):
                     raise PlanChangedError
                 weeks = {
                     w.number: w
@@ -2056,6 +2056,20 @@ def _move(session: Session, plan: PlanRow, weeks: dict[int, int], change: Adjust
     row.on_date = after.on
     row.week_id = week
     row.state = SessionState.PLANNED.value
+
+
+def _run_clash(session: Session, plan_id: int, changes: Sequence[AdjustedSession]) -> bool:
+    """Whether a run of the changes lands on a day with another run of the plan, one that the
+    changes do not move, as `run_clash` of the adjustments."""
+    ids = [c.after.id for c in changes if c.after is not None and c.after.id is not None]
+    days = [c.after.on for c in changes if isinstance(c.after, RunSession)]
+    clash = select(PlanSessionRow.id).where(
+        PlanSessionRow.plan_id == plan_id,
+        PlanSessionRow.kind == "run",
+        PlanSessionRow.on_date.in_(days),
+        PlanSessionRow.id.not_in(ids),
+    )
+    return session.scalars(clash).first() is not None
 
 
 def _lock(session: Session, adjustment_id: int) -> None:
