@@ -5,6 +5,8 @@ import {
   AdjustmentsError,
   buildsClient,
   DecisionError,
+  DisruptionError,
+  disruptionsClient,
   claudeClient,
   connectGarmin,
   fetchGarminConnection,
@@ -3057,5 +3059,206 @@ describe("the Hevy client", () => {
     stubFetch(() => Promise.resolve(Response.json(body)));
 
     await expect(hevyClient.routines()).rejects.toThrow("invalid response");
+  });
+});
+
+describe("disruptionsClient", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const session = {
+    id: 3,
+    on: "2026-12-09",
+    kind: "run",
+    run_type: "threshold",
+    description: "Hill reps",
+    distance_m: 8047,
+    state: "planned",
+    manual_link: false,
+  };
+  const travel = {
+    id: 1,
+    starts_on: "2026-12-07",
+    ends_on: "2026-12-13",
+    mode: "reduced",
+    reason: "Travel",
+    revision: 1,
+    days: 7,
+    state: "upcoming",
+    shortened: 5,
+    skipped: 2,
+    proposal: { id: 2, status: "running", kind: null },
+  };
+  const limits = {
+    max_days: 28,
+    max_ahead_days: 365,
+    reason_max: 60,
+    reduced_run_max_min: 30,
+    proposal_min_days: 4,
+    nearby_weeks: 1,
+  };
+  const draft = {
+    startsOn: "2026-12-07",
+    endsOn: "2026-12-13",
+    mode: "off",
+    reason: "Travel",
+  } as const;
+  const sent = {
+    starts_on: "2026-12-07",
+    ends_on: "2026-12-13",
+    mode: "off",
+    reason: "Travel",
+  };
+
+  function serve(body: unknown, status = 200): void {
+    stubFetch(() => Promise.resolve(Response.json(body, { status })));
+  }
+
+  function sentWith(method: string, body: object): RequestInit {
+    return {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    };
+  }
+
+  it("lists the disruptions, a sick entry with no end included, and the limits", async () => {
+    const sick = {
+      ...travel,
+      id: 2,
+      ends_on: null,
+      mode: "sick",
+      proposal: null,
+    };
+    serve({ disruptions: [sick, travel], limits });
+
+    const list = await disruptionsClient.list();
+
+    expect(fetch).toHaveBeenCalledWith("/api/disruptions", undefined);
+    expect(list.disruptions[1]).toEqual({
+      id: 1,
+      startsOn: "2026-12-07",
+      endsOn: "2026-12-13",
+      mode: "reduced",
+      reason: "Travel",
+      revision: 1,
+      days: 7,
+      state: "upcoming",
+      shortened: 5,
+      skipped: 2,
+      proposal: { id: 2, status: "running", kind: null },
+    });
+    expect([list.disruptions[0]?.endsOn, list.disruptions[0]?.mode]).toEqual([
+      null,
+      "sick",
+    ]);
+    expect(list.limits).toEqual({
+      maxDays: 28,
+      maxAheadDays: 365,
+      reasonMax: 60,
+      reducedRunMaxMin: 30,
+      proposalMinDays: 4,
+      nearbyWeeks: 1,
+    });
+  });
+
+  it.each([
+    ["an unknown mode", { disruptions: [{ ...travel, mode: "ill" }], limits }],
+    [
+      "an unknown state",
+      { disruptions: [{ ...travel, state: "soon" }], limits },
+    ],
+    [
+      "a bad proposal",
+      { disruptions: [{ ...travel, proposal: { id: 2 } }], limits },
+    ],
+    ["no counts", { disruptions: [{ ...travel, skipped: undefined }], limits }],
+    ["no limits", { disruptions: [] }],
+    [
+      "a limit that is not a number",
+      { disruptions: [], limits: { ...limits, max_days: "28" } },
+    ],
+  ])("fails on a list with %s", async (_, body) => {
+    serve(body);
+
+    await expect(disruptionsClient.list()).rejects.toThrow(DisruptionError);
+  });
+
+  it("previews a draft, or the edit of a disruption", async () => {
+    const skipped = { ...session, state: "skipped" };
+    serve({
+      changes: [{ before: session, after: skipped }],
+      kept: [{ ...session, id: 4, state: "completed" }],
+      proposes: true,
+      empty: false,
+    });
+
+    const preview = await disruptionsClient.preview(draft, 1);
+
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/disruptions/preview",
+      sentWith("POST", { ...sent, editing_id: 1 }),
+    );
+    expect(preview.changes[0]?.after).toMatchObject({
+      id: 3,
+      state: "skipped",
+    });
+    expect([preview.kept[0]?.state, preview.proposes, preview.empty]).toEqual([
+      "completed",
+      true,
+      false,
+    ]);
+    serve({
+      changes: [{ before: session, after: null }],
+      kept: [],
+      proposes: false,
+      empty: true,
+    });
+    await expect(disruptionsClient.preview(draft, null)).rejects.toThrow(
+      DisruptionError,
+    );
+  });
+
+  it("adds, edits and deletes a disruption", async () => {
+    const saved = { id: 1, revision: 2, rule_row_id: 5, proposal_id: null };
+    serve(saved, 201);
+    expect(await disruptionsClient.add(draft)).toEqual({
+      id: 1,
+      revision: 2,
+      ruleRowId: 5,
+      proposalId: null,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/disruptions",
+      sentWith("POST", sent),
+    );
+
+    serve(saved);
+    await disruptionsClient.edit(1, draft);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/disruptions/1",
+      sentWith("PUT", sent),
+    );
+
+    serve({ restored: 7, kept: 1 });
+    expect(await disruptionsClient.remove(1)).toEqual({ restored: 7, kept: 1 });
+    expect(fetch).toHaveBeenCalledWith("/api/disruptions/1", {
+      method: "DELETE",
+    });
+  });
+
+  it.each([
+    [422, "The end date is before the start date."],
+    [409, "A plan build is running. Try again when it ends."],
+    [404, "No such disruption."],
+  ])("carries the backend's sentence of a %i", async (status, detail) => {
+    serve({ detail }, status);
+
+    const result = disruptionsClient.add(draft);
+
+    await expect(result).rejects.toThrow(DisruptionError);
+    await expect(result).rejects.toThrow(detail);
+    await expect(disruptionsClient.remove(1)).rejects.toThrow(detail);
   });
 });
