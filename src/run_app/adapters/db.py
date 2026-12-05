@@ -1980,6 +1980,139 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def roll(  # noqa: PLR0913 - the row, the plan, the weeks it drops, and the new plan's values
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        by: int,
+        *,
+        added: Proposal,
+        baseline_m: float,
+        reason: str,
+        at: datetime,
+    ) -> Plan:
+        """Replace the active maintenance plan with a new active plan from `by` weeks later, and
+        log the review as applied and minor, in one transaction. The new plan holds the old
+        plan's weeks after week `by`, copied inside the transaction with their links, manual
+        flags, states and hand marks, and then the `added` weeks. The dropped weeks stay on the
+        replaced plan.
+
+        Raise `PlanChangedError`, and write nothing, when the plan is not the active maintenance
+        plan, a plan waits for approval, a build runs, the review is not running, or a session of
+        `added` is not in one of its weeks.
+        """
+        try:
+            with Session(self._engine) as session, session.begin():
+                # A write first takes the write lock, as in `apply`.
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                old = session.get(PlanRow, plan_id)
+                review = session.get(AdjustmentRow, adjustment_id)
+                pending = select(PlanRow.id).where(PlanRow.state == PlanState.PENDING.value)
+                build = session.scalars(
+                    select(PlanBuildRow.state).order_by(PlanBuildRow.id.desc()).limit(1)
+                ).first()
+                if (
+                    old is None
+                    or old.state != PlanState.ACTIVE.value
+                    or old.kind != PlanKind.MAINTENANCE.value
+                    or session.scalars(pending).first() is not None
+                    or build == BuildState.RUNNING.value
+                    or review is None
+                    or review.status != AdjustmentStatus.RUNNING.value
+                ):
+                    raise PlanChangedError
+                starts_on = old.starts_on + timedelta(weeks=by)
+                numbers = {w.number for w in added.weeks}
+                if any(
+                    week_of(starts_on, s.on) not in numbers for s in (*added.sessions, *added.lifts)
+                ):
+                    raise PlanChangedError
+                old.state = PlanState.REPLACED.value
+                row = PlanRow(
+                    kind=PlanKind.MAINTENANCE.value,
+                    state=PlanState.ACTIVE.value,
+                    starts_on=starts_on,
+                    baseline_weekly_m=baseline_m,
+                    created_at=_to_db(at),
+                    approved_at=_to_db(at),
+                    weekly_target_m=old.weekly_target_m,
+                )
+                session.add(row)
+                session.flush()
+                _copy_weeks(session, plan_id, row.id, by)
+                _add_weeks(session, row.id, starts_on, added)
+                review.status = AdjustmentStatus.APPLIED.value
+                review.kind = AdjustmentKind.MINOR.value
+                review.reason = reason
+                review.changes = [
+                    _change_json(AdjustedSession(None, s)) for s in (*added.sessions, *added.lifts)
+                ]
+                session.flush()
+                return _plan(session, row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
+    """Copy the weeks after week `by` of one plan to another, numbered from 1, with every column
+    of their sessions and exercises."""
+    weeks = session.scalars(
+        select(PlanWeekRow).where(PlanWeekRow.plan_id == from_id, PlanWeekRow.number > by)
+    ).all()
+    for week in weeks:
+        copy = PlanWeekRow(
+            plan_id=to_id,
+            number=week.number - by,
+            starts_on=week.starts_on,
+            phase=week.phase,
+            volume_m=week.volume_m,
+            long_run_m=week.long_run_m,
+            lift_sets=week.lift_sets,
+        )
+        session.add(copy)
+        session.flush()
+        rows = session.scalars(
+            select(PlanSessionRow)
+            .where(PlanSessionRow.week_id == week.id)
+            .order_by(PlanSessionRow.id)
+        ).all()
+        for s in rows:
+            new = PlanSessionRow(
+                plan_id=to_id,
+                week_id=copy.id,
+                on_date=s.on_date,
+                kind=s.kind,
+                run_type=s.run_type,
+                distance_m=s.distance_m,
+                pace_zone=s.pace_zone,
+                description=s.description,
+                state=s.state,
+                profile=s.profile,
+                marked_at=s.marked_at,
+                marked_min=s.marked_min,
+                garmin_id=s.garmin_id,
+                manual_link=s.manual_link,
+                minutes=s.minutes,
+            )
+            session.add(new)
+            session.flush()
+            exercises = session.scalars(
+                select(PlanExerciseRow).where(PlanExerciseRow.session_id == s.id)
+            ).all()
+            session.add_all(
+                PlanExerciseRow(
+                    session_id=new.id,
+                    position=e.position,
+                    exercise=e.exercise,
+                    sets=e.sets,
+                    reps=e.reps,
+                    load_kg=e.load_kg,
+                )
+                for e in exercises
+            )
+
 
 _FACTS = TypeAdapter(TriggerFacts)
 _WEEKS = TypeAdapter(list[WeekChange])

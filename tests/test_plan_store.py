@@ -69,9 +69,9 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
-from run_app.plan import ZONE_OF, week_of
+from run_app.plan import ZONE_OF, merged, week_of
 from run_app.recovery import block_start, recovery_block
-from run_app.weekly_review import review_key
+from run_app.weekly_review import RolledPlan, review_key, rolled
 from tests.fakes import (
     FakeAdjustmentStore,
     FakePlanBuildStore,
@@ -1576,3 +1576,168 @@ def test_a_weekly_review_that_the_database_refuses_is_not_a_reviewed_week(
 
     with pytest.raises(DatabaseUnavailableError):
         reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-2", 1, AT)
+
+
+def _rolling(engine: Engine, stores: ReviewStores) -> tuple[Plan, int]:
+    """The active maintenance plan with a linked run in week 1, and in week 2 a run linked by
+    code, a run linked by hand, a missed run and a marked lift; and the running review of
+    week 2."""
+    builds, plans, reviews = stores
+    proposal = maintenance_plan()
+    pending = plans.add_pending(
+        _built(builds, PlanKind.MAINTENANCE), proposal, STARTS_ON, BASELINE_M, AT
+    )
+    plan = plans.approve(pending.id, AT, proposal)
+    first, linked, by_hand, missed = (
+        plan.sessions[0],
+        *(s for s in plan.sessions if week_of(STARTS_ON, s.on) == 2),
+    )[:4]
+    runs = [_ran(n, s.on, s.distance_m) for n, s in enumerate((first, linked, by_hand), start=1)]
+    SqlActivityStore(engine).upsert(runs)
+    done = SessionState.COMPLETED
+    plans.save_links(
+        plan.id,
+        [
+            replace(first, state=done, activity=runs[0]),
+            replace(linked, state=done, activity=runs[1]),
+            replace(by_hand, state=done, activity=runs[2], manual_link=True),
+            replace(missed, state=SessionState.MISSED),
+        ],
+        [],
+    )
+    week_2_lift = next(lift for lift in plan.lifts if week_of(STARTS_ON, lift.on) == 2)
+    plans.save_lift(replace(week_2_lift, state=done, mark=MARK))
+    review = reviews.open(
+        TriggerKind.WEEKLY_REVIEW, review_key(day(2, 0)), plan.id, AT, on=day(2, 6)
+    )
+    assert review is not None
+    return _active(plans), review
+
+
+def _rolled_by_1(plan: Plan) -> RolledPlan:
+    roll = rolled(plan, 1, MAINTENANCE_TEMPLATE, ZONES)
+    assert roll is not None
+    return roll
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_roll_replaces_the_maintenance_plan_with_its_next_4_weeks(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _review_stores(migrated_engine, sql=sql)
+    _, plans, reviews = stores
+    read, review = _rolling(migrated_engine, stores)
+    roll = _rolled_by_1(read)
+    # A run of week 3 links after the review read the plan: the copy holds it.
+    late = _ran(9, read.sessions[10].on, 8000)
+    SqlActivityStore(migrated_engine).upsert([late])
+    plans.save_links(read.id, [replace(read.sessions[10], activity=late)], [])
+    old = _active(plans)
+
+    new = reviews.roll(
+        review, read.id, 1, added=roll.added, baseline_m=roll.baseline_m, reason="Rolled.", at=AT
+    )
+
+    assert new == _active(plans)
+    assert new.id != old.id
+    assert (new.kind, new.starts_on, new.baseline_weekly_m, new.weekly_target_m) == (
+        PlanKind.MAINTENANCE,
+        day(2, 0),
+        roll.baseline_m,
+        old.weekly_target_m,
+    )
+    assert [w.number for w in new.weeks] == [1, 2, 3, 4]
+    # Weeks 1 to 3 are old weeks 2 to 4 with every link, manual flag, state and mark, the late
+    # link too; week 4 is the added week.
+    kept = Proposal(
+        tuple(replace(w, number=w.number - 1) for w in old.weeks[1:]),
+        tuple(s for s in old.sessions if s.on >= day(2, 0)),
+        tuple(lift for lift in old.lifts if lift.on >= day(2, 0)),
+    )
+    assert _without_ids(Proposal(new.weeks, new.sessions, new.lifts)) == _without_ids(
+        merged(kept, roll.added)
+    )
+    assert new.sessions[5].activity == late
+    assert [(s.state, s.manual_link) for s in new.sessions[:3]] == [
+        (SessionState.COMPLETED, False),
+        (SessionState.COMPLETED, True),
+        (SessionState.MISSED, False),
+    ]
+    assert (new.lifts[0].state, new.lifts[0].mark) == (SessionState.COMPLETED, MARK)
+    # The dropped week stays on the replaced plan, and its run still shows its session.
+    assert plans.get(old.id) == replace(old, state=PlanState.REPLACED)
+    assert plans.sessions_of([1, 2]) == {1: old.sessions[0], 2: new.sessions[0]}
+    (row,) = reviews.list()
+    assert (row.status, row.kind, row.reason) == (
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+        "Rolled.",
+    )
+    assert row.changes == tuple(
+        AdjustedSession(None, s) for s in (*roll.added.sessions, *roll.added.lifts)
+    )
+
+
+def _pending(stores: ReviewStores, plan: Plan, _: int) -> None:
+    copy = Proposal(plan.weeks, plan.sessions, plan.lifts)
+    builds = stores[0]
+    stores[1].add_pending(_built(builds, PlanKind.MAINTENANCE), copy, STARTS_ON, BASELINE_M, AT)
+
+
+def _replaced_by_copy(stores: ReviewStores, plan: Plan, _: int) -> None:
+    _pending(stores, plan, 0)
+    pending = stores[1].pending()
+    assert pending is not None
+    stores[1].approve(pending.id, AT)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize(
+    ("meanwhile", "week"),
+    [(_pending, 4), (_replaced_by_copy, 4), (_finished, 4), (None, 5)],
+    ids=["pending", "replaced", "not running", "outside the added weeks"],
+)
+def test_a_roll_of_a_plan_that_changed_writes_nothing(
+    migrated_engine: Engine,
+    meanwhile: Callable[[ReviewStores, Plan, int], None] | None,
+    week: int,
+    *,
+    sql: bool,
+) -> None:
+    stores = _review_stores(migrated_engine, sql=sql)
+    _, plans, reviews = stores
+    plan, review = _rolling(migrated_engine, stores)
+    roll = _rolled_by_1(plan)
+    added = replace(roll.added, weeks=tuple(replace(w, number=week) for w in roll.added.weeks))
+    if meanwhile is not None:
+        meanwhile(stores, plan, review)
+    before, active, log = plans.get(plan.id), _active(plans), reviews.list()
+
+    with pytest.raises(PlanChangedError):
+        reviews.roll(review, plan.id, 1, added=added, baseline_m=0, reason="", at=AT)
+
+    assert (plans.get(plan.id), _active(plans), reviews.list()) == (before, active, log)
+
+
+def test_a_roll_waits_for_a_running_build_and_a_restart_fails_the_review(
+    migrated_engine: Engine,
+) -> None:
+    stores = _review_stores(migrated_engine, sql=True)
+    builds, plans, reviews = stores
+    plan, review = _rolling(migrated_engine, stores)
+    roll = _rolled_by_1(plan)
+    builds.start_maintenance(BASELINE_M, plan.id, AT)
+    reviews.add_try(review, ())
+
+    with pytest.raises(PlanChangedError):
+        reviews.roll(review, plan.id, 1, added=roll.added, baseline_m=0, reason="", at=AT)
+
+    assert _active(plans) == plan
+    # The review's call counts with the builds' calls, and a restart fails the review for good.
+    assert SqlPlanBuildStore(migrated_engine).calls_since(AT - timedelta(days=1)) == 1
+    SqlAdjustmentStore(migrated_engine).abandon_running("Restarted.")
+    assert (reviews.list()[0].status, reviews.list()[0].reason) == (
+        AdjustmentStatus.FAILED,
+        "Restarted.",
+    )
+    assert reviews.open(TriggerKind.WEEKLY_REVIEW, review_key(day(2, 0)), plan.id, AT) is None
