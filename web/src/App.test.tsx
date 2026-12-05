@@ -9605,6 +9605,7 @@ describe("lifting session page", () => {
 
   it("moves or removes the link of the Hevy workout with a preview, then loads the page again", async () => {
     const saved: (number | null)[] = [];
+    const previews: (number | null)[] = [];
     let reviews = 0;
     const lifted = { id: "w-1", title: "RUN · Lift A · Dec 3" };
     renderAt("/lifts/12", {
@@ -9616,8 +9617,9 @@ describe("lifting session page", () => {
         },
         link: {
           linkChoices: () => Promise.resolve(CHOICES),
-          linkPreview: (_, sessionId) =>
-            Promise.resolve({
+          linkPreview: (_, sessionId) => {
+            previews.push(sessionId);
+            return Promise.resolve({
               workouts: [
                 { ...lifted, session: sessionId === null ? null : LIFT_B },
               ],
@@ -9629,7 +9631,8 @@ describe("lifting session page", () => {
                   activityName: null,
                 },
               ],
-            }),
+            });
+          },
           saveLink: (_, sessionId) => {
             saved.push(sessionId);
             return sessionId === null
@@ -9679,6 +9682,7 @@ describe("lifting session page", () => {
         "RUN · Lift A · Dec 3 becomes unplanned.",
       ),
     ).toBeInTheDocument();
+    const read = previews.length;
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Remove link" }),
     );
@@ -9686,6 +9690,14 @@ describe("lifting session page", () => {
       "The plan changed. Open the link again.",
     );
     expect(saved).toEqual([11, null]);
+    // The refusal reads the preview of the pick again; the alert stays.
+    await waitFor(() => {
+      expect(previews.slice(read)).toEqual([null]);
+    });
+    expect(
+      await within(dialog).findByRole("button", { name: "Remove link" }),
+    ).toBeEnabled();
+    expect(within(dialog).getByRole("alert")).toBeInTheDocument();
   });
 
   it("says it loads until the session comes", async () => {

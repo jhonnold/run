@@ -105,6 +105,8 @@ export function WorkoutLinkDialog({
   const [saved, setSaved] = useState<WorkoutLinkPreview | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused save reads the preview of the pick again: what it showed may be stale.
+  const [previews, setPreviews] = useState(0);
   // While the change is saved, the dialog stays open to show the result or a refusal.
   const close = saving ? NOTHING : onClose;
   useEscape(close);
@@ -147,7 +149,7 @@ export function WorkoutLinkDialog({
     return () => {
       active = false;
     };
-  }, [hevy, workoutId, picked, sessionId]);
+  }, [hevy, workoutId, picked, sessionId, previews]);
 
   function save(): void {
     setSaving(true);
@@ -161,6 +163,8 @@ export function WorkoutLinkDialog({
       (failure: unknown) => {
         setSaving(false);
         setError(messageOf(failure));
+        setPreview(null); // Save waits for the new preview
+        setPreviews((count) => count + 1);
       },
     );
   }
