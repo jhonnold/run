@@ -10446,7 +10446,7 @@ describe("Disruptions", () => {
     skipped: 1,
   };
 
-  it("shows the active and the upcoming disruption, not an ended one, and the limits", async () => {
+  it("shows the active and the upcoming disruption, the timeline, the history and the limits", async () => {
     const waiting = {
       ...TRAVEL,
       shortened: 3,
@@ -10476,9 +10476,20 @@ describe("Disruptions", () => {
       within(upcoming).getByRole("link", { name: "waiting for your approval" }),
     ).toHaveAttribute("href", "/adjustments#waiting-31");
     expect(
+      screen.getByRole("img", {
+        name: /^Timeline of 12 weeks from Mon Nov 23\./,
+      }),
+    ).toHaveAccessibleName(
+      "Timeline of 12 weeks from Mon Nov 23. Holiday, off, Fri Nov 27 to Tue Dec 1. Travel, reduced, Mon Dec 14 to Fri Dec 18.",
+    );
+    const history = screen.getByRole("region", { name: "History" });
+    expect(within(history).getAllByRole("listitem")).toHaveLength(1);
+    expect(history).toHaveTextContent(
+      "Reduced Mon Oct 12 to Wed Oct 14 · Work trip · 2 runs made short and easy, 1 session skipped",
+    );
+    expect(
       screen.getByText(/A disruption lasts 28 days at most. From 4 days on/),
     ).toBeVisible();
-    expect(screen.queryByText(/Work trip/)).toBeNull();
   });
 
   it("says 1 day for a disruption of one day", async () => {
