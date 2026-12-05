@@ -6,6 +6,7 @@ from itertools import permutations
 import pytest
 
 from run_app.errors import ActivityNotFoundError, LinkNotChangeableError, SessionNotFoundError
+from run_app.guardrails import check
 from run_app.hevy import DoneExercise, DoneSet, HevyTemplate, RoutineSlot
 from run_app.links import (
     choose_link,
@@ -16,9 +17,12 @@ from run_app.links import (
     unplanned,
 )
 from run_app.managers.links import LinkManager
+from run_app.managers.plans import HardInputs
 from run_app.models import (
     Activity,
     ActivityMove,
+    Disruption,
+    DisruptionMode,
     ExerciseKey,
     HandMark,
     Lap,
@@ -31,6 +35,7 @@ from run_app.models import (
     Plan,
     PlanKind,
     PlanState,
+    Proposal,
     RepScore,
     RepVerdict,
     RunSession,
@@ -42,6 +47,7 @@ from run_app.plan import ZONE_OF
 from run_app.recovery import recovery_block
 from tests.fakes import (
     FakeActivityLookup,
+    FakeDisruptions,
     FakeHevyWorkouts,
     FakePlanBuildStore,
     FakePlanStore,
@@ -56,6 +62,7 @@ from tests.plans import (
     MILE_M,
     STARTS_ON,
     ZONES,
+    context,
     day,
     design_plan,
     run,
@@ -808,3 +815,64 @@ def test_a_lift_done_in_full_in_hevy_raises_next_weeks_lower_load_once() -> None
     assert linked.lifts[0].hevy_workout_id == "w1"
     assert linked.lifts[-1].exercises == (monday.exercises[0], rdl)
     assert len(plans.saved_links) == 1
+
+
+@pytest.mark.parametrize("ends_on", [None, WED], ids=["sick today", "ramp day today"])
+def test_the_load_rule_raises_no_lift_that_a_disruption_rules_and_keeps_the_ramp(
+    ends_on: date | None,
+) -> None:
+    """Copies of Monday's lift with a lower RDL today and on next week's off Monday. A sick
+    entry open from Wednesday skips today's, and the off day skips Monday's: neither rises. A
+    sick entry that ended yesterday rules runs only, so today's lift, on a ramp day, rises, and
+    the guardrails find what they found before."""
+    plans = _store()
+    plan = plans.get(1)
+    assert plan is not None
+    monday = plan.lifts[0]
+    rdl = monday.exercises[1]
+    lower = (monday.exercises[0], replace(rdl, load_kg=15 * 0.45359237))
+    copies = tuple(
+        replace(monday, on=on, id=160 + i, exercises=lower)
+        for i, on in enumerate((TODAY, day(2, 0)))
+    )
+    plans.plans[0] = replace(plan, lifts=(*plan.lifts, *copies))
+    sets = tuple(DoneSet("normal", 8, None, round(rdl.load_kg, 2)) for _ in range(3))
+    workout = replace(
+        a_workout("w1", datetime.combine(MON, time(18), UTC), 40),
+        exercises=(DoneExercise("t-rdl", "Romanian Deadlift (Dumbbell)", sets),),
+    )
+    hevy = FakeHevyWorkouts(workout)
+    hevy.known_templates = {
+        ExerciseKey.ROMANIAN_DEADLIFT: HevyTemplate("t-rdl", "Romanian Deadlift", custom=False)
+    }
+    sick = Disruption(WED, ends_on, DisruptionMode.SICK)
+    stored = (*context().disruptions, sick)  # the off day is next week's Monday
+    disruptions = HardInputs(FakeDisruptions(*stored), lambda: TODAY)
+    manager = LinkManager(
+        plans,
+        FakeActivityLookup(),
+        today=lambda: TODAY,
+        now=lambda: MARK.at,
+        disruptions=disruptions,
+        workouts=hevy,
+        tz=UTC,
+    )
+
+    manager.link()
+
+    linked = plans.get(1)
+    assert linked is not None
+    today, off = linked.lifts[-2:]
+    skipped, planned = SessionState.SKIPPED, SessionState.PLANNED
+    assert (off.state, off.exercises) == (skipped, lower)
+    if ends_on is None:
+        assert (today.state, today.exercises) == (skipped, lower)
+        return
+    assert (today.state, today.exercises) == (planned, (monday.exercises[0], rdl))
+    ctx = replace(context(), disruptions=disruptions.disruptions())
+    before = replace(linked, lifts=(*linked.lifts[:-2], replace(today, exercises=lower), off))
+    assert check(_proposal(linked), ctx) == check(_proposal(before), ctx)
+
+
+def _proposal(plan: Plan) -> Proposal:
+    return Proposal(plan.weeks, plan.sessions, plan.lifts)
