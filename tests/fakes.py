@@ -1004,11 +1004,15 @@ class FakeAdjustmentStore:
         self.rows[adjustment_id] = replace(row, status=status, reason=reason)
         return True
 
-    def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
+    def reject(self, adjustment_id: int, note: str | None, at: datetime, busy: str) -> int | None:
         row = self._waiting(adjustment_id)
         self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.REJECTED, reject_note=note)
         if note is None:
             return None
+        held = row.trigger is TriggerKind.REQUEST and any(
+            r.trigger is TriggerKind.REQUEST and r.status is AdjustmentStatus.RUNNING
+            for r in self.rows.values()
+        )
         follow_up = len(self.rows) + 1
         self.rows[follow_up] = Adjustment(
             follow_up,
@@ -1018,8 +1022,8 @@ class FakeAdjustmentStore:
             row.trigger_on,
             row.trigger_run_type,
             None,
-            AdjustmentStatus.RUNNING,
-            "",
+            AdjustmentStatus.SKIPPED if held else AdjustmentStatus.RUNNING,
+            busy if held else "",
             0,
             (),
             (),

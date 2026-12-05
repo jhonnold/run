@@ -1826,11 +1826,12 @@ class SqlAdjustmentStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
-    def reject(self, adjustment_id: int, note: str | None, at: datetime) -> int | None:
+    def reject(self, adjustment_id: int, note: str | None, at: datetime, busy: str) -> int | None:
         """Log a waiting adjustment as rejected, with the runner's note as its `reject_note`, in
         one transaction. Its own `note`, the request that it answers, stays. With a note, also
         start the one adjustment that answers it: running, with the trigger of the rejected one,
-        no key, the note and `follows_id`. Give its id, or None with no note.
+        no key, the note and `follows_id`. Give its id, or None with no note. One request runs
+        at a time: while one runs, the follow-up of a request is skipped at once, with `busy`.
 
         Raise `AdjustmentNotFoundError` or `AdjustmentNotWaitingError`. The plan never changes.
         """
@@ -1841,6 +1842,13 @@ class SqlAdjustmentStore:
                 row.reject_note = note
                 if note is None:
                     return None
+                running = select(AdjustmentRow.id).where(
+                    AdjustmentRow.trigger == TriggerKind.REQUEST.value,
+                    AdjustmentRow.status == AdjustmentStatus.RUNNING.value,
+                )
+                held = row.trigger == TriggerKind.REQUEST.value and bool(
+                    session.scalars(running).first()
+                )
                 follow_up = AdjustmentRow(
                     at=_to_db(at),
                     plan_id=row.plan_id,
@@ -1848,8 +1856,8 @@ class SqlAdjustmentStore:
                     trigger_key=None,
                     trigger_on=row.trigger_on,
                     trigger_run_type=row.trigger_run_type,
-                    status=AdjustmentStatus.RUNNING.value,
-                    reason="",
+                    status=(AdjustmentStatus.SKIPPED if held else AdjustmentStatus.RUNNING).value,
+                    reason=busy if held else "",
                     tries=0,
                     failures=[],
                     changes=[],

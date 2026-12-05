@@ -38,6 +38,7 @@ from run_app.errors import (
     RequestRunningError,
     SessionNotFoundError,
 )
+from run_app.managers.adjustments import BUSY
 from run_app.managers.links import LinkManager
 from run_app.models import (
     Activity,
@@ -1117,7 +1118,7 @@ def test_an_approved_adjustment_writes_exactly_its_stored_change_in_place(
     with pytest.raises(AdjustmentNotWaitingError):
         adjustments.approve(adjustment)
     with pytest.raises(AdjustmentNotWaitingError):
-        adjustments.reject(adjustment, None, AT)
+        adjustments.reject(adjustment, None, AT, BUSY)
     with pytest.raises(AdjustmentNotFoundError):
         adjustments.approve(999)
 
@@ -1427,7 +1428,7 @@ def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
     adjustments.wait(second, waiting.changes, waiting.weeks, waiting.rules, REASON)
 
     # A reject with no note starts nothing, and writes no session or week.
-    assert adjustments.reject(adjustment, None, AT) is None
+    assert adjustments.reject(adjustment, None, AT, BUSY) is None
     assert _rows(migrated_engine, stores) == rows
     assert adjustments.get(adjustment) == replace(waiting, status=AdjustmentStatus.REJECTED)
     with pytest.raises(AdjustmentNotWaitingError):
@@ -1435,7 +1436,7 @@ def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
 
     # A reject with a note starts one running adjustment of the same trigger, with no key.
     later = AT + timedelta(minutes=5)
-    follow_up = adjustments.reject(second, "Keep the long run", later)
+    follow_up = adjustments.reject(second, "Keep the long run", later, BUSY)
     assert follow_up is not None
     rejected = adjustments.get(second)
     assert rejected is not None
@@ -1459,13 +1460,13 @@ def test_a_rejected_adjustment_leaves_the_plan_and_a_note_starts_one_more(
     )
     assert _rows(migrated_engine, stores) == rows
     with pytest.raises(AdjustmentNotWaitingError):
-        adjustments.reject(second, "Again", later)
+        adjustments.reject(second, "Again", later, BUSY)
     # A follow-up keeps the note that it answers when it is rejected, with another note or none.
     adjustments.wait(follow_up, waiting.changes, waiting.weeks, waiting.rules, REASON)
-    third = adjustments.reject(follow_up, "Not Saturday", later)
+    third = adjustments.reject(follow_up, "Not Saturday", later, BUSY)
     assert third is not None
     adjustments.wait(third, waiting.changes, waiting.weeks, waiting.rules, REASON)
-    assert adjustments.reject(third, None, later) is None
+    assert adjustments.reject(third, None, later, BUSY) is None
     answered, latest = adjustments.get(follow_up), adjustments.get(third)
     assert answered is not None
     assert latest is not None
@@ -1541,7 +1542,19 @@ def test_one_request_runs_at_a_time_and_a_cancelled_one_stays_cancelled(
     )
     assert calls == 1
     # Once it ended, a new request starts.
-    assert adjustments.start_request(plan.id, TODAY, "Less load", AT) not in {first, None}
+    second = adjustments.start_request(plan.id, TODAY, "Less load", AT)
+    assert second not in {first, None}
+    # Its proposal waits, the runner asks again, then rejects it with a note: no second request
+    # runs. The follow-up is skipped at once.
+    adjustments.wait(second, changes, weeks, rules, REASON)
+    third = adjustments.start_request(plan.id, TODAY, "Swap Thursday and Friday", AT)
+    follow_up = adjustments.reject(second, "Keep Sunday", AT, BUSY)
+    assert follow_up is not None
+    held = adjustments.get(follow_up)
+    assert held is not None
+    assert (held.status, held.reason, held.follows_id) == (AdjustmentStatus.SKIPPED, BUSY, second)
+    requests = [a for a in adjustments.list() if a.trigger is TriggerKind.REQUEST]
+    assert [a.id for a in requests if a.status is AdjustmentStatus.RUNNING] == [third]
 
 
 def test_requests_sent_at_once_store_one(migrated_engine: Engine) -> None:
