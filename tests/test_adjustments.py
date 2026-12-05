@@ -3094,6 +3094,50 @@ def test_the_api_offers_no_undo_of_a_weekly_review_and_refuses_one(migrated_engi
     assert _stored(migrated_engine, "adjustment") == before
 
 
+def test_the_api_moves_a_session_by_hand_with_no_claude_call_and_names_a_refusal(
+    migrated_engine: Engine,
+) -> None:
+    adjust, manager = _sql(migrated_engine, AdjustmentProposal((), "No call to Claude."))
+    plan = SqlPlanStore(migrated_engine).active()
+    assert plan is not None
+    ids = {s.on: s.id for s in plan.sessions}
+    _interval_monday_in_the_database(migrated_engine)
+    app = build_app()
+    app.dependency_overrides[adjustment_manager] = lambda: manager
+
+    url = "/api/sessions/{}/move".format
+    with TestClient(app) as client:
+        hard = client.post(url(ids[day(3, 2)]), json={"on": day(3, 1).isoformat()})
+        other_week = client.post(url(ids[day(3, 5)]), json={"on": day(4, 0).isoformat()})
+        unknown = client.post(url(999), json={"on": day(3, 6).isoformat()})
+        bad_day = client.post(url(ids[day(3, 5)]), json={"on": "Sunday"})
+        moved = client.post(url(ids[day(3, 5)]), json={"on": day(3, 6).isoformat()})
+        log = client.get("/api/adjustments").json()["adjustments"]
+
+    assert (hard.status_code, hard.json()) == (409, {"detail": HARD_DAYS})
+    sentence = MOVE_PROBLEMS[MoveProblem.OTHER_WEEK]
+    assert (other_week.status_code, other_week.json()) == (409, {"detail": sentence})
+    detail = {"detail": "No such session in the active plan."}
+    assert (unknown.status_code, unknown.json()) == (404, detail)
+    assert bad_day.status_code == 422
+    # The long run moves to Sunday, which is not the long run day.
+    assert moved.status_code == 200
+    sessions = {s["id"]: s for s in moved.json()["active"]["sessions"]}
+    assert (sessions[ids[day(3, 5)]]["on"], sessions[ids[day(3, 2)]]["on"]) == (
+        day(3, 6).isoformat(),
+        day(3, 2).isoformat(),
+    )
+    [row] = [a for a in log if a["trigger"] == "hand_move"]
+    assert (row["status"], row["kind"], row["tries"], row["undoable"]) == (
+        "applied",
+        "minor",
+        0,
+        True,
+    )
+    assert row["reason"] == "You moved this session from Sat Dec 26 to Sun Dec 27."
+    assert adjust.proposer.requests == []
+
+
 def test_the_api_refuses_an_expired_proposal_with_a_plain_sentence() -> None:
     adjust, row = _waiting(HOLD)
     adjust.local_now = datetime.combine(day(3, 5), time(7))

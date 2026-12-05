@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from run_app import links, trigger_limits
 from run_app.adjustments import undoable
 from run_app.api.activities import ActivitySessionBody, session_body
-from run_app.api.plans import BuildTryBody, FailureBody
+from run_app.api.plans import BuildTryBody, FailureBody, PlanManagerDep, PlansBody, plans_body
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
@@ -15,11 +15,13 @@ from run_app.errors import (
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     DatabaseUnavailableError,
+    HandMoveRefusedError,
     InvalidNoteError,
     InvalidRequestError,
     ProposalNotAppliedError,
     RequestRefusedError,
     RequestRunningError,
+    SessionNotFoundError,
     UndoRefusedError,
 )
 from run_app.managers.adjustments import (
@@ -542,3 +544,43 @@ def undo_adjustment(
     except DECISION_ERRORS as error:
         raise _refused(error) from error
     return _adjustment(undone)
+
+
+class MoveBody(BaseModel):
+    """The new day of the session: another day of its own week, from today on."""
+
+    on: date
+
+
+MOVE_ERRORS = (SessionNotFoundError, HandMoveRefusedError, DatabaseUnavailableError)
+
+
+def _move_refused(error: Exception) -> HTTPException:
+    """The status and the plain sentence of a move by hand that the manager refused."""
+    if isinstance(error, SessionNotFoundError):
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No such session in the active plan."
+        )
+    if isinstance(error, HandMoveRefusedError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
+    )
+
+
+@router.post("/sessions/{session_id}/move")
+def move_session(
+    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
+    plans: PlanManagerDep,
+    session_id: int,
+    body: MoveBody,
+) -> PlansBody:
+    """Move a run or lift of the active plan by hand to another day of its own week, and give
+    the plans. The log shows the move as "Your change". It never calls Claude. A refusal changes
+    nothing and gives the sentence that names the rule or the guardrail."""
+    try:
+        manager.move(session_id, body.on)
+        current = plans.plans()
+    except MOVE_ERRORS as error:
+        raise _move_refused(error) from error
+    return plans_body(current)
