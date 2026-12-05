@@ -34,6 +34,7 @@ MAX_READ_PAGES = 30
 """The most pages of workout events that one read takes, apart from pages that come in while
 it reads."""
 TOO_MANY_WORKOUTS = "Hevy has more workouts than one read takes. The next read goes on."
+EVENT_ORDER = "Hevy sent the events in an order this app does not expect. No workout was read."
 _SAME_SECOND = timedelta(seconds=1)
 """Hevy takes `since` to the second, so a read that stops part way reads that second again."""
 BACKFILL = timedelta(days=28)
@@ -150,7 +151,8 @@ class HevyWorkoutManager:
 
         The cursor moves to the start of this read after a read of every page. With more pages
         than one read takes, it stores the oldest pages and moves the cursor to the newest of
-        them, so the next read goes on from there. A failed read stores its reason and changes
+        them, so the next read goes on from there; when those pages are not newest first, it
+        stores only the reason. A failed read stores its reason and changes
         nothing else: no workout is taken as gone. A rejected key or a rate limit
         also pauses the reads for RETRY. With no key, Hevy is not called. A restart reads at
         once from the stored cursor and forgets the pause.
@@ -171,6 +173,10 @@ class HevyWorkoutManager:
             return
         if complete:
             read = WorkoutRead(since=now - OVERLAP, read_at=now)
+        elif not _newest_first(events):  # the cursor would not move: no run would get further
+            logger.warning("Hevy sent the workout events in an unexpected order.")
+            self._save(key, replace(state, read_at=now, error=EVENT_ORDER))
+            return
         else:
             read = WorkoutRead(_progress(events, state.since), now, TOO_MANY_WORKOUTS)
         if self._save(key, read, events, now):
@@ -217,11 +223,14 @@ class HevyWorkoutManager:
         return True
 
 
-def _progress(events: Sequence[WorkoutEvent], since: datetime | None) -> datetime | None:
-    """Where the read after a part read starts: the second of the newest event read. Hevy gives
-    the events newest first (ASSUMED); when the times say otherwise, the cursor stays, so no
-    event is skipped."""
+def _newest_first(events: Sequence[WorkoutEvent]) -> bool:
+    """Hevy gives the events newest first (ASSUMED)."""
     times = [at for e in events if (at := event_at(e)) is not None]
-    if not times or times != sorted(times, reverse=True):
-        return since
-    return times[0] - _SAME_SECOND
+    return times == sorted(times, reverse=True)
+
+
+def _progress(events: Sequence[WorkoutEvent], since: datetime | None) -> datetime | None:
+    """Where the read after a part read starts: the second of the newest event read. With no
+    time read, the cursor stays."""
+    at = next((at for e in events if (at := event_at(e)) is not None), None)
+    return since if at is None else at - _SAME_SECOND
