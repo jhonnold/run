@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
 
+from run_app.disruptions import disrupted_week, inside
 from run_app.guardrail_limits import (
     LIFTING_DROP_MAX,
     LIGHT_QUALITY_SHARE_MAX,
@@ -30,7 +31,6 @@ from run_app.guardrail_limits import (
 from run_app.lifting import exercise_name, heavy_legs
 from run_app.lifting import minutes as lift_minutes
 from run_app.models import (
-    Disruption,
     DisruptionMode,
     EquipmentProfile,
     Event,
@@ -43,6 +43,7 @@ from run_app.models import (
     Proposal,
     RunSession,
     RunType,
+    SessionState,
     SkeletonWeek,
     Weekday,
 )
@@ -242,11 +243,8 @@ def _taper(proposal: Proposal, event: Event) -> list[GuardrailFailure]:
     return failures
 
 
-def _inside(disruption: Disruption, on: date) -> bool:
-    return disruption.starts_on <= on and (disruption.ends_on is None or on <= disruption.ends_on)
-
-
 def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Only a planned session counts: a skipped, done or missed one in a range is no failure."""
     failures: list[GuardrailFailure] = []
     for disruption in context.disruptions:
         failures.extend(
@@ -256,10 +254,10 @@ def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[Guardrai
                 week_of(context.starts_on, lift.on),
             )
             for lift in proposal.lifts
-            if _inside(disruption, lift.on)
+            if inside(disruption, lift.on) and lift.state is SessionState.PLANNED
         )
         for session in proposal.sessions:
-            if not _inside(disruption, session.on):
+            if not inside(disruption, session.on) or session.state is not SessionState.PLANNED:
                 continue
             minutes = session_minutes(session, context.zones)
             if disruption.mode != DisruptionMode.REDUCED:
@@ -469,6 +467,7 @@ def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         and number != event_week
         and (longs := [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG]) != [day]
         and not (longs == [] and any(s.run_type == RunType.RACE for s in sessions))
+        and not (longs == [] and _disrupted(context, number))
     ]
 
 
@@ -562,7 +561,10 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         if context.event is not None and number == _event_week(context):
             failures.extend(_event_week_volume(week, sessions, context.event))
             continue
-        if _off_by(sum(s.distance_m for s in sessions), week.volume_m, VOLUME_MATCH):
+        total = sum(s.distance_m for s in sessions)
+        # A disruption shortens the runs of its week: only the upper bound holds there.
+        less = total < week.volume_m and _disrupted(context, number)
+        if _off_by(total, week.volume_m, VOLUME_MATCH) and not less:
             failures.append(
                 GuardrailFailure(
                     Guardrail.VOLUME_MATCH,
@@ -642,13 +644,21 @@ def _weekly_target(proposal: Proposal, context: GuardrailContext) -> list[Guardr
 
 
 def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """Each week has one hard session: a threshold run of at most its share of the week."""
+    """Each week has one hard session: a threshold run of at most its share of the week. A week
+    with a day in a disruption may have none, and its share counts from its skeleton volume at
+    least, which the rules of the disruption never lower."""
     failures: list[GuardrailFailure] = []
     weeks = _sessions_by_week(proposal, context)
+    skeleton = {week.number: week.volume_m for week in proposal.weeks}
     for number in _window(context):
         sessions = weeks[number]
         hard = [s for s in sessions if s.run_type in HARD_RUNS]
         volume = sum(s.distance_m for s in sessions)
+        disrupted = _disrupted(context, number)
+        if disrupted:
+            volume = max(volume, skeleton.get(number, 0))
+        if not hard and disrupted:
+            continue
         if [s.run_type for s in hard] != [RunType.THRESHOLD]:
             detail = (
                 f"Week {number} must have one light quality session, a threshold run, and no "
@@ -667,7 +677,7 @@ def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[Guardr
 
 def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """Each week has `MAINTENANCE_LIFTS` lifts, or one on each lifting day outside a disruption
-    when it has fewer. None with no approved exercises."""
+    when it has fewer. None with no approved exercises. A skipped lift does not count."""
     failures: list[GuardrailFailure] = []
     for number in _window(context):
         monday = context.starts_on + timedelta(weeks=number - 1)
@@ -675,10 +685,13 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
             on
             for on in (monday + timedelta(days=d) for d in range(7))
             if _weekday(on) in context.template.lifting_days
-            and not any(_inside(disruption, on) for disruption in context.disruptions)
+            and not any(inside(disruption, on) for disruption in context.disruptions)
         ]
         expected = min(MAINTENANCE_LIFTS, len(days)) if context.exercises else 0
-        count = sum(week_of(context.starts_on, lift.on) == number for lift in proposal.lifts)
+        count = sum(
+            week_of(context.starts_on, lift.on) == number and lift.state is not SessionState.SKIPPED
+            for lift in proposal.lifts
+        )
         if count != expected:
             failures.append(
                 GuardrailFailure(
@@ -771,10 +784,23 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
     }
 
 
+def _disrupted(context: GuardrailContext, number: int) -> bool:
+    """Whether week `number` has a day in a disruption. The rules of a disruption skip and
+    shorten its sessions, so such a week may hold less than its skeleton: less volume, no hard
+    session and no long run. It may never hold more, and every other rule applies to it."""
+    return disrupted_week(context.starts_on, context.disruptions, number)
+
+
+def _counts(failure: GuardrailFailure, context: GuardrailContext) -> bool:
+    week = failure.week
+    return week is None or week >= context.first_week
+
+
 def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """The guardrails that the proposal breaks. An empty list means that it passes.
 
-    Failures in a week before `context.first_week` do not count.
+    Failures in a week before `context.first_week` do not count. A week with a day in a
+    disruption may hold less than its skeleton (`_disrupted`).
     """
     rules = {**GUARDRAILS, **STRUCTURE_RULES, **_kind_rules(context)}
     return [
@@ -782,5 +808,5 @@ def check(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailur
         for guardrail in Guardrail
         if (rule := rules.get(guardrail)) is not None
         for failure in rule(proposal, context)
-        if failure.week is None or failure.week >= context.first_week
+        if _counts(failure, context)
     ]

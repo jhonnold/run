@@ -4,10 +4,13 @@ from datetime import date
 
 import pytest
 
+from run_app.disruptions import apply_rules
 from run_app.guardrail_limits import taper_weeks
 from run_app.guardrails import check
 from run_app.models import (
     Disruption,
+    DisruptionMode,
+    DistanceUnit,
     EquipmentProfile,
     ExerciseKey,
     GearKey,
@@ -20,6 +23,7 @@ from run_app.models import (
     Proposal,
     RunSession,
     RunType,
+    SessionState,
     TuneUpRace,
     Weekday,
 )
@@ -255,8 +259,8 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(lambda p: with_week(p, 16, long_run_mi=30)),
         # The lifting load of week 1 is 26 sets, 30% over the 20 sets of its lifts.
         _plan(lambda p: _lift_sets(p, 1, 26)),
-        # Week 2 has a lifting load of 4 sets and no lifts.
-        _plan(lambda p: _lift_sets(p, 2, 4)),
+        # Week 2, with no disruption, has a lifting load of 4 sets and no lifts.
+        lambda p, c: (_lift_sets(p, 2, 4), replace(c, disruptions=())),
     ],
 }
 
@@ -789,3 +793,108 @@ def test_an_empty_proposal_fails_the_structure_rules() -> None:
         Guardrail.DETAIL_WINDOW,
         Guardrail.LONG_RUN_DAY,
     }
+
+
+def test_a_skipped_or_done_session_in_a_disruption_is_no_failure() -> None:
+    # Monday of week 2 is off, and its Friday and Saturday reduced.
+    lift = replace(design_plan().lifts[0], on=day(2, 0), state=SessionState.SKIPPED)
+    done = replace(run(day(2, 5), RunType.THRESHOLD, 4), state=SessionState.COMPLETED)
+    proposal = _with_lift(_with(_without(design_plan(), day(2, 5)), done), lift)
+
+    assert check(proposal, context()) == []
+    planned = _with_lift(design_plan(), replace(lift, state=SessionState.PLANNED))
+    assert {f.guardrail for f in check(planned, context())} == {Guardrail.DISRUPTIONS}
+
+
+@pytest.mark.parametrize("mode", [DisruptionMode.REDUCED, DisruptionMode.OFF])
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context", "disruption"),
+    [
+        # Lifts on Monday and Friday, the threshold run on Wednesday, the long run on Sunday.
+        pytest.param(design_plan(), context(), Disruption(day(1, 0), day(1, 6)), id="event"),
+        pytest.param(design_plan(), context(), Disruption(day(1, 2), day(2, 1)), id="2 weeks"),
+        # Lifts on Tuesday and Thursday, the threshold run on Wednesday, the long run on Sunday.
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            Disruption(day(2, 1), day(2, 6)),
+            id="maintenance",
+        ),
+        # Only the long run: the threshold run stays in a week of less volume.
+        pytest.param(
+            maintenance_plan(),
+            maintenance_context(),
+            Disruption(day(2, 6), day(2, 6)),
+            id="long run only",
+        ),
+    ],
+)
+def test_the_rules_of_a_disruption_pass_every_guardrail(
+    proposal: Proposal,
+    guardrail_context: GuardrailContext,
+    disruption: Disruption,
+    mode: DisruptionMode,
+) -> None:
+    disrupted = replace(guardrail_context, disruptions=(replace(disruption, mode=mode),))
+
+    ruled = apply_rules(proposal, disrupted.disruptions, ZONES, DistanceUnit.MILES)
+
+    assert check(ruled, disrupted) == []
+    # Unruled, the sessions in the range break the disruption.
+    assert Guardrail.DISRUPTIONS in {f.guardrail for f in check(proposal, disrupted)}
+
+
+def test_a_disrupted_week_keeps_every_rule_but_three() -> None:
+    disrupted = replace(context(), disruptions=(Disruption(day(1, 0), day(1, 1)),))
+    ruled = apply_rules(design_plan(), disrupted.disruptions, ZONES, DistanceUnit.MILES)
+    # Thursday's easy run becomes a threshold run, the day after Wednesday's.
+    broken = with_run(ruled, day(1, 3), RunType.THRESHOLD, 4)
+
+    assert [(f.guardrail, f.week) for f in check(broken, disrupted)] == [(Guardrail.HARD_DAYS, 1)]
+
+
+@pytest.mark.parametrize(
+    ("proposal", "guardrail_context", "monday", "guardrail"),
+    [
+        # Week 2 of the maintenance plan: easy runs Tuesday, Thursday and Saturday, the threshold
+        # run on Wednesday, the long run on Sunday. Its Monday holds no session.
+        pytest.param(
+            with_run(maintenance_plan(), day(2, 5), RunType.INTERVAL, 2.5),
+            maintenance_context(),
+            day(2, 0),
+            Guardrail.LIGHT_QUALITY,
+            id="second hard session",
+        ),
+        pytest.param(
+            with_run(maintenance_plan(), day(2, 5), RunType.LONG, 2.5),
+            maintenance_context(),
+            day(2, 0),
+            Guardrail.LONG_RUN_DAY,
+            id="second long run",
+        ),
+        pytest.param(
+            with_run(maintenance_plan(), day(2, 3), RunType.EASY, 7),
+            maintenance_context(),
+            day(2, 0),
+            Guardrail.VOLUME_MATCH,
+            id="over the skeleton volume",
+        ),
+        # The event week's skeleton long run must be the event.
+        pytest.param(
+            with_week(design_plan(), 16, long_run_mi=12),
+            context(),
+            day(16, 0),
+            Guardrail.VOLUME_MATCH,
+            id="event week",
+        ),
+    ],
+)
+def test_a_disrupted_week_may_hold_less_than_its_skeleton_but_never_more(
+    proposal: Proposal, guardrail_context: GuardrailContext, monday: date, guardrail: Guardrail
+) -> None:
+    disrupted = replace(guardrail_context, disruptions=(Disruption(monday, monday),))
+
+    failures = {f.guardrail for f in check(proposal, disrupted)}
+
+    assert guardrail in failures
+    assert failures == {f.guardrail for f in check(proposal, guardrail_context)}
