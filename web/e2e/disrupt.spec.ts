@@ -148,7 +148,7 @@ test("an end before the start does not save; a 5-day reduced disruption shows ea
   ).toHaveCount(preview.changes.length + preview.kept.length);
   await expect(dialog).toContainText("Lifting → Skipped");
   await expect(dialog).toContainText(
-    "Hill reps 6.0 km → Short and easy for the disruption",
+    "Hill reps 8.0 km → Short and easy for the disruption",
   );
   await save.click();
 

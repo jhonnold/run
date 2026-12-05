@@ -3,11 +3,12 @@ Park 5K result for the pace zones.
 
 Weeks 3 and 4 (next week and the week after) hold an easy run on Monday and Friday, a lifting
 session on Tuesday and Thursday, a threshold run "Hill reps" on Wednesday and a long run on
-Saturday, and nothing else is planned. The threshold run is under 20% of its week, so the plan
-passes the light quality session guardrail whatever the mode. Week 3's Monday to Friday is the
-disruption range of the spec: it starts 1 to 7 days ahead on every weekday, so it has not started
-when the spec deletes it. The fake proposer shortens week 4's Saturday long run, the first long
-run after the range, so its proposal never expires during the spec.
+Saturday, and nothing else is planned. The 8 km threshold run is 23% of its week: the plan breaks
+the light quality session guardrail before any disruption, and the switch to off and the delete
+must still pass, as a disruption is charged only with the failures it adds. Week 3's Monday to
+Friday is the disruption range of the spec: it starts 1 to 7 days ahead on every weekday, so it
+has not started when the spec deletes it. The fake proposer shortens week 4's Saturday long run,
+the first long run after the range, so its proposal never expires during the spec.
 """
 
 from datetime import UTC, date, datetime, timedelta
@@ -73,7 +74,7 @@ def main() -> None:
         start = monday + timedelta(weeks=week)
         runs += [
             run(start, RunType.EASY, 5),
-            run(start + timedelta(days=2), RunType.THRESHOLD, 6, "Hill reps"),
+            run(start + timedelta(days=2), RunType.THRESHOLD, 8, "Hill reps"),
             run(start + timedelta(days=4), RunType.EASY, 6),
             run(start + timedelta(days=5), RunType.LONG, 16),
         ]
