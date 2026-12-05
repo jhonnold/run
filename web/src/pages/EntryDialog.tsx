@@ -1,14 +1,21 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { AdjustmentChange, SickClient, SickLimits } from "../api";
+import type {
+  AdjustmentChange,
+  SickClient,
+  SickLimits,
+  SickRamp,
+} from "../api";
+import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { fromIsoDate, isoDate } from "../weeks";
 import { Frame, useEscape } from "./DecisionDialogs";
+import { inUnit } from "./DetailWindow";
 import { ChangeList } from "./DisruptionDialog";
 
-/** The views of the entry dialog. */
-export type EntryView = "sick";
+/** The views of the entry dialog: log sick, or be well again. */
+export type EntryView = "sick" | "well";
 
 /** The local checks of the start date (S1 and S2 on the server), shown before any request. */
 export const FUTURE_START = "Pick a start date up to today.";
@@ -29,10 +36,13 @@ interface EntryDialogProps {
   onSaved: () => void;
 }
 
-/** Log sick from a start date: it shows what it changes before Save, and a refusal of the
- * backend in the dialog. */
-export function EntryDialog(props: EntryDialogProps): ReactElement {
-  return <SickView {...props} />;
+/** Log sick from a start date, or be well again: each shows what it changes before Save, and a
+ * refusal of the backend in the dialog. */
+export function EntryDialog({
+  view,
+  ...props
+}: EntryDialogProps): ReactElement {
+  return view === "sick" ? <SickView {...props} /> : <WellView {...props} />;
 }
 
 type ViewProps = Omit<EntryDialogProps, "view">;
@@ -147,6 +157,91 @@ function SickView({
           type="button"
           className="button button--primary"
           disabled={changes === null || local !== null || saving}
+          onClick={save}
+        >
+          Save
+        </button>
+      </div>
+    </Frame>
+  );
+}
+
+function WellView({
+  client,
+  limits,
+  onClose,
+  onSaved,
+}: ViewProps): ReactElement {
+  const unit = useSettings().units.distance;
+  const [ramp, setRamp] = useState<SickRamp | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = saving ? NOTHING : onClose;
+  useEscape(close);
+  useEffect(() => {
+    let active = true;
+    client.ramp().then(
+      (loaded) => {
+        if (active) setRamp(loaded);
+      },
+      (failure: unknown) => {
+        if (active) setError(messageOf(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+  const days = `the next ${String(limits.rampDays)} days`;
+
+  function save(): void {
+    setSaving(true);
+    setError(null);
+    client.well().then(onSaved, (failure: unknown) => {
+      setSaving(false);
+      setError(messageOf(failure));
+    });
+  }
+
+  return (
+    <Frame title="I'm well again" close={close} label="Sick entry">
+      <p className="muted">
+        Your sick entry ends today. To ramp back, each hard session of {days}{" "}
+        becomes an easy run, and the runs add up to at most{" "}
+        {Math.round(limits.rampShare * 100)}% of the week before you got sick.
+        Then the plan continues as it was.
+      </p>
+      <section className="disruption-preview" role="status" aria-label="Ramp">
+        <span className="label">Ramp</span>
+        {ramp === null ? (
+          error === null && <p className="muted">Loading the ramp…</p>
+        ) : ramp.changes.length === 0 ? (
+          <p className="muted">No run to ease in {days}.</p>
+        ) : (
+          <>
+            <ChangeList changes={ramp.changes} kept={[]} />
+            <p>
+              {inUnit(ramp.rampM, unit)} in {days}
+              {ramp.levelM > 0 &&
+                `, against ${inUnit(ramp.levelM, unit)} the week before`}
+              .
+            </p>
+          </>
+        )}
+      </section>
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+      <div className="dialog__actions">
+        <button type="button" className="button" onClick={close}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="button button--primary"
+          disabled={ramp === null || saving}
           onClick={save}
         >
           Save
