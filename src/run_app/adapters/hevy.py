@@ -13,6 +13,7 @@ models `_Workout`, `_Exercise` and `_Set` below, so a wrong name is fixed in one
 - `exercise_template_id`, `title` and `sets` of each exercise, and `type`, `reps`,
   `duration_seconds` and `weight_kg` of each set; `weight_kg` is per implement, as the app sends;
 - an edit in Hevy gives an `updated` event, a delete a `deleted` event with the workout's `id`;
+  an event of another type fails the read, so a wrong name never reads as no workouts;
 - `since` filters the events by the time of the event.
 """
 
@@ -30,6 +31,7 @@ from run_app.errors import (
     HevyRateLimitedError,
     HevyRequestRejectedError,
     HevyUnavailableError,
+    HevyUnknownEventError,
 )
 from run_app.hevy import (
     CustomTemplate,
@@ -144,7 +146,7 @@ class _Workout(BaseModel):
 
 
 class _Event(BaseModel):
-    """An `updated` event holds the workout, a `deleted` one its id. Another type is skipped."""
+    """An `updated` event holds the workout, a `deleted` one its id. Another type fails."""
 
     type: str
     workout: _Workout | None = None
@@ -184,6 +186,12 @@ def _workout(workout: _Workout) -> HevyWorkout:
         exercises,
         body=workout.model_dump_json(by_alias=True),
     )
+
+
+def _warn_if_empty(workout: HevyWorkout) -> None:
+    sets = [one for exercise in workout.exercises for one in exercise.sets]
+    if sets and all(s.reps is None and s.duration_s is None and s.weight_kg is None for s in sets):
+        logger.warning("Hevy workout %s has no reps, seconds or weight in any set", workout.id)
 
 
 def parse_workout(body: str) -> HevyWorkout:
@@ -361,8 +369,10 @@ class HevyApi:
         self, api_key: str, since: datetime, page: int
     ) -> tuple[list[HevyWorkout | DeletedWorkout], int]:
         """One page of the workouts that changed or were deleted since the time, newest first,
-        and the number of pages. An event of another type is skipped; an event of a known type
-        that does not read fails the whole page closed, as HevyUnavailableError."""
+        and the number of pages. An event of another type raises HevyUnknownEventError, and an
+        event of a known type that does not read HevyUnavailableError: the whole page fails
+        closed. A workout whose sets all lack reps, seconds and weight is logged by its id, as a
+        sign of a renamed field."""
         params: dict[str, int | str] = {
             "page": page,
             "pageSize": WORKOUT_EVENTS_PAGE_SIZE,
@@ -374,10 +384,14 @@ class HevyApi:
             if event.type == "updated":
                 if event.workout is None:
                     raise HevyUnavailableError
-                items.append(_workout(event.workout))
+                workout = _workout(event.workout)
+                _warn_if_empty(workout)
+                items.append(workout)
             elif event.type == "deleted":
                 if event.id is None:
                     raise HevyUnavailableError
                 deleted_at = None if event.deleted_at is None else _utc(event.deleted_at)
                 items.append(DeletedWorkout(event.id, deleted_at))
+            else:
+                raise HevyUnknownEventError(event.type[:40])
         return items, found.page_count

@@ -20,6 +20,7 @@ from run_app.errors import (
     HevyRateLimitedError,
     HevyRequestRejectedError,
     HevyUnavailableError,
+    HevyUnknownEventError,
 )
 from run_app.hevy import (
     CustomTemplate,
@@ -354,7 +355,7 @@ def test_the_workout_events_are_read_with_the_key_in_the_header_since_a_utc_time
         "since": ["2026-12-07T12:00:00Z"],
     }
     assert page_count == 2
-    workout, deleted = items  # The event of an unknown type is skipped.
+    workout, deleted = items
     assert isinstance(workout, HevyWorkout)
     assert workout == HevyWorkout(
         "b459cba5-cd6d-463c-abd6-54f8eafcadcb",
@@ -412,6 +413,7 @@ _NAIVE = _WORKOUT | {"start_time": "2026-12-08T18:00:00"}
         ((200, _page({"type": "deleted"})), HevyUnavailableError),
         ((200, _page({"type": "updated", "workout": {"id": "w1"}})), HevyUnavailableError),
         ((200, _page({"type": "updated", "workout": _NAIVE})), HevyUnavailableError),
+        ((200, _page({"type": "workout_updated", "workout": _WORKOUT})), HevyUnknownEventError),
     ],
 )
 def test_a_workout_read_that_fails_raises_a_domain_error_and_never_gives_no_workouts(
@@ -426,3 +428,25 @@ def test_a_workout_read_that_fails_raises_a_domain_error_and_never_gives_no_work
 
     assert KEY not in str(raised.value)
     assert KEY not in caplog.text
+
+
+def test_an_event_of_an_unknown_type_names_it_and_a_workout_of_empty_sets_is_logged_by_its_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    unknown = RouteTransport({EVENTS: (200, _page({"type": "archived", "id": "w9"}))})
+    empty_set = {"type": "normal", "repetitions": 8, "kilograms": 22.68}
+    renamed = _WORKOUT | {"exercises": [_WORKOUT["exercises"][0] | {"sets": [empty_set]}]}
+    empty = RouteTransport({EVENTS: (200, _page({"type": "updated", "workout": renamed}))})
+
+    with pytest.raises(HevyUnknownEventError) as raised:
+        api_with(unknown).workout_events(KEY, SINCE, 1)
+    with caplog.at_level(logging.WARNING):
+        api_with(empty).workout_events(KEY, SINCE, 1)
+        api_with(RouteTransport({EVENTS: (200, fixture("workout_events_page1"))})).workout_events(
+            KEY, SINCE, 1
+        )
+
+    assert raised.value.event_type == "archived"
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Hevy workout {_WORKOUT['id']} has no reps, seconds or weight in any set"
+    ]

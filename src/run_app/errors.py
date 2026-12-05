@@ -168,6 +168,15 @@ class HevyUnavailableError(Exception):
     """Hevy could not be reached or did not answer as expected."""
 
 
+class HevyUnknownEventError(HevyUnavailableError):
+    """Hevy sent a workout event of a type the app does not know. A read fails on it, so a wrong
+    name never reads as no workouts."""
+
+    def __init__(self, event_type: str) -> None:
+        super().__init__(f"Hevy sent a workout event of the type {event_type!r}")
+        self.event_type = event_type
+
+
 class PlanChangedError(Exception):
     """The plan changed while Claude answered: it is no longer the active plan, or a session to
     move is linked, marked, not planned or on another date now. Nothing was written."""
