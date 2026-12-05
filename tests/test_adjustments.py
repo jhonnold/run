@@ -40,6 +40,7 @@ from run_app.app import build_app
 from run_app.errors import (
     ActivityNotFoundError,
     AdjustmentNotFoundError,
+    AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
@@ -58,11 +59,13 @@ from run_app.guardrails import check
 from run_app.managers.adjustments import (
     BUILDING,
     BUSY,
+    CANCELLED_TEXT,
     EXPIRED,
     HELD,
     NO_PLAN,
     NO_VALID,
     NO_ZONES,
+    NOT_A_REQUEST,
     NOTHING_MOVES,
     PENDING,
     PLAN_CHANGED,
@@ -873,7 +876,7 @@ class Adjust:
 
     def __init__(
         self,
-        *answers: AdjustmentProposal | Exception,
+        *answers: AdjustmentProposal | Exception | Callable[[], AdjustmentProposal],
         plans: FakePlanStore | None = None,
         reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
@@ -2369,6 +2372,93 @@ def test_a_reject_with_a_note_of_a_request_asks_again_with_the_first_request() -
         AdjustmentStatus.APPLIED,
         "Not the long run",
     )
+
+
+def _cancelled_during(*answers: AdjustmentProposal) -> tuple[Adjust, Adjustment]:
+    """A request that the runner cancels while Claude gives the first answer, and its row."""
+    asked: list[int] = []
+
+    def cancel_then_answer() -> AdjustmentProposal:
+        assert adjust.manager.cancel(asked[0]).status is AdjustmentStatus.CANCELLED
+        return answers[0]
+
+    adjust = Adjust(cancel_then_answer, *answers[1:])
+    asked.append(adjust.manager.ask(SWAP))
+    adjust.manager.run_request(asked[0])
+    row = adjust.store.get(asked[0])
+    assert row is not None
+    return adjust, row
+
+
+@pytest.mark.parametrize("answer", [VALID, HOLD], ids=["minor", "major"])
+def test_a_request_cancelled_during_the_call_changes_nothing_and_the_call_counts(
+    answer: AdjustmentProposal,
+) -> None:
+    adjust, row = _cancelled_during(answer)
+
+    assert (row.status, row.reason, row.tries, row.changes) == (
+        AdjustmentStatus.CANCELLED,
+        CANCELLED_TEXT,
+        1,
+        (),
+    )
+    assert len(adjust.proposer.requests) == 1
+    assert adjust.plans.plans == adjust.before
+    assert adjust.manager.waiting() == ()
+    assert adjust.manager.log().calls_7_days == 1
+
+
+def test_a_request_cancelled_after_a_failed_try_makes_no_second_call() -> None:
+    adjust, row = _cancelled_during(OFF_DAY, VALID)
+
+    assert (row.status, row.tries) == (AdjustmentStatus.CANCELLED, 1)
+    assert len(adjust.proposer.requests) == 1
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_request_cancelled_while_it_waits_to_run_makes_no_call() -> None:
+    adjust = Adjust(VALID)
+    adjustment_id = adjust.manager.ask(SWAP)
+
+    cancelled = adjust.manager.cancel(adjustment_id)
+    adjust.manager.run_request(adjustment_id)
+
+    assert (cancelled.status, cancelled.reason, cancelled.tries) == (
+        AdjustmentStatus.CANCELLED,
+        CANCELLED_TEXT,
+        0,
+    )
+    assert adjust.store.get(adjustment_id) == cancelled
+    assert adjust.proposer.requests == []
+    # A new request starts once it ended.
+    assert adjust.manager.ask(SWAP) != adjustment_id
+
+
+def test_only_a_running_request_can_be_cancelled() -> None:
+    adjust = Adjust(VALID, VALID)
+    row = _asked(adjust, SWAP)
+    adjust.manager.check()
+    trigger = next(r for r in adjust.store.list() if r.trigger is not TriggerKind.REQUEST)
+
+    with pytest.raises(AdjustmentNotRunningError):
+        adjust.manager.cancel(row.id)
+    with pytest.raises(RequestRefusedError, match=NOT_A_REQUEST):
+        adjust.manager.cancel(trigger.id)
+    with pytest.raises(AdjustmentNotFoundError):
+        adjust.manager.cancel(999)
+    assert adjust.store.get(row.id) == row
+
+
+def test_a_restart_fails_a_running_request_and_the_next_one_starts() -> None:
+    adjust = Adjust(VALID)
+    adjustment_id = adjust.manager.ask(SWAP)
+
+    adjust.manager.abandon_running()
+
+    row = adjust.store.get(adjustment_id)
+    assert row is not None
+    assert (row.status, row.reason) == (AdjustmentStatus.FAILED, RESTARTED)
+    assert adjust.manager.ask(SWAP) != adjustment_id
 
 
 def test_the_request_text_and_the_note_are_never_logged(caplog: pytest.LogCaptureFixture) -> None:

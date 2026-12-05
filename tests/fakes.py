@@ -420,9 +420,12 @@ class FakeLiftProposer:
 
 
 class FakeAdjustmentProposer:
-    """Give the answers in order: moves, or an error to raise. Record each request."""
+    """Give the answers in order: moves, an error to raise, or a function to call for the
+    answer, for something that happens while Claude answers. Record each request."""
 
-    def __init__(self, *answers: AdjustmentProposal | Exception) -> None:
+    def __init__(
+        self, *answers: AdjustmentProposal | Exception | Callable[[], AdjustmentProposal]
+    ) -> None:
         self._answers = list(answers)
         self.requests: list[AdjustmentRequest] = []
 
@@ -431,7 +434,7 @@ class FakeAdjustmentProposer:
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return answer if isinstance(answer, AdjustmentProposal) else answer()
 
 
 class FakeWindowProposer:
