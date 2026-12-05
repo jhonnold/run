@@ -702,6 +702,11 @@ def _half_plan() -> Plan:
     return _event_plan_built(HALF, TEMPLATE, ZONES)[0]
 
 
+class _Unread(FakeActivityLookup):
+    def list(self, since: date | None = None) -> list[Activity]:
+        raise AssertionError(since)
+
+
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_the_review_runs_one_time_each_week_also_after_a_restart(
     migrated_engine: Engine, *, sql: bool
@@ -719,10 +724,13 @@ def test_the_review_runs_one_time_each_week_also_after_a_restart(
         day(2, 6),
         plan.id,
     )
-    # A new manager on the same database, up to the next Sunday 19:59: the week has its row.
+    # A new manager on the same database, up to the next Sunday 19:59: the week has its row,
+    # so the review reads nothing more.
     weekly.local_now = _at(day(3, 6), 19, 59)
+    weekly.activities = _Unread()
     weekly.restart().review()
     assert weekly.store.list() == (row,)
+    weekly.activities = FakeActivityLookup()
     weekly.local_now = _at(day(3, 6), 20)
     weekly.restart().review()
     assert [r.trigger_on for r in weekly.store.list()] == [day(3, 6), day(2, 6)]
