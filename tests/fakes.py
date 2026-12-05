@@ -807,6 +807,9 @@ class FakeAdjustmentStore:
         self._plans = plans
         self.rows: dict[int, Adjustment] = {}
         self._keys: dict[int, str | None] = {}
+        self.stale_undo = False
+        """When set, `undo` raises `PlanChangedError`, as when the plan changed after the checks
+        of the manager."""
 
     @property
     def calls(self) -> int:
@@ -995,6 +998,8 @@ class FakeAdjustmentStore:
     def undo(self, adjustment_id: int, undo: Undo, reason: str, at: datetime, today: date) -> int:
         """Like the database: every check first, then each session back with its state, each
         week, the undone row and the undo's own row."""
+        if self.stale_undo:
+            raise PlanChangedError
         target = self.rows.get(adjustment_id)
         if target is None:
             raise AdjustmentNotFoundError

@@ -1896,6 +1896,10 @@ def _no_zones(adjust: Adjust) -> None:
     adjust.results.results.clear()
 
 
+def _stale_in_the_store(adjust: Adjust) -> None:
+    adjust.store.stale_undo = True
+
+
 def _on(when: date) -> Callable[[Adjust], None]:
     def today(adjust: Adjust) -> None:
         adjust.local_now = datetime.combine(when, time(7))
@@ -1909,6 +1913,7 @@ def _on(when: date) -> Callable[[Adjust], None]:
         pytest.param(_replaced, UNDO_REPLACED, id="another plan"),
         pytest.param(_waiting_on_it, UNDO_HELD, id="waiting proposal"),
         pytest.param(_moved_meanwhile, UNDO_STALE, id="moved since"),
+        pytest.param(_stale_in_the_store, UNDO_STALE, id="changed before the write"),
         pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
         pytest.param(_on(day(4, 0)), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"),
         pytest.param(_no_zones, NO_ZONES, id="no zones"),
