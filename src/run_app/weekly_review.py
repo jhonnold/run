@@ -19,6 +19,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     Proposal,
+    ProposalRequest,
     RunSession,
     RunType,
     SessionState,
@@ -55,6 +56,30 @@ class WeekScore:
     completed: int
     planned_m: float
     done_m: float
+
+
+@dataclass(frozen=True)
+class WindowProposal:
+    """The run sessions and lifting sessions that Claude adds to the weeks that enter the detail
+    window, and the reason for the runner."""
+
+    sessions: tuple[RunSession, ...]
+    lifts: tuple[LiftingSession, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class WindowRequest:
+    """What Claude needs to add the sessions of `weeks` to an event plan: the runner's values in
+    `runner`, the plan as it is, and the score of the week that ended. A retry holds the previous
+    proposal and its failures."""
+
+    runner: ProposalRequest
+    plan: Plan
+    weeks: tuple[int, ...]
+    score: WeekScore
+    previous: WindowProposal | None = None
+    failures: tuple[GuardrailFailure, ...] = ()
 
 
 def _review_on(monday: date) -> datetime:
