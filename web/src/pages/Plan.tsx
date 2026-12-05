@@ -12,12 +12,12 @@ import type {
   PredictionsClient,
 } from "../api";
 import { useFitness } from "../fitness";
-import { formatDate, formatFullDay } from "../format";
+import { formatDate, formatFullDay, formatMonthDay } from "../format";
 import { useHevy } from "../hevy";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
-import { isoDate } from "../weeks";
+import { fromIsoDate, isoDate, planWeek } from "../weeks";
 import { BuildStatus, useBuild } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
@@ -68,9 +68,23 @@ function planLabel(
   if (plan.kind === "maintenance") {
     return pending
       ? "New maintenance plan · no event"
-      : "No event · rolls forward 4 weeks at a time";
+      : "No event · rolls forward one week at a time";
   }
   return `${pending ? "New event plan" : "Event plan"} · ${String(plan.weeks.length)} weeks · starts ${formatDate(plan.startsOn)}`;
+}
+
+/**
+ * "Sunday's weekly review adds the week of Dec 28 and drops the week of Nov 30.", from week 2 of
+ * an active maintenance plan on, else null.
+ */
+function rollNote(plan: PlanModel, now: Date): string | null {
+  const week = planWeek(plan, now);
+  const last = plan.weeks.at(-1);
+  if (plan.kind !== "maintenance" || plan.state !== "active") return null;
+  if (week === null || week.number < 2 || last === undefined) return null;
+  const monday = fromIsoDate(last.startsOn);
+  monday.setDate(monday.getDate() + 7);
+  return `Sunday's weekly review adds the week of ${formatMonthDay(isoDate(monday))} and drops the week of ${formatMonthDay(plan.startsOn)}.`;
 }
 
 /**
@@ -138,6 +152,7 @@ export function Plan({
   // The waiting proposals change the active plan: the skeleton shows them over it.
   const proposed = useWaiting().waiting.flatMap((a) => a.weeks);
   const canAdd = (maintenance || recovery) && pending === null && !running;
+  const note = shown === null ? null : rollNote(shown, now);
   const fitness = useFitness(plans, canAdd);
   // A change to the tune-up races rebuilds the active event plan.
   const tuneUps =
@@ -335,6 +350,7 @@ export function Plan({
           }
         />
       )}
+      {note !== null && <p className="muted">{note}</p>}
       {shown !== null && recovery && canAdd && (
         <NextPlanCard
           plan={shown}

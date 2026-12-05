@@ -10,6 +10,8 @@ import type {
   TriggerFacts,
   TriggerKind,
   TriggerLimits,
+  WeeklyReview,
+  WeeklyReviewClient,
 } from "../api";
 import {
   formatClock,
@@ -321,6 +323,15 @@ function TriggerLimitsCard({
   );
 }
 
+/** "Next weekly review: Sun, Dec 13 · 8:00 PM", or why the review waits; null when no review
+ * will run. */
+function reviewText({ nextAt, waitingForPlan }: WeeklyReview): string | null {
+  if (nextAt === null) return null;
+  if (waitingForPlan)
+    return "The weekly review waits until you approve or reject the new plan.";
+  return `Next weekly review: ${formatDay(isoDate(new Date(nextAt)))} · ${formatClock(nextAt)}`;
+}
+
 type LogState =
   | { kind: "loading" }
   | { kind: "ready"; log: AdjustmentLog }
@@ -329,8 +340,10 @@ type LogState =
 /** The adjustment log: each change to the active plan, with its trigger and reason. */
 export function Adjustments({
   client,
+  weeklyReview,
 }: {
   client: AdjustmentsClient;
+  weeklyReview: WeeklyReviewClient;
 }): ReactElement {
   const id = useId();
   const sync = useSync();
@@ -338,6 +351,8 @@ export function Adjustments({
   const [state, setState] = useState<LogState>({ kind: "loading" });
   const [filter, setFilter] = useState<Filter>("all");
   const [trigger, setTrigger] = useState<TriggerFilter>("any");
+  // With no answer, the line is left out and the log still shows.
+  const [review, setReview] = useState<WeeklyReview | null>(null);
   const lastSyncedAt =
     sync.state.kind === "ready" ? sync.state.status.lastSyncedAt : null;
 
@@ -372,6 +387,19 @@ export function Adjustments({
     };
   }, [client, lastSyncedAt, revision, polls]);
 
+  useEffect(() => {
+    let active = true;
+    weeklyReview().then(
+      (next) => {
+        if (active) setReview(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [weeklyReview, lastSyncedAt]);
+
   const shown = all.filter((a) => keeps(filter, trigger, a));
 
   return (
@@ -383,11 +411,16 @@ export function Adjustments({
           </p>
           <h1 className="page-title">Adjustments</h1>
         </div>
-        {state.kind === "ready" && (
-          <p className="muted">
-            Claude calls this week: <b>{state.log.calls7Days}</b>
-          </p>
-        )}
+        <div>
+          {state.kind === "ready" && (
+            <p className="muted">
+              Claude calls this week: <b>{state.log.calls7Days}</b>
+            </p>
+          )}
+          {review !== null && reviewText(review) !== null && (
+            <p className="muted">{reviewText(review)}</p>
+          )}
+        </div>
       </header>
 
       <WaitingCards titleOf={triggerText} />

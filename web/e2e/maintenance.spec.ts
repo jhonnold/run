@@ -89,7 +89,7 @@ test("just keep training at 20 miles: the build tries twice, the Plan page shows
   await banner.getByRole("button", { name: "Approve" }).click();
   await expect(banner).toBeHidden();
   await expect(
-    page.getByText("No event · rolls forward 4 weeks at a time"),
+    page.getByText("No event · rolls forward one week at a time"),
   ).toBeVisible();
   await expectNoEventParts(page);
   await expect(page.getByText("Weekly target").locator("..")).toContainText(

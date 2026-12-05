@@ -10,6 +10,7 @@ import {
   fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
+  fetchWeeklyReview,
   garminClient,
   linkClient,
   paceZonesClient,
@@ -35,6 +36,7 @@ import type {
   SettingsClient,
   SyncClient,
   WaitingClient,
+  WeeklyReviewClient,
 } from "./api";
 import { GarminProvider, useGarmin } from "./garmin";
 import { HevyProvider } from "./hevy";
@@ -80,6 +82,7 @@ interface AppProps {
   adjustments?: AdjustmentsClient;
   adjustmentCheck?: AdjustmentCheckClient;
   waiting?: WaitingClient;
+  weeklyReview?: WeeklyReviewClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -112,6 +115,7 @@ export function App({
   adjustments = fetchAdjustments,
   adjustmentCheck = fetchAdjustmentCheck,
   waiting = waitingClient,
+  weeklyReview = fetchWeeklyReview,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -186,7 +190,12 @@ export function App({
               />
               <Route
                 path="/adjustments"
-                element={<Adjustments client={adjustments} />}
+                element={
+                  <Adjustments
+                    client={adjustments}
+                    weeklyReview={weeklyReview}
+                  />
+                }
               />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
