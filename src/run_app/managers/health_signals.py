@@ -108,9 +108,9 @@ class HealthSignalsManager:
             error = "Garmin is not reachable or sent health data the app cannot read."
         else:
             try:
+                self._warn_unread(fetched.unread, end)
                 self._store.upsert(fetched.values, started_at)
                 self._log.add_responses(fetched.responses)
-                self._warn_unread(fetched.unread, end)
             except DatabaseUnavailableError:
                 # Record the attempt, so that the next poll does not repeat the read at once.
                 error = "The app could not store the health data."
