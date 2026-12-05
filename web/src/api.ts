@@ -1988,6 +1988,13 @@ export interface WaitingClient {
   undo: (id: number) => Promise<Adjustment>;
   /** The status of one adjustment in the log, or null when the log has none with the id. */
   status: (id: number) => Promise<AdjustmentStatus | null>;
+  /** Ask for an adjustment in plain text. It gives the id of the request's adjustment, which
+   * runs in the background, and throws `DecisionError` with the sentence when refused. */
+  ask: (text: string) => Promise<number>;
+  /** One adjustment: poll a running request with it. */
+  get: (id: number) => Promise<Adjustment>;
+  /** Cancel a running request, and give it cancelled. It throws as `ask`. */
+  cancel: (id: number) => Promise<Adjustment>;
 }
 
 /** A refused approve, reject or undo. The message is the backend's sentence. */
@@ -2027,7 +2034,22 @@ function parseRejectOutcome(body: unknown): RejectOutcome {
   throw new AdjustmentsError(INVALID);
 }
 
-function decide(id: number, decision: "approve" | "reject" | "undo"): string {
+function parseAskResponse(body: unknown): number {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "id" in body &&
+    typeof body.id === "number"
+  ) {
+    return body.id;
+  }
+  throw new AdjustmentsError(INVALID);
+}
+
+function decide(
+  id: number,
+  decision: "approve" | "reject" | "undo" | "cancel",
+): string {
   return `/api/adjustments/${String(id)}/${decision}`;
 }
 
@@ -2059,6 +2081,24 @@ export const waitingClient: WaitingClient = {
   status: async (id) =>
     (await fetchAdjustments()).adjustments.find((a) => a.id === id)?.status ??
     null,
+  ask: async (text) =>
+    parseAskResponse(
+      await requestJson(
+        "/api/adjustments/requests",
+        DecisionError,
+        sendJson("POST", { text }),
+      ),
+    ),
+  get: async (id) =>
+    parseAdjustment(
+      await requestJson(`/api/adjustments/${String(id)}`, AdjustmentsError),
+    ),
+  cancel: async (id) =>
+    parseAdjustment(
+      await requestJson(decide(id, "cancel"), DecisionError, {
+        method: "POST",
+      }),
+    ),
 };
 
 /** The time of the next weekly review, and whether the review waits for the new plan. */

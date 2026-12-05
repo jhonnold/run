@@ -891,10 +891,14 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
   approved: number[];
   rejected: [number, string | null][];
   undone: number[];
+  asked: string[];
+  cancelled: number[];
 } {
   const approved: number[] = [];
   const rejected: [number, string | null][] = [];
   const undone: number[] = [];
+  const asked: string[] = [];
+  const cancelled: number[] = [];
   return {
     list: () =>
       Promise.resolve((lists.length > 1 ? lists.shift() : lists[0]) ?? []),
@@ -922,9 +926,21 @@ function waitingWith(...lists: Adjustment[][]): WaitingClient & {
       });
     },
     status: () => Promise.resolve("running"),
+    // A request runs until a test answers `get` otherwise.
+    ask: (text) => {
+      asked.push(text);
+      return Promise.resolve(12);
+    },
+    get: (id) => Promise.resolve({ ...WAITING, id, status: "running" }),
+    cancel: (id) => {
+      cancelled.push(id);
+      return Promise.resolve({ ...WAITING, id, status: "cancelled" });
+    },
     approved,
     rejected,
     undone,
+    asked,
+    cancelled,
   };
 }
 
@@ -1137,7 +1153,8 @@ describe("App", () => {
 
   it("reads the proposals again after a decision, an undo and a sync", async () => {
     function Probe(): ReactElement {
-      const { waiting, revision, approve, undo } = useWaiting();
+      const { waiting, revision, approve, undo, ask, cancel, refresh } =
+        useWaiting();
       const { syncNow } = useSync();
       const [error, setError] = useState("");
       return (
@@ -1160,6 +1177,15 @@ describe("App", () => {
           </button>
           <button type="button" onClick={() => void syncNow()}>
             Sync
+          </button>
+          <button type="button" onClick={() => void ask("Less load")}>
+            Ask
+          </button>
+          <button type="button" onClick={() => void cancel(12)}>
+            Cancel
+          </button>
+          <button type="button" onClick={refresh}>
+            Refresh
           </button>
         </>
       );
@@ -1205,6 +1231,19 @@ describe("App", () => {
       await screen.findByText(/^0 waiting · 2 decisions/),
     ).toBeInTheDocument();
     expect(client.undone).toEqual([6]);
+
+    // A request, its cancel and the end of a request read the pages again too.
+    for (const [name, count] of [
+      ["Ask", 3],
+      ["Cancel", 4],
+      ["Refresh", 5],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(
+        await screen.findByText(new RegExp(`^0 waiting · ${String(count)} `)),
+      ).toBeInTheDocument();
+    }
+    expect([client.asked, client.cancelled]).toEqual([["Less load"], [12]]);
   });
 
   it("closes the menu with its close button and with Escape", () => {
