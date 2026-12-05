@@ -137,6 +137,8 @@ def test_the_score_counts_the_sessions_completed_and_every_run_of_the_week() -> 
     assert score.done_m == pytest.approx(11.5 * MILE_M)
     # Week 3 has only its skeleton row.
     assert week_score(plan, day(3, 0), activities) == WeekScore(3, day(3, 0), 0, 0, 0, 0)
+    # The event has no session, but its run counts as done, so it counts as planned too.
+    assert week_score(plan, day(16, 0), []).planned_m == pytest.approx(21_097.5)
 
 
 def test_a_maintenance_plan_rolls_by_the_weeks_before_the_reviewed_week() -> None:

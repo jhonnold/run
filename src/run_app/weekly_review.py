@@ -75,12 +75,14 @@ def week_score(plan: Plan, monday: date, activities: Sequence[Activity]) -> Week
         if a.type is ActivityType.RUN
         and monday <= a.started_at_local.date() < monday + timedelta(weeks=1)
     )
+    event = plan.event
+    in_week = event is not None and monday <= event.run_on < monday + timedelta(weeks=1)
     return WeekScore(
         week,
         monday,
         len(runs) + len(lifts),
         sum(s.state is SessionState.COMPLETED for s in (*runs, *lifts)),
-        sum(s.distance_m for s in runs),
+        sum(s.distance_m for s in runs) + (event.distance_m if event and in_week else 0.0),
         sum(done),
     )
 
