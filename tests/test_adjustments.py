@@ -1628,6 +1628,18 @@ def test_the_api_refuses_an_approval_with_no_pace_zones_and_the_proposal_waits()
     assert [a["id"] for a in waiting] == [row.id]
 
 
+def test_the_api_refuses_a_reject_of_an_expired_proposal_and_starts_nothing() -> None:
+    adjust, row = _waiting(HOLD, HOLD)
+    adjust.local_now = datetime.combine(day(3, 5), time(7))
+
+    with _client(adjust) as client:
+        refused = client.post(f"/api/adjustments/{row.id}/reject", json={"note": "Less"})
+
+    assert (refused.status_code, refused.json()) == (409, {"detail": EXPIRED})
+    assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.FAILED]
+    assert len(adjust.proposer.requests) == 1
+
+
 def test_the_api_rejects_and_the_log_shows_rejected() -> None:
     adjust, row = _waiting(HOLD)
 
