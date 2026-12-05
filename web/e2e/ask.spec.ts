@@ -63,29 +63,24 @@ async function adjustment(
   ).json()) as Row;
 }
 
-/** Ask for `text` in the dialog, and give the id of the request, which runs. */
-async function ask(
-  page: Page,
-  request: APIRequestContext,
-  text: string,
-): Promise<number> {
+/** Ask for `text` in the dialog, and give the id of the request, which runs. The id comes
+ * from the answer to the send, so that a cancel lands inside the fake's 3 s call. */
+async function ask(page: Page, text: string): Promise<number> {
   await page.goto("/adjustments");
   await page.getByRole("button", { name: "Ask for an adjustment" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("What should change?").fill(text);
+  const sent = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/adjustments/requests") &&
+      response.request().method() === "POST",
+  );
   await dialog.getByRole("button", { name: "Send" }).click();
+  const { id } = (await (await sent).json()) as { id: number };
   await expect(dialog.getByRole("status")).toContainText(
     "Claude is drafting a proposal",
   );
-  const body = (await (await request.get("/api/adjustments")).json()) as {
-    adjustments: Row[];
-  };
-  const running = body.adjustments.find(
-    (a) => a.trigger === "request" && a.status === "running",
-  );
-  if (running === undefined) throw new Error("No running request.");
-  expect(running.note).toBe(text);
-  return running.id;
+  return id;
 }
 
 function logRow(page: Page) {
@@ -101,7 +96,7 @@ test("the runner cancels a request while Claude drafts, and the plan stays as it
 }) => {
   const before = await activePlan(request);
 
-  const id = await ask(page, request, SWAP);
+  const id = await ask(page, SWAP);
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Cancel request" }).click();
   await expect(dialog.getByRole("status")).toHaveText(
@@ -135,7 +130,7 @@ test("the runner asks to swap days, and the move applies at once", async ({
   expect(easy).toMatchObject({ run_type: "easy", distance_m: 5000 });
   const friday = plusDays(monday, 4);
 
-  const id = await ask(page, request, SWAP);
+  const id = await ask(page, SWAP);
   const dialog = page.getByRole("dialog", { name: "Applied" });
   await expect(dialog.getByRole("status")).toContainText(
     "Applied. The plan has the change.",
