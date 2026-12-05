@@ -5,9 +5,16 @@ from itertools import count
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, text
 
 from run_app.adapters.claude_adjust_prompt import adjust_user_prompt
 from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.adapters.db import (
+    SqlActivityStore,
+    SqlAdjustmentStore,
+    SqlPlanBuildStore,
+    SqlPlanStore,
+)
 from run_app.adjustments import (
     added_failures,
     apply_moves,
@@ -30,9 +37,12 @@ from run_app.errors import (
 )
 from run_app.guardrails import check
 from run_app.managers.adjustments import (
-    MAJOR,
+    EXPIRED,
+    HELD,
     NO_VALID,
+    NOTHING_MOVES,
     PLAN_CHANGED,
+    REPLACED,
     RESTARTED,
     UNEXPECTED,
     AdjustmentManager,
@@ -800,6 +810,7 @@ class Adjust:
         self.local_now = local_now
         settings = FakeSettingsStore()
         settings.template = SEED_TEMPLATE
+        self.settings = SettingsManager(settings)
         self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
         self.hr_zones = FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT))
         linked = [s.activity for p in self.plans.plans for s in p.sessions if s.activity]
@@ -814,7 +825,7 @@ class Adjust:
             activities=FakeActivityLookup(*linked, UNLINKED_RUN, STRENGTH),
             hr_zones=self.hr_zones,
             zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: AT),
-            settings=SettingsManager(settings),
+            settings=self.settings,
             calls=self.store,
             local_now=lambda: self.local_now,
             now=lambda: AT,
@@ -890,13 +901,13 @@ EASY_MISSED = replace(
         ),
         pytest.param(
             lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), WEEK_1_ONLY)),
-            [AdjustmentStatus.SKIPPED],
+            [(AdjustmentStatus.SKIPPED, NOTHING_MOVES)],
             id="nothing can move",
         ),
     ],
 )
 def test_with_no_trigger_or_no_room_the_app_makes_no_claude_call(
-    setup: Callable[[], Adjust], statuses: list[AdjustmentStatus]
+    setup: Callable[[], Adjust], statuses: list[tuple[AdjustmentStatus, str]]
 ) -> None:
     adjust = setup()
 
@@ -905,7 +916,7 @@ def test_with_no_trigger_or_no_room_the_app_makes_no_claude_call(
 
     assert adjust.proposer.requests == []
     assert adjust.store.calls == 0
-    assert [row.status for row in adjust.store.list()] == statuses
+    assert [(row.status, row.reason) for row in adjust.store.list()] == statuses
     assert adjust.plans.plans == adjust.before
 
 
@@ -1015,9 +1026,9 @@ def test_a_plan_changed_while_claude_answered_stays_and_fails() -> None:
     assert adjust.plans.plans == adjust.before
 
 
-def test_a_major_result_is_never_applied() -> None:
+def test_a_move_into_another_plan_week_waits_for_approval() -> None:
     """A plan that starts on a Thursday: the move of a 1 m easy run to Friday crosses into the
-    next plan week with no guardrail failure, so only the classifier finds it."""
+    next plan week with no guardrail failure, so only the classifier finds it. It fires no rule."""
     seed = _seed_plan()
     tiny = replace(seed.sessions[3], distance_m=1)
     sessions = (*seed.sessions[:3], tiny, *seed.sessions[4:])
@@ -1027,12 +1038,195 @@ def test_a_major_result_is_never_applied() -> None:
     adjust.manager.check()
 
     row = adjust.row()
-    assert (row.status, row.kind, row.reason) == (
-        AdjustmentStatus.FAILED,
+    assert (row.status, row.kind, row.reason, row.rules) == (
+        AdjustmentStatus.WAITING,
         AdjustmentKind.MAJOR,
-        MAJOR,
+        REASON,
+        set(),
     )
     assert adjust.plans.plans == adjust.before
+
+
+HOLD = AdjustmentProposal((), "Hold the long run.", (SessionEdit(3, 14_400),))
+"""Week 3's Saturday long run, number 3, from 16 to 14.4 km."""
+
+
+def _partial_only() -> Plan:
+    """The seed plan with the partial long run, and week 1's threshold run skipped: only the
+    partial long run fires."""
+    plan = _seed_plan_with_partial()
+    threshold = replace(plan.sessions[1], state=SessionState.SKIPPED)
+    return replace(plan, sessions=(plan.sessions[0], threshold, *plan.sessions[2:]))
+
+
+def test_a_major_result_waits_with_its_change_and_never_changes_the_plan() -> None:
+    adjust = Adjust(HOLD, plans=FakePlanStore(FakePlanBuildStore(), _partial_only()))
+
+    adjust.manager.check()
+    adjust.manager.check()
+
+    [request] = adjust.proposer.requests
+    assert request.trigger.kind is TriggerKind.PARTIAL
+    assert adjust.plans.plans == adjust.before
+    row = adjust.row()
+    saturday, week = adjust.before[0].sessions[6], adjust.before[0].weeks[2]
+    assert (row.status, row.kind, row.reason, row.tries) == (
+        AdjustmentStatus.WAITING,
+        AdjustmentKind.MAJOR,
+        "Hold the long run.",
+        1,
+    )
+    assert row.changes == (AdjustedSession(saturday, replace(saturday, distance_m=14_400)),)
+    assert row.weeks == (WeekChange(3, week.volume_m, row.weeks[0].volume_after_m, 16e3, 14_400),)
+    assert row.weeks[0].volume_after_m == pytest.approx(week.volume_m - 1600)
+    assert row.rules == {VOLUME, LONG_RUN}
+    assert adjust.manager.waiting() == (row,)
+
+
+def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    seed = _partial_only()
+    build = builds.start_maintenance(29_000, None, AT)
+    builds.add_try(build.id, ())
+    builds.finish(build.id, BuildState.READY, AT)
+    fresh = tuple(
+        replace(s, id=None, state=SessionState.PLANNED, activity=None) for s in seed.sessions
+    )
+    pending = plans.add_pending(build.id, Proposal(seed.weeks, fresh), STARTS_ON, 0, AT)
+    plan = plans.approve(pending.id, AT)
+    partial, threshold = plan.sessions[3], plan.sessions[1]
+    done = seed.sessions[3].activity
+    assert done is not None
+    SqlActivityStore(migrated_engine).upsert([done])
+    linked = replace(partial, state=SessionState.PARTIAL, activity=done)
+    plans.save_links(plan.id, [linked, replace(threshold, state=SessionState.SKIPPED)], [])
+    store = SqlAdjustmentStore(migrated_engine)
+    adjust = Adjust(HOLD)
+    manager = AdjustmentManager(
+        adjust.proposer,
+        store,
+        plans,
+        builds=builds,
+        syncs=adjust.syncs,
+        reps=adjust.reps,
+        activities=FakeActivityLookup(done),
+        hr_zones=adjust.hr_zones,
+        zones=PaceZoneManager(adjust.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
+        settings=adjust.settings,
+        calls=builds,
+        local_now=lambda: SEED_NOW,
+        now=lambda: AT,
+    )
+
+    def rows() -> object:
+        with migrated_engine.connect() as connection:
+            return [
+                connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
+                for table in ("plan", "plan_week", "plan_session", "plan_exercise")
+            ]
+
+    before = rows()
+    manager.check()
+
+    assert rows() == before
+    [row] = manager.waiting()
+    assert (row.status, row.rules, len(row.changes)) == (
+        AdjustmentStatus.WAITING,
+        {VOLUME, LONG_RUN},
+        1,
+    )
+
+
+def test_no_other_adjustment_changes_the_sessions_of_a_waiting_proposal() -> None:
+    """The missed threshold run fires first and its answer waits; the partial long run then sees
+    Saturday's long run of week 3 held, with no number."""
+    adjust = Adjust(
+        HOLD, VALID, plans=FakePlanStore(FakePlanBuildStore(), _seed_plan_with_partial())
+    )
+    saturday = adjust.before[0].sessions[6]
+
+    adjust.manager.check()
+
+    first, second = adjust.proposer.requests
+    assert saturday in first.movable
+    assert saturday not in second.movable
+    assert "- Saturday 2026-12-26 (week 3): long run, 9.9 mi, planned" in adjust_user_prompt(second)
+    assert sorted(r.status for r in adjust.store.list()) == [
+        AdjustmentStatus.APPLIED,
+        AdjustmentStatus.WAITING,
+    ]
+    assert adjust.plans.plans[0].sessions[6] == saturday
+
+
+def test_a_trigger_with_only_held_sessions_to_change_makes_no_call() -> None:
+    adjust = Adjust(VALID)
+    plan = adjust.before[0]
+    later = [s for s in plan.sessions if s.on > SEED_TODAY]
+    held = adjust.store.start(Trigger(TriggerKind.PACE, "activity:1", later[0]), plan.id, AT)
+    assert held is not None
+    adjust.store.wait(held, [AdjustedSession(s, s) for s in later], (), (), "Held.")
+
+    adjust.manager.check()
+
+    assert adjust.proposer.requests == []
+    row = next(r for r in adjust.store.list() if r.id != held)
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.SKIPPED, HELD, 0)
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_waiting_proposal_ends_when_its_first_day_comes_or_another_plan_is_active() -> None:
+    adjust = Adjust()
+    plan = adjust.before[0]
+    monday = plan.sessions[3]
+    trigger = Trigger(TriggerKind.PACE, "activity:1", monday)
+    expiring, kept, replaced = (
+        adjust.store.start(replace(trigger, key=k), plan.id, AT) for k in "abc"
+    )
+    assert expiring is not None
+    assert kept is not None
+    assert replaced is not None
+    today = AdjustedSession(monday, replace(monday, on=SEED_TODAY))
+    adjust.store.wait(expiring, [today], (), (), "-")
+    adjust.store.wait(kept, [AdjustedSession(monday, replace(monday, on=day(3, 4)))], (), (), "-")
+    adjust.store.wait(replaced, [today], (), (), "-")
+    adjust.store.rows[replaced] = replace(adjust.store.rows[replaced], plan_id=2)
+    # A pending plan stops the check, not the sweep.
+    adjust.plans.plans.append(replace(plan, id=3, state=PlanState.PENDING))
+
+    adjust.manager.check()
+
+    rows = {r.id: (r.status, r.reason) for r in adjust.store.list()}
+    assert rows == {
+        expiring: (AdjustmentStatus.FAILED, EXPIRED),
+        kept: (AdjustmentStatus.WAITING, "-"),
+        replaced: (AdjustmentStatus.FAILED, REPLACED),
+    }
+    assert [r.id for r in adjust.manager.waiting()] == [kept]
+    assert adjust.proposer.requests == []
+
+
+def test_a_run_after_today_that_cannot_move_can_still_change() -> None:
+    """Saturday of week 4: the long run was partial, and only Sunday's easy run is after today. It
+    has no later day to move to, but it can get shorter, so Claude is asked."""
+    seed = _seed_plan()
+    long_run = seed.sessions[-1]
+    start = datetime.combine(long_run.on, time(8))
+    done = Activity(77, ActivityType.RUN, "Run", start, start.replace(tzinfo=UTC), 4000, 12e3)
+    partial = replace(long_run, state=SessionState.PARTIAL, activity=done)
+    sunday = run(day(4, 6), RunType.EASY, 3)
+    plan = replace(seed, sessions=(*seed.sessions[:-1], partial, replace(sunday, id=99)))
+    edit = AdjustmentProposal((), "Shorter.", (SessionEdit(1, 2 * MILE_M),))
+    adjust = Adjust(
+        edit,
+        plans=FakePlanStore(FakePlanBuildStore(), plan),
+        local_now=datetime.combine(day(4, 5), time(20)),
+    )
+
+    adjust.manager.check()
+
+    [request] = adjust.proposer.requests
+    assert [s.id for s in request.movable] == [99]
+    assert adjust.row().status is not AdjustmentStatus.SKIPPED
 
 
 def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> None:
