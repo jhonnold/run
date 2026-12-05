@@ -3,7 +3,8 @@ import type { APIRequestContext, Page } from "@playwright/test";
 
 // `seed_major.py` holds a maintenance plan whose long run of yesterday a shorter activity links
 // to. The trigger check at startup asks the fake proposer, which cuts the next long run, week 3's
-// Saturday, by a tenth: a major proposal that waits. The tests run in order: the second approves.
+// Saturday, by a tenth: a major proposal that waits. The tests run in order: the second approves,
+// and the third undoes the approved adjustment from the log.
 test.describe.configure({ mode: "serial" });
 
 interface Change {
@@ -174,5 +175,53 @@ test("the runner reads the changes and approves, and the plan changes", async ({
   await expect(week).toContainText("17.0 mi");
   await expect(week.getByRole("listitem").nth(5)).toContainText(
     "Long run8.9 mi",
+  );
+});
+
+test("the runner undoes the approved adjustment from the log, and the plan is as it was", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/adjustments");
+  const log = page.getByRole("region", { name: "Adjustment log" });
+  await log.getByRole("button", { name: /^Undo Partial long run/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Undo this adjustment?" });
+  await expect(dialog).toContainText("Long run · 8.9 → 9.9 mi");
+  await expect(dialog).toContainText("Week 3 · 17.0 → 18.0 mi");
+  await dialog.getByRole("button", { name: "Undo", exact: true }).click();
+
+  await expect(
+    page.getByText("Undone: the sessions are back as they were."),
+  ).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  // The undo is its own row on top, and the approved row is undone, with no Undo button.
+  const rows = log.getByRole("row");
+  await expect(rows.nth(1)).toContainText("Undo · Partial long run");
+  await expect(rows.nth(1)).toContainText("Applied");
+  await expect(rows.nth(2)).toContainText("Partial long run");
+  await expect(rows.nth(2)).toContainText("Undone");
+  await expect(log.getByRole("button", { name: /^Undo/ })).toHaveCount(0);
+  const body = (await (await request.get("/api/adjustments")).json()) as {
+    adjustments: (Row & { undoes_id: number | null; undoable: boolean })[];
+  };
+  expect(
+    body.adjustments.map((a) => [a.undoes_id, a.status, a.undoable]),
+  ).toEqual([
+    [row.id, "applied", false],
+    [null, "undone", false],
+  ]);
+
+  // Every session and week is back as it was before the approval.
+  const after = await activePlan(request);
+  expect(after.active.sessions).toEqual(plan.active.sessions);
+  expect(after.active.weeks).toEqual(plan.active.weeks);
+
+  await page.goto("/plan");
+  const week = page
+    .getByRole("region", { name: "Detail window" })
+    .getByRole("region", { name: "Week 3" });
+  await expect(week).toContainText("18.0 mi");
+  await expect(week.getByRole("listitem").nth(5)).toContainText(
+    "Long run9.9 mi",
   );
 });
