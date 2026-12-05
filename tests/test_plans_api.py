@@ -23,6 +23,7 @@ from run_app.adapters.db import (
     SqlPlanStore,
     SqlResultStore,
     SqlSettingsStore,
+    SqlSickStore,
 )
 from run_app.api.plans import plan_manager
 from run_app.app import build_app
@@ -46,6 +47,8 @@ from run_app.models import (
     BaselineCorrections,
     BaselineValues,
     BuildState,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     EquipmentProfile,
     Event,
@@ -792,6 +795,42 @@ def test_the_app_links_at_startup_so_past_sessions_are_missed(
     assert states() == {"planned"}
     monkeypatch.setenv("RUN_LINK_JOB", "1")
     assert states() == {"missed"}
+
+
+def test_the_app_skips_the_days_of_an_open_sick_entry_at_startup_before_it_links(
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan from the Monday a week before the real today's, and a sick entry from 2 days
+    ago with no skip yet, as after downtime."""
+    today = date.today()  # noqa: DTZ011 - the app's local today
+    monday = today - timedelta(days=today.weekday() + 7)
+    shift = monday - STARTS_ON
+    plan = design_plan()
+    started = Proposal(
+        tuple(replace(w, starts_on=w.starts_on + shift) for w in plan.weeks),
+        tuple(replace(s, on=s.on + shift) for s in plan.sessions),
+        tuple(replace(s, on=s.on + shift) for s in plan.lifts),
+    )
+    build = SqlPlanBuildStore(migrated_engine).start(HALF, NOW)
+    plans = SqlPlanStore(migrated_engine)
+    plans.approve(plans.add_pending(build.id, started, monday, 24 * MILE_M, NOW).id, NOW)
+    entry = Disruption(today - timedelta(days=2), None, DisruptionMode.SICK)
+    SqlSickStore(migrated_engine).start_sick(entry, None, (), "", today=today, at=NOW)
+    monkeypatch.setenv("RUN_LINK_JOB", "1")
+
+    with TestClient(build_app()) as client:
+        active = client.get("/api/plans").json()["active"]
+
+    sessions = (*active["sessions"], *active["lifts"])
+    states = {s["state"] for s in sessions if entry.starts_on.isoformat() <= s["on"]}
+    sick = {s["state"] for s in sessions if entry.starts_on.isoformat() <= s["on"] <= str(today)}
+    # The sick days are skipped, never missed, and the later days stay planned.
+    assert sick == {"skipped"}
+    assert states - sick == {"planned"}
+    # The daily skip wrote them, by rule, with the log's row; the link alone writes no row.
+    [row] = SqlAdjustmentStore(migrated_engine).list()
+    assert (row.status, row.disruption_id) == (AdjustmentStatus.APPLIED, 1)
+    assert row.reason.startswith("Sick disruption")
 
 
 def test_the_app_fails_an_adjustment_that_a_restart_stopped_and_starts_none_itself(
