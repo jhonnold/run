@@ -1087,6 +1087,32 @@ def test_an_approved_adjustment_writes_exactly_its_stored_change_in_place(
         adjustments.approve(999)
 
 
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_an_approval_leaves_the_mobility_sessions_of_the_plan(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    builds, plans, adjustments = _stores(migrated_engine, sql=sql)
+    event_plan = plans.approve(
+        plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT).id, AT
+    )
+    starts_on = block_start(HALF.run_on)
+    block = recovery_block(starts_on, 1, MAINTENANCE_TEMPLATE, ZONES, 64_000, today=starts_on)
+    plan = plans.add_recovery(event_plan.id, block, starts_on, 64_000, AT)
+    assert plan is not None
+    assert plan.mobility
+    run = plan.sessions[-1]
+    adjustment = adjustments.start(replace(MISSED, session=run), plan.id, AT)
+    assert adjustment is not None
+    shorter = replace(run, distance_m=run.distance_m - 1000)
+    adjustments.wait(adjustment, [AdjustedSession(run, shorter)], (), frozenset(), REASON)
+
+    adjustments.approve(adjustment)
+
+    active = _active(plans)
+    assert active.mobility == plan.mobility
+    assert active == replace(plan, sessions=(*plan.sessions[:-1], shorter))
+
+
 def _week_changed_since(engine: Engine, stores: Stores, plan: Plan, _: Plan) -> None:
     if isinstance(plans := stores[1], FakePlanStore):
         week = replace(plan.weeks[0], volume_m=plan.weeks[0].volume_m - 1000)
