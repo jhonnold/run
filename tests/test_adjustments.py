@@ -1503,6 +1503,27 @@ def test_a_reject_of_a_proposal_that_can_no_longer_apply_starts_nothing(
     assert len(adjust.proposer.requests) == 1
 
 
+def test_a_recovery_block_ends_a_waiting_proposal_and_gets_no_adjustment() -> None:
+    adjust, row = _waiting(HOLD, HOLD)
+    plan = adjust.plans.plans[0]
+    adjust.plans.plans[0] = replace(plan, state=PlanState.REPLACED)
+    # A plan whose missed threshold run would fire, as a recovery block with mobility.
+    recovery = replace(_seed_plan(), id=2, kind=PlanKind.RECOVERY, event=None, mobility=MOBILITY)
+    adjust.plans.plans.append(recovery)
+
+    adjust.manager.check()
+
+    assert adjust.store.list() == (replace(row, status=AdjustmentStatus.FAILED, reason=REPLACED),)
+    assert len(adjust.proposer.requests) == 1
+    assert adjust.manager.waiting() == ()
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjust.manager.approve(row.id)
+    with pytest.raises(AdjustmentNotWaitingError):
+        adjust.manager.reject(row.id, "Less")
+    assert len(adjust.store.list()) == 1
+    assert adjust.plans.plans[1] == recovery
+
+
 def test_a_note_cannot_make_a_change_that_code_refuses() -> None:
     longer = AdjustmentProposal((), "As asked.", (SessionEdit(3, 16e3 + 20 * MILE_M),))
     adjust, row = _waiting(HOLD, longer, longer, longer)
