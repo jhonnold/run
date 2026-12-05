@@ -28,6 +28,7 @@ from run_app.managers.poller import (
     CHECK_SECONDS,
     LINK_SECONDS,
     REVIEW_SECONDS,
+    TickLinker,
     adjust_plan,
     advance_plans,
     link_sessions,
@@ -407,8 +408,9 @@ def test_each_link_tick_skips_the_sick_days_first_and_links_after_any_error(
     tick = link_tick(skip, lambda: calls.append("link"))
     tick()
     tick()
+    TickLinker(skip, lambda: calls.append("link")).link()  # the Hevy read links as a tick
 
-    assert calls == ["skip", "link", "skip", "link"]
+    assert calls == ["skip", "link", "skip", "link", "skip", "link"]
     assert "Skipping the sick days failed" in caplog.text
 
 

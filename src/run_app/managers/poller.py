@@ -77,6 +77,17 @@ def link_tick(skip: Callable[[], None], link: Callable[[], None]) -> Callable[[]
     return tick
 
 
+class TickLinker:
+    """The link of a job that links after its own work, the Hevy read: one tick of the link job,
+    so that it skips the sick days first too."""
+
+    def __init__(self, skip: Callable[[], None], link: Callable[[], None]) -> None:
+        self._tick = link_tick(skip, link)
+
+    def link(self) -> None:
+        self._tick()
+
+
 def link_once(link: Callable[[], None]) -> None:
     """Call `link` and log any error, so that a bug in linking never ends the job or the app."""
     try:

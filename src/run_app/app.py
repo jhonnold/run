@@ -78,6 +78,7 @@ from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs, PlanManager
 from run_app.managers.poller import (
+    TickLinker,
     adjust_plan,
     advance_plans,
     link_once,
@@ -333,7 +334,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         hevy_api,
         SqlHevyStore(engine),
         SqlPlanStore(engine),
-        link_manager,
+        TickLinker(sick_manager.skip_days, link_manager.link),  # skip, then link, as a tick
         lock=hevy_lock,
         today=date.today,
         now=now,
