@@ -1067,6 +1067,21 @@ describe("App", () => {
     vi.useRealTimers();
   });
 
+  it("stops reading the proposals each minute once the app unmounts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const list = vi.fn(() => Promise.resolve<Adjustment[]>([]));
+    renderAt("/", { waiting: { ...waitingWith([]), list } });
+    await waitFor(() => {
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    cleanup();
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
+
+    expect(list).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
   it("reads the proposals again after a decision and after a sync", async () => {
     function Probe(): ReactElement {
       const { waiting, revision, approve } = useWaiting();
