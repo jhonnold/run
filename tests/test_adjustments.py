@@ -385,7 +385,7 @@ def _by_hand(
     before, after = _proposal(plan), moved_plan(plan, change)
     assert classify(plan, after) is AdjustmentKind.MINOR
     assert changed_sessions(plan, after) == (change,)
-    hand = added_failures(before, after, hand_context(rules, change))
+    hand = added_failures(before, after, hand_context(rules, (change,)))
     return change, {f.guardrail for f in hand}, {f.guardrail for f in check(after, rules)}
 
 
@@ -1782,6 +1782,13 @@ def _past(adjust: Adjust) -> None:
     adjust.local_now = datetime.combine(day(3, 4), time(7))
 
 
+def _threshold_on_friday(adjust: Adjust) -> None:
+    """The runner moves week 3's threshold run to Friday, the day that the proposal's easy run
+    takes."""
+    plan = adjust.plans.plans[0]
+    adjust.store.move(plan.id, hand_move(plan, 5, day(3, 4), SEED_TODAY), "-", AT)
+
+
 def _no_friday_runs(adjust: Adjust) -> None:
     adjust.settings_store.template = replace(SEED_TEMPLATE, run_days=SEED_TEMPLATE.run_days - {FRI})
 
@@ -1790,6 +1797,7 @@ def _no_friday_runs(adjust: Adjust) -> None:
     ("meanwhile", "reason"),
     [
         pytest.param(_moved_meanwhile, STALE, id="moved since"),
+        pytest.param(_threshold_on_friday, STALE, id="run on run"),
         pytest.param(_replaced, REPLACED, id="another plan"),
         pytest.param(_past, EXPIRED, id="first day passed"),
         pytest.param(
@@ -1812,6 +1820,7 @@ def test_approve_of_a_plan_that_changed_meanwhile_applies_nothing(
 
     assert adjust.plans.plans == plans
     assert adjust.store.get(row.id) == replace(row, status=AdjustmentStatus.FAILED, reason=reason)
+    assert adjust.store.approves == 0
 
 
 def test_approve_of_a_plan_that_changes_in_the_store_transaction_applies_nothing() -> None:
@@ -2079,9 +2088,16 @@ def _waiting_on_it(adjust: Adjust) -> None:
     adjust.store.wait(held, [AdjustedSession(saturday, saturday)], (), (), "-")
 
 
-def _no_monday_runs(adjust: Adjust) -> None:
-    days = SEED_TEMPLATE.run_days - {Weekday.MONDAY}
-    adjust.settings_store.template = replace(SEED_TEMPLATE, run_days=days)
+def _threshold_on_monday(adjust: Adjust) -> None:
+    """The runner moves week 3's threshold run to Monday, the day that the easy run left."""
+    plan = adjust.plans.plans[0]
+    adjust.store.move(plan.id, hand_move(plan, 5, day(3, 0), SEED_TODAY), "-", AT)
+
+
+def _long_runs_to_100_min(adjust: Adjust) -> None:
+    """Week 3's long run fits 100 minutes at 14.4 km, and not at the 16 km that the undo puts
+    back."""
+    adjust.settings_store.template = replace(SEED_TEMPLATE, max_long_run_min=100)
 
 
 SWAP = "Swap Thursday and Friday"
@@ -2279,9 +2295,10 @@ def _on(when: date) -> Callable[[Adjust], None]:
         pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
         pytest.param(_on(day(4, 0)), UNDO_PROBLEMS[UndoProblem.NOTHING_LEFT], id="all past"),
         pytest.param(_no_zones, NO_ZONES, id="no zones"),
+        pytest.param(_threshold_on_monday, UNDO_PROBLEMS[UndoProblem.RUN_ON_RUN], id="run on run"),
         pytest.param(
-            _no_monday_runs,
-            "The undo would break run days in week 3. Nothing changed.",
+            _long_runs_to_100_min,
+            "The undo would break session length in week 3. Nothing changed.",
             id="guardrail",
         ),
     ],
@@ -2314,6 +2331,14 @@ def _shorter_in_the_database(_: Adjust, engine: Engine) -> None:
         )
 
 
+def _threshold_on_monday_in_the_database(_: Adjust, engine: Engine) -> None:
+    plan = SqlPlanStore(engine).active()
+    assert plan is not None
+    wednesday = next(s for s in plan.sessions if s.on == day(3, 2))
+    change = hand_move(plan, wednesday.id or 0, day(3, 0), SEED_TODAY)
+    SqlAdjustmentStore(engine).move(plan.id, change, "-", AT)
+
+
 def _rolled(_: Adjust, engine: Engine) -> None:
     """The weekly review rolls the maintenance plan: a new plan holds the kept sessions."""
     plan = SqlPlanStore(engine).active()
@@ -2335,8 +2360,13 @@ def _rolled(_: Adjust, engine: Engine) -> None:
         ),
         pytest.param(_harness(_no_zones), NO_ZONES, id="no zones"),
         pytest.param(
-            _harness(_no_monday_runs),
-            "The undo would break run days in week 3. Nothing changed.",
+            _threshold_on_monday_in_the_database,
+            UNDO_PROBLEMS[UndoProblem.RUN_ON_RUN],
+            id="run on run",
+        ),
+        pytest.param(
+            _harness(_long_runs_to_100_min),
+            "The undo would break session length in week 3. Nothing changed.",
             id="guardrail",
         ),
     ],
@@ -2356,6 +2386,77 @@ def test_a_refused_undo_writes_no_row_of_the_database(
 
     assert str(refused.value) == sentence
     assert _stored(migrated_engine, "adjustment") == before
+
+
+def test_the_store_lands_no_run_of_an_approve_or_undo_on_a_day_with_another_run(
+    migrated_engine: Engine,
+) -> None:
+    """The transaction checks again, after the manager's checks: it raises and writes nothing."""
+    _, manager = _sql(migrated_engine, MOVE_AND_HOLD)
+    manager.check()
+    [row] = manager.waiting()
+    store, plans = SqlAdjustmentStore(migrated_engine), SqlPlanStore(migrated_engine)
+
+    def hand(on_date: date, on: date) -> int:
+        plan = plans.active()
+        assert plan is not None
+        session = next(s for s in plan.sessions if s.on == on_date)
+        return store.move(plan.id, hand_move(plan, session.id or 0, on, SEED_TODAY), "-", AT)
+
+    # The proposal moves Monday's easy run to Friday, and the runner moved Wednesday's run there.
+    friday = hand(day(3, 2), day(3, 4))
+    before = _stored(migrated_engine, "adjustment")
+    with pytest.raises(PlanChangedError):
+        store.approve(row.id)
+    assert _stored(migrated_engine, "adjustment") == before
+    # The undo puts the easy run back on Monday, and the runner moved Wednesday's run there.
+    manager.undo(friday)
+    manager.approve(row.id)
+    plan, approved = plans.active(), store.get(row.id)
+    assert plan is not None
+    assert approved is not None
+    undo = undo_of(plan, approved, SEED_TODAY)
+    hand(day(3, 2), day(3, 0))
+    before = _stored(migrated_engine, "adjustment")
+    with pytest.raises(PlanChangedError):
+        store.undo(row.id, undo, "-", AT, SEED_TODAY)
+    assert _stored(migrated_engine, "adjustment") == before
+
+
+def test_an_undo_may_put_a_session_back_on_a_day_off_the_weekly_template() -> None:
+    """An undo puts back days that the plan held: the weekly template does not block them. Every
+    other guardrail still checks the undo."""
+
+    def hand(adjust: Adjust, session_id: int, on: date) -> int:
+        plan = adjust.plans.plans[0]
+        return adjust.store.move(plan.id, hand_move(plan, session_id, on, SEED_TODAY), "-", AT)
+
+    # Monday to Thursday, which is not a run day, then back to Monday: the undo goes to Thursday.
+    adjust = Adjust()
+    hand(adjust, MONDAY_3, day(3, 3))
+    adjust.manager.undo(hand(adjust, MONDAY_3, day(3, 0)))
+    assert adjust.plans.plans[0].sessions[3].on == day(3, 3)
+    # Claude moved the hand-moved run on to Friday: the undo takes it back to Thursday.
+    adjust = Adjust()
+    hand(adjust, MONDAY_3, day(3, 3))
+    thursday = adjust.plans.plans[0].sessions[3]
+    later = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", thursday), 1, AT)
+    assert later is not None
+    friday = AdjustedSession(thursday, replace(thursday, on=day(3, 4)))
+    adjust.store.apply(later, 1, [friday], AdjustmentKind.MINOR, "-")
+    adjust.manager.undo(later)
+    assert adjust.plans.plans[0].sessions[3].on == day(3, 3)
+    # The threshold run would go back to Wednesday, after an interval run on Tuesday.
+    adjust = Adjust()
+    thursday_threshold = hand(adjust, WEDNESDAY_3, day(3, 3))
+    interval = RunType.INTERVAL
+    adjust.plans.plans[0] = _session(
+        adjust.plans.plans[0], 3, on=day(3, 1), run_type=interval, pace_zone=ZONE_OF[interval]
+    )
+    plans = list(adjust.plans.plans)
+    with pytest.raises(UndoRefusedError, match=r"^The undo would break hard days in week 3\."):
+        adjust.manager.undo(thursday_threshold)
+    assert adjust.plans.plans == plans
 
 
 def _extended(engine: Engine) -> tuple[AdjustmentManager, int, Plan]:

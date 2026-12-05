@@ -1306,11 +1306,12 @@ class RejectOutcome:
 
 
 class UndoProblem(StrEnum):
-    """Why an undo puts nothing back: a session would go back to a day that has passed, or every
-    session is done or past since."""
+    """Why an undo puts nothing back: a session would go back to a day that has passed, every
+    session is done or past since, or a run would go back to a day that has another run now."""
 
     PAST_DAY = "past_day"
     NOTHING_LEFT = "nothing_left"
+    RUN_ON_RUN = "run_on_run"
 
 
 @dataclass(frozen=True)

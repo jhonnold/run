@@ -19,6 +19,7 @@ from run_app.adjustments import (
     movable_sessions,
     moved_plan,
     replay,
+    run_clash,
     undo_blocker,
     undo_of,
     undoable,
@@ -108,6 +109,9 @@ UNDO_PROBLEMS = {
     UndoProblem.PAST_DAY: "A session would go back to a day that has passed. Nothing changed.",
     UndoProblem.NOTHING_LEFT: (
         "Each session of this adjustment is done or its day has passed. Nothing changed."
+    ),
+    UndoProblem.RUN_ON_RUN: (
+        "A run would go back to a day that has another run now. Nothing changed."
     ),
 }
 BUSY = "Another request was running, so the note started no new proposal. Ask again when it ends."
@@ -365,6 +369,8 @@ class AdjustmentManager:
             after = replay(plan, row.changes, row.weeks)
         except PlanChangedError:
             self._refuse(row, STALE)
+        if run_clash(plan, row.changes):
+            self._refuse(row, STALE)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         failures = added_failures(before, after, self._context(plan, zones))
         if failures:
@@ -405,7 +411,8 @@ class AdjustmentManager:
     def undo(self, adjustment_id: int) -> Adjustment:
         """Put the sessions of an applied or approved adjustment back as they were before it,
         and give the undo's own row. A session done, linked or marked since, or whose day has
-        passed, stays. The guardrails check the result. It calls no Claude and, as `approve`,
+        passed, stays. The guardrails check the result, and the weekly template does not block
+        a day that a session goes back to. It calls no Claude and, as `approve`,
         does not wait for a check: the store's transaction checks again.
 
         Raise `AdjustmentNotFoundError`, `AdjustmentNotUndoableError`, or `UndoRefusedError`
@@ -421,7 +428,9 @@ class AdjustmentManager:
             raise UndoRefusedError(NO_ZONES)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         after = replay(plan, undo.changes, undo.weeks)
-        failures = added_failures(before, after, self._context(plan, zones))
+        # An undo puts back days that the plan held: the weekly template does not block them.
+        context = hand_context(self._context(plan, zones), undo.changes)
+        failures = added_failures(before, after, context)
         if failures:
             raise UndoRefusedError(_undo_breaks(failures[0]))
         try:
@@ -457,7 +466,7 @@ class AdjustmentManager:
         if zones is None:
             raise HandMoveRefusedError(NO_ZONES)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        context = hand_context(self._context(plan, zones), change)
+        context = hand_context(self._context(plan, zones), (change,))
         failures = added_failures(before, moved_plan(plan, change), context)
         if failures:
             raise HandMoveRefusedError(_move_breaks(failures[0]))
