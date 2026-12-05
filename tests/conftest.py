@@ -57,3 +57,10 @@ def migrated_engine(database_path: Path) -> Iterator[Engine]:
 def no_recovery_job(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the recovery job off, so that no fixture plan moves on against the real date."""
     monkeypatch.setenv("RUN_RECOVERY_JOB", "0")
+
+
+@pytest.fixture(autouse=True)
+def no_weekly_review_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the weekly review job off, so that no fixture plan is reviewed against the real
+    date."""
+    monkeypatch.setenv("RUN_WEEKLY_REVIEW_JOB", "0")

@@ -126,3 +126,34 @@ def advance_once(advance: Callable[[], None]) -> None:
         advance()
     except Exception:  # Every error is logged, and the next run tries again.
         logger.exception("Advancing the plans failed")
+
+
+REVIEW_SECONDS = 60
+"""How often the weekly review job asks whether the review of the latest week is due."""
+
+
+async def review_weekly(
+    review: Callable[[], None],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ready: asyncio.Event | None = None,
+) -> None:
+    """Call `review` in a worker thread every minute until the task is cancelled.
+
+    It reviews first, so that a Sunday evening that the app missed is caught up at startup. The
+    first call waits for `ready`, the end of the first Garmin poll, so that the score counts the
+    runs that the app missed while it was off. It runs apart from the other jobs, because Claude
+    can take minutes.
+    """
+    if ready is not None:
+        await ready.wait()
+    while True:
+        await asyncio.to_thread(review_once, review)
+        await sleep(REVIEW_SECONDS)
+
+
+def review_once(review: Callable[[], None]) -> None:
+    """Call `review` and log any error, so that a bug never ends the job or the app."""
+    try:
+        review()
+    except Exception:  # Every error is logged, and the next run tries again.
+        logger.exception("The weekly review failed")

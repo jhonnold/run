@@ -73,6 +73,7 @@ from run_app.managers.poller import (
     link_sessions,
     poll_garmin,
     poll_hevy,
+    review_weekly,
 )
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.recovery import RecoveryManager
@@ -264,7 +265,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         engine, proposer, review_manager, pace_zone_manager, settings_manager
     )
     # After the adjustment manager, which fails a review that a restart stopped.
-    app.state.weekly_review_manager = _weekly_review_manager(
+    app.state.weekly_review_manager = weekly_review_manager = _weekly_review_manager(
         engine,
         proposer,
         plans=plan_manager,
@@ -276,7 +277,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.hevy_manager = hevy_manager = HevyManager(
         _hevy_api(), SqlHevyStore(engine), SqlPlanStore(engine), today=date.today, now=now
     )
-    # The recovery job waits for the end of the first Garmin poll, which `polled` marks.
+    # The recovery job and the weekly review wait for the end of the first Garmin poll, which
+    # `polled` marks.
     polled = asyncio.Event() if minutes > 0 else None
     poller = (
         asyncio.create_task(poll_garmin(sync_manager.poll, polled=polled)) if minutes > 0 else None
@@ -301,7 +303,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         if config.recovery_job()
         else None
     )
+    # After the adjustment manager failed any review that a restart stopped. The first review
+    # runs at startup, so that a Sunday evening that the app missed is caught up.
+    app.state.weekly_review_job_on = review_on = config.weekly_review_job()
+    reviewer = (
+        asyncio.create_task(review_weekly(weekly_review_manager.review, ready=polled))
+        if review_on
+        else None
+    )
     yield
+    await _cancel(reviewer)
     await _cancel(adjuster)
     if linker is not None:
         linker.cancel()
