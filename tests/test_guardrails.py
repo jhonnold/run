@@ -985,6 +985,20 @@ def test_the_ramp_after_sick_passes_every_guardrail_in_its_eased_weeks(
     ]
 
 
+def test_a_race_on_a_ramp_day_never_counts_against_the_ramp() -> None:
+    # A light week before: 70% of 8 mi is less than race A, the 10K on Sunday.
+    eight = 8 * MILE_M
+    ended = Disruption(day(1, 0), day(1, 1), DisruptionMode.SICK)
+    plan = replace(active(tune_up_plan()), baseline_weekly_m=eight)
+    ramp = ramp_changes(plan, ended, (), DistanceUnit.MILES, day(1, 1))
+    ramped = _proposal(_written(plan, ramp.changes))
+    eased = replace(tune_up_context(), baseline_weekly_m=eight, disruptions=(ended,))
+
+    # The race stays, every other run of the ramp is skipped, and the ramp passes.
+    assert [replace(s, id=None) for s in ramped.sessions if s.on == day(1, 6)] == [race(RACE_A)]
+    assert not [f for f in check(ramped, eased) if "ramp after sick" in f.detail]
+
+
 def test_an_open_sick_entry_rules_up_to_today_and_never_a_race() -> None:
     open_entry = Disruption(day(1, 3), None, DisruptionMode.SICK)
     today = day(1, 6)
