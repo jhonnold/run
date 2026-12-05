@@ -67,6 +67,7 @@ from run_app.models import (
     AdjustmentStatus,
     BuildState,
     Disruption,
+    DisruptionMode,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
@@ -117,6 +118,7 @@ UNDO_REPLACED = "Another plan is active since this adjustment. Nothing changed."
 UNDO_HELD = "A waiting proposal holds these sessions. Approve or reject it first."
 UNDO_STALE = "The plan changed since the adjustment. Nothing changed."
 UNDO_DISRUPTION = "A disruption changed the same sessions. Edit or delete it first."
+UNDO_SICK = "Sick days changed the same sessions."
 UNDO_PROBLEMS = {
     UndoProblem.PAST_DAY: "A session would go back to a day that has passed. Nothing changed.",
     UndoProblem.NOTHING_LEFT: (
@@ -523,7 +525,8 @@ class AdjustmentManager:
         blocker = undo_blocker(row, later, self._store.active_waiting())
         if blocker is not None:
             held = blocker.status is AdjustmentStatus.WAITING
-            raise UndoRefusedError(UNDO_HELD if held else _undo_later(blocker))
+            sentence = UNDO_HELD if held else _undo_later(blocker, self._disruptions.disruptions())
+            raise UndoRefusedError(sentence)
         today = self._local_now().date()
         try:
             return plan, undo_of(plan, row, today), today
@@ -1028,11 +1031,12 @@ def _move_reason(change: AdjustedSession) -> str:
     return f"You moved this session from {days[0]} to {days[-1]}."
 
 
-def _undo_later(blocker: Adjustment) -> str:
+def _undo_later(blocker: Adjustment, disruptions: Sequence[Disruption]) -> str:
     """The day of the later adjustment is its local day, as the log shows it and as the local
-    clock of the manager counts days."""
+    clock of the manager counts days. The rule changes of a sick entry cannot be edited."""
     if rule_row(blocker):
-        return UNDO_DISRUPTION
+        d = next((d for d in disruptions if d.id == blocker.disruption_id), None)
+        return UNDO_SICK if d is not None and d.mode is DisruptionMode.SICK else UNDO_DISRUPTION
     at = blocker.at.astimezone()
     on = f"{at:%b} {at.day}"
     return f"A later adjustment of {on} changed the same sessions. Undo it first."

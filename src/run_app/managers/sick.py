@@ -1,0 +1,264 @@
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import date, datetime
+from typing import Protocol
+
+from run_app.adjustments import added_failures
+from run_app.disruptions import as_of, rule_reason
+from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
+from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_context
+from run_app.models import (
+    AdjustedSession,
+    Disruption,
+    LiftingSession,
+    Plan,
+    PlanKind,
+    Proposal,
+    RunSession,
+    SavedDisruption,
+)
+from run_app.sick import (
+    Ramp,
+    check_sick,
+    open_entry,
+    ramp_changes,
+    ramp_level,
+    ramp_reason,
+    sick_changes,
+)
+
+SICK_BREAKS = "Logging sick would break {rule}{week}. Nothing changed."
+RAMP_BREAKS = "The ramp would break {rule}{week}, so well again eases no run."
+SICK_CHANGED = "The plan changed meanwhile. Nothing changed. Try again."
+
+logger = logging.getLogger(__name__)
+
+
+class SickStore(Protocol):
+    def disruptions(self) -> tuple[Disruption, ...]:
+        """Every disruption, sick entries included, by start date."""
+        ...
+
+    def start_sick(  # noqa: PLR0913 - as the database store
+        self,
+        entry: Disruption,
+        plan_id: int | None,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> SavedDisruption:
+        """Store the open entry, its skips and their rule row in one transaction. Raise
+        `DisruptionOverlapError` when another sick entry is open, or `PlanChangedError`."""
+        ...
+
+    def skip_sick(  # noqa: PLR0913 - as the database store
+        self,
+        disruption_id: int,
+        plan_id: int,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> int | None:
+        """Store a day's skips and their rule row. Raise `PlanChangedError` when the entry has
+        ended or the plan changed."""
+        ...
+
+    def end_sick(  # noqa: PLR0913 - as the database store
+        self,
+        disruption_id: int,
+        plan_id: int | None,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        today: date,
+        at: datetime,
+    ) -> SavedDisruption:
+        """End the entry today, and store the ramp and its rule row. Raise `PlanChangedError`
+        when the entry has ended or the plan changed."""
+        ...
+
+
+class PlanSource(Protocol):
+    def active(self) -> Plan | None: ...
+
+
+@dataclass(frozen=True)
+class WellAgain:
+    """The sick entry, ended today, and the ramp that the end wrote."""
+
+    entry: Disruption
+    ramp: Ramp
+
+
+class SickManager:
+    """Keep the runner's sick entry, by rule with no approval and no Claude call. Logging sick
+    skips the sessions of the days so far, the daily job each later day's when it comes, and well
+    again ends the entry today and eases the next days with the ramp."""
+
+    def __init__(  # noqa: PLR0913 - a change reads from each of them
+        self,
+        store: SickStore,
+        plans: PlanSource,
+        *,
+        zones: PaceZoneSource,
+        settings: SettingsSource,
+        today: Callable[[], date],
+        now: Callable[[], datetime],
+    ) -> None:
+        self._store = store
+        self._plans = plans
+        self._zones = zones
+        self._settings = settings
+        self._today = today
+        self._now = now
+
+    def current(self) -> Disruption | None:
+        """The open sick entry, if any."""
+        return open_entry(self._store.disruptions())
+
+    def start(self, starts_on: date) -> SavedDisruption:
+        """Log sick from `starts_on`, and skip the open sessions from then to today, in one
+        transaction. A new plan that waits or a running build does not stop it.
+
+        Raise `InvalidDisruptionError` with the sentence of the first problem, and
+        `DisruptionRefusedError` when the skips would break a guardrail or the plan changed
+        meanwhile. Then nothing is stored."""
+        today, others = self._today(), self._store.disruptions()
+        entry = check_sick(starts_on, others, today)
+        plan = self._plans.active()
+        if plan is None:
+            return self._store.start_sick(entry, None, (), "", today=today, at=self._now())
+        changes = sick_changes(plan, entry, today)
+        self._check(plan, changes, as_of((*others, entry), today), SICK_BREAKS)
+        reason = rule_reason(entry, changes, 0) if changes else ""
+        try:
+            return self._store.start_sick(
+                entry, plan.id, changes, reason, today=today, at=self._now()
+            )
+        except PlanChangedError:
+            raise DisruptionRefusedError(SICK_CHANGED) from None
+
+    def skip_days(self) -> None:
+        """Skip the open sessions of the open sick entry up to today, the days of a downtime
+        included. With nothing to skip it writes nothing, so a second run the same day changes
+        nothing. A refusal is logged, and the next run tries again."""
+        today, disruptions = self._today(), self._store.disruptions()
+        entry, plan = open_entry(disruptions), self._plans.active()
+        if entry is None or entry.id is None or plan is None:
+            return
+        changes = sick_changes(plan, entry, today)
+        if not changes:
+            return
+        try:
+            self._check(plan, changes, as_of(disruptions, today), SICK_BREAKS)
+            self._store.skip_sick(
+                entry.id,
+                plan.id,
+                changes,
+                rule_reason(entry, changes, 0),
+                today=today,
+                at=self._now(),
+            )
+        except (DisruptionRefusedError, PlanChangedError) as error:
+            logger.warning("The sick days were not skipped: %s", error or "the plan changed")
+
+    def ramp(self) -> Ramp:
+        """What `well` would write: the ramp of the next days. It never writes. Raise as
+        `well`."""
+        return self._ramp(self._open(), self._today())[1]
+
+    def well(self) -> WellAgain:
+        """End the open sick entry today, and write the ramp, in one transaction. There is no
+        ramp in a recovery block, which is a ramp already, with no active plan or no pace zones,
+        or with no open run in the next days. When the ramp would break a guardrail, there is no
+        ramp either, and `Ramp.refused` says why.
+
+        Raise `DisruptionNotFoundError` with no open entry, and `DisruptionRefusedError` when the
+        plan changed meanwhile."""
+        entry, today = self._open(), self._today()
+        plan, ramp = self._ramp(entry, today)
+        ended = replace(entry, ends_on=today)
+        reason = ramp_reason(ended, ramp) if ramp.changes else ""
+        try:
+            saved = self._store.end_sick(
+                entry.id or 0,
+                None if plan is None else plan.id,
+                ramp.changes,
+                reason,
+                today=today,
+                at=self._now(),
+            )
+        except PlanChangedError:
+            raise DisruptionRefusedError(SICK_CHANGED) from None
+        return WellAgain(saved.disruption, ramp)
+
+    def _open(self) -> Disruption:
+        entry = self.current()
+        if entry is None:
+            raise DisruptionNotFoundError
+        return entry
+
+    def _ramp(self, entry: Disruption, today: date) -> tuple[Plan | None, Ramp]:
+        """The active plan and the ramp after the entry ends today, checked."""
+        plan, ended = self._plans.active(), replace(entry, ends_on=today)
+        if plan is None:
+            return None, Ramp((), 0.0, 0.0)
+        if plan.kind is PlanKind.RECOVERY or self._zones.current() is None:
+            return plan, Ramp((), ramp_level(plan, ended), 0.0)
+        others = as_of([d for d in self._store.disruptions() if d.id != entry.id], today)
+        unit = self._settings.units().distance
+        ramp = ramp_changes(plan, ended, others, unit, today)
+        try:
+            self._check(plan, ramp.changes, (*others, ended), RAMP_BREAKS)
+        except DisruptionRefusedError as error:
+            # The runner can always mark well again: the entry ends with no ramp.
+            logger.warning("Well again writes no ramp: %s", error)
+            return plan, Ramp((), ramp.level_m, 0.0, refused=str(error))
+        return plan, ramp
+
+    def _check(
+        self,
+        plan: Plan,
+        changes: Sequence[AdjustedSession],
+        disruptions: Sequence[Disruption],
+        sentence: str,
+    ) -> None:
+        """Refuse changes that add a guardrail failure (ADR 3), with the disruptions as of
+        today in the context. With no pace zones there is no check."""
+        zones = self._zones.current()
+        if zones is None or not changes:
+            return
+        context = guardrail_context(
+            self._settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            weekly_target_m=plan.weekly_target_m,
+            detail_through=plan.detail_through,
+            disruptions=disruptions,
+        )
+        before = Proposal(plan.weeks, plan.sessions, plan.lifts)
+        failures = added_failures(before, _written(before, changes), context)
+        if failures:
+            failure = failures[0]
+            week = "" if failure.week is None else f" in week {failure.week}"
+            rule = failure.guardrail.replace("_", " ")
+            raise DisruptionRefusedError(sentence.format(rule=rule, week=week))
+
+
+def _written(proposal: Proposal, changes: Sequence[AdjustedSession]) -> Proposal:
+    """The proposal with each session of `changes` in its after, by id."""
+    after = {c.after.id: c.after for c in changes if c.after is not None}
+    runs = tuple(
+        a if isinstance(a := after.get(s.id), RunSession) else s for s in proposal.sessions
+    )
+    lifts = tuple(
+        a if isinstance(a := after.get(s.id), LiftingSession) else s for s in proposal.lifts
+    )
+    return replace(proposal, sessions=runs, lifts=lifts)
