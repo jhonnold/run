@@ -71,7 +71,7 @@ from run_app.models import (
     WeeklyTemplate,
 )
 from run_app.plan import DETAIL_WEEKS, week_of
-from run_app.weekly_review import WindowProposal, WindowRequest
+from run_app.weekly_review import WindowProposal, WindowRequest, shifted
 
 
 class FakeGarminKeyChecker:
@@ -1098,6 +1098,63 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             reason=reason,
             changes=changes,
         )
+
+    def roll(  # noqa: PLR0913 - as the database store
+        self,
+        adjustment_id: int,
+        plan_id: int,
+        by: int,
+        *,
+        added: Proposal,
+        baseline_m: float,
+        reason: str,
+        at: datetime,
+    ) -> Plan:
+        """Like the database, apart from a running build, which this store cannot see. The kept
+        weeks come from the plan as it is at the call."""
+        plan = self._plans.get(plan_id)
+        row = self.rows.get(adjustment_id)
+        starts_on = None if plan is None else plan.starts_on + timedelta(weeks=by)
+        numbers = {w.number for w in added.weeks}
+        if (
+            plan is None
+            or starts_on is None
+            or plan.state is not PlanState.ACTIVE
+            or plan.kind is not PlanKind.MAINTENANCE
+            or self._plans.pending() is not None
+            or row is None
+            or row.status is not AdjustmentStatus.RUNNING
+            or any(week_of(starts_on, s.on) not in numbers for s in (*added.sessions, *added.lifts))
+        ):
+            raise PlanChangedError
+        kept = shifted(plan, by)
+        old = [s.id or 0 for p in self._plans.plans for s in (*p.sessions, *p.lifts)]
+        ids = count(max(old, default=0) + 1)
+        new = Plan(
+            max(p.id for p in self._plans.plans) + 1,
+            PlanKind.MAINTENANCE,
+            PlanState.ACTIVE,
+            None,
+            starts_on,
+            baseline_m,
+            (*kept.weeks, *added.weeks),
+            tuple(replace(s, id=next(ids)) for s in (*kept.sessions, *added.sessions)),
+            at,
+            at,
+            tuple(replace(s, id=next(ids)) for s in (*kept.lifts, *added.lifts)),
+            weekly_target_m=plan.weekly_target_m,
+        )
+        self._plans.plans[self._plans.plans.index(plan)] = replace(plan, state=PlanState.REPLACED)
+        self._plans.plans.append(new)
+        changes = tuple(AdjustedSession(None, _content(s)) for s in (*added.sessions, *added.lifts))
+        self.rows[adjustment_id] = replace(
+            row,
+            status=AdjustmentStatus.APPLIED,
+            kind=AdjustmentKind.MINOR,
+            reason=reason,
+            changes=changes,
+        )
+        return new
 
 
 class FakeRacingAdjustmentStore(FakeAdjustmentStore):
