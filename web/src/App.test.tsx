@@ -2245,7 +2245,9 @@ describe("Plan", () => {
       await within(detail).findByText("8.0 km · E 5:12–6:14 /km"),
     ).toBeInTheDocument();
 
-    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+    fireEvent.click(
+      within(detail).getByRole("button", { name: /^LIFTLift A/ }),
+    );
     const card = screen.getByRole("region", { name: "Lifting session" });
     expect(within(card).getAllByRole("listitem")[0]).toHaveTextContent(
       "Goblet squat3 × 1022.5 kg",
@@ -2434,7 +2436,7 @@ describe("Plan", () => {
         .map((row) => row.textContent),
     ).toEqual(["Reverse lunge2 × 8body", "Side plank2 × 30 sbody"]);
 
-    const liftA = within(detail).getByRole("button", { name: /Lift A/ });
+    const liftA = within(detail).getByRole("button", { name: /^LIFTLift A/ });
     fireEvent.click(liftA);
 
     expect(liftA).toHaveAttribute("aria-pressed", "true");
@@ -2483,9 +2485,13 @@ describe("Plan", () => {
       within(card).getByRole("button", { name: "Mark completed" }),
     ).toBeDisabled();
     const detail = screen.getByRole("region", { name: "Detail window" });
-    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+    fireEvent.click(
+      within(detail).getByRole("button", { name: /^LIFTLift A/ }),
+    );
     expect(screen.queryByRole("status")).toBeNull();
-    fireEvent.click(within(detail).getByRole("button", { name: /Lift B/ }));
+    fireEvent.click(
+      within(detail).getByRole("button", { name: /^LIFTLift B/ }),
+    );
     card = screen.getByRole("region", { name: "Lifting session" });
     equipment = within(card).getByLabelText("Equipment");
     await act(() => {
@@ -2500,10 +2506,10 @@ describe("Plan", () => {
     expect(equipment).toHaveValue("gym");
     expect(equipment).toBeEnabled();
     expect(
-      within(detail).getByRole("button", { name: /Lift B/ }),
+      within(detail).getByRole("button", { name: /^LIFTLift B/ }),
     ).toHaveTextContent("light · gym");
     expect(
-      within(detail).getByRole("button", { name: /Lift A/ }),
+      within(detail).getByRole("button", { name: /^LIFTLift A/ }),
     ).toHaveTextContent("heavy legs · home gym");
   });
 
@@ -2559,7 +2565,7 @@ describe("Plan", () => {
       within(card).queryByRole("button", { name: "Mark completed" }),
     ).toBeNull();
     const detail = screen.getByRole("region", { name: "Detail window" });
-    const liftB = within(detail).getByRole("button", { name: /Lift B/ });
+    const liftB = within(detail).getByRole("button", { name: /^LIFTLift B/ });
     expect(liftB).toHaveTextContent("home gymDone");
 
     fireEvent.click(within(card).getByRole("button", { name: "Undo" }));
@@ -2849,8 +2855,152 @@ describe("Plan", () => {
     ).toBeNull();
     const detail = screen.getByRole("region", { name: "Detail window" });
     expect(
-      within(detail).getByRole("button", { name: /Lift B/ }),
+      within(detail).getByRole("button", { name: /^LIFTLift B/ }),
     ).toHaveTextContent(/home gymDone$/);
+  });
+});
+
+describe("a move by hand", () => {
+  /** Wednesday of week 1 of `PLAN`. */
+  const WEDNESDAY = new Date(2026, 11, 2, 7);
+
+  /**
+   * The active `PLAN` with ids, an easy run on Thursday of week 2, a completed long run on
+   * Saturday of week 1 and Parkrun on its Sunday. Friday of week 2 has no session.
+   */
+  const MOVE_PLAN: Plan = {
+    ...PLAN,
+    state: "active",
+    approvedAt: "2026-11-29T17:00:00",
+    sessions: [
+      ...PLAN.sessions,
+      run("2026-12-10", "easy", 4, "easy"),
+      raceOf(PARKRUN),
+    ].map((s, index) => ({
+      ...s,
+      id: 21 + index,
+      state: s.on === "2026-12-05" ? "completed" : s.state,
+    })),
+  };
+  const MOVE_PLANS: Plans = { active: MOVE_PLAN, pending: null };
+
+  function moveNames(): string[] {
+    return screen
+      .queryAllByRole("button", { name: /^Move / })
+      .map((button) => button.getAttribute("aria-label") ?? "");
+  }
+
+  it("moves Thursday's easy run to Friday with its Move action, and offers the days of its week alone", async () => {
+    const calls: string[] = [];
+    const plans = plansWith(MOVE_PLANS);
+    renderAt("/plan", {
+      plans: {
+        ...plans,
+        move: (id, fromOn, on) => {
+          calls.push(`${String(id)} ${fromOn} ${on}`);
+          return plans.move(id, fromOn, on);
+        },
+      },
+      now: WEDNESDAY,
+    });
+
+    const week2 = await screen.findByRole("region", { name: "Week 2" });
+    fireEvent.click(
+      within(week2).getByRole("button", { name: "Move Easy run Thu 12/10" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Move Easy run" });
+    expect(
+      within(dialog)
+        .getAllByRole("radio")
+        .map((radio) => radio.parentElement?.textContent),
+    ).toEqual([
+      "Mon 12/7 · Rest",
+      "Tue 12/8 · Rest",
+      "Wed 12/9 · 6 x 800 m",
+      "Fri 12/11 · Rest",
+      "Sat 12/12 · Long run",
+      "Sun 12/13 · Rest",
+    ]);
+    expect(within(dialog).getByRole("button", { name: "Move" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByLabelText("Fri 12/11 · Rest"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Moved Easy run to Fri 12/11.",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls).toEqual(["26 2026-12-10 2026-12-11"]);
+    const days = within(week2).getAllByRole("listitem");
+    expect(days[3]).not.toHaveTextContent("Easy run");
+    expect(days[4]).toHaveTextContent("Fri 12/11EASYEasy run");
+  });
+
+  it("names the guardrail that a move breaks, keeps the dialog open and reads the plan again", async () => {
+    const sentence =
+      "The move breaks hard days in week 2: Hard sessions on consecutive days up to Thursday 2026-12-10. Nothing changed.";
+    let loads = 0;
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS, {
+        get: () => {
+          loads += 1;
+          return Promise.resolve(MOVE_PLANS);
+        },
+        move: () => Promise.reject(new PlansError(sentence)),
+      }),
+      now: WEDNESDAY,
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Move 6 x 800 m Wed 12/9" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Move 6 x 800 m" });
+    fireEvent.click(within(dialog).getByLabelText("Tue 12/8 · Rest"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    expect(within(dialog).getByRole("button", { name: "Move" })).toBeEnabled();
+    expect(screen.queryByRole("status")).toBeNull();
+    // A refusal may come from a plan that changed since the page loaded.
+    expect(loads).toBe(2);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers no move on a past, completed, race or held session", async () => {
+    const held: Adjustment = {
+      ...WAITING,
+      changes: [{ before: { ...LONG_RUN, id: 24 }, after: null }],
+    };
+    renderAt("/plan", {
+      plans: plansWith(MOVE_PLANS),
+      now: WEDNESDAY,
+      waiting: waitingWith([held]),
+    });
+
+    await screen.findByRole("button", { name: "Move Lift A Thu 12/3" });
+    await waitFor(() => {
+      expect(moveNames()).toEqual([
+        "Move 2 x 2 mi Wed 12/2",
+        "Move Lift A Thu 12/3",
+        "Move Easy run Thu 12/10",
+        "Move Long run Sat 12/12",
+      ]);
+    });
+  });
+
+  it("offers no move on a plan that waits for approval", async () => {
+    renderAt("/plan", {
+      plans: plansWith({
+        active: null,
+        pending: { ...MOVE_PLAN, state: "pending" },
+      }),
+      now: WEDNESDAY,
+    });
+
+    await screen.findByRole("region", { name: "Week 2" });
+    expect(moveNames()).toEqual([]);
   });
 });
 
@@ -8556,7 +8706,9 @@ describe("Hevy on the lifting card", () => {
     ]);
     const detail = await screen.findByRole("region", { name: "Detail window" });
 
-    fireEvent.click(within(detail).getByRole("button", { name: /Lift A/ }));
+    fireEvent.click(
+      within(detail).getByRole("button", { name: /^LIFTLift A/ }),
+    );
 
     const card = screen.getByRole("region", { name: "Lifting session" });
     expect(card).toHaveTextContent("Thu 12/3 · LiftingLift A");
@@ -9396,6 +9548,8 @@ describe("a recovery block", () => {
 
     const week1 = await screen.findByRole("region", { name: "Week 1" });
     expect(within(week1).queryByText("Done", { selector: ".chip" })).toBeNull();
+    // No session of a recovery block moves by hand.
+    expect(screen.queryByRole("button", { name: /^Move / })).toBeNull();
     fireEvent.click(within(week1).getByRole("button", { name: "Done" }));
 
     const undo = await within(week1).findByRole("button", { name: "Undo" });

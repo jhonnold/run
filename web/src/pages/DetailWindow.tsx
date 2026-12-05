@@ -20,6 +20,8 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
+import { MoveDialog, moveDays, moveSession } from "./MoveDialog";
+import type { MoveSession } from "./MoveDialog";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 
@@ -132,6 +134,21 @@ interface DetailWindowProps {
   /** Mark a mobility session done, or undo the mark; with none, a session takes no mark. */
   onMarkMobility?:
     ((sessionId: number, done: boolean) => Promise<void>) | undefined;
+  /** Move a session by hand from its day to another day of its week; with none, none moves. */
+  onMove?:
+    | ((sessionId: number, fromOn: string, on: string) => Promise<void>)
+    | undefined;
+  /** Today's ISO date: a session before it does not move. */
+  today?: string;
+  /** The ids of the sessions that a waiting proposal holds: they do not move. */
+  held?: ReadonlySet<number>;
+}
+
+const NO_IDS: ReadonlySet<number> = new Set();
+
+/** The name of a run, for example "Easy run" or "2 x 2 mi". */
+function runName(session: RunSession): string {
+  return session.description || RUN_TYPES[session.runType][1];
 }
 
 /** A mobility session: its minutes and description, and the hand mark of the active plan. */
@@ -197,7 +214,42 @@ export function DetailWindow({
   selected,
   onSelect,
   onMarkMobility,
+  onMove,
+  today = "",
+  held = NO_IDS,
 }: DetailWindowProps): ReactElement {
+  const [moving, setMoving] = useState<MoveSession | null>(null);
+  const [moved, setMoved] = useState<string | null>(null);
+  /** The Move action of a session that can move by hand, else nothing. */
+  const moveButton = (
+    session: RunSession | LiftingSession,
+    name: string,
+  ): ReactElement | null => {
+    const move =
+      onMove === undefined ? null : moveSession(session, name, today, held);
+    return move === null ? null : (
+      <button
+        type="button"
+        className="button session__move"
+        aria-label={`Move ${name} ${formatShortDate(move.on)}`}
+        onClick={() => {
+          setMoving(move);
+        }}
+      >
+        Move
+      </button>
+    );
+  };
+  /** What is on the day, for example "Fri 12/11 · Rest" or "Sat 12/12 · Long run, Lift A". */
+  const dayText = (day: string): string => {
+    const names = [
+      ...plan.sessions.filter((s) => s.on === day).map(runName),
+      ...plan.lifts
+        .filter((l) => l.on === day)
+        .map((l) => l.description || "Lifting"),
+    ];
+    return `${formatShortDate(day)} · ${names.length === 0 ? "Rest" : names.join(", ")}`;
+  };
   const weeks = plan.weeks
     .map((week) => ({ week, days: weekDays(week.startsOn) }))
     .filter(({ days }) =>
@@ -217,6 +269,11 @@ export function DetailWindow({
             ? "Recovery block · easy weeks"
             : "Detail window · full sessions"}
       </span>
+      {moved !== null && (
+        <p role="status" className="muted">
+          {moved}
+        </p>
+      )}
       {weeks.map(({ week, days }) => {
         const sessions = plan.sessions.filter((s) => days.includes(s.on));
         const total = sessions.reduce((sum, s) => sum + s.distanceM, 0);
@@ -252,32 +309,34 @@ export function DetailWindow({
                         >
                           {RUN_TYPES[session.runType][0]}
                         </span>
-                        <b>
-                          {session.description || RUN_TYPES[session.runType][1]}
-                        </b>
+                        <b>{runName(session)}</b>
                         <span className="muted">
                           {runDetail(session, zones, unit)}
                         </span>
                         <SessionChip state={session.state} labels="plan" />
+                        {moveButton(session, runName(session))}
                       </div>
                     ))}
                   {plan.lifts
                     .filter((lift) => lift.on === day)
                     .map((lift) => (
-                      <button
-                        key={lift.on}
-                        type="button"
-                        className="session session--lift"
-                        aria-pressed={lift === selected}
-                        onClick={() => {
-                          onSelect(lift);
-                        }}
-                      >
-                        <span className="session__tag">LIFT</span>
-                        <b>{lift.description || "Lifting"}</b>
-                        <span className="muted">{liftDetail(lift)}</span>
-                        <SessionChip state={lift.state} labels="plan" />
-                      </button>
+                      // The action sits beside the lift's button: no button inside a button.
+                      <div key={lift.on} className="session-move">
+                        <button
+                          type="button"
+                          className="session session--lift"
+                          aria-pressed={lift === selected}
+                          onClick={() => {
+                            onSelect(lift);
+                          }}
+                        >
+                          <span className="session__tag">LIFT</span>
+                          <b>{lift.description || "Lifting"}</b>
+                          <span className="muted">{liftDetail(lift)}</span>
+                          <SessionChip state={lift.state} labels="plan" />
+                        </button>
+                        {moveButton(lift, lift.description || "Lifting")}
+                      </div>
                     ))}
                   {plan.mobility
                     .filter((mobility) => mobility.on === day)
@@ -294,6 +353,23 @@ export function DetailWindow({
           </section>
         );
       })}
+      {moving !== null && onMove !== undefined && (
+        <MoveDialog
+          session={moving}
+          options={moveDays(moving.on, today).map((day) => ({
+            day,
+            text: dayText(day),
+          }))}
+          move={(on) => onMove(moving.id, moving.on, on)}
+          onClose={() => {
+            setMoving(null);
+          }}
+          onMoved={(on) => {
+            setMoved(`Moved ${moving.name} to ${formatShortDate(on)}.`);
+            setMoving(null);
+          }}
+        />
+      )}
     </section>
   );
 }

@@ -150,7 +150,16 @@ export function Plan({
   const eventResult = useEventResult(plans, active?.kind === "recovery");
   const shownEvent = shown?.event ?? null;
   // The waiting proposals change the active plan: the skeleton shows them over it.
-  const proposed = useWaiting().waiting.flatMap((a) => a.weeks);
+  const { waiting } = useWaiting();
+  const proposed = waiting.flatMap((a) => a.weeks);
+  // A session that a waiting proposal changes does not move by hand.
+  const held = new Set(
+    waiting
+      .flatMap((a) =>
+        a.changes.flatMap((c) => [c.before?.id ?? null, c.after?.id ?? null]),
+      )
+      .filter((id) => id !== null),
+  );
   const canAdd = (maintenance || recovery) && pending === null && !running;
   const note = shown === null ? null : rollNote(shown, now);
   const fitness = useFitness(plans, canAdd);
@@ -346,6 +355,24 @@ export function Plan({
                   ).then((next) => {
                     setState({ kind: "ready", plans: next });
                   })
+              : undefined
+          }
+          today={isoDate(now)}
+          held={held}
+          onMove={
+            shown === active && shown.state === "active" && !recovery
+              ? (sessionId, fromOn, on) =>
+                  plans.move(sessionId, fromOn, on).then(
+                    (next) => {
+                      setState({ kind: "ready", plans: next });
+                      refresh();
+                    },
+                    (failure: unknown) => {
+                      // A refusal may come from a plan that changed: show it as it is now.
+                      reload();
+                      throw failure;
+                    },
+                  )
               : undefined
           }
         />
