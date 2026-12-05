@@ -9310,7 +9310,18 @@ describe("lifting session page", () => {
             ...REVIEW,
             exercises: [
               ...REVIEW.exercises,
-              { ...extra, title: "Pike push-up" },
+              {
+                ...extra,
+                title: "Pike push-up",
+                done: [
+                  {
+                    kind: "normal",
+                    reps: null,
+                    durationS: null,
+                    weightKg: null,
+                  },
+                ],
+              },
             ],
           }),
       }),
@@ -9327,6 +9338,7 @@ describe("lifting session page", () => {
       "Not in the plan",
       "Not in the plan",
     ]);
+    expect(cells()[6]?.[2]).toBe("—"); // a set with no reps is not "0"
   });
 
   it("shows the Hevy workout and the Garmin strength activity of one session (AC2)", async () => {

@@ -24,6 +24,12 @@ function amount(done: DoneSet, timed: boolean): number {
   return (timed ? done.durationS : done.reps) ?? 0;
 }
 
+/** The reps or seconds of a set in words: "—" when Hevy gave none. */
+function amountText(done: DoneSet, timed: boolean): string {
+  const value = timed ? done.durationS : done.reps;
+  return value === null ? "—" : String(value);
+}
+
 /** "10 · 10 · 10 @ 50 lb", or each set with its load when the loads differ. */
 function doneText(done: DoneSet[], timed: boolean, unit: WeightUnit): string {
   if (done.length === 0) return "—";
@@ -35,13 +41,13 @@ function doneText(done: DoneSet[], timed: boolean, unit: WeightUnit): string {
   const suffix = timed ? " s" : "";
   const first = loads[0] ?? "";
   if (loads.every((load) => load === first)) {
-    const reps = done.map((one) => String(amount(one, timed))).join(" · ");
+    const reps = done.map((one) => amountText(one, timed)).join(" · ");
     return `${reps}${suffix}${first === "" ? "" : ` @ ${first}`}`;
   }
   return done
     .map((one, index) => {
       const load = loads[index] ?? "";
-      return `${String(amount(one, timed))}${suffix}${load === "" ? "" : ` @ ${load}`}`;
+      return `${amountText(one, timed)}${suffix}${load === "" ? "" : ` @ ${load}`}`;
     })
     .join(" · ");
 }
