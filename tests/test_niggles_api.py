@@ -60,6 +60,11 @@ def test_a_niggle_is_previewed_saved_raised_lowered_and_resolved(
     }
     assert body["rule_row_id"] == niggles.log.list()[0].id
     assert _hard(niggles)
+    # The preview of a new severity names the niggle that it edits, and writes nothing.
+    edit = DRAFT | {"severity": 7, "editing_id": 1}
+    previewed = client.post("/api/niggles/preview", json=edit).json()
+    assert (previewed["limits"][1], bool(previewed["changes"])) == ("No hard session", True)
+    assert _hard(niggles)
     # Up: the limits apply again, and no hard session stays. Down: no session comes back.
     raised = client.put("/api/niggles/1", json={"severity": 7}).json()
     assert raised["niggle"]["limits"][1] == "No hard session"
