@@ -1,19 +1,30 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
 
 import type {
+  ActivitySession,
+  AdjustmentChange,
+  DeletedDisruption,
   Disruption,
   DisruptionDraft,
   DisruptionLimits,
+  DisruptionPreview,
   DisruptionsClient,
   SavedDisruption,
 } from "../api";
+import { formatDay } from "../format";
+import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { isoDate } from "../weeks";
+import { sessionName } from "./ChangeLinkDialog";
 import { Frame, useEscape } from "./DecisionDialogs";
+import { changeLine } from "./WaitingCard";
 
 /** The local check of the dates (V1 on the server), shown before any request. */
 export const END_BEFORE_START = "The end date is before the start date.";
+
+/** How long the dialog waits after the last keystroke before it asks for a preview. */
+export const PREVIEW_MS = 300;
 
 const NOTHING = (): void => undefined;
 
@@ -68,6 +79,35 @@ export function DisruptionDialog({
   const endBeforeStart = datesSet && draft.endsOn < draft.startsOn;
   const alert = endBeforeStart ? END_BEFORE_START : error;
   const ready = datesSet && !endBeforeStart && draft.reason.trim() !== "";
+  // The preview of the draft as it is: Save sends only a draft whose changes are shown.
+  // A refused save reads the preview again: the plan may have changed since it was shown.
+  const [reads, setReads] = useState(0);
+  const [shown, setShown] = useState<{
+    draft: DisruptionDraft;
+    reads: number;
+    preview: DisruptionPreview;
+  } | null>(null);
+  const preview =
+    shown?.draft === draft && shown.reads === reads ? shown.preview : null;
+  const editingId = editing?.id ?? null;
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      client.preview(draft, editingId).then(
+        (loaded) => {
+          if (active) setShown({ draft, reads, preview: loaded });
+        },
+        (failure: unknown) => {
+          if (active) setError(messageOf(failure));
+        },
+      );
+    }, PREVIEW_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [client, draft, editingId, ready, reads]);
 
   function change(next: Partial<DisruptionDraft>): void {
     setDraft({ ...draft, ...next });
@@ -82,6 +122,7 @@ export function DisruptionDialog({
     saved.then(onSaved, (failure: unknown) => {
       setSaving(false);
       setError(messageOf(failure));
+      setReads((n) => n + 1);
     });
   }
 
@@ -168,6 +209,22 @@ export function DisruptionDialog({
           </label>
         ))}
       </fieldset>
+      <section
+        className="disruption-preview"
+        role="status"
+        aria-label="Preview"
+      >
+        <span className="label">Preview</span>
+        {preview === null ? (
+          <p className="muted">
+            {ready
+              ? "Loading each session change…"
+              : "Enter the dates and a reason to see each session change."}
+          </p>
+        ) : (
+          <PreviewLines preview={preview} />
+        )}
+      </section>
       {alert !== null && (
         <p role="alert" className="form-error">
           {alert}
@@ -180,10 +237,126 @@ export function DisruptionDialog({
         <button
           type="button"
           className="button button--primary"
-          disabled={!ready || saving}
+          disabled={preview === null || saving}
           onClick={save}
         >
           {editing === null ? "Add disruption" : "Save"}
+        </button>
+      </div>
+    </Frame>
+  );
+}
+
+/** "Mon Dec 14". */
+function day(on: string): string {
+  return formatDay(on).replace(",", "");
+}
+
+/** Each session change, then each session that stays as it is: "Mon Dec 14 Easy run stays:
+ * completed". Other entries that preview their changes reuse it. */
+export function ChangeList({
+  changes,
+  kept,
+}: {
+  changes: AdjustmentChange[];
+  kept: ActivitySession[];
+}): ReactElement {
+  const unit = useSettings().units.distance;
+  return (
+    <ul className="disruption-preview__changes" aria-label="Session changes">
+      {changes.map((change, index) => (
+        <li key={index}>{changeLine(change, unit)}</li>
+      ))}
+      {kept.map((session) => (
+        <li key={`kept-${String(session.id)}`} className="muted">
+          {day(session.on)} {sessionName(session)} stays: {session.state}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PreviewLines({
+  preview,
+}: {
+  preview: DisruptionPreview;
+}): ReactElement {
+  const { changes, kept, proposes, empty } = preview;
+  return (
+    <>
+      {empty ? (
+        <p className="muted">
+          No session is planned in this range yet. The plan applies the rules
+          when the weeks get their sessions.
+        </p>
+      ) : changes.length === 0 && kept.length === 0 ? (
+        <p className="muted">No session changes.</p>
+      ) : (
+        <ChangeList changes={changes} kept={kept} />
+      )}
+      <p className="muted">
+        Skipped sessions are not made up later.
+        {proposes &&
+          " Claude will propose changes to the weeks near it. They wait for your approval."}
+      </p>
+    </>
+  );
+}
+
+interface DeleteDisruptionDialogProps {
+  client: DisruptionsClient;
+  disruption: Disruption;
+  onClose: () => void;
+  onDeleted: (deleted: DeletedDisruption) => void;
+}
+
+/** Delete a disruption that has not started: its sessions come back as they were. */
+export function DeleteDisruptionDialog({
+  client,
+  disruption,
+  onClose,
+  onDeleted,
+}: DeleteDisruptionDialogProps): ReactElement {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = saving ? NOTHING : onClose;
+  useEscape(close);
+
+  function remove(): void {
+    setSaving(true);
+    setError(null);
+    client.remove(disruption.id).then(onDeleted, (failure: unknown) => {
+      setSaving(false);
+      setError(messageOf(failure));
+    });
+  }
+
+  return (
+    <Frame title="Delete this disruption?" close={close} label="Hard input">
+      <p className="muted">
+        {disruption.reason} · {day(disruption.startsOn)} to{" "}
+        {day(disruption.endsOn ?? disruption.startsOn)}
+      </p>
+      <p>
+        The sessions in the range come back as they were. Claude&apos;s approved
+        changes near it stay; undo them from the adjustment log.
+      </p>
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+      <div className="dialog__actions">
+        <button type="button" className="button" onClick={close}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="button button--danger"
+          disabled={saving}
+          onClick={remove}
+        >
+          Delete
         </button>
       </div>
     </Frame>

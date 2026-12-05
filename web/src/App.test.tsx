@@ -93,7 +93,10 @@ import { SettingsProvider } from "./settings";
 import { SyncProvider, useSync } from "./sync";
 import { WaitingProvider, useWaiting } from "./waiting";
 import { useEscape } from "./pages/DecisionDialogs";
-import { DisruptionDialog } from "./pages/DisruptionDialog";
+import {
+  DeleteDisruptionDialog,
+  DisruptionDialog,
+} from "./pages/DisruptionDialog";
 import { isoDate, weekStart } from "./weeks";
 
 const NOT_CONNECTED: GarminConnection = {
@@ -10169,6 +10172,9 @@ describe("Disruption dialog", () => {
 
     enter("To", "2026-12-18");
     expect(within(dialog).queryByRole("alert")).toBeNull();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
     fireEvent.click(save);
 
     await waitFor(() => {
@@ -10196,26 +10202,58 @@ describe("Disruption dialog", () => {
           refuse = reject;
         }),
     );
-    const { onClose } = renderDialog(disruptionsWith([], { add }));
+    const preview = vi.fn(() =>
+      Promise.resolve({ changes: [], kept: [], proposes: false, empty: true }),
+    );
+    const { onClose } = renderDialog(disruptionsWith([], { add, preview }));
     enter("From", "2026-12-14");
     enter("To", "2026-12-18");
     enter("Reason", "Travel");
-    fireEvent.click(screen.getByRole("button", { name: "Add disruption" }));
+    const save = screen.getByRole("button", { name: "Add disruption" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     refuse(new DisruptionError(sentence));
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(screen.getByRole("dialog")).toBeVisible();
+    // The plan may have changed: Save waits for the preview to be read again.
+    expect(save).toBeDisabled();
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a refused preview and does not save", async () => {
+    const sentence = "This range overlaps the disruption of Dec 13 to Dec 14.";
+    const preview = vi.fn(() => Promise.reject(new DisruptionError(sentence)));
+    renderDialog(disruptionsWith([], { preview }));
+    enter("From", "2026-12-14");
+    enter("To", "2026-12-18");
+    enter("Reason", "Travel");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(
+      screen.getByRole("button", { name: "Add disruption" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("status", { name: "Preview" })).toBeVisible();
   });
 
   it("edits a started disruption: its start date stays, and the mode and end change", async () => {
     const edit = vi.fn(() =>
       Promise.resolve({ id: 7, revision: 2, ruleRowId: 32, proposalId: null }),
     );
-    renderDialog(disruptionsWith([], { edit }), {
+    const preview = vi.fn(() =>
+      Promise.resolve({ changes: [], kept: [], proposes: false, empty: false }),
+    );
+    renderDialog(disruptionsWith([], { edit, preview }), {
       ...TRAVEL,
       startsOn: "2026-11-27",
       state: "current",
@@ -10226,7 +10264,20 @@ describe("Disruption dialog", () => {
     expect(screen.getByLabelText("Reason")).toHaveValue("Travel");
     enter("To", "2026-12-01");
     fireEvent.click(within(dialog).getByRole("radio", { name: /Off/ }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(preview).toHaveBeenLastCalledWith(
+      {
+        startsOn: "2026-11-27",
+        endsOn: "2026-12-01",
+        mode: "off",
+        reason: "Travel",
+      },
+      7,
+    );
+    fireEvent.click(save);
 
     await waitFor(() => {
       expect(edit).toHaveBeenCalledWith(7, {
@@ -10236,5 +10287,130 @@ describe("Disruption dialog", () => {
         reason: "Travel",
       });
     });
+  });
+
+  it("shows each session change before Save, and a new draft waits for its own preview", async () => {
+    const threshold: ActivitySession = {
+      ...LONG_RUN,
+      id: 9,
+      on: "2026-12-16",
+      runType: "threshold",
+      description: "Hill reps",
+      distanceM: 8046.72,
+    };
+    const lift: ActivitySession = {
+      ...LONG_RUN,
+      id: 11,
+      on: "2026-12-15",
+      kind: "lift",
+      runType: null,
+      description: "",
+      distanceM: null,
+    };
+    const done: ActivitySession = {
+      ...LONG_RUN,
+      id: 8,
+      on: "2026-12-14",
+      runType: "easy",
+      distanceM: 8046.72,
+      state: "completed",
+    };
+    const preview = vi.fn((draft: { mode: string }) =>
+      draft.mode === "off"
+        ? new Promise<never>(() => undefined)
+        : Promise.resolve({
+            changes: [
+              { before: lift, after: { ...lift, state: "skipped" as const } },
+              {
+                before: threshold,
+                after: {
+                  ...threshold,
+                  runType: "easy" as const,
+                  description: "",
+                  distanceM: 4506.16,
+                },
+              },
+            ],
+            kept: [done],
+            proposes: true,
+            empty: false,
+          }),
+    );
+    renderDialog(disruptionsWith([], { preview }));
+    const dialog = screen.getByRole("dialog", { name: "Add a disruption" });
+    const save = within(dialog).getByRole("button", { name: "Add disruption" });
+    expect(
+      within(dialog).getByText(
+        "Enter the dates and a reason to see each session change.",
+      ),
+    ).toBeVisible();
+
+    enter("From", "2026-12-14");
+    enter("To", "2026-12-18");
+    enter("Reason", "Travel");
+    const changes = await within(dialog).findByRole("list", {
+      name: "Session changes",
+    });
+    expect(
+      within(changes)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Tue Dec 15 Lifting → Skipped",
+      "Wed Dec 16 Hill reps 5.0 mi → Easy run 2.8 mi",
+      "Mon Dec 14 Easy run stays: completed",
+    ]);
+    expect(
+      within(dialog).getByText(
+        "Skipped sessions are not made up later. Claude will propose changes to the weeks near it. They wait for your approval.",
+      ),
+    ).toBeVisible();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(save).toBeEnabled();
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Off/ }));
+    expect(save).toBeDisabled();
+    expect(
+      within(dialog).getByText("Loading each session change…"),
+    ).toBeVisible();
+  });
+
+  it("deletes a disruption that has not started, and shows a refusal", async () => {
+    const sentence = "A plan build is running. Try again when it ends.";
+    const remove = vi
+      .fn<DisruptionsClient["remove"]>()
+      .mockRejectedValueOnce(new DisruptionError(sentence))
+      .mockResolvedValueOnce({ restored: 3, kept: 0 });
+    const onDeleted = vi.fn();
+    render(
+      <SettingsProvider client={settingsWith()}>
+        <DeleteDisruptionDialog
+          client={disruptionsWith([], { remove })}
+          disruption={TRAVEL}
+          onClose={() => undefined}
+          onDeleted={onDeleted}
+        />
+      </SettingsProvider>,
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Delete this disruption?",
+    });
+    expect(
+      within(dialog).getByText(
+        "The sessions in the range come back as they were. Claude's approved changes near it stay; undo them from the adjustment log.",
+      ),
+    ).toBeVisible();
+    const button = within(dialog).getByRole("button", { name: "Delete" });
+
+    fireEvent.click(button);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    fireEvent.click(button);
+
+    await waitFor(() => {
+      expect(onDeleted).toHaveBeenCalledWith({ restored: 3, kept: 0 });
+    });
+    expect(remove.mock.calls).toEqual([[7], [7]]);
   });
 });
