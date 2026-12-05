@@ -421,3 +421,29 @@ def test_a_downgrade_deletes_the_recovery_blocks_and_mobility_and_keeps_the_even
     # The adjustment log of 0019 and 0020 stays.
     assert "trigger_facts" in {column["name"] for column in tables.get_columns("adjustment")}
     engine.dispose()
+
+
+def test_a_downgrade_to_0021_drops_the_major_adjustments(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0022",
+        """
+        INSERT INTO adjustment (at, plan_id, trigger, trigger_key, status, reason, tries,
+            failures, changes, weeks, rules, note, follows_id, reject_note)
+            VALUES ('2026-12-10 07:00:00', 1, 'partial', NULL, 'running', '', 0, '[]', '[]',
+            '[]', '["volume"]', 'Keep the long run', 1, 'Not that day');
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0021")
+        triggers = connection.execute(text("SELECT trigger FROM adjustment")).scalars().all()
+
+    assert triggers == ["partial"]
+    columns = {c["name"] for c in inspect(engine).get_columns("adjustment")}
+    assert not columns & {"weeks", "rules", "note", "follows_id", "reject_note"}
+    engine.dispose()

@@ -14,7 +14,14 @@ from run_app.adapters.db import (
     SqlPlanStore,
 )
 from run_app.adapters.tables import AdjustmentRow, PlanExerciseRow, PlanSessionRow, PlanWeekRow
-from run_app.adjustments import apply_moves, changed_sessions, movable_sessions
+from run_app.adjustments import (
+    apply_moves,
+    apply_proposal,
+    changed_sessions,
+    changed_weeks,
+    major_rules,
+    movable_sessions,
+)
 from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
@@ -32,12 +39,14 @@ from run_app.models import (
     AdjustmentStatus,
     BuildState,
     BuildTry,
+    DistanceUnit,
     EquipmentProfile,
     EventResult,
     Guardrail,
     GuardrailFailure,
     HandMark,
     HeartRateCheck,
+    MajorRule,
     PaceCheck,
     PaceZoneName,
     Plan,
@@ -48,11 +57,13 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionCheck,
+    SessionEdit,
     SessionMove,
     SessionState,
     Trigger,
     TriggerFacts,
     TriggerKind,
+    WeekChange,
     Weekday,
 )
 from run_app.plan import week_of
@@ -660,6 +671,17 @@ def _moves(
     return changed_sessions(plan, apply_moves(plan, movable, proposal, TODAY))
 
 
+def _shorter_long_run(
+    plan: Plan,
+) -> tuple[tuple[AdjustedSession, ...], tuple[WeekChange, ...], frozenset[MajorRule]]:
+    """The changes of Sunday's long run of week 1 cut from 8 to 7 mi, as Claude would number it,
+    with the week that follows and the rules."""
+    movable = movable_sessions(plan, TODAY, MISSED)
+    edit = AdjustmentProposal((), "", (SessionEdit(5, 7 * MILE_M),))
+    after = apply_proposal(plan, movable, edit, TODAY, DistanceUnit.MILES)
+    return changed_sessions(plan, after), changed_weeks(plan, after), major_rules(plan, after)
+
+
 def _linked_and_marked(engine: Engine, stores: Stores) -> tuple[Plan, Plan]:
     """The active design plan with Tuesday's easy run linked by hand and Monday's lift marked,
     and a pending copy of it."""
@@ -702,7 +724,7 @@ def test_an_applied_adjustment_moves_sessions_in_place_and_keeps_links_and_marks
         REASON,
         TriggerKind.MISSED,
     )
-    assert row.changes == (AdjustedSession(replace(thursday, id=None), replace(moved, id=None)),)
+    assert row.changes == (AdjustedSession(thursday, moved),)
     # The next link recompute changes nothing: the moved run has no activity on its new day.
     activities = SqlActivityStore(migrated_engine)
     LinkManager(plans, activities, today=lambda: TODAY, now=lambda: AT).link()
@@ -718,6 +740,52 @@ def test_an_applied_adjustment_moves_sessions_in_place_and_keeps_links_and_marks
                 PlanSessionRow, PlanSessionRow.week_id == PlanWeekRow.id
             )
             assert session.scalar(query.where(PlanSessionRow.id == thursday.id)) == 2
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_waiting_adjustment_keeps_its_full_change_and_leaves_the_plan(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    plan, copy = _linked_and_marked(migrated_engine, stores)
+    adjustment = adjustments.start(MISSED, plan.id, AT)
+    running = adjustments.start(replace(MISSED, key="activity:7"), plan.id, AT)
+    assert adjustment is not None
+    assert running is not None
+    changes, weeks, rules = _shorter_long_run(plan)
+
+    adjustments.wait(adjustment, changes, weeks, rules, REASON)
+
+    # The plan stays as it was.
+    assert (_active(plans), plans.get(copy.id)) == (plan, copy)
+    (row,) = adjustments.waiting()
+    assert (row.id, row.status, row.kind, row.reason) == (
+        adjustment,
+        AdjustmentStatus.WAITING,
+        AdjustmentKind.MAJOR,
+        REASON,
+    )
+    # Each session before and after, with its id and state, and the week, before and after.
+    sunday, week = plan.sessions[4], plan.weeks[0]
+    assert row.changes == (AdjustedSession(sunday, replace(sunday, distance_m=7 * MILE_M)),)
+    assert row.weeks == (
+        WeekChange(1, week.volume_m, row.weeks[0].volume_after_m, week.long_run_m, 7 * MILE_M),
+    )
+    assert row.weeks[0].volume_after_m == pytest.approx(25 * MILE_M)
+    assert row.rules == {MajorRule.VOLUME, MajorRule.LONG_RUN}
+    assert adjustments.get(adjustment) == row
+    assert adjustments.get(999) is None
+    # A row from before, or with no major change, has no weeks, rules, note or follow-up.
+    other = adjustments.get(running)
+    assert other is not None
+    assert (other.weeks, other.rules, other.note, other.follows_id, other.reject_note) == (
+        (),
+        set(),
+        None,
+        None,
+        None,
+    )
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

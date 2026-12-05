@@ -82,6 +82,7 @@ from run_app.models import (
     LatLon,
     LiftExercise,
     LiftingSession,
+    MajorRule,
     MobilitySession,
     PaceZoneName,
     Phase,
@@ -105,6 +106,7 @@ from run_app.models import (
     TriggerKind,
     TuneUpRace,
     Units,
+    WeekChange,
     Weekday,
     WeeklyTemplate,
     WeightUnit,
@@ -1611,6 +1613,50 @@ class SqlAdjustmentStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def wait(
+        self,
+        adjustment_id: int,
+        changes: Sequence[AdjustedSession],
+        weeks: Sequence[WeekChange],
+        rules: Collection[MajorRule],
+        reason: str,
+    ) -> None:
+        """Keep a major adjustment, with the full change of each session and week, before and
+        after, to wait for the runner's approval. It writes no session and no week."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get_one(AdjustmentRow, adjustment_id)
+                row.status = AdjustmentStatus.WAITING.value
+                row.kind = AdjustmentKind.MAJOR.value
+                row.reason = reason
+                row.changes = [_change_json(change) for change in changes]
+                row.weeks = _WEEKS.dump_python(list(weeks), mode="json")
+                row.rules = [rule.value for rule in MajorRule if rule in rules]
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def waiting(self) -> tuple[Adjustment, ...]:
+        """The adjustments that wait for approval, oldest first."""
+        query = (
+            select(AdjustmentRow)
+            .where(AdjustmentRow.status == AdjustmentStatus.WAITING.value)
+            .order_by(AdjustmentRow.at, AdjustmentRow.id)
+        )
+        try:
+            with Session(self._engine) as session:
+                return tuple(_adjustment(row) for row in session.scalars(query))
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def get(self, adjustment_id: int) -> Adjustment | None:
+        """The adjustment with the id, in any status. None when there is none."""
+        try:
+            with Session(self._engine) as session:
+                row = session.get(AdjustmentRow, adjustment_id)
+                return None if row is None else _adjustment(row)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def abandon_running(self, error: str) -> None:
         """Fail each running adjustment, with the error as its reason."""
         query = select(AdjustmentRow).where(AdjustmentRow.status == AdjustmentStatus.RUNNING.value)
@@ -1646,6 +1692,8 @@ def _move(session: Session, plan: PlanRow, weeks: dict[int, int], change: Adjust
 
 
 _FACTS = TypeAdapter(TriggerFacts)
+_WEEKS = TypeAdapter(list[WeekChange])
+_RULES = TypeAdapter(list[MajorRule])
 
 
 class _ExerciseJson(BaseModel):
@@ -1657,6 +1705,8 @@ class _ExerciseJson(BaseModel):
 
 class _RunJson(BaseModel):
     kind: Literal["run"] = "run"
+    id: int | None = None
+    state: SessionState = SessionState.PLANNED
     on: date
     run_type: RunType
     distance_m: float
@@ -1666,6 +1716,8 @@ class _RunJson(BaseModel):
 
 class _LiftJson(BaseModel):
     kind: Literal["lift"] = "lift"
+    id: int | None = None
+    state: SessionState = SessionState.PLANNED
     on: date
     description: str
     profile: EquipmentProfile
@@ -1673,7 +1725,8 @@ class _LiftJson(BaseModel):
 
 
 class _ChangeJson(BaseModel):
-    """The content of a session before and after an adjustment, with no id, state or link."""
+    """The content of a session before and after an adjustment, with its id and state and no
+    link. A row from before #26 has no id, and its sessions read as planned."""
 
     before: _RunJson | _LiftJson | None = Field(discriminator="kind")
     after: _RunJson | _LiftJson | None = Field(discriminator="kind")
@@ -1682,6 +1735,8 @@ class _ChangeJson(BaseModel):
 def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
     if isinstance(s, RunSession):
         return _RunJson(
+            id=s.id,
+            state=s.state,
             on=s.on,
             run_type=s.run_type,
             distance_m=s.distance_m,
@@ -1694,7 +1749,14 @@ def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
         _ExerciseJson(exercise=e.exercise, sets=e.sets, reps=e.reps, load_kg=e.load_kg)
         for e in s.exercises
     ]
-    return _LiftJson(on=s.on, description=s.description, profile=s.profile, exercises=exercises)
+    return _LiftJson(
+        id=s.id,
+        state=s.state,
+        on=s.on,
+        description=s.description,
+        profile=s.profile,
+        exercises=exercises,
+    )
 
 
 def _change_json(change: AdjustedSession) -> dict[str, JsonValue]:
@@ -1705,11 +1767,21 @@ def _change_json(change: AdjustedSession) -> dict[str, JsonValue]:
 
 def _session(snap: _RunJson | _LiftJson | None) -> PlanSession | None:
     if isinstance(snap, _RunJson):
-        return RunSession(snap.on, snap.run_type, snap.distance_m, snap.pace_zone, snap.description)
+        return RunSession(
+            snap.on,
+            snap.run_type,
+            snap.distance_m,
+            snap.pace_zone,
+            snap.description,
+            snap.id,
+            snap.state,
+        )
     if snap is None:
         return None
     exercises = tuple(LiftExercise(e.exercise, e.sets, e.reps, e.load_kg) for e in snap.exercises)
-    return LiftingSession(snap.on, exercises, snap.description, profile=snap.profile)
+    return LiftingSession(
+        snap.on, exercises, snap.description, snap.id, snap.state, profile=snap.profile
+    )
 
 
 def _change(item: dict[str, JsonValue]) -> AdjustedSession:
@@ -1736,6 +1808,11 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         failures=tuple(BuildTry(number, tuple(found)) for number, found in tries.items()),
         changes=tuple(_change(item) for item in row.changes),
         facts=None if row.trigger_facts is None else _FACTS.validate_python(row.trigger_facts),
+        weeks=tuple(_WEEKS.validate_python(row.weeks or [])),
+        rules=frozenset(_RULES.validate_python(row.rules or [])),
+        note=row.note,
+        follows_id=row.follows_id,
+        reject_note=row.reject_note,
     )
 
 

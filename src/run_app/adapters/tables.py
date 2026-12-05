@@ -381,6 +381,16 @@ class AdjustmentRow(Base):
     changes: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON)
     trigger_facts: Mapped[dict[str, JsonValue] | None] = mapped_column(JSON)
     """What the trigger measured, in SI units: planned_m, done_m, pace and heart_rate."""
+    weeks: Mapped[list[dict[str, JsonValue]] | None] = mapped_column(JSON)
+    """The skeleton weeks that a major adjustment changes, before and after."""
+    rules: Mapped[list[str] | None] = mapped_column(JSON)
+    """The rules that make the adjustment major."""
+    note: Mapped[str | None] = mapped_column(Text)
+    """The runner's note on a rejected proposal, which this adjustment answers."""
+    follows_id: Mapped[int | None]
+    """The rejected adjustment that this one answers. Not a foreign key, as in the migration."""
+    reject_note: Mapped[str | None] = mapped_column(Text)
+    """The runner's note with the reject of this adjustment."""
 
 
 class LiftRebuildRow(Base):
