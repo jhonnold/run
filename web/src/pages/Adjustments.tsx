@@ -20,15 +20,17 @@ import {
 import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 import { useSync } from "../sync";
+import { useWaiting } from "../waiting";
 import { isoDate } from "../weeks";
-import { sessionName } from "./ChangeLinkDialog";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
+import { WaitingCard, changeLine } from "./WaitingCard";
 
-type Filter = "all" | "minor" | "failed";
+type Filter = "all" | "major" | "minor" | "failed";
 type TriggerFilter = "any" | "session" | "target";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
+  ["major", "Major"],
   ["minor", "Minor"],
   ["failed", "Rejected or failed"],
 ];
@@ -41,9 +43,9 @@ function keeps(
 ): boolean {
   const kind =
     filter === "all" ||
-    (filter === "minor"
-      ? adjustment.kind === "minor"
-      : adjustment.status === "failed" || adjustment.status === "rejected");
+    (filter === "failed"
+      ? adjustment.status === "failed" || adjustment.status === "rejected"
+      : adjustment.kind === filter);
   const session =
     adjustment.trigger === "missed" || adjustment.trigger === "partial";
   return kind && (trigger === "any" || (trigger === "session") === session);
@@ -105,16 +107,10 @@ export function factsText(
   }
 }
 
-/** "Thu Dec 10 Easy run → Fri Dec 11", joined by "; ", or "No change". */
-function changeText(adjustment: Adjustment): string {
+/** "Thu Dec 10 Easy run → Fri Dec 11; Sat Dec 12 Long run 9.9 → 8.9 mi", or "No change". */
+function changeText(adjustment: Adjustment, unit: DistanceUnit): string {
   if (adjustment.changes.length === 0) return "No change";
-  return adjustment.changes
-    .map(({ before, after }) => {
-      const from =
-        before === null ? "New" : `${day(before.on)} ${sessionName(before)}`;
-      return `${from} → ${after === null ? "removed" : day(after.on)}`;
-    })
-    .join("; ");
+  return adjustment.changes.map((c) => changeLine(c, unit)).join("; ");
 }
 
 /** The status of an adjustment as a chip, for example "Applied". */
@@ -169,7 +165,9 @@ function Row({ adjustment }: { adjustment: Adjustment }): ReactElement {
         {facts !== null && <span className="activity-sub">{facts}</span>}
       </td>
       <td>
-        <span className="activity-name">{changeText(adjustment)}</span>
+        <span className="activity-name">
+          {changeText(adjustment, distance)}
+        </span>
         <span className="activity-sub">{adjustment.reason}</span>
         {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </td>
@@ -190,7 +188,9 @@ function Card({ adjustment }: { adjustment: Adjustment }): ReactElement {
         <span className="muted">
           <b>{adjustment.kind?.toUpperCase() ?? "—"}</b> · {when(adjustment.at)}
         </span>
-        <span className="activity-name">{changeText(adjustment)}</span>
+        <span className="activity-name">
+          {changeText(adjustment, distance)}
+        </span>
         <span className="activity-sub">
           {triggerText(adjustment)}
           {facts === null ? "" : ` · ${facts}`}
@@ -300,13 +300,14 @@ export function Adjustments({
 }): ReactElement {
   const id = useId();
   const sync = useSync();
+  const { waiting, revision } = useWaiting();
   const [state, setState] = useState<LogState>({ kind: "loading" });
   const [filter, setFilter] = useState<Filter>("all");
   const [trigger, setTrigger] = useState<TriggerFilter>("any");
   const lastSyncedAt =
     sync.state.kind === "ready" ? sync.state.status.lastSyncedAt : null;
 
-  // Read the log again after each sync, which checks the triggers.
+  // Read the log again after each sync, which checks the triggers, and each decision.
   useEffect(() => {
     let active = true;
     client().then(
@@ -320,7 +321,7 @@ export function Adjustments({
     return () => {
       active = false;
     };
-  }, [client, lastSyncedAt]);
+  }, [client, lastSyncedAt, revision]);
 
   const all = state.kind === "ready" ? state.log.adjustments : [];
   const shown = all.filter((a) => keeps(filter, trigger, a));
@@ -340,6 +341,14 @@ export function Adjustments({
           </p>
         )}
       </header>
+
+      {waiting.map((adjustment) => (
+        <WaitingCard
+          key={adjustment.id}
+          adjustment={adjustment}
+          title={triggerText(adjustment)}
+        />
+      ))}
 
       <section aria-label="Adjustment log" className="card card--flush">
         <div className="toolbar adjustment-toolbar">

@@ -2781,3 +2781,81 @@ a.activity-name:hover {
   border-radius: 999px;
   background: var(--warn);
 }
+
+/* A major adjustment that waits for approval, and the chips of the decisions. */
+
+.waiting-card {
+  gap: 10px;
+  border-color: #6b3f1c;
+  background: #1e1710;
+}
+
+.waiting-card p,
+.waiting-card ul {
+  margin: 0;
+}
+
+.waiting-card__label {
+  color: var(--warn);
+}
+
+.waiting-card__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.waiting-card__reason {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.waiting-card__tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.waiting-card__tiles li {
+  padding: 6px 10px;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.waiting-card__changes {
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 10px;
+  list-style: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.waiting-card__changes li {
+  padding: 8px 10px;
+}
+
+.waiting-card__changes li + li {
+  border-top: 1px solid rgb(255 255 255 / 6%);
+}
+
+.adjustment-chip--waiting {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.adjustment-chip--approved {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.adjustment-chip--rejected {
+  border: 1px solid #4a525e;
+  background: transparent;
+  color: var(--muted);
+}
