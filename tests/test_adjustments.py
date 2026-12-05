@@ -2153,6 +2153,23 @@ def test_the_api_undoes_an_adjustment_and_marks_the_rows_that_can_be_undone() ->
     assert len(adjust.proposer.requests) == 1
 
 
+def test_the_api_offers_no_undo_of_a_weekly_review_and_refuses_one(migrated_engine: Engine) -> None:
+    manager, moved, _ = _extended(migrated_engine)
+    app = build_app()
+    app.dependency_overrides[adjustment_manager] = lambda: manager
+    before = _stored(migrated_engine, "adjustment")
+
+    with TestClient(app) as client:
+        log = client.get("/api/adjustments").json()["adjustments"]
+        review = next(a["id"] for a in log if a["trigger"] == "weekly_review")
+        refused = client.post(f"/api/adjustments/{review}/undo")
+
+    assert {a["id"]: a["undoable"] for a in log} == {review: False, moved: True}
+    detail = {"detail": "This adjustment cannot be undone."}
+    assert (refused.status_code, refused.json()) == (409, detail)
+    assert _stored(migrated_engine, "adjustment") == before
+
+
 def test_the_api_refuses_an_expired_proposal_with_a_plain_sentence() -> None:
     adjust, row = _waiting(HOLD)
     adjust.local_now = datetime.combine(day(3, 5), time(7))
