@@ -802,6 +802,7 @@ interface Clients {
   adjustmentCheck?: AdjustmentCheckClient;
   waiting?: WaitingClient;
   weeklyReview?: WeeklyReviewClient;
+  disruptions?: DisruptionsClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -1040,6 +1041,7 @@ function renderAt(
     waiting = waitingWith([]),
     // By default the weekly review never answers, so the Adjustments page shows no time.
     weeklyReview = () => new Promise<WeeklyReview>(() => undefined),
+    disruptions = disruptionsWith(),
   }: Clients = {},
 ): void {
   render(
@@ -1064,6 +1066,7 @@ function renderAt(
         adjustmentCheck={adjustmentCheck}
         waiting={waiting}
         weeklyReview={weeklyReview}
+        disruptions={disruptions}
       />
     </MemoryRouter>,
   );
@@ -10412,5 +10415,144 @@ describe("Disruption dialog", () => {
       expect(onDeleted).toHaveBeenCalledWith({ restored: 3, kept: 0 });
     });
     expect(remove.mock.calls).toEqual([[7], [7]]);
+  });
+});
+
+describe("Disruptions", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // NOW is Sun Nov 29: travel starts in 15 days.
+  const ACTIVE: Disruption = {
+    ...TRAVEL,
+    id: 5,
+    startsOn: "2026-11-27",
+    endsOn: "2026-12-01",
+    mode: "off",
+    reason: "Holiday",
+    state: "current",
+    skipped: 4,
+  };
+  const ENDED: Disruption = {
+    ...TRAVEL,
+    id: 3,
+    startsOn: "2026-10-12",
+    endsOn: "2026-10-14",
+    reason: "Work trip",
+    days: 3,
+    state: "ended",
+    shortened: 2,
+    skipped: 1,
+  };
+
+  it("shows the active and the upcoming disruption, not an ended one, and the limits", async () => {
+    const waiting = {
+      ...TRAVEL,
+      shortened: 3,
+      skipped: 2,
+      proposal: { id: 31, status: "waiting" as const, kind: "major" as const },
+    };
+    renderAt("/disruptions", {
+      disruptions: disruptionsWith([ENDED, ACTIVE, waiting]),
+    });
+
+    const active = await screen.findByRole("region", {
+      name: "Active disruption",
+    });
+    expect(active).toHaveTextContent("Active · Off");
+    expect(active).toHaveTextContent("Day 3 of 5");
+    expect(active).toHaveTextContent("Holiday · Fri Nov 27 to Tue Dec 1");
+    expect(active).toHaveTextContent("5 days · 4 sessions skipped.");
+    const upcoming = screen.getByRole("region", {
+      name: "Upcoming disruption",
+    });
+    expect(upcoming).toHaveTextContent("Upcoming · Reduced");
+    expect(upcoming).toHaveTextContent("Starts in 15 days");
+    expect(upcoming).toHaveTextContent(
+      "3 runs made short and easy, 2 sessions skipped.",
+    );
+    expect(
+      within(upcoming).getByRole("link", { name: "waiting for your approval" }),
+    ).toHaveAttribute("href", "/adjustments#waiting-31");
+    expect(
+      screen.getByText(/A disruption lasts 28 days at most. From 4 days on/),
+    ).toBeVisible();
+    expect(screen.queryByText(/Work trip/)).toBeNull();
+  });
+
+  it("adds a disruption from the `?add=1` link, and follows Claude's proposal until it waits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Disruption[] = [];
+    const running = {
+      ...TRAVEL,
+      proposal: { id: 31, status: "running" as const, kind: null },
+    };
+    const list = vi.fn(() =>
+      Promise.resolve({ disruptions: listed, limits: DISRUPTION_LIMITS }),
+    );
+    const add = vi.fn(() => {
+      listed = [running];
+      return Promise.resolve({
+        id: 7,
+        revision: 1,
+        ruleRowId: 30,
+        proposalId: 31,
+      });
+    });
+    const waiting = waitingWith([]);
+    const refresh = vi.spyOn(waiting, "list");
+    renderAt("/disruptions?add=1", {
+      disruptions: disruptionsWith([], { list, add }),
+      waiting,
+    });
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add a disruption",
+    });
+    fireEvent.change(within(dialog).getByLabelText("From"), {
+      target: { value: "2026-12-14" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("To"), {
+      target: { value: "2026-12-18" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Travel" },
+    });
+    const save = within(dialog).getByRole("button", { name: "Add disruption" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
+
+    expect(
+      await screen.findByText(
+        "Claude is drafting changes to the weeks near it.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const upcoming = screen.getByRole("region", {
+      name: "Upcoming disruption",
+    });
+    const reads = refresh.mock.calls.length;
+    listed = [
+      {
+        ...running,
+        proposal: { ...running.proposal, status: "waiting", kind: "major" },
+      },
+    ];
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+
+    expect(
+      await within(upcoming).findByRole("link", {
+        name: "waiting for your approval",
+      }),
+    ).toBeVisible();
+    // The page reads the waiting proposals again, so Today and the badge show this one.
+    await waitFor(() => {
+      expect(refresh.mock.calls.length).toBeGreaterThan(reads);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(list).toHaveBeenCalledTimes(3);
   });
 });

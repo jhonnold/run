@@ -5,6 +5,7 @@ import { Navigate, Outlet, Route, Routes } from "react-router";
 import {
   buildsClient,
   claudeClient,
+  disruptionsClient,
   fetchActivities,
   fetchAdjustmentCheck,
   fetchAdjustments,
@@ -26,6 +27,7 @@ import type {
   AdjustmentsClient,
   BuildsClient,
   ClaudeClient,
+  DisruptionsClient,
   GarminClient,
   LinkClient,
   MissedSessionsClient,
@@ -47,6 +49,7 @@ import type { MapViewComponent } from "./map/MapView";
 import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { Adjustments } from "./pages/Adjustments";
+import { Disruptions } from "./pages/Disruptions";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
@@ -83,6 +86,7 @@ interface AppProps {
   adjustmentCheck?: AdjustmentCheckClient;
   waiting?: WaitingClient;
   weeklyReview?: WeeklyReviewClient;
+  disruptions?: DisruptionsClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -94,6 +98,7 @@ const BUILT = new Set([
   "/plan",
   "/settings",
   "/adjustments",
+  "/disruptions",
 ]);
 
 export function App({
@@ -116,6 +121,7 @@ export function App({
   adjustmentCheck = fetchAdjustmentCheck,
   waiting = waitingClient,
   weeklyReview = fetchWeeklyReview,
+  disruptions = disruptionsClient,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -196,6 +202,10 @@ export function App({
                     weeklyReview={weeklyReview}
                   />
                 }
+              />
+              <Route
+                path="/disruptions"
+                element={<Disruptions client={disruptions} />}
               />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
