@@ -67,6 +67,7 @@ from run_app.models import (
     ReviewLap,
     RunSession,
     RunType,
+    SavedDisruption,
     SessionState,
     StoredGarminKey,
     SyncAttempt,
@@ -664,6 +665,8 @@ class FakePlanStore:
             if s is None:
                 return old
             keep = isinstance(old, LiftingSession) and old.mark is not None
+            # A stale snapshot does not plan a skipped session again; a link completes it.
+            keep = keep or (old.state is SessionState.SKIPPED and s.activity is None)
             state = old.state if keep and s.state is not SessionState.COMPLETED else s.state
             return replace(old, activity=s.activity, state=state, manual_link=s.manual_link)
 
@@ -1123,6 +1126,37 @@ class FakeAdjustmentStore:
         self._keys[undo_id] = None
         return undo_id
 
+    def add(  # noqa: PLR0913 - the row of a disruption, as the database's save writes it
+        self,
+        disruption: Disruption,
+        plan_id: int,
+        *,
+        at: datetime,
+        status: AdjustmentStatus,
+        reason: str,
+        changes: tuple[AdjustedSession, ...],
+        key: str | None,
+    ) -> int:
+        adjustment_id = len(self.rows) + 1
+        kind = AdjustmentKind.MAJOR if status is AdjustmentStatus.APPLIED else None
+        self.rows[adjustment_id] = Adjustment(
+            adjustment_id,
+            at,
+            plan_id,
+            TriggerKind.DISRUPTION,
+            disruption.starts_on,
+            None,
+            kind,
+            status,
+            reason,
+            0,
+            (),
+            changes,
+            disruption_id=disruption.id,
+        )
+        self._keys[adjustment_id] = key
+        return adjustment_id
+
     def abandon_running(self, error: str) -> None:
         for row in list(self.rows.values()):
             if row.status is AdjustmentStatus.RUNNING:
@@ -1244,9 +1278,12 @@ class FakeStaleMoveStore(FakeAdjustmentStore):
 
 class FakeDisruptionStore:
     """Keep the disruptions in a dict, like the database: an overlap is refused, and a change of
-    the dates or the mode takes the next revision."""
+    the dates or the mode takes the next revision. `save` writes the plans of `plans` and the
+    log of `adjustments`."""
 
-    def __init__(self) -> None:
+    def __init__(self, plans: FakePlanStore, adjustments: FakeAdjustmentStore) -> None:
+        self._plans = plans
+        self._adjustments = adjustments
         self.rows: dict[int, Disruption] = {}
 
     def disruptions(self) -> tuple[Disruption, ...]:
@@ -1274,6 +1311,60 @@ class FakeDisruptionStore:
             saved = replace(disruption, revision=old.revision + moved)
         self.rows[saved.id or 0] = saved
         return saved
+
+    def save(
+        self,
+        disruption: Disruption,
+        plan_id: int,
+        writes: Sequence[AdjustedSession],
+        reason: str,
+        *,
+        at: datetime,
+    ) -> SavedDisruption:
+        """Like the database: every check first, then the row, the sessions and the log."""
+        plan = self._plans.get(plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            raise PlanChangedError
+        now = {s.id: s for s in (*plan.sessions, *plan.lifts)}
+        for c in writes:
+            s = None if c.before is None else now.get(c.before.id)
+            marked = isinstance(s, LiftingSession) and s.mark is not None
+            if s is None or s.activity or marked or _content(s) != c.before or not c.after:
+                raise PlanChangedError
+        saved = self.save_row(disruption, at)
+        after = {c.after.id: c.after for c in writes if c.after}
+
+        def written[S: RunSession | LiftingSession](s: S) -> S:
+            new = after.get(s.id)
+            if isinstance(s, RunSession) and isinstance(new, RunSession):
+                return replace(
+                    s,
+                    state=new.state,
+                    run_type=new.run_type,
+                    distance_m=new.distance_m,
+                    pace_zone=new.pace_zone,
+                    description=new.description,
+                )
+            return s if new is None else replace(s, state=new.state)
+
+        self._plans.plans[self._plans.plans.index(plan)] = replace(
+            plan,
+            sessions=tuple(written(s) for s in plan.sessions),
+            lifts=tuple(written(s) for s in plan.lifts),
+        )
+        rule_id = None
+        if writes:
+            content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in writes)
+            rule_id = self._adjustments.add(
+                saved,
+                plan_id,
+                at=at,
+                status=AdjustmentStatus.APPLIED,
+                reason=reason,
+                changes=content,
+                key=None,
+            )
+        return SavedDisruption(saved, rule_id)
 
 
 class FakeStaleAdjustmentStore(FakeAdjustmentStore):

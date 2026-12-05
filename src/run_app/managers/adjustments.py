@@ -19,6 +19,7 @@ from run_app.adjustments import (
     movable_sessions,
     moved_plan,
     replay,
+    rule_row,
     run_clash,
     undo_blocker,
     undo_of,
@@ -105,6 +106,7 @@ UNEXPECTED = "Something went wrong during the adjustment. Nothing changed."
 UNDO_REPLACED = "Another plan is active since this adjustment. Nothing changed."
 UNDO_HELD = "A waiting proposal holds these sessions. Approve or reject it first."
 UNDO_STALE = "The plan changed since the adjustment. Nothing changed."
+UNDO_DISRUPTION = "A disruption changed the same sessions. Edit or delete it first."
 UNDO_PROBLEMS = {
     UndoProblem.PAST_DAY: "A session would go back to a day that has passed. Nothing changed.",
     UndoProblem.NOTHING_LEFT: (
@@ -902,6 +904,8 @@ def _move_reason(change: AdjustedSession) -> str:
 def _undo_later(blocker: Adjustment) -> str:
     """The day of the later adjustment is its local day, as the log shows it and as the local
     clock of the manager counts days."""
+    if rule_row(blocker):
+        return UNDO_DISRUPTION
     at = blocker.at.astimezone()
     on = f"{at:%b} {at.day}"
     return f"A later adjustment of {on} changed the same sessions. Undo it first."

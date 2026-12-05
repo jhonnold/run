@@ -46,6 +46,7 @@ from run_app.models import (
     SessionState,
     SkeletonWeek,
     Trigger,
+    TriggerKind,
     Undo,
     UndoProblem,
     WeekChange,
@@ -477,13 +478,25 @@ def _logged[S: RunSession | LiftingSession](session: S) -> S:
 UNDOABLE = frozenset({AdjustmentStatus.APPLIED, AdjustmentStatus.APPROVED})
 
 
+def rule_row(row: Adjustment) -> bool:
+    """Whether the row holds the rule changes of a disruption. Its proposals only ever wait and
+    are approved, so an applied row of a disruption that is not an undo is its rule changes."""
+    return (
+        row.trigger is TriggerKind.DISRUPTION
+        and row.status is AdjustmentStatus.APPLIED
+        and row.undoes_id is None
+    )
+
+
 def undoable(row: Adjustment) -> bool:
     """Whether the runner may undo the adjustment: it is applied or approved, it is not an undo
     itself, and each change keeps the session before and after with its id. A row from before
-    the ids were stored, and a change that adds or removes a session, cannot be undone."""
+    the ids were stored, and a change that adds or removes a session, cannot be undone. Nor can
+    the rule changes of a disruption: the runner edits or deletes the disruption instead."""
     return (
         row.status in UNDOABLE
         and row.undoes_id is None
+        and not rule_row(row)
         and bool(row.changes)
         and all(
             c.before is not None

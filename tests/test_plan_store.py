@@ -30,6 +30,7 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
+from run_app.disruptions import rule_changes
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -2149,11 +2150,22 @@ def test_a_roll_waits_for_a_running_build_and_a_restart_fails_the_review(
     assert reviews.open(TriggerKind.WEEKLY_REVIEW, review_key(day(2, 0)), plan.id, AT) is None
 
 
+def _disruptions(
+    engine: Engine,
+    plans: SqlPlanStore | FakePlanStore,
+    adjustments: SqlAdjustmentStore | FakeAdjustmentStore,
+) -> SqlDisruptionStore | FakeDisruptionStore:
+    if isinstance(plans, FakePlanStore) and isinstance(adjustments, FakeAdjustmentStore):
+        return FakeDisruptionStore(plans, adjustments)
+    return SqlDisruptionStore(engine)
+
+
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_a_disruption_round_trips_and_a_date_change_takes_the_next_revision(
     migrated_engine: Engine, *, sql: bool
 ) -> None:
-    store = SqlDisruptionStore(migrated_engine) if sql else FakeDisruptionStore()
+    _, plans, adjustments = _stores(migrated_engine, sql=sql)
+    store = _disruptions(migrated_engine, plans, adjustments)
     later = store.save_row(Disruption(day(3, 0), day(3, 4), reason="Work"), AT)
     first = store.save_row(Disruption(day(1, 0), day(1, 4), DisruptionMode.OFF, None, "Ski"), AT)
 
@@ -2172,3 +2184,144 @@ def test_a_disruption_round_trips_and_a_date_change_takes_the_next_revision(
         store.save_row(Disruption(day(5, 0), day(5, 1), id=9, reason="Gone"), AT)
     assert store.disruptions() == (reduced, later)
     assert store.get(9) is None
+
+
+WEEK_1 = Disruption(day(1, 0), day(1, 6), reason="Travel")
+"""Lifts on Monday and Friday, the threshold run on Wednesday, the long run on Sunday."""
+BEFORE_WEEK_1 = date(2026, 12, 4)
+
+
+def _disrupted(
+    engine: Engine, *, sql: bool
+) -> tuple[Stores, SqlDisruptionStore | FakeDisruptionStore, Plan]:
+    """The active design plan, and its disruption store."""
+    stores = _stores(engine, sql=sql)
+    builds, plans, adjustments = stores
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, design_plan())
+    return stores, _disruptions(engine, plans, adjustments), plan
+
+
+TABLES = ("plan", "plan_week", "plan_session", "plan_exercise", "adjustment", "disruption")
+
+
+def _all_rows(engine: Engine, stores: Stores, store: object) -> object:
+    """Every stored row of the plans, the log and the disruptions, or those of the fakes."""
+    _, plans, adjustments = stores
+    if isinstance(plans, FakePlanStore) and isinstance(adjustments, FakeAdjustmentStore):
+        assert isinstance(store, FakeDisruptionStore)
+        return list(plans.plans), dict(adjustments.rows), dict(store.rows)
+    with engine.connect() as connection:
+        return [
+            connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
+            for table in TABLES
+        ]
+
+
+@pytest.mark.parametrize("mode", [DisruptionMode.REDUCED, DisruptionMode.OFF])
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_saved_disruption_writes_its_rule_changes_in_place_and_logs_them(
+    migrated_engine: Engine, *, sql: bool, mode: DisruptionMode
+) -> None:
+    (_, plans, adjustments), store, plan = _disrupted(migrated_engine, sql=sql)
+    d = replace(WEEK_1, mode=mode)
+    writes = rule_changes(plan, d, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+
+    saved = store.save(d, plan.id, writes, "By rule.", at=AT)
+
+    after = {c.after.id: c.after for c in writes if c.after}
+    active = _active(plans)
+    assert len(after) == 7
+    assert [*active.sessions, *active.lifts] == [
+        after.get(s.id, s) for s in (*plan.sessions, *plan.lifts)
+    ]
+    (row,) = adjustments.list()
+    assert (row.id, row.trigger, row.trigger_on, row.status, row.kind) == (
+        saved.rule_row_id,
+        TriggerKind.DISRUPTION,
+        day(1, 0),
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MAJOR,
+    )
+    assert (row.reason, row.disruption_id, row.changes) == ("By rule.", saved.disruption.id, writes)
+    assert not undoable(row)
+    assert store.disruptions() == (saved.disruption,)
+    # The link job after the range leaves each skipped session skipped: never missed.
+    activities = SqlActivityStore(migrated_engine)
+    LinkManager(plans, activities, today=lambda: day(2, 2), now=lambda: AT).link()
+    skipped = {s.id for s in after.values() if s.state is SessionState.SKIPPED}
+    ruled = _active(plans)
+    assert skipped == {
+        s.id for s in (*ruled.sessions, *ruled.lifts) if s.state is SessionState.SKIPPED
+    }
+
+
+def _linked(engine: Engine, stores: Stores, plan: Plan, _: object) -> None:
+    run = _ran(1, day(1, 2), 8000)
+    SqlActivityStore(engine).upsert([run])
+    linked = replace(plan.sessions[1], state=SessionState.COMPLETED, activity=run)
+    stores[1].save_links(plan.id, [linked], [])
+
+
+def _marked(_: Engine, stores: Stores, plan: Plan, __: object) -> None:
+    stores[1].save_lift(replace(plan.lifts[1], state=SessionState.COMPLETED, mark=MARK))
+
+
+def _overlapped(_: Engine, __: Stores, ___: Plan, store: object) -> None:
+    assert isinstance(store, SqlDisruptionStore | FakeDisruptionStore)
+    store.save_row(Disruption(day(1, 6), day(2, 0), reason="Ski"), AT)
+
+
+def _another_plan(_: Engine, stores: Stores, plan: Plan, __: object) -> None:
+    pending = stores[1].add_pending(_built(stores[0]), design_plan(), STARTS_ON, BASELINE_M, AT)
+    stores[1].approve(pending.id, AT)
+    assert _active(stores[1]).id != plan.id
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize("meanwhile", [_linked, _marked, _overlapped, _another_plan])
+def test_a_refused_disruption_save_writes_nothing(
+    migrated_engine: Engine,
+    *,
+    sql: bool,
+    meanwhile: Callable[[Engine, Stores, Plan, object], None],
+) -> None:
+    stores, store, plan = _disrupted(migrated_engine, sql=sql)
+    writes = rule_changes(plan, WEEK_1, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    meanwhile(migrated_engine, stores, plan, store)
+    before = _all_rows(migrated_engine, stores, store)
+
+    with pytest.raises((PlanChangedError, InvalidDisruptionError)):
+        store.save(WEEK_1, plan.id, writes, "By rule.", at=AT)
+
+    assert _all_rows(migrated_engine, stores, store) == before
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_completes_it(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    (_, plans, _), store, plan = _disrupted(migrated_engine, sql=sql)
+    off = replace(WEEK_1, mode=DisruptionMode.OFF)
+    store.save(
+        off,
+        plan.id,
+        rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1),
+        "-",
+        at=AT,
+    )
+    run = _ran(1, day(1, 2), 8000)
+    SqlActivityStore(migrated_engine).upsert([run])
+
+    plans.save_links(
+        plan.id, [plan.sessions[0]], [replace(plan.lifts[0], state=SessionState.MISSED)]
+    )
+    linked = replace(plan.sessions[1], state=SessionState.COMPLETED, activity=run)
+    plans.save_links(plan.id, [linked], [])
+
+    active = _active(plans)
+    assert [s.state for s in (*active.sessions[:2], active.lifts[0])] == [
+        SessionState.SKIPPED,
+        SessionState.COMPLETED,
+        SessionState.SKIPPED,
+    ]

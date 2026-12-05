@@ -89,6 +89,7 @@ from run_app.managers.adjustments import (
     REQUEST_MAX,
     RESTARTED,
     STALE,
+    UNDO_DISRUPTION,
     UNDO_HELD,
     UNDO_PROBLEMS,
     UNDO_REPLACED,
@@ -112,6 +113,8 @@ from run_app.models import (
     AdjustmentRequest,
     AdjustmentStatus,
     BuildState,
+    Disruption,
+    DisruptionMode,
     DistanceUnit,
     Guardrail,
     GuardrailContext,
@@ -2102,6 +2105,15 @@ def _long_runs_to_100_min(adjust: Adjust) -> None:
     adjust.settings_store.template = replace(SEED_TEMPLATE, max_long_run_min=100)
 
 
+def _ruled_since(adjust: Adjust) -> None:
+    saturday = adjust.plans.plans[0].sessions[6]
+    changes = (AdjustedSession(saturday, replace(saturday, state=SessionState.SKIPPED)),)
+    ski = Disruption(saturday.on, saturday.on, DisruptionMode.OFF, 1, "Ski")
+    adjust.store.add(
+        ski, 1, at=AT, status=AdjustmentStatus.APPLIED, reason="-", changes=changes, key=None
+    )
+
+
 SWAP = "Swap Thursday and Friday"
 LESS = "Less load this week"
 
@@ -2292,6 +2304,7 @@ def _on(when: date) -> Callable[[Adjust], None]:
     [
         pytest.param(_replaced, UNDO_REPLACED, id="another plan"),
         pytest.param(_waiting_on_it, UNDO_HELD, id="waiting proposal"),
+        pytest.param(_ruled_since, UNDO_DISRUPTION, id="disruption"),
         pytest.param(_moved_meanwhile, UNDO_STALE, id="moved since"),
         pytest.param(_stale_in_the_store, UNDO_STALE, id="changed before the write"),
         pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),
