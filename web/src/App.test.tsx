@@ -5010,6 +5010,8 @@ describe("Adjustments", () => {
 
     fireEvent.click(within(await table()).getByRole("button", { name: undo }));
     dialog = screen.getByRole("dialog");
+    // A double click sends one undo.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
 
     expect(
