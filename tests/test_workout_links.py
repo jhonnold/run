@@ -6,7 +6,14 @@ from zoneinfo import ZoneInfo
 
 from run_app.hevy import HevyWorkout, RoutineSlot
 from run_app.links import link_key, link_sessions
-from run_app.models import ExerciseKey, HandMark, LiftExercise, LiftingSession, SessionState
+from run_app.models import (
+    Activity,
+    ExerciseKey,
+    HandMark,
+    LiftExercise,
+    LiftingSession,
+    SessionState,
+)
 from run_app.workout_links import link_workouts, local_date
 from tests.fakes import a_strength, a_workout
 from tests.plans import STARTS_ON, day
@@ -187,3 +194,66 @@ def test_a_change_of_hevy_link_alone_is_a_change_to_store() -> None:
 
     assert link_key(replace(lift, hevy_workout_id="w1")) != link_key(lift)
     assert link_key(replace(lift, hevy_manual_link=True)) != link_key(lift)
+
+
+def _both(
+    lifts: Sequence[LiftingSession],
+    workouts: Sequence[HevyWorkout],
+    activities: Sequence[Activity],
+    removed: frozenset[int] = frozenset(),
+) -> dict[str, tuple[str | None, int | None]]:
+    """The Hevy workout and the Garmin id of each lift, by description, the same for every
+    order of the lifts and the activities, and every session id."""
+    seen: list[dict[str, tuple[str | None, int | None]]] = []
+    for order in permutations(lifts):
+        for activity_order in permutations(activities):
+            numbered = [replace(s, id=50 - i) for i, s in enumerate(order)]
+            hevy = link_workouts(
+                numbered, workouts, {}, frozenset(), starts_on=STARTS_ON, tz=CHICAGO
+            )
+            _, found = link_sessions([], hevy, activity_order, TODAY, removed, workouts=workouts)
+            seen.append(
+                {
+                    s.description: (
+                        s.hevy_workout_id,
+                        None if s.activity is None else s.activity.garmin_id,
+                    )
+                    for s in found
+                }
+            )
+    assert all(found == seen[0] for found in seen)
+    return seen[0]
+
+
+SHORT, LONG = lifting(FRI, 8, "short"), lifting(FRI, 16, "long")
+"""Twenty and forty minutes on Friday."""
+GARMIN = a_strength(9, FRI, 40)
+"""Friday 23:00 to 23:40 UTC, which suits the long lift."""
+
+
+def test_a_strength_activity_at_the_time_of_a_hevy_workout_links_to_its_lift() -> None:
+    """AC2. Garmin and Hevy record one session at 17:00 in Chicago (23:00 UTC): both link to
+    the short lift, which counts once, and the long lift stays planned."""
+    found = _both([SHORT, LONG], [done("w1", FRI, 20, hour=17)], [GARMIN])
+
+    assert found == {"short": ("w1", 9), "long": (None, None)}
+
+
+def test_a_strength_activity_at_another_time_of_the_day_is_another_session() -> None:
+    found = _both([SHORT, LONG], [done("w1", FRI, 20, hour=8)], [GARMIN])
+
+    assert found == {"short": ("w1", None), "long": (None, 9)}
+
+
+def test_a_manual_or_removed_garmin_link_wins_over_the_time_of_a_hevy_workout() -> None:
+    workouts = [done("w1", FRI, 20, hour=17)]
+    manual = replace(LONG, activity=GARMIN, manual_link=True)
+
+    assert _both([SHORT, manual], workouts, [GARMIN]) == {
+        "short": ("w1", None),
+        "long": (None, 9),
+    }
+    assert _both([SHORT, LONG], workouts, [GARMIN], frozenset({9})) == {
+        "short": ("w1", None),
+        "long": (None, None),
+    }
