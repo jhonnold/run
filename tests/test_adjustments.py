@@ -71,6 +71,7 @@ from run_app.managers.adjustments import (
     BUILDING,
     BUSY,
     CANCELLED_TEXT,
+    DISRUPTION_GONE,
     EXPIRED,
     HELD,
     MOVE_DISRUPTED,
@@ -100,6 +101,7 @@ from run_app.managers.adjustments import (
     AdjustmentManager,
     clean_request,
 )
+from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import NOT_LOGGED_IN
 from run_app.managers.settings import SettingsManager
@@ -140,6 +142,7 @@ from run_app.models import (
     ReviewLap,
     RunSession,
     RunType,
+    SavedDisruption,
     SessionCheck,
     SessionEdit,
     SessionMove,
@@ -3998,3 +4001,169 @@ def test_a_disruption_saved_while_claude_answers_fails_the_adjustment() -> None:
     row = adjust.row()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
     assert adjust.plans.plans == adjust.before
+
+
+TRAVEL = Disruption(day(3, 0), day(3, 4), DisruptionMode.REDUCED, reason="Travel")
+"""Monday to Friday of week 3: its easy run and threshold run, not its Saturday long run."""
+
+
+def _saved(adjust: Adjust, disruption: Disruption = TRAVEL) -> SavedDisruption:
+    """The disruption saved through the disruption manager, on the stores of `adjust`."""
+    zones = PaceZoneManager(adjust.results, FakeActivityLookup(), lambda: SEED_TODAY, lambda: AT)
+    return DisruptionManager(
+        adjust.disruptions,
+        adjust.plans,
+        builds=adjust.builds,
+        zones=zones,
+        settings=adjust.settings,
+        today=lambda: SEED_TODAY,
+        now=lambda: AT,
+    ).add(disruption)
+
+
+def _fake(adjust: Callable[[], Adjust]) -> Callable[[], AdjustmentProposal]:
+    """The fake's answer to the last request."""
+    return lambda: GeneratedProposer().propose_adjustment(adjust().proposer.requests[-1])
+
+
+def _monday_to_friday(adjust: Callable[[], Adjust]) -> Callable[[], AdjustmentProposal]:
+    """Week 4's Monday easy run to its free Friday: a move that alone would apply at once."""
+
+    def answer() -> AdjustmentProposal:
+        movable = adjust().proposer.requests[-1].movable
+        number = next(n for n, s in enumerate(movable, 1) if s.on == day(4, 0))
+        return AdjustmentProposal((SessionMove(number, FRI),), "Moved.")
+
+    return answer
+
+
+def test_claude_proposes_the_weeks_near_a_disruption_and_the_proposal_waits() -> None:
+    adjust = Adjust(_fake(lambda: adjust))
+    saved = _saved(adjust)
+    ruled = list(adjust.plans.plans)
+    assert saved.proposal_row_id is not None
+    row = adjust.store.get(saved.proposal_row_id)
+    assert row is not None
+    # Stored running before any call, with the rule row, in the save.
+    assert (row.status, row.disruption_id, adjust.proposer.requests) == (
+        AdjustmentStatus.RUNNING,
+        saved.disruption.id,
+        [],
+    )
+
+    adjust.manager.propose_near_disruption(row.id)
+    adjust.manager.propose_near_disruption(row.id)
+
+    [request] = adjust.proposer.requests
+    assert (request.trigger, request.disruption) == (None, saved.disruption)
+    assert not [s for s in request.movable if TRAVEL.starts_on <= s.on <= day(3, 4)]
+    waiting = adjust.store.get(row.id)
+    assert waiting is not None
+    week_4_long = ruled[0].sessions[8]
+    assert week_4_long.on == day(4, 5)
+    assert (waiting.status, waiting.kind, waiting.tries, waiting.changes) == (
+        AdjustmentStatus.WAITING,
+        AdjustmentKind.MAJOR,
+        1,
+        (AdjustedSession(week_4_long, replace(week_4_long, distance_m=14_400)),),
+    )
+    assert adjust.plans.plans == ruled
+    assert adjust.manager.log().calls_7_days == 1
+
+    adjust.manager.approve(row.id)
+
+    [plan] = adjust.plans.plans
+    assert plan.sessions[8].distance_m == 14_400
+    # The range's own Saturday long run is not in the weeks near it, and stays.
+    assert plan.sessions[5] == ruled[0].sessions[5] == adjust.before[0].sessions[5]
+
+
+def test_a_rejected_proposal_near_a_disruption_leaves_the_rule_changes() -> None:
+    adjust = Adjust(_fake(lambda: adjust), _monday_to_friday(lambda: adjust))
+    saved = _saved(adjust)
+    ruled = list(adjust.plans.plans)
+    assert saved.proposal_row_id is not None
+    adjust.manager.propose_near_disruption(saved.proposal_row_id)
+
+    follow_up = adjust.manager.reject(saved.proposal_row_id, "Move a run").follow_up_id
+
+    # AC4: the range keeps its short easy runs.
+    assert adjust.plans.plans == ruled
+    assert [s.run_type for s in ruled[0].sessions[3:5]] == [RunType.EASY, RunType.EASY]
+    assert follow_up is not None
+    adjust.manager.propose_again(follow_up)
+    new = adjust.store.get(follow_up)
+    assert new is not None
+    # A move alone applies at once elsewhere; near a disruption it waits too.
+    assert (new.status, new.kind, new.disruption_id, new.note) == (
+        AdjustmentStatus.WAITING,
+        AdjustmentKind.MAJOR,
+        saved.disruption.id,
+        "Move a run",
+    )
+    assert adjust.proposer.requests[-1].disruption == saved.disruption
+    assert adjust.plans.plans == ruled
+
+
+@pytest.mark.parametrize(
+    ("adjust", "disruption"),
+    [
+        pytest.param(Adjust(), replace(TRAVEL, ends_on=day(3, 2)), id="3 days"),
+        pytest.param(
+            Adjust(plans=_recovery(FakePlanStore(FakePlanBuildStore(), _seed_plan()))),
+            TRAVEL,
+            id="recovery block",
+        ),
+        pytest.param(Adjust(), replace(TRAVEL, ends_on=day(4, 6)), id="nothing near it"),
+    ],
+)
+def test_a_short_disruption_a_block_or_nothing_near_it_starts_no_proposal(
+    adjust: Adjust, disruption: Disruption
+) -> None:
+    saved = _saved(adjust, disruption)
+
+    assert saved.proposal_row_id is None
+    assert saved.rule_row_id is not None
+    assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED]
+    assert (adjust.proposer.requests, adjust.store.calls) == ([], 0)
+
+
+def _restarted(adjust: Adjust) -> None:
+    adjust.manager.abandon_running()
+
+
+def _revised(adjust: Adjust) -> None:
+    d = adjust.disruptions.rows[1]
+    adjust.disruptions.rows[1] = replace(d, ends_on=day(3, 5), revision=2)
+
+
+@pytest.mark.parametrize(
+    ("answers", "meanwhile", "tries", "reason"),
+    [
+        pytest.param([], _revised, 0, DISRUPTION_GONE, id="revised"),
+        pytest.param([], _restarted, 0, RESTARTED, id="restart"),
+        pytest.param([OFF_DAY] * 3, None, 3, NO_VALID, id="3 tries"),
+        pytest.param([ClaudeUnavailableError("Down.")], None, 1, "Down.", id="unavailable"),
+    ],
+)
+def test_a_failed_proposal_near_a_disruption_keeps_the_plan_and_the_rule_changes(
+    answers: list[AdjustmentProposal | Exception],
+    meanwhile: Callable[[Adjust], None] | None,
+    tries: int,
+    reason: str,
+) -> None:
+    adjust = Adjust(*answers)
+    saved = _saved(adjust)
+    ruled = list(adjust.plans.plans)
+    assert saved.proposal_row_id is not None
+    if meanwhile is not None:
+        meanwhile(adjust)
+
+    adjust.manager.propose_near_disruption(saved.proposal_row_id)
+
+    row = adjust.store.get(saved.proposal_row_id)
+    assert row is not None
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, reason, tries)
+    assert len(adjust.proposer.requests) == max(tries, 0)
+    assert adjust.plans.plans == ruled
+    assert adjust.store.get(saved.rule_row_id or 0) is not None

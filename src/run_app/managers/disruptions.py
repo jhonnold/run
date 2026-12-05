@@ -3,8 +3,15 @@ from dataclasses import replace
 from datetime import date, datetime
 from typing import Protocol
 
-from run_app.adjustments import added_failures
-from run_app.disruptions import check_draft, kept_in_range, rule_changes, rule_reason
+from run_app.adjustments import added_failures, change_possible, movable_sessions
+from run_app.disruptions import (
+    check_draft,
+    kept_in_range,
+    nearby,
+    proposes,
+    rule_changes,
+    rule_reason,
+)
 from run_app.errors import DisruptionRefusedError, PlanChangedError
 from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_context
 from run_app.models import (
@@ -15,6 +22,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    PlanKind,
     PlanSession,
     Proposal,
     SavedDisruption,
@@ -46,10 +54,11 @@ class DisruptionStore(Protocol):
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
-        propose_key: str | None,
+        propose: bool,
         at: datetime,
     ) -> SavedDisruption:
-        """Store the disruption, its rule changes and their log row in one transaction. Raise
+        """Store the disruption, its rule changes and their log row in one transaction, and with
+        `propose` its running proposal row, unless one has its key. Raise
         `PlanChangedError`, and write nothing, when the plan or a session changed."""
         ...
 
@@ -94,8 +103,9 @@ class DisruptionManager:
     def preview(self, draft: Disruption) -> DisruptionPreview:
         """Each change that `add` would make, and the sessions in the range that stay. It never
         writes and never calls Claude. Raise as `add`."""
-        _, _, changes, kept = self._ruled(draft)
-        return DisruptionPreview(changes, kept, proposes=False, empty=not changes and not kept)
+        plan, cleaned, changes, kept = self._ruled(draft)
+        proposes = plan is not None and self._proposes(plan, cleaned)
+        return DisruptionPreview(changes, kept, proposes, empty=not changes and not kept)
 
     def add(self, draft: Disruption) -> SavedDisruption:
         """Save a new disruption and its rule changes, in one transaction.
@@ -109,10 +119,21 @@ class DisruptionManager:
         if plan is None:
             return SavedDisruption(self._store.save_row(cleaned, at), None, None)
         reason = rule_reason(cleaned, changes, len(kept))
+        propose = self._proposes(plan, cleaned)
         try:
-            return self._store.save(cleaned, plan.id, changes, reason, propose_key=None, at=at)
+            return self._store.save(cleaned, plan.id, changes, reason, propose=propose, at=at)
         except PlanChangedError:
             raise DisruptionRefusedError(CHANGED) from None
+
+    def _proposes(self, plan: Plan, disruption: Disruption) -> bool:
+        """Whether Claude proposes the weeks near the disruption after the save: it lasts long
+        enough, the plan is not a recovery block, and a session near it can move or change.
+        Then `AdjustmentManager.propose_near_disruption` runs the saved proposal row."""
+        if not proposes(disruption) or plan.kind is PlanKind.RECOVERY:
+            return False
+        today, ranges = self._today(), (*self._store.disruptions(), disruption)
+        movable = nearby(movable_sessions(plan, today, None), disruption, ranges)
+        return change_possible(movable, today)
 
     def _ruled(
         self, draft: Disruption

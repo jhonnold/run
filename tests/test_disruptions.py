@@ -313,8 +313,9 @@ def test_a_saved_disruption_rules_its_range_at_once_as_the_preview_showed(
         assert (planned, len(in_range)) == ([], 7)
         reason = "5 run(s) skipped, 2 lifting session(s) skipped"
     assert saved.disruption == replace(draft, id=1, reason="Travel")
-    assert saved.proposal_row_id is None
-    [row] = disrupt.log.list()
+    # 7 days with sessions to change in week 2: Claude proposes the weeks near it.
+    proposal, row = disrupt.log.list()
+    assert (proposal.id, proposal.status) == (saved.proposal_row_id, AdjustmentStatus.RUNNING)
     assert (row.id, row.trigger, row.status, row.kind, row.disruption_id) == (
         saved.rule_row_id,
         TriggerKind.DISRUPTION,
@@ -326,7 +327,12 @@ def test_a_saved_disruption_rules_its_range_at_once_as_the_preview_showed(
         f"{mode.value.capitalize()} disruption Dec 7 to Dec 13: {reason}, by rule with no approval."
     )
     assert row.changes == preview.changes
-    assert (len(preview.changes), preview.kept, preview.empty) == (7, (), False)
+    assert (len(preview.changes), preview.kept, preview.empty, preview.proposes) == (
+        7,
+        (),
+        False,
+        True,
+    )
 
 
 def _pending(disrupt: Disrupt) -> None:
@@ -407,10 +413,11 @@ def test_with_no_active_plan_a_disruption_is_stored_and_changes_nothing() -> Non
 
 def test_a_range_with_no_session_yet_previews_empty_and_logs_no_row() -> None:
     disrupt = Disrupt(_plan())
-    week_3 = _d(day(3, 0), day(3, 6))
+    # Week 4, and the weeks near it, hold no session yet: no change, and no proposal.
+    week_4 = _d(day(4, 0), day(4, 6))
 
-    assert disrupt.manager.preview(week_3).empty
-    saved = disrupt.manager.add(week_3)
+    assert disrupt.manager.preview(week_4).empty
+    saved = disrupt.manager.add(week_4)
 
     assert saved.rule_row_id is None
     assert (disrupt.plans.plans, disrupt.log.list()) == ([_plan()], ())

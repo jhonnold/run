@@ -11,6 +11,8 @@ from run_app.errors import InvalidDisruptionError
 from run_app.guardrail_limits import (
     DISRUPTION_MAX_AHEAD_DAYS,
     DISRUPTION_MAX_DAYS,
+    DISRUPTION_NEARBY_WEEKS,
+    DISRUPTION_PROPOSAL_MIN_DAYS,
     DISRUPTION_REASON_MAX,
     REDUCED_RUN_MAX_MIN,
 )
@@ -64,6 +66,32 @@ def disrupted_day(on: date, disruptions: Sequence[Disruption]) -> bool:
     """Whether the day is in a disruption. A session on it is ruled by the disruption: no
     adjustment moves or edits it, a hand move included."""
     return any(inside(d, on) for d in disruptions)
+
+
+def proposal_key(disruption: Disruption) -> str:
+    """The key of the one proposal of the disruption at its revision: a double submit starts
+    one, and an edit of its dates or mode a new one."""
+    return f"disruption:{disruption.id}:{disruption.revision}"
+
+
+def proposes(disruption: Disruption) -> bool:
+    """Whether the disruption lasts long enough for Claude to propose the weeks near it."""
+    ends_on = disruption.ends_on or disruption.starts_on
+    return (ends_on - disruption.starts_on).days + 1 >= DISRUPTION_PROPOSAL_MIN_DAYS
+
+
+def nearby[S: RunSession | LiftingSession](
+    sessions: Sequence[S], disruption: Disruption, disruptions: Sequence[Disruption]
+) -> tuple[S, ...]:
+    """The sessions of the weeks near the disruption, from `DISRUPTION_NEARBY_WEEKS` weeks
+    before its first week to as many after its last week, on a day in no disruption."""
+    ends_on = disruption.ends_on or disruption.starts_on
+    weeks = timedelta(weeks=DISRUPTION_NEARBY_WEEKS)
+    first = disruption.starts_on - timedelta(days=disruption.starts_on.weekday()) - weeks
+    last = ends_on + timedelta(days=6 - ends_on.weekday()) + weeks
+    return tuple(
+        s for s in sessions if first <= s.on <= last and not disrupted_day(s.on, disruptions)
+    )
 
 
 def disrupted_week(starts_on: date, disruptions: Sequence[Disruption], number: int) -> bool:

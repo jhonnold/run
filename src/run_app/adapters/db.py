@@ -52,7 +52,7 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
 )
 from run_app.adjustments import undo_blocker, undoable
-from run_app.disruptions import WAITING_ENDED, inside, overlap
+from run_app.disruptions import WAITING_ENDED, inside, overlap, proposal_key
 from run_app.errors import (
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
@@ -1567,14 +1567,14 @@ class SqlDisruptionStore:
         writes: Sequence[AdjustedSession],
         reason: str,
         *,
-        propose_key: str | None,
+        propose: bool,
         at: datetime,
     ) -> SavedDisruption:
         """Save the disruption and its rule changes in one transaction, after the write lock:
         the row as `save_row`; each session of `writes` in place to its after, with its state
         and a run's content; each waiting proposal of the plan with a day in the old or the new
         range ended as failed; the applied rule row with `writes`, when there are any; and with
-        `propose_key`, its running proposal row, unless a row has that key.
+        `propose`, its running proposal row, unless a row has its key (`proposal_key`).
 
         Raise `PlanChangedError`, and write nothing, when the plan is not active, or a session is
         not exactly its before any more, or is linked or marked."""
@@ -1593,8 +1593,8 @@ class SqlDisruptionStore:
                     _set_session(session, plan, change)
                 _end_waiting(session, plan_id, [*ranges, saved])
                 rule_id = _rule_row(session, plan_id, saved, writes, reason=reason, at=at)
-                key = propose_key
-                proposal_id = None if key is None else _proposal(session, plan_id, saved, key, at)
+                key = proposal_key(saved)
+                proposal_id = _proposal(session, plan_id, saved, key, at) if propose else None
                 return SavedDisruption(saved, rule_id, proposal_id)
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
@@ -2149,6 +2149,7 @@ class SqlAdjustmentStore:
                     trigger_facts=row.trigger_facts,
                     note=note,
                     follows_id=row.id,
+                    disruption_id=row.disruption_id,
                 )
                 session.add(follow_up)
                 session.flush()
