@@ -1,4 +1,5 @@
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
@@ -10,11 +11,15 @@ from run_app.errors import (
 )
 from run_app.health_signals import (
     HealthFetch,
+    HealthSeries,
+    HealthSignal,
     HealthSyncAttempt,
     HealthSyncHistory,
     HealthSyncState,
     HealthSyncStatus,
     HealthValue,
+    points_needed,
+    series,
 )
 from run_app.managers.garmin import GarminKeyStore
 from run_app.models import GarminResponse
@@ -47,6 +52,16 @@ class HealthSignalStore(Protocol):
 
 class ResponseLog(Protocol):
     def add_responses(self, responses: Sequence[GarminResponse]) -> None: ...
+
+
+@dataclass(frozen=True)
+class HealthSignalsView:
+    """Every health signal over `days` days that end today, in the order of `HealthSignal`."""
+
+    today: date
+    days: int
+    sync: HealthSyncStatus
+    series: tuple[HealthSeries, ...]
 
 
 class HealthSignalsManager:
@@ -119,3 +134,10 @@ class HealthSignalsManager:
         if attempt.error is not None:
             return HealthSyncStatus(HealthSyncState.FAILED, last_synced_at, attempt.error)
         return HealthSyncStatus(HealthSyncState.OK, last_synced_at)
+
+    def view(self, days: int) -> HealthSignalsView:
+        """The series of every signal over `days` days that end today. Reads no Garmin data."""
+        today = self._today()
+        values = self._store.values(points_needed(today, days), today)
+        signals = tuple(series(signal, values, today, days) for signal in HealthSignal)
+        return HealthSignalsView(today, days, self.status(), signals)

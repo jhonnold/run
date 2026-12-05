@@ -48,6 +48,7 @@ from run_app.api import (
     disruptions,
     garmin,
     health,
+    health_signals,
     hevy,
     lifts,
     links,
@@ -391,6 +392,7 @@ def build_app() -> FastAPI:
     app.include_router(hevy.router, prefix="/api")
     app.include_router(recovery.router, prefix="/api")
     app.include_router(disruptions.router, prefix="/api")
+    app.include_router(health_signals.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
