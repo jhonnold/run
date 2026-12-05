@@ -28,6 +28,7 @@ from run_app.units import meters_per
 FUTURE_START = "Pick a start date up to today."
 OLD_START = f"Pick a start date in the last {SICK_BACKDATE_DAYS} days."
 OPEN = "You are sick since {on}. Mark well again first."
+WELL_TODAY = "You marked well again today. Log sick again from tomorrow."
 
 RAMP_RUN = "Easy, to ramp back after sick"
 """The description of a hard session that the ramp made an easy run."""
@@ -45,13 +46,16 @@ def open_entry(disruptions: Sequence[Disruption]) -> Disruption | None:
 def check_sick(starts_on: date, others: Sequence[Disruption], today: date) -> Disruption:
     """The new sick entry from `starts_on`, open, with no reason. `others` holds the stored
     disruptions. Raise `InvalidDisruptionError` with the sentence of the first problem, and its
-    subclass `DisruptionOverlapError` when it overlaps an ended sick entry."""
+    subclass `DisruptionOverlapError` when it overlaps an ended sick entry, with its own sentence
+    for one that ended today."""
     if starts_on > today:
         raise InvalidDisruptionError(FUTURE_START)
     if starts_on < today - timedelta(days=SICK_BACKDATE_DAYS):
         raise InvalidDisruptionError(OLD_START)
     if (sick := open_entry(others)) is not None:
         raise InvalidDisruptionError(OPEN.format(on=f"{sick.starts_on:%b} {sick.starts_on.day}"))
+    if any(d.mode is DisruptionMode.SICK and d.ends_on == today for d in others):
+        raise DisruptionOverlapError(WELL_TODAY)
     entry = Disruption(starts_on, None, DisruptionMode.SICK)
     if (problem := overlap(entry, others)) is not None:
         raise DisruptionOverlapError(problem)
@@ -137,11 +141,14 @@ def ramp_changes(  # noqa: PLR0913 - the ramp reads each of them
     Each open run there, planned with no link and not a race nor on a day of the `others`
     disruptions, is scaled by one share: at most `SICK_RAMP_SHARE`, and so that the runs add up
     to at most that share of the week before the entry (`ramp_level`), less the races of those
-    days and the runs before `keep_until`, which all stay as they are. Each distance is floored
-    to 0.1 of the unit, and a run that floors to 0 is skipped. A hard session becomes an easy run.
-    A long run stays a long run, shorter. With no open run there is no change."""
+    days, the runs that the ramp of an earlier sick entry eased and the runs before `keep_until`,
+    which all stay as they are. Each distance is floored to 0.1 of the unit, and a run that floors
+    to 0 is skipped. A hard session becomes an easy run. A long run stays a long run, shorter.
+    With no open run there is no change."""
     runs = ramp_runs(plan.sessions, replace(ended, ends_on=today), others)
-    kept = [s for s in runs if keep_until is not None and s.on < keep_until]
+    kept = [
+        s for s in runs if _ramped(s.on, others) or (keep_until is not None and s.on < keep_until)
+    ]
     runs = [s for s in runs if s not in kept]
     kept_m = sum(s.distance_m for s in kept)
     level, planned = ramp_level(plan, ended), sum(s.distance_m for s in runs)
@@ -174,6 +181,16 @@ def ramp_changes(  # noqa: PLR0913 - the ramp reads each of them
         if isinstance(c.after, RunSession) and c.after.state is SessionState.PLANNED
     )
     return Ramp(tuple(pairs), level, ramp_m + kept_m)
+
+
+def _ramped(on: date, others: Sequence[Disruption]) -> bool:
+    """Whether the day is in the ramp of an earlier sick entry: its runs are eased already."""
+    return any(
+        o.ends_on < on <= last
+        for o in others
+        if o.mode is DisruptionMode.SICK and not o.still_open
+        if o.ends_on is not None and (last := eased_until(o)) is not None
+    )
 
 
 def ramp_reason(ended: Disruption, ramp: Ramp) -> str:

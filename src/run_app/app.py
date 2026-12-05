@@ -58,6 +58,7 @@ from run_app.api import (
     predictions,
     recovery,
     settings,
+    sick,
     weekly_review,
 )
 from run_app.api.validation import validation_error_without_input
@@ -407,6 +408,7 @@ def build_app() -> FastAPI:
     app.include_router(recovery.router, prefix="/api")
     app.include_router(disruptions.router, prefix="/api")
     app.include_router(health_signals.router, prefix="/api")
+    app.include_router(sick.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")

@@ -7,13 +7,16 @@ from fastapi.testclient import TestClient
 
 from run_app.api.adjustments import adjustment_manager
 from run_app.api.disruptions import disruption_manager
+from run_app.api.sick import NOT_SICK, sick_manager
 from run_app.app import build_app
 from run_app.disruptions import END_BEFORE_START
-from run_app.errors import PlanChangedError
+from run_app.errors import DisruptionRefusedError, PlanChangedError
 from run_app.managers.disruptions import CHANGED, PENDING
+from run_app.managers.sick import SICK_CHANGED
 from run_app.models import Disruption, DisruptionMode, PlanState
-from tests.plans import active, design_plan
-from tests.test_disruptions import WEEK_1, Disrupt
+from run_app.sick import FUTURE_START, OLD_START
+from tests.plans import MILE_M, active, design_plan
+from tests.test_disruptions import SICK_MODE, WEEK_1, Disrupt, Sick
 
 
 @pytest.fixture
@@ -191,3 +194,96 @@ def test_a_plan_that_changed_under_the_manager_is_a_conflict_not_an_error() -> N
         response = client.delete("/api/disruptions/1")
 
     assert (response.status_code, response.json()) == (409, {"detail": CHANGED})
+
+
+@pytest.fixture
+def sick() -> Sick:
+    return Sick(active(design_plan()))
+
+
+@pytest.fixture
+def sick_client(sick: Sick) -> Iterator[TestClient]:
+    app = build_app()
+    app.dependency_overrides[sick_manager] = lambda: sick.manager
+    app.dependency_overrides[disruption_manager] = lambda: sick.disruptions
+    with TestClient(app) as client:
+        yield client
+
+
+def test_the_runner_logs_sick_sees_it_listed_previews_the_ramp_and_is_well_again(
+    sick_client: TestClient, sick: Sick
+) -> None:
+    client = sick_client
+    limits = {"backdate_days": 7, "ramp_days": 7, "ramp_share": 0.7}
+    assert client.get("/api/sick").json() == {"open": None, "last": None, "limits": limits}
+    preview = client.post("/api/sick/preview", json={"starts_on": "2026-12-07"}).json()
+    assert sick.store.rows == {}
+
+    started = client.post("/api/sick", json={"starts_on": "2026-12-07"})
+
+    # Monday's lift, Tuesday's run and today's threshold run are skipped, as the preview showed.
+    assert [c["after"]["state"] for c in preview["changes"]] == ["skipped"] * 3
+    entry = {"id": 1, "starts_on": "2026-12-07", "ends_on": None, "days": 3}
+    assert (started.status_code, started.json()) == (201, entry)
+    assert client.get("/api/sick").json() == {"open": entry, "last": None, "limits": limits}
+    # The open entry is in the disruptions list too, with no end.
+    listed = client.get("/api/disruptions").json()["disruptions"]
+    assert [(d["mode"], d["ends_on"], d["state"], d["days"]) for d in listed] == [
+        ("sick", None, "current", 3)
+    ]
+
+    ramp = client.get("/api/sick/ramp").json()
+    well = client.post("/api/sick/well").json()
+
+    assert (len(ramp["changes"]), ramp["level_m"]) == (5, pytest.approx(24 * MILE_M))
+    assert ramp["ramp_m"] < 0.7 * ramp["level_m"]
+    assert ramp["changes"][0]["after"]["run_type"] == "easy"
+    assert well == {"sick": {**entry, "ends_on": "2026-12-09"}, "changed": 5}
+    ended = {**entry, "ends_on": "2026-12-09"}
+    assert client.get("/api/sick").json() == {"open": None, "last": ended, "limits": limits}
+    assert client.get("/api/sick/ramp").status_code == 404
+    assert client.post("/api/sick/well").json() == {"detail": NOT_SICK}
+
+
+@pytest.mark.parametrize(
+    ("starts_on", "status", "detail"),
+    [
+        ("2026-12-10", 422, FUTURE_START),
+        ("2026-12-01", 422, OLD_START),
+        ("2026-12-08", 422, "You are sick since Dec 7. Mark well again first."),
+        ("2026-12-04", 409, "This range overlaps the disruption of Dec 4 to Dec 5."),
+        ("Monday", 422, None),
+    ],
+    ids=["future", "too old", "second open entry", "overlap", "no date"],
+)
+def test_a_sick_entry_that_cannot_start_is_refused_with_its_sentence(
+    sick_client: TestClient, sick: Sick, starts_on: str, status: int, detail: str | None
+) -> None:
+    sick.store.rows[1] = Disruption(date(2026, 12, 7), None, DisruptionMode.SICK, 1)
+    if status == 409:
+        sick.store.rows[1] = Disruption(date(2026, 12, 4), date(2026, 12, 5), SICK_MODE, 1)
+    rows, plans = dict(sick.store.rows), list(sick.plans.plans)
+
+    for path in ("/api/sick/preview", "/api/sick"):
+        response = sick_client.post(path, json={"starts_on": starts_on})
+        assert response.status_code == status
+        if detail is not None:
+            assert response.json() == {"detail": detail}
+
+    assert (sick.store.rows, sick.plans.plans, sick.log.list()) == (rows, plans, ())
+
+
+class _Refused:
+    """A sick manager whose change the guardrails refuse."""
+
+    def well(self) -> None:
+        raise DisruptionRefusedError(SICK_CHANGED)
+
+
+def test_a_refused_well_again_is_a_conflict_with_its_sentence() -> None:
+    app = build_app()
+    app.dependency_overrides[sick_manager] = _Refused
+    with TestClient(app) as client:
+        response = client.post("/api/sick/well")
+
+    assert (response.status_code, response.json()) == (409, {"detail": SICK_CHANGED})

@@ -11,6 +11,7 @@ from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_con
 from run_app.models import (
     AdjustedSession,
     Disruption,
+    DisruptionMode,
     LiftingSession,
     Plan,
     PlanKind,
@@ -31,6 +32,7 @@ from run_app.sick import (
 SICK_BREAKS = "Logging sick would break {rule}{week}. Nothing changed."
 RAMP_BREAKS = "The ramp would break {rule}{week}, so well again eases no run."
 SICK_CHANGED = "The plan changed meanwhile. Nothing changed. Try again."
+SICK = DisruptionMode.SICK
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,20 @@ class SickManager:
         """The open sick entry, if any."""
         return open_entry(self._store.disruptions())
 
+    def last(self) -> Disruption | None:
+        """The sick entry that ended last, if any: its ramp days follow its end. Two sick
+        entries never overlap, so the one that started last ended last."""
+        ended = [d for d in self._store.disruptions() if d.mode is SICK and d.ends_on]
+        return max(ended, key=lambda d: d.starts_on, default=None)
+
+    def days(self, entry: Disruption) -> int:
+        """The days of the sick entry, to its end or to today while it is open."""
+        return ((entry.ends_on or self._today()) - entry.starts_on).days + 1
+
+    def preview(self, starts_on: date) -> tuple[AdjustedSession, ...]:
+        """What `start` would skip now. It never writes. Raise as `start`."""
+        return self._skips(starts_on, self._today())[2]
+
     def start(self, starts_on: date) -> SavedDisruption:
         """Log sick from `starts_on`, and skip the open sessions from then to today, in one
         transaction. A new plan that waits or a running build does not stop it.
@@ -128,13 +144,10 @@ class SickManager:
         Raise `InvalidDisruptionError` with the sentence of the first problem, and
         `DisruptionRefusedError` when the skips would break a guardrail or the plan changed
         meanwhile. Then nothing is stored."""
-        today, others = self._today(), self._store.disruptions()
-        entry = check_sick(starts_on, others, today)
-        plan = self._plans.active()
+        today = self._today()
+        entry, plan, changes = self._skips(starts_on, today)
         if plan is None:
             return self._store.start_sick(entry, None, (), "", today=today, at=self._now())
-        changes = sick_changes(plan, entry, today)
-        self._check(plan, changes, as_of((*others, entry), today), SICK_BREAKS)
         reason = rule_reason(entry, changes, 0) if changes else ""
         try:
             return self._store.start_sick(
@@ -196,6 +209,19 @@ class SickManager:
         except PlanChangedError:
             raise DisruptionRefusedError(SICK_CHANGED) from None
         return WellAgain(saved.disruption, ramp)
+
+    def _skips(
+        self, starts_on: date, today: date
+    ) -> tuple[Disruption, Plan | None, tuple[AdjustedSession, ...]]:
+        """The new entry, the active plan and the skips of the days so far, checked."""
+        others = self._store.disruptions()
+        entry = check_sick(starts_on, others, today)
+        plan = self._plans.active()
+        if plan is None:
+            return entry, None, ()
+        changes = sick_changes(plan, entry, today)
+        self._check(plan, changes, as_of((*others, entry), today), SICK_BREAKS)
+        return entry, plan, changes
 
     def _open(self) -> Disruption:
         entry = self.current()

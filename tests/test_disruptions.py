@@ -78,6 +78,7 @@ from run_app.sick import (
     FUTURE_START,
     OLD_START,
     RAMP_RUN,
+    WELL_TODAY,
     check_sick,
     ramp_changes,
     ramp_reason,
@@ -854,6 +855,8 @@ OPEN = Disruption(day(1, 0), None, SICK_MODE, 3)
         (day(0, 1), (), OLD_START),
         (day(0, 2), (OPEN,), "You are sick since Dec 7. Mark well again first."),
         (day(1, 1), (replace(OPEN, starts_on=day(0, 4), ends_on=day(1, 1)),), "Dec 4 to Dec 8."),
+        # Well again by mistake: the entry that ended today cannot open again.
+        (day(1, 1), (replace(OPEN, ends_on=SICK_DAY),), WELL_TODAY),
         (day(0, 2), (replace(OPEN, starts_on=day(0, 1), ends_on=day(0, 1)),), None),
         (SICK_DAY, (STARTED, WEEK_1, OTHER), None),
     ],
@@ -868,7 +871,8 @@ def test_a_sick_entry_starts_up_to_7_days_back_and_one_is_open_at_most(
     with pytest.raises(InvalidDisruptionError, match=sentence) as raised:
         check_sick(starts_on, others, SICK_DAY)
     # An overlap with an ended sick entry is an overlap, as the store says it.
-    assert isinstance(raised.value, DisruptionOverlapError) == sentence.endswith("Dec 8.")
+    overlaps = sentence.endswith("Dec 8.") or sentence == WELL_TODAY
+    assert isinstance(raised.value, DisruptionOverlapError) == overlaps
 
 
 def test_two_open_sick_entries_overlap_and_an_open_one_ends_today_as_of_today() -> None:
@@ -1024,6 +1028,25 @@ def test_a_race_on_a_ramp_day_stays_and_takes_its_part_of_the_ramp() -> None:
     assert ramp.ramp_m + RACE_A.distance_m <= 0.7 * ramp.level_m
 
 
+def test_a_second_ramp_never_eases_a_run_that_the_first_ramp_eased() -> None:
+    first = _d(day(1, 0), day(1, 1), SICK_MODE)
+    eased, _ = _ramped(_plan(), first)
+    # Sick again on Friday, in the first ramp, and well again the same day.
+    second = _d(day(1, 4), day(1, 4), SICK_MODE)
+    sick = _applied(eased, sick_changes(eased, second, day(1, 4)))
+
+    ramp = ramp_changes(sick, second, (first,), DistanceUnit.MILES, day(1, 4))
+
+    # The days left of the first ramp keep its runs; the runs after it are eased once.
+    changed = sorted(c.before.on for c in ramp.changes if c.before)
+    assert changed[0] > day(1, 8)
+    after = _applied(sick, ramp.changes)
+    runs = [s for s in after.sessions if day(1, 4) < s.on <= day(1, 11)]
+    planned = sum(s.distance_m for s in runs if s.state is SessionState.PLANNED)
+    assert ramp.ramp_m == pytest.approx(planned)
+    assert planned <= 0.7 * ramp.level_m
+
+
 def test_with_no_open_run_or_no_week_before_the_ramp_is_plain() -> None:
     plan = _plan()
     ended = _d(day(2, 6), day(2, 6), SICK_MODE)
@@ -1044,7 +1067,8 @@ class Sick:
 
     def __init__(self, *plans: Plan) -> None:
         self.today = SICK_DAY
-        self.plans = FakePlanStore(FakePlanBuildStore(), *plans)
+        builds = FakePlanBuildStore()
+        self.plans = FakePlanStore(builds, *plans)
         self.log = FakeAdjustmentStore(self.plans)
         self.store = FakeSickStore(self.plans, self.log)
         self.settings = FakeSettingsStore()
@@ -1056,6 +1080,15 @@ class Sick:
         self.manager = SickManager(
             self.store,
             self.plans,
+            zones=zones,
+            settings=SettingsManager(self.settings),
+            today=lambda: self.today,
+            now=lambda: AT,
+        )
+        self.disruptions = DisruptionManager(
+            self.store,
+            self.plans,
+            builds=builds,
             zones=zones,
             settings=SettingsManager(self.settings),
             today=lambda: self.today,

@@ -255,6 +255,9 @@ class GuardrailLimitsBody(BaseModel):
     disruption_proposal_min_days: int
     """Claude proposes the weeks near a disruption of this many days or more."""
     disruption_nearby_weeks: int
+    sick_ramp_days: int
+    sick_ramp_share: float
+    """After sick, the runs of the ramp days add up to at most this share of the week before."""
 
 
 class TargetBody(BaseModel):
@@ -602,6 +605,8 @@ def get_guardrails() -> GuardrailLimitsBody:
         disruption_reason_max=guardrail_limits.DISRUPTION_REASON_MAX,
         disruption_proposal_min_days=guardrail_limits.DISRUPTION_PROPOSAL_MIN_DAYS,
         disruption_nearby_weeks=guardrail_limits.DISRUPTION_NEARBY_WEEKS,
+        sick_ramp_days=guardrail_limits.SICK_RAMP_DAYS,
+        sick_ramp_share=guardrail_limits.SICK_RAMP_SHARE,
     )
 
 
