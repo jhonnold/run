@@ -539,6 +539,24 @@ def _hevy_manager(plans: FakePlanStore, *starts: date) -> tuple[LinkManager, Fak
     return manager, hevy
 
 
+def test_a_hevy_workout_of_a_strength_activity_linked_by_hand_moves_only_with_it() -> None:
+    """Monday's strength activity is linked by hand to Monday's lift: the Hevy workout of the
+    same session may not go to Friday's lift, or the one session would complete two."""
+    plans = _store()
+    plan = plans.get(1)
+    assert plan is not None
+    held = replace(plan.lifts[0], activity=a_strength(9, MON, 40), manual_link=True)
+    plans.plans[0] = replace(plan, lifts=(held, *plan.lifts[1:]))
+    manager, hevy = _hevy_manager(plans)
+    hevy.known = [a_workout("w0", datetime.combine(MON, time(23), UTC), 40)]
+    manager.link()
+
+    with pytest.raises(LinkNotChangeableError, match=r"linked to Monday's session\. Change"):
+        manager.change_workout("w0", 151)
+    manager.change_workout("w0", 150)
+    assert _hevy_lifts(plans)[0] == ("w0", DONE, True)
+
+
 def _hevy_lifts(plans: FakePlanStore) -> list[tuple[str | None, SessionState, bool]]:
     plan = plans.get(1)
     assert plan is not None

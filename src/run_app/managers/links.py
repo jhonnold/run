@@ -42,6 +42,7 @@ from run_app.workout_links import (
     WorkoutChoices,
     WorkoutPreview,
     choose_workout,
+    held_by_hand,
     link_workouts,
     local_date,
 )
@@ -53,6 +54,7 @@ WRONG_TYPE = "A run links to a run session, and a strength activity to a lifting
 PLAN_CHANGED = "The plan changed. Open the link again."
 WORKOUT_NOT_IN_PLAN = "This Hevy workout is not in the active plan."
 NOT_A_LIFT = "A Hevy workout links to a lifting session."
+FIRST = "Change that link first."
 
 
 class LinkStore(Protocol):
@@ -347,6 +349,10 @@ class LinkManager:
                 raise LinkNotChangeableError(NOT_A_LIFT)
             if week_of(plan.starts_on, session.on) != week.number:
                 raise LinkNotChangeableError(OTHER_WEEK)
+            held = held_by_hand(plan.lifts, workout)
+            if held is not None and held.id != session_id:  # one session completes one lift
+                message = f"Its Garmin activity is linked to {held.on:%A}'s session. {FIRST}"
+                raise LinkNotChangeableError(message)
         unplanned = self._workouts.unplanned_workouts() if self._workouts else frozenset[str]()
         lifts, unplanned = choose_workout(plan.lifts, workout_id, session_id, unplanned)
         runs, lifts = self._recompute(
