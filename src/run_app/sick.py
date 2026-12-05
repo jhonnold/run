@@ -124,31 +124,36 @@ def ramp_runs(
     ]
 
 
-def ramp_changes(
+def ramp_changes(  # noqa: PLR0913 - the ramp reads each of them
     plan: Plan,
     ended: Disruption,
     others: Sequence[Disruption],
     unit: DistanceUnit,
     today: date,
+    *,
+    keep_until: date | None = None,
 ) -> Ramp:
     """The ramp of the `SICK_RAMP_DAYS` days after today, the end day of the sick entry `ended`.
     Each open run there, planned with no link and not a race nor on a day of the `others`
     disruptions, is scaled by one share: at most `SICK_RAMP_SHARE`, and so that the runs add up
     to at most that share of the week before the entry (`ramp_level`), less the races of those
-    days, which stay as they are. Each distance is floored
+    days and the runs before `keep_until`, which all stay as they are. Each distance is floored
     to 0.1 of the unit, and a run that floors to 0 is skipped. A hard session becomes an easy run.
     A long run stays a long run, shorter. With no open run there is no change."""
     runs = ramp_runs(plan.sessions, replace(ended, ends_on=today), others)
+    kept = [s for s in runs if keep_until is not None and s.on < keep_until]
+    runs = [s for s in runs if s not in kept]
+    kept_m = sum(s.distance_m for s in kept)
     level, planned = ramp_level(plan, ended), sum(s.distance_m for s in runs)
     if planned <= 0:
-        return Ramp((), level, 0.0)
+        return Ramp((), level, kept_m)
     last = today + timedelta(days=SICK_RAMP_DAYS)
     races = sum(
         s.distance_m
         for s in plan.sessions
         if s.run_type is RunType.RACE and s.state is SessionState.PLANNED and today < s.on <= last
     )
-    budget = max(0.0, SICK_RAMP_SHARE * level - races)
+    budget = max(0.0, SICK_RAMP_SHARE * level - races - kept_m)
     share = SICK_RAMP_SHARE if level <= 0 else min(SICK_RAMP_SHARE, budget / planned)
     per = meters_per(unit)
     pairs: list[AdjustedSession] = []
@@ -168,7 +173,7 @@ def ramp_changes(
         for c in pairs
         if isinstance(c.after, RunSession) and c.after.state is SessionState.PLANNED
     )
-    return Ramp(tuple(pairs), level, ramp_m)
+    return Ramp(tuple(pairs), level, ramp_m + kept_m)
 
 
 def ramp_reason(ended: Disruption, ramp: Ramp) -> str:

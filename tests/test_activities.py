@@ -74,6 +74,7 @@ def client_with(
         now=clock.now,
         interval=timedelta(minutes=30),
         linker=FakeLinker(),
+        skip=lambda: None,
         sessions=SqlPlanStore(engine),
     )
     app = build_app()

@@ -49,6 +49,7 @@ from run_app.managers.adjustments import BUSY
 from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.links import LinkManager
 from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.plans import HardInputs
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
@@ -2546,6 +2547,34 @@ def test_a_stale_snapshot_never_plans_a_skipped_session_again_and_a_link_complet
         plans, FakeActivityLookup(), today=lambda: day(1, 4), now=lambda: AT, disruptions=store
     ).link()
     assert _active(plans).sessions[1].state is SessionState.SKIPPED
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_while_sick_the_link_skips_up_to_today_and_a_run_on_a_sick_day_completes_its_session(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    (_, plans, _), store, _ = _sick(migrated_engine, sql=sql)
+    # The entry alone, as after downtime; the runner ran anyway on Tuesday.
+    store.start_sick(SICK, None, (), "", today=TODAY, at=AT)
+    SqlActivityStore(migrated_engine).upsert([_ran(1, day(1, 1), 8000)])
+    links = LinkManager(
+        plans,
+        SqlActivityStore(migrated_engine),
+        today=lambda: TODAY,
+        now=lambda: AT,
+        disruptions=HardInputs(store, lambda: TODAY),
+    )
+
+    links.link()
+
+    active = _active(plans)
+    skipped, done, planned = SessionState.SKIPPED, SessionState.COMPLETED, SessionState.PLANNED
+    assert [s.state for s in (active.lifts[0], *active.sessions[:2])] == [skipped, done, skipped]
+    # AC2: read up to today, the open entry leaves every later session planned.
+    assert {s.state for s in (*active.sessions[2:], *active.lifts[1:])} == {planned}
+    # When the run loses its link, the sick day still excuses it: skipped, never missed.
+    links.change(1, None)
+    assert _active(plans).sessions[0].state is skipped
 
 
 def test_an_edit_of_a_started_disruption_never_writes_its_past_days(

@@ -100,6 +100,7 @@ class SyncManager:
         now: Callable[[], datetime],
         interval: timedelta | None,
         linker: Linker,
+        skip: Callable[[], None],
         sessions: SessionLookup,
     ) -> None:
         self._source = source
@@ -113,6 +114,7 @@ class SyncManager:
         self._now = now
         self._interval = interval
         self._linker = linker
+        self._skip = skip
         self._sessions = sessions
         self._lock = threading.Lock()
 
@@ -151,7 +153,12 @@ class SyncManager:
         return self.status()
 
     def _link(self) -> None:
-        """Link the new activities at once. A failure is logged and does not fail the sync."""
+        """Link the new activities at once, after `skip` has skipped the sick days, as each tick
+        of the link job does. A failure is logged and does not fail the sync."""
+        try:
+            self._skip()
+        except Exception:  # The sync succeeded. The job skips again within a minute.
+            logger.exception("Skipping the sick days after the sync failed")
         try:
             self._linker.link()
         except Exception:  # The sync succeeded. The job links again within a minute.
