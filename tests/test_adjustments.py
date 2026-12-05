@@ -29,6 +29,9 @@ from run_app.adjustments import (
     movable_sessions,
     move_possible,
     replay,
+    undo_blocker,
+    undo_of,
+    undoable,
 )
 from run_app.api.adjustments import adjustment_manager
 from run_app.app import build_app
@@ -40,6 +43,7 @@ from run_app.errors import (
     ClaudeUnavailableError,
     InvalidNoteError,
     InvalidProposalError,
+    InvalidUndoError,
     PlanChangedError,
     ProposalNotAppliedError,
 )
@@ -100,6 +104,7 @@ from run_app.models import (
     SyncAttempt,
     Trigger,
     TriggerKind,
+    UndoProblem,
     WeekChange,
     Weekday,
 )
@@ -1299,6 +1304,199 @@ def test_a_replay_of_a_plan_that_changed_meanwhile_is_refused(meanwhile: Plan) -
 
     with pytest.raises(PlanChangedError):
         replay(meanwhile, changes, weeks)
+
+
+def _row(plan: Plan, after: Proposal, **changes: object) -> tuple[Plan, Adjustment]:
+    """The plan with the change of `after` in place, and its approved row in the log."""
+    row = Adjustment(
+        1,
+        AT,
+        plan.id,
+        TriggerKind.PACE,
+        TODAY,
+        RunType.THRESHOLD,
+        classify(plan, after),
+        AdjustmentStatus.APPROVED,
+        "-",
+        1,
+        (),
+        changed_sessions(plan, after),
+        weeks=changed_weeks(plan, after),
+    )
+    adjusted = replace(plan, weeks=after.weeks, sessions=after.sessions, lifts=after.lifts)
+    return adjusted, replace(row, **changes)
+
+
+UNDO_EDITS = (SessionEdit(5, 7 * MILE_M),)
+"""Sunday's long run of week 1 cut to 7 mi: the change is major."""
+
+
+def _undo_case(*edits: SessionEdit) -> tuple[Plan, Plan, Adjustment]:
+    """The design plan on Wednesday of week 1; the plan after Thursday's easy run moved to
+    Friday, Friday's lift moved to Saturday, and the edits; and the row of that change."""
+    plan, after = _edited(*edits, moves=(SessionMove(2, FRI), SessionMove(3, Weekday.SATURDAY)))
+    return plan, *_row(plan, after)
+
+
+@pytest.mark.parametrize("edits", [(), UNDO_EDITS], ids=["minor", "major"])
+def test_an_undo_puts_back_each_session_and_the_stored_weeks_exactly(
+    edits: tuple[SessionEdit, ...],
+) -> None:
+    plan, adjusted, row = _undo_case(*edits)
+
+    undo = undo_of(adjusted, row, TODAY)
+
+    assert (undo.kept, len(undo.changes)) == (0, len(row.changes))
+    assert undo.weeks == tuple(
+        WeekChange(
+            w.number, w.volume_after_m, w.volume_before_m, w.long_run_after_m, w.long_run_before_m
+        )
+        for w in row.weeks
+    )
+    assert len(undo.weeks) == len(edits)
+    assert replay(adjusted, undo.changes, undo.weeks) == _proposal(plan)
+
+
+@pytest.mark.parametrize(
+    "meanwhile",
+    [
+        pytest.param({"activity": LINK, "state": SessionState.COMPLETED}, id="linked"),
+        pytest.param({"state": SessionState.PARTIAL}, id="partial"),
+        pytest.param({"state": SessionState.SKIPPED}, id="skipped"),
+    ],
+)
+def test_a_session_done_since_stays_and_the_others_go_back(meanwhile: dict[str, object]) -> None:
+    plan, adjusted, row = _undo_case(*UNDO_EDITS)
+    done = _session(adjusted, SUN, **meanwhile)
+
+    undo = undo_of(done, row, TODAY)
+
+    undone = replay(done, undo.changes, undo.weeks)
+    assert (undo.kept, undo.weeks) == (1, ())
+    assert undone.sessions == (*plan.sessions[:SUN], done.sessions[SUN], *plan.sessions[SUN + 1 :])
+    # The week keeps the shorter long run that stays.
+    assert (undone.weeks, undone.lifts) == (adjusted.weeks, plan.lifts)
+
+
+def test_a_marked_lift_stays_and_its_week_follows_the_sessions_that_go_back() -> None:
+    plan, adjusted, row = _undo_case(*UNDO_EDITS)
+    lift = replace(adjusted.lifts[1], mark=HandMark(30, AT))
+    marked = replace(adjusted, lifts=(adjusted.lifts[0], lift, *adjusted.lifts[2:]))
+
+    undo = undo_of(marked, row, TODAY)
+
+    undone = replay(marked, undo.changes, undo.weeks)
+    assert (undo.kept, undone.sessions, undone.lifts[1]) == (1, plan.sessions, lift)
+    week, before = undone.weeks[0], plan.weeks[0]
+    assert week == replace(before, volume_m=pytest.approx(before.volume_m))
+    assert undone.weeks[1:] == plan.weeks[1:]
+
+
+def test_a_rescheduled_missed_session_goes_back_to_its_day_as_missed() -> None:
+    plan = _week_1(_plan())
+    movable = movable_sessions(plan, TODAY, _missed(plan))
+    after = apply_moves(plan, movable, AdjustmentProposal((SessionMove(1, FRI),), "-"), TODAY)
+    adjusted, row = _row(plan, after, status=AdjustmentStatus.APPLIED)
+
+    undo = undo_of(adjusted, row, TODAY)
+
+    assert undo.changes == (AdjustedSession(adjusted.sessions[0], plan.sessions[0]),)
+    assert plan.sessions[0].state is SessionState.MISSED
+    assert replay(adjusted, undo.changes, undo.weeks) == _proposal(plan)
+
+
+@pytest.mark.parametrize(
+    ("today", "problem"),
+    [
+        pytest.param(day(1, 4), UndoProblem.PAST_DAY, id="back to a past day"),
+        pytest.param(day(2, 0), UndoProblem.NOTHING_LEFT, id="every session past"),
+    ],
+)
+def test_an_undo_that_puts_nothing_back_or_goes_back_to_a_past_day_is_refused(
+    today: date, problem: UndoProblem
+) -> None:
+    """On Friday, Thursday's run would go back to a day that has passed."""
+    _, adjusted, row = _undo_case()
+
+    with pytest.raises(InvalidUndoError) as refused:
+        undo_of(adjusted, row, today)
+
+    assert refused.value.problem is problem
+
+
+@pytest.mark.parametrize(
+    ("position", "changes"),
+    [
+        pytest.param(SUN, {"distance_m": 6 * MILE_M}, id="distance"),
+        pytest.param(THU, {"on": day(1, 5)}, id="moved"),
+        pytest.param(SUN, {"id": 77}, id="gone"),
+    ],
+)
+def test_an_undo_of_a_session_that_changed_since_is_refused(
+    position: int, changes: dict[str, object]
+) -> None:
+    _, adjusted, row = _undo_case(*UNDO_EDITS)
+
+    with pytest.raises(PlanChangedError):
+        undo_of(_session(adjusted, position, **changes), row, TODAY)
+
+
+UNDO_ROW = _undo_case(*UNDO_EDITS)[2]
+ADDED = AdjustedSession(None, run(day(2, 5), RunType.EASY, 4))
+"""A session that a change adds, with no before and no id, as a weekly review stores it."""
+NO_IDS = AdjustedSession(_plan().sessions[THU], _plan().sessions[THU])
+"""A change from before the ids were stored."""
+_STATUSES = (
+    AdjustmentStatus.RUNNING,
+    AdjustmentStatus.WAITING,
+    AdjustmentStatus.REJECTED,
+    AdjustmentStatus.FAILED,
+    AdjustmentStatus.SKIPPED,
+    AdjustmentStatus.UNDONE,
+)
+
+
+@pytest.mark.parametrize(
+    ("row", "can"),
+    [
+        pytest.param(UNDO_ROW, True, id="approved"),
+        pytest.param(replace(UNDO_ROW, status=AdjustmentStatus.APPLIED), True, id="applied"),
+        *(pytest.param(replace(UNDO_ROW, status=s), False, id=s.value) for s in _STATUSES),
+        pytest.param(replace(UNDO_ROW, undoes_id=7), False, id="an undo"),
+        pytest.param(replace(UNDO_ROW, changes=(ADDED,)), False, id="added session"),
+        pytest.param(
+            replace(
+                UNDO_ROW,
+                changes=(replace(NO_IDS, before=replace(_plan().sessions[THU], id=None)),),
+            ),
+            False,
+            id="no ids",
+        ),
+        pytest.param(replace(UNDO_ROW, changes=(), weeks=()), False, id="no change"),
+    ],
+)
+def test_only_an_applied_or_approved_change_of_stored_sessions_can_be_undone(
+    row: Adjustment, *, can: bool
+) -> None:
+    assert undoable(row) is can
+
+
+def test_a_later_adjustment_or_a_waiting_proposal_of_the_same_sessions_blocks_an_undo() -> None:
+    row = replace(UNDO_ROW, id=2)
+    later = replace(row, id=3, status=AdjustmentStatus.APPLIED, changes=row.changes[:1])
+    week_2 = _plan().sessions[5]
+    waiting = replace(later, status=AdjustmentStatus.WAITING)
+
+    assert undo_blocker(row, [later], []) == later
+    assert undo_blocker(row, [], [waiting]) == waiting
+    free = [
+        replace(later, status=AdjustmentStatus.UNDONE),
+        replace(later, undoes_id=1),
+        replace(later, changes=(AdjustedSession(week_2, week_2),)),
+        replace(later, id=1),
+        replace(later, plan_id=2),
+    ]
+    assert undo_blocker(row, free, [replace(waiting, plan_id=2)]) is None
 
 
 MOBILITY = (
