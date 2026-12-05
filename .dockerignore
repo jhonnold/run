@@ -5,8 +5,8 @@
 web/dist
 data
 *.db
-.env
-.env.*
+**/.env
+**/.env.*
 **/test-results
 **/playwright-report
 **/*.tsbuildinfo
