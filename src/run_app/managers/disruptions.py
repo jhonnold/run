@@ -313,11 +313,11 @@ class DisruptionManager:
             # nothing writes them, so a session linked or missed since stays as it is.
             changes = (c for row in rows for c in row.changes)
             past = tuple(c for c in changes if c.after is not None and c.after.on < from_day)
-        base = _written(plan, restored)
+        base = written(plan, restored)
         unit = self._settings.units().distance
         new = rule_changes(base, cleaned, zones, unit, today)
         logged = (*past, *new)
-        final = _written(base, new)
+        final = written(base, new)
         now = {s.id: s for s in (*plan.sessions, *plan.lifts)}
         writes = tuple(
             AdjustedSession(now[s.id], s)
@@ -345,7 +345,7 @@ class DisruptionManager:
         only change its detail. A new failure, for example of a session moved since next to one
         that comes back, still refuses."""
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        after = _written(before, changes)
+        after = written(before, changes)
         context = guardrail_context(
             self._settings,
             plan.event,
@@ -401,7 +401,7 @@ def _moved(old: Disruption, new: Disruption) -> bool:
     return (old.starts_on, old.ends_on, old.mode) != (new.starts_on, new.ends_on, new.mode)
 
 
-def _written[P: (Plan, Proposal)](plan: P, changes: Sequence[AdjustedSession]) -> P:
+def written[P: (Plan, Proposal)](plan: P, changes: Sequence[AdjustedSession]) -> P:
     """The plan with each session of `changes` in its after, by id."""
     after = {c.after.id: c.after for c in changes if c.after is not None}
 
