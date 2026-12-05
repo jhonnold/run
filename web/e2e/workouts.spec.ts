@@ -68,9 +68,11 @@ function fakeHevy(): FakeHevy {
 /** The routine of a lift in the fake Hevy, with its updates, or undefined before it is sent. */
 function routineOf(
   lift: LiftBody,
+  slot = "",
 ): { id: string; updates: number | undefined } | undefined {
   const fake = fakeHevy();
-  const routine = fake.routines.find((r) => r.title === routineTitle(lift));
+  const title = routineTitle(lift) + slot;
+  const routine = fake.routines.find((r) => r.title === title);
   return routine && { id: routine.id, updates: fake.updates[routine.id] };
 }
 
@@ -189,6 +191,11 @@ test("Hevy workouts: the runner finishes a routine in Hevy, and the app complete
     await routine.getByRole("button", { name: "Send again now" }).click();
     await expect(routine.getByRole("status")).toBeVisible();
     await expect.poll(() => routineOf(next)?.updates).toBe(1);
+    // Lift B's draft did not change, so no send run updates it: only "send again" does.
+    expect(routineOf(b, " (2)")?.updates).toBe(0);
+    await openLift(page, b.id);
+    await routine.getByRole("button", { name: "Send again now" }).click();
+    await expect.poll(() => routineOf(b, " (2)")?.updates).toBe(1);
   });
 
   await test.step("a Garmin strength activity at the same time counts once (AC2)", async () => {
