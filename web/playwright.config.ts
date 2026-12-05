@@ -109,6 +109,18 @@ function weeklyServer(port: number, plan: string) {
   });
 }
 
+// The hand spec has its own server and database, with every background job off: the runner's
+// moves by hand are the only changes to its plan.
+const HAND_PORT = 8133;
+
+function handServer() {
+  return server(HAND_PORT, "fake", "seed_hand.py", {
+    ...NO_ADJUST,
+    RUN_LINK_JOB: "0",
+    RUN_HEVY_SEND: "off",
+  });
+}
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -127,6 +139,7 @@ export default defineConfig({
         "weekly.spec.ts",
         "weekly-maint.spec.ts",
         "ask.spec.ts",
+        "hand.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -180,6 +193,11 @@ export default defineConfig({
       testMatch: "ask.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(ASK_PORT)}` },
     },
+    {
+      name: "hand",
+      testMatch: "hand.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(HAND_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -202,5 +220,6 @@ export default defineConfig({
       RUN_LINK_JOB: "0",
       RUN_HEVY_SEND: "off",
     }),
+    handServer(),
   ],
 });
