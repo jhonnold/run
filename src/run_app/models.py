@@ -597,6 +597,9 @@ class TriggerKind(StrEnum):
     Claude."""
     DISRUPTION = "disruption"
     """The runner added or changed a disruption. It has no session."""
+    NIGGLE = "niggle"
+    """The runner logged a niggle or changed its severity: code applies its limits by rule. It
+    has no session and never calls Claude."""
 
 
 @dataclass(frozen=True)

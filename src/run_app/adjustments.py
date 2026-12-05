@@ -479,10 +479,11 @@ UNDOABLE = frozenset({AdjustmentStatus.APPLIED, AdjustmentStatus.APPROVED})
 
 
 def rule_row(row: Adjustment) -> bool:
-    """Whether the row holds the rule changes of a disruption. Its proposals only ever wait and
-    are approved, so an applied row of a disruption that is not an undo is its rule changes."""
+    """Whether the row holds the rule changes of a disruption or a niggle. Its proposals only
+    ever wait and are approved, so an applied row of a disruption that is not an undo is its rule
+    changes. A niggle has no proposal."""
     return (
-        row.trigger is TriggerKind.DISRUPTION
+        row.trigger in {TriggerKind.DISRUPTION, TriggerKind.NIGGLE}
         and row.status is AdjustmentStatus.APPLIED
         and row.undoes_id is None
     )

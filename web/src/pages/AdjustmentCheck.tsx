@@ -26,6 +26,7 @@ const TRIGGER_NAMES: Record<TriggerKind, string> = {
   request: "Your request",
   hand_move: "Your change",
   disruption: "Disruption",
+  niggle: "Niggle",
 };
 
 /** Why code did not check the activity, or did not measure one part of it. */
