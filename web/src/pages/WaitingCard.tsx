@@ -207,10 +207,15 @@ function endedText(status: AdjustmentStatus): ReactNode {
  * proposal, so a refusal still shows after the card goes. */
 export function WaitingCards({
   titleOf,
+  max,
 }: {
   titleOf: (adjustment: Adjustment) => string;
+  /** Show at most this many, the oldest first, and a link to the rest. */
+  max?: number;
 }): ReactElement {
   const { waiting, status } = useWaiting();
+  const shown = waiting.slice(0, max);
+  const more = waiting.length - shown.length;
   const [open, setOpen] = useState<Open>(null);
   const [asked, setAsked] = useState<Asked>(null);
   const close = (): void => {
@@ -253,7 +258,7 @@ export function WaitingCards({
           {text}
         </p>
       )}
-      {waiting.map((adjustment) => (
+      {shown.map((adjustment) => (
         <WaitingCard
           key={adjustment.id}
           adjustment={adjustment}
@@ -266,6 +271,14 @@ export function WaitingCards({
           }}
         />
       ))}
+      {more > 0 && (
+        <p className="waiting-more">
+          <Link to="/adjustments">
+            {more} more {more === 1 ? "proposal waits" : "proposals wait"} for
+            approval
+          </Link>
+        </p>
+      )}
       {open?.decision === "approve" && (
         <ApproveDialog
           adjustment={open.adjustment}

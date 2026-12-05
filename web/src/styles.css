@@ -1985,7 +1985,7 @@ a.activity-name:hover {
 
 /*
  * Overview: today's session beside the recent activities, then the week and the skeleton across.
- * The adjustment card (#26) takes the column beside the session.
+ * A waiting adjustment takes the column beside the session, and the recent activities go across.
  */
 @media (width >= 1024px) {
   .today {
@@ -2900,5 +2900,22 @@ a.activity-name:hover {
   .dialog--sheet {
     border-bottom: 0;
     border-radius: 16px 16px 0 0;
+  }
+}
+
+/* Today: a waiting proposal beside today's session on a desk. */
+
+.waiting-more {
+  margin: 0;
+  font-size: 13px;
+}
+
+@media (width >= 1024px) {
+  .today > .waiting-card {
+    grid-column: 2;
+  }
+
+  .today:has(> .waiting-card) > .today-recent {
+    grid-column: 1 / -1;
   }
 }
