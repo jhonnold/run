@@ -30,6 +30,7 @@ interface Session {
 
 interface PlansBody {
   active: {
+    starts_on: string;
     weeks: { number: number; volume_m: number; long_run_m: number }[];
     sessions: Session[];
   };
@@ -89,14 +90,21 @@ test("a partial long run gives a major proposal that waits and leaves the plan a
     trigger: "partial",
     rules: ["volume", "long_run"],
   });
+  expect(row.changes).toHaveLength(1);
   const [change] = row.changes;
   expect(change?.before.distance_m).toBe(16_000);
   expect(change?.after.distance_m).toBeCloseTo(14_400);
   expect(row.weeks).toMatchObject([
     { number: 3, volume_before_m: 29_000, volume_after_m: 27_400 },
   ]);
-  // The plan still holds the long run as it was.
+  // The plan still holds the long run as it was, on week 3's Saturday.
   plan = await activePlan(request);
+  const days = (on: string): number =>
+    (Date.parse(`${on}T00:00:00Z`) -
+      Date.parse(`${plan.active.starts_on}T00:00:00Z`)) /
+    86_400_000;
+  expect(change?.after.on).toBe(change?.before.on);
+  expect(days(change?.before.on ?? "")).toBe(2 * 7 + 5);
   const long = plan.active.sessions.find((s) => s.id === change?.before.id);
   expect(long).toMatchObject({ run_type: "long", distance_m: 16_000 });
 
@@ -155,6 +163,9 @@ test("the runner reads the changes and approves, and the plan changes", async ({
   const week3 = after.active.weeks.find((w) => w.number === 3);
   expect(week3?.volume_m).toBeCloseTo(27_400);
   expect(week3?.long_run_m).toBeCloseTo(14_400);
+  expect(after.active.weeks.filter((w) => w.number !== 3)).toEqual(
+    plan.active.weeks.filter((w) => w.number !== 3),
+  );
 
   await page.goto("/plan");
   const week = page
