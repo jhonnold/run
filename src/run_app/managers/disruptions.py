@@ -273,14 +273,18 @@ class DisruptionManager:
             kept = kept_in_range(plan, cleaned, today)
             return _Ruled(plan, cleaned, moved, final=plan, kept=kept)
         restored: tuple[AdjustedSession, ...] = ()
+        past: tuple[AdjustedSession, ...] = ()
         if editing is not None:
             rows = self._store.rule_rows(editing.id or 0)
             from_day = max(today, editing.starts_on)
             rolled_from = self._rolled_from(plan)
             restored, _ = restore_changes(plan, rows, editing, from_day, rolled_from=rolled_from)
+            # The changes of the past days still hold: the new rule row logs them again.
+            changes = (c for row in rows for c in row.changes)
+            past = tuple(c for c in changes if c.after is not None and c.after.on < from_day)
         base = _written(plan, restored)
         unit = self._settings.units().distance
-        logged = rule_changes(base, cleaned, zones, unit, today)
+        logged = (*past, *rule_changes(base, cleaned, zones, unit, today))
         final = _written(base, logged)
         now = {s.id: s for s in (*plan.sessions, *plan.lifts)}
         writes = tuple(

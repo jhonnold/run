@@ -678,8 +678,18 @@ def test_a_started_disruption_ends_early_and_its_past_days_stay() -> None:
     disrupt.today = thursday
     early = replace(saved.disruption, ends_on=thursday)
 
-    disrupt.manager.edit(1, early)
+    edited = disrupt.manager.edit(1, early)
 
+    # The new rule row logs the changes of Monday to Wednesday again: they still hold.
+    old_row, new_row = (
+        disrupt.log.get(saved.rule_row_id or 0),
+        disrupt.log.get(edited.rule_row_id or 0),
+    )
+    assert old_row is not None
+    assert new_row is not None
+    past = [c for c in old_row.changes if c.after is not None and c.after.on < thursday]
+    assert len(past) == 3
+    assert [c for c in new_row.changes if c.after is not None and c.after.on < thursday] == past
     # Monday to Wednesday stay reduced; Thursday stays in the range; the weekend comes back.
     [plan] = disrupt.plans.plans
     reduced = {s.id: s for s in _after(_plan(), WEEK_1)}
