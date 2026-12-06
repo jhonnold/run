@@ -37,6 +37,7 @@ from run_app.models import (
     BaselineCorrections,
     BaselineValues,
     BodyPart,
+    BuildReason,
     BuildState,
     BuildTry,
     Disruption,
@@ -678,6 +679,7 @@ def test_a_new_target_rebuilds_the_weeks_that_have_not_started(
     assert (change.weekly_target_m, change.outcome) == (20 * MILE_M, RebuildOutcome.STARTED)
     assert change.build is not None
     assert (change.build.base_plan_id, change.build.weekly_target_m) == (1, 20 * MILE_M)
+    assert change.build.reason is BuildReason.TARGET
     assert setup.settings.maintenance_target == 20 * MILE_M
     setup.manager.run(change.build.id)
     first, second = setup.proposer.requests
@@ -988,7 +990,7 @@ def test_a_change_to_the_tune_up_races_rebuilds_the_event_plan() -> None:
         active = setup.plans.active()
         assert active is not None
         build = setup.manager.change_tune_ups(races)
-        assert build.base_plan_id == active.id
+        assert (build.base_plan_id, build.reason) == (active.id, BuildReason.TUNE_UPS)
         setup.manager.run(build.id)
         pending = setup.plans.pending()
         assert pending is not None

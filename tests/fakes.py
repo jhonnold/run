@@ -59,6 +59,7 @@ from run_app.models import (
     AdjustmentRequest,
     AdjustmentStatus,
     BaselineCorrections,
+    BuildReason,
     BuildState,
     BuildTry,
     ClaudeLogin,
@@ -534,12 +535,28 @@ class FakePlanBuildStore:
         self.builds: dict[int, PlanBuild] = {}
         self.calls: dict[int, int] = {}
 
-    def start(self, event: Event, at: datetime, base_plan_id: int | None = None) -> PlanBuild:
+    def start(
+        self,
+        event: Event,
+        at: datetime,
+        base_plan_id: int | None = None,
+        *,
+        reason: BuildReason | None = None,
+        replan_from: date | None = None,
+    ) -> PlanBuild:
         build = PlanBuild(0, event, BuildState.RUNNING, (), None, None, at, None)
-        return self._start(replace(build, base_plan_id=base_plan_id))
+        return self._start(
+            replace(build, base_plan_id=base_plan_id, reason=reason, replan_from=replan_from)
+        )
 
     def start_maintenance(
-        self, weekly_target_m: float, base_plan_id: int | None, at: datetime
+        self,
+        weekly_target_m: float,
+        base_plan_id: int | None,
+        at: datetime,
+        *,
+        reason: BuildReason | None = None,
+        replan_from: date | None = None,
     ) -> PlanBuild:
         build = PlanBuild(0, None, BuildState.RUNNING, (), None, None, at, None)
         return self._start(
@@ -548,6 +565,8 @@ class FakePlanBuildStore:
                 kind=PlanKind.MAINTENANCE,
                 weekly_target_m=weekly_target_m,
                 base_plan_id=base_plan_id,
+                reason=reason,
+                replan_from=replan_from,
             )
         )
 

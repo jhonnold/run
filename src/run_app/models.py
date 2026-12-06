@@ -1135,6 +1135,22 @@ class LiftRequest:
     failures: tuple[GuardrailFailure, ...] = ()
 
 
+class BuildReason(StrEnum):
+    """Why a plan build started."""
+
+    NEW_EVENT = "new_event"
+    MAINTENANCE = "maintenance"
+    EVENT_CHANGE = "event_change"
+    TUNE_UPS = "tune_ups"
+    TARGET = "target"
+    EVENT_REMOVAL = "event_removal"
+    AFTER_RECOVERY = "after_recovery"
+    TEMPLATE = "template"
+    """The runner saved a new weekly template: a replan from today."""
+    PLAN_CHANGE = "plan_change"
+    """The runner changed the plan type or the long run limits: a replan from today."""
+
+
 class BuildState(StrEnum):
     RUNNING = "running"
     READY = "ready"
@@ -1168,6 +1184,10 @@ class PlanBuild:
     kind: PlanKind = PlanKind.EVENT
     weekly_target_m: float | None = None
     base_plan_id: int | None = None
+    reason: BuildReason | None = None
+    """Why the build started. None for a build before reasons were kept."""
+    replan_from: date | None = None
+    """The first day of a replan: its plan keeps the base plan's sessions before it."""
 
 
 class RebuildOutcome(StrEnum):
