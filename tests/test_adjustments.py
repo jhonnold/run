@@ -4792,8 +4792,9 @@ def test_an_expired_suggestion_or_a_proposal_of_another_day_does_not_block_today
     assert suggest.suggestions.suggest() is not None
 
 
-def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls_the_plan(
-    migrated_engine: Engine,
+@pytest.mark.parametrize("dismissed", [True, False], ids=["dismissed", "waiting at the roll"])
+def test_after_the_weekly_review_rolls_the_plan_only_a_suggestion_the_roll_ended_comes_back(
+    migrated_engine: Engine, *, dismissed: bool
 ) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     build = builds.start_maintenance(24 * MILE_M, None, AT)
@@ -4812,7 +4813,9 @@ def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls
         local_now=lambda: suggest.local_now,
         now=lambda: AT,
     )
-    store.reject(suggestions.suggest() or 0, None, AT, BUSY)
+    first = suggestions.suggest() or 0
+    if dismissed:
+        store.reject(first, None, AT, BUSY)
 
     # The weekly review rolls the plan: tomorrow's threshold run takes a new id.
     reviews = SqlWeeklyReviewStore(migrated_engine)
@@ -4824,8 +4827,18 @@ def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls
     [new] = [s.id for s in rolled.sessions if s.on == day(2, 2)]
 
     assert new != old
+    if dismissed:
+        assert suggestions.suggest() is None
+        assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
+        return
+    # The sweep of the next check ends the waiting one, with no decision of the runner.
+    store.end_waiting(first, AdjustmentStatus.FAILED, REPLACED)
+    again = suggestions.suggest()
+    row = store.by_key(f"health:session:{new}")
+    assert row is not None
+    assert (row.id, row.status) == (again, AdjustmentStatus.WAITING)
     assert suggestions.suggest() is None
-    assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
+    assert [r.trigger for r in store.list()].count(TriggerKind.HEALTH) == 2
 
 
 def test_a_session_gets_one_suggestion_after_a_second_run_a_dismiss_or_a_move_by_hand() -> None:

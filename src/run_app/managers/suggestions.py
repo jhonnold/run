@@ -14,6 +14,7 @@ from run_app.adjustments import (
 )
 from run_app.errors import InvalidProposalError
 from run_app.health_signals import NORMAL_RANGE_DAYS, HealthSyncHistory, HealthValue
+from run_app.managers.adjustments import REPLACED
 from run_app.managers.plans import (
     NO_DISRUPTIONS,
     DisruptionSource,
@@ -69,6 +70,8 @@ class SuggestionStore(Protocol):
     def taken(self, keys: Collection[str]) -> frozenset[str]: ...
 
     def waiting(self) -> tuple[Adjustment, ...]: ...
+
+    def by_key(self, key: str) -> Adjustment | None: ...
 
 
 class HealthValueSource(Protocol):
@@ -165,12 +168,14 @@ class SuggestionManager:
 
     def _rolled_keys(self, plan: Plan, session: RunSession) -> list[str]:
         """The keys of the same run on the plan that a weekly roll copied the plan from: the
-        roll gives each session a new id, and a dismissed suggestion must not come again."""
+        roll gives each session a new id, and a dismissed suggestion must not come again. A
+        suggestion that the roll ended before the runner decided it does not count."""
         older = None if plan.rolled_from_id is None else self._plans.get(plan.rolled_from_id)
         return [
             suggestion_key(s)
             for s in (() if older is None else older.sessions)
             if (s.on, s.run_type) == (session.on, session.run_type)
+            and not _rolled_away(self._store.by_key(suggestion_key(s)))
         ]
 
     def _ready(self) -> tuple[Plan, PaceZones] | None:
@@ -201,3 +206,12 @@ class SuggestionManager:
         logger.error("The suggestion %s stopped on an unexpected error: %s", adjustment_id, failed)
         self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
         return None
+
+
+def _rolled_away(row: Adjustment | None) -> bool:
+    """Whether a suggestion of the plan before the roll still waits, or another plan becoming
+    active ended it: the runner never accepted, dismissed or let it expire."""
+    return row is not None and (
+        row.status is AdjustmentStatus.WAITING
+        or (row.status is AdjustmentStatus.FAILED and row.reason == REPLACED)
+    )
