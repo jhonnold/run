@@ -54,7 +54,7 @@ The app answers on `127.0.0.1:8000` (`RUN_PORT` changes the port). The container
 - **Keys.** The Garmin key and the Hevy key are entered in Settings and kept in the database, so neither is an environment variable.
 - **First start.** The weekly review job is on by default. At the first start it acts on the real database: it may extend or roll the active plan and call Claude. Set `RUN_WEEKLY_REVIEW_JOB=0` to try the image on a copy of the data first.
 
-Settings go in an optional `.env` file next to `compose.yml`, one `NAME=value` per line. Compose reads `RUN_PORT`, `RUN_CLAUDE_LOGIN`, `RUN_IMAGE_TAG` and `TZ` from it or from the shell. The app's `RUN_*` variables reach the container only through `.env`. Leave out a variable to keep its default: an empty value is not the default. `.env` is ignored by git.
+Settings go in an optional `.env` file next to `compose.yml`, one `NAME=value` per line. Compose reads `RUN_PORT`, `RUN_CLAUDE_LOGIN`, `RUN_IMAGE_TAG` and `TZ` from it or from the shell. The app's `RUN_*` variables reach the container only through `.env`. Leave out a variable to keep its default: an empty value is not the default. `.env` is ignored by git. `.env.example` lists the settings, all commented out: `cp .env.example .env`, then uncomment what you change.
 
 #### Claude login
 
