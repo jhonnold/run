@@ -127,14 +127,15 @@ class SuggestionManager:
     def suggest_if_due(self) -> None:
         """Suggest at the first call, after each new good health read, and at the first call of
         each local day. The adjustment job calls it every minute, after the trigger check: when
-        none is due, it reads only the history of the reads."""
+        none is due, it reads only the history of the reads. A check that fails is due again at
+        the next call; the unique key of a suggestion keeps a second one from being written."""
         last = self._health.history().last_success
         read = None if last is None else last.finished_at
         day = self._local_now().date()
         if self._started and read == self._read and day == self._day:
             return
-        self._started, self._read, self._day = True, read, day
         self.suggest()
+        self._started, self._read, self._day = True, read, day
 
     def suggest(self) -> int | None:
         """Store a suggestion for tomorrow's hard session, by the local clock, and give its id.

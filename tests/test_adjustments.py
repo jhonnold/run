@@ -53,6 +53,7 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    DatabaseUnavailableError,
     HandMoveRefusedError,
     InvalidMoveError,
     InvalidNoteError,
@@ -5088,6 +5089,15 @@ def test_the_job_suggests_at_its_first_tick_after_each_new_health_read_and_each_
     suggest.health.rows = _health(suggest.local_now.date(), (57.0, 58.0, 56.0)).rows
     suggest.suggestions.suggest_if_due()
     assert suggest.health.reads == 3
+    # A check that fails is due again at the next tick, with no new read and on the same day.
+    later = HealthSyncAttempt(AT + timedelta(hours=6), AT + timedelta(hours=6))
+    suggest.health.last = HealthSyncHistory(later, later)
+    suggest.health.error = DatabaseUnavailableError()
+    with pytest.raises(DatabaseUnavailableError):
+        suggest.suggestions.suggest_if_due()
+    suggest.health.error = None
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 5
 
 
 def test_a_dismissed_suggestion_does_not_come_back_when_the_job_runs_again() -> None:

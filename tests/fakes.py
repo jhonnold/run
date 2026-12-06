@@ -2198,15 +2198,18 @@ class FakeHealthSignalSource:
 
 class FakeHealthValues:
     """Give the stored health values and the history of the reads. `reads` counts the calls of
-    `values`."""
+    `values`, and `values` raises `error` when it is set."""
 
     def __init__(self, *values: HealthValue, history: HealthSyncHistory | None = None) -> None:
         self.rows = list(values)
         self.last = history or HealthSyncHistory()
         self.reads = 0
+        self.error: Exception | None = None
 
     def values(self, start: date, end: date) -> list[HealthValue]:
         self.reads += 1
+        if self.error is not None:
+            raise self.error
         return [value for value in self.rows if start <= value.day <= end]
 
     def history(self) -> HealthSyncHistory:
