@@ -1191,12 +1191,17 @@ class PlanBuild:
 
 
 class RebuildOutcome(StrEnum):
-    """What a change to the weekly volume target did to the active maintenance plan."""
+    """What a change to the weekly volume target or the weekly template did to the active
+    plan."""
 
     STARTED = "started"
-    """A build of the weeks that have not started began. Its plan waits for approval."""
+    """A build of the weeks that have not started, or a replan from today, began. Its plan waits
+    for approval."""
     UNCHANGED = "unchanged"
     NO_MAINTENANCE_PLAN = "no_maintenance_plan"
+    NO_PLAN = "no_plan"
+    RECOVERY = "recovery"
+    """A recovery block is active: the maintenance plan after it follows the new template."""
     PLAN_PENDING = "plan_pending"
     BUILD_RUNNING = "build_running"
 
@@ -1206,6 +1211,15 @@ class TargetChange:
     """A saved weekly volume target in meters, and the build that it started, if one."""
 
     weekly_target_m: float
+    outcome: RebuildOutcome
+    build: PlanBuild | None = None
+
+
+@dataclass(frozen=True)
+class TemplateChange:
+    """A saved weekly template, and the replan that it started, if one."""
+
+    template: WeeklyTemplate
     outcome: RebuildOutcome
     build: PlanBuild | None = None
 

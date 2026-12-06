@@ -16,6 +16,7 @@ from run_app.errors import (
     InvalidEventError,
     InvalidProposalError,
     InvalidTargetError,
+    InvalidWeeklyTemplateError,
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
@@ -64,11 +65,12 @@ from run_app.models import (
     RunType,
     SessionState,
     Side,
+    TemplateChange,
     TuneUpRace,
     Weekday,
     WeightUnit,
 )
-from run_app.plan import MAX_TARGET_M, maintenance_weeks, week_of
+from run_app.plan import MAX_TARGET_M, maintenance_weeks, split_on, week_of
 from run_app.sick import RAMP_RUN, ramp_changes
 from tests.fakes import (
     FakeActivityLookup,
@@ -981,6 +983,91 @@ def _event_plan_setup(*answers: Proposal | Exception) -> Setup:
     setup.manager.reject(2)
     setup.plans.plans[0] = replace(setup.plans.plans[0], baseline_weekly_m=24 * MILE_M)
     return setup
+
+
+def _rest(base: Plan, first_day: date) -> Proposal:
+    """The base plan's own weeks and sessions from the first day of a replan, as its answer."""
+    return split_on(base, first_day)[1]
+
+
+def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
+    setup = _event_plan_setup(_rest(_plan(1, PlanState.ACTIVE), day(1, 3)))
+    base = setup.plans.active()
+    assert base is not None
+    setup.today = day(1, 3)
+    longer = replace(TEMPLATE, max_session_min=90)
+
+    assert setup.manager.change_template(TEMPLATE).outcome is RebuildOutcome.UNCHANGED
+    change = setup.manager.change_template(longer)
+
+    assert (change.template, change.outcome) == (longer, RebuildOutcome.STARTED)
+    assert setup.settings.template == longer
+    assert change.build is not None
+    assert (change.build.reason, change.build.replan_from) == (BuildReason.TEMPLATE, day(1, 3))
+    setup.manager.run(change.build.id)
+    [request] = setup.proposer.requests
+    assert (request.first_week, request.first_day, request.template) == (1, day(1, 3), longer)
+    assert request.kept is not None
+    assert {s.on for s in request.kept.sessions} == {day(1, 1), day(1, 2)}
+    assert setup.manager.change_template(TEMPLATE).outcome is RebuildOutcome.PLAN_PENDING
+    setup.manager.change_template(longer)
+    pending = setup.plans.pending()
+    assert pending is not None
+    # Thursday's run is done by the time of approval: it stays, and the replan gives Friday on.
+    sessions = tuple(
+        replace(s, activity=a_run(1, 30)) if s.on == day(1, 3) else s for s in base.sessions
+    )
+    setup.plans.plans[0] = replace(base, sessions=sessions)
+    active = setup.manager.approve(pending.id)
+    assert active.state is PlanState.ACTIVE
+    assert next(s for s in active.sessions if s.on == day(1, 3)).activity is not None
+    assert len(active.sessions) == len(base.sessions)
+
+
+def test_a_replan_is_out_of_date_once_another_plan_is_active() -> None:
+    setup = _event_plan_setup(_rest(_plan(1, PlanState.ACTIVE), day(1, 3)))
+    base = setup.plans.active()
+    assert base is not None
+    setup.today = day(1, 3)
+    change = setup.manager.change_template(replace(TEMPLATE, max_session_min=90))
+    assert change.build is not None
+    setup.manager.run(change.build.id)
+    pending = setup.plans.pending()
+    assert pending is not None
+    setup.plans.plans[0] = replace(base, id=99)
+
+    with pytest.raises(MissingPlanInputError, match="out of date"):
+        setup.manager.approve(pending.id)
+
+
+def test_a_new_weekly_template_replans_the_maintenance_plan_and_needs_3_run_days() -> None:
+    base = _maintenance_plan(1)
+    setup = Setup(_rest(base, day(2, 2)))
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.plans.plans = [base]
+    setup.today = day(2, 2)
+    two_days = replace(MAINTENANCE_TEMPLATE, run_days=frozenset({Weekday.TUESDAY, Weekday.SUNDAY}))
+
+    with pytest.raises(InvalidWeeklyTemplateError, match="at least 3 run days"):
+        setup.manager.change_template(two_days)
+    assert setup.settings.template == MAINTENANCE_TEMPLATE
+    change = setup.manager.change_template(replace(MAINTENANCE_TEMPLATE, max_session_min=90))
+    assert change.build is not None
+    assert (change.build.kind, change.build.replan_from) == (PlanKind.MAINTENANCE, day(2, 2))
+    setup.manager.run(change.build.id)
+    pending = setup.plans.pending()
+    assert pending is not None
+    assert pending.weeks == base.weeks
+    assert setup.manager.approve(pending.id).weeks == base.weeks
+
+
+def test_a_new_weekly_template_with_no_plan_to_replan_only_saves() -> None:
+    setup = Setup()
+    setup.plans.plans = []
+    longer = replace(TEMPLATE, max_session_min=90)
+
+    assert setup.manager.change_template(longer) == TemplateChange(longer, RebuildOutcome.NO_PLAN)
+    assert setup.settings.template == longer
 
 
 def test_a_change_to_the_tune_up_races_rebuilds_the_event_plan() -> None:

@@ -114,7 +114,7 @@ The relation between one activity and the session that it completes. An activity
 
 ## Weekly template
 
-Your normal week: the days that you run, the long run day, the lifting days, the maximum session length and the maximum long run length. The long run may last up to the maximum long run length. Every other session may last up to the maximum session length.
+Your normal week: the days that you run, the long run day, the lifting days, the maximum session length and the maximum long run length. The long run may last up to the maximum long run length. Every other session may last up to the maximum session length. A new weekly template replans the active plan.
 
 ## Disruption
 
@@ -144,7 +144,13 @@ A rule in code that every plan and every proposal must pass.
 
 ## Plan build
 
-Claude returns a proposal and the guardrails check it, 3 tries at most. The new plan then waits for your approval.
+Claude returns a proposal and the guardrails check it, 3 tries at most. The new plan then waits for your approval. Each plan build keeps why it started: a new event, a change to the event, its tune-up races or the weekly volume target, a new weekly template, and others.
+
+## Replan
+
+A plan build of the active plan from today, or from tomorrow when a session of today is done or linked. The days before it keep their sessions. A rebuild, by contrast, keeps every week that has started.
+
+_Avoid:_ regenerate.
 
 ## Pace zone
 
