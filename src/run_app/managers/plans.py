@@ -761,6 +761,29 @@ def ruled(
     return apply_niggles(apply_rules(proposal, disruptions, zones, unit), niggles, zones, unit)
 
 
+def plan_context(
+    settings: SettingsSource,
+    plan: Plan,
+    zones: PaceZones,
+    source: DisruptionSource,
+    disruptions: Sequence[Disruption] | None = None,
+) -> GuardrailContext:
+    """The context of every check of a change to the active plan, with the hard inputs of
+    `source`: its disruptions (or the snapshot `disruptions` of them) and its open niggles. The
+    adjustments and the suggestions read it alike."""
+    return guardrail_context(
+        settings,
+        plan.event,
+        plan.starts_on,
+        plan.baseline_weekly_m,
+        zones,
+        weekly_target_m=plan.weekly_target_m,
+        detail_through=plan.detail_through,
+        disruptions=source.disruptions() if disruptions is None else disruptions,
+        niggles=source.niggles(),
+    )
+
+
 def home_exercises(settings: SettingsSource) -> tuple[Exercise, ...]:
     """The approved exercises that the home gym gear allows."""
     return tuple(c.exercise for c in settings.exercise_list() if c.approved)
