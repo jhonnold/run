@@ -273,10 +273,11 @@ def parse_proposal(  # noqa: PLR0913 - the answer, the plan's values and its wee
     first_week: int = 1,
     *,
     last_week: int = DETAIL_WEEKS,
+    first_day: date | None = None,
 ) -> Proposal:
     """Turn Claude's answer into a proposal in meters and kilograms, with dates and pace zones
     from code. A rebuild has no week before `first_week`, and no session after `last_week`, the
-    end of the detail window."""
+    end of the detail window. A replan has no session before its first day, `first_day`."""
     try:
         body = ProposalBody.model_validate(data)
     except ValidationError as error:
@@ -287,6 +288,7 @@ def parse_proposal(  # noqa: PLR0913 - the answer, the plan's values and its wee
     if any(item.week > last_week for item in (*body.sessions, *body.lifts)):
         msg = f"Only weeks to week {last_week} have sessions: give none after it."
         raise InvalidProposalError(msg)
+    _check_first_day(body.sessions, body.lifts, starts_on, first_day)
     meters = meters_per(unit)
     weeks = tuple(
         SkeletonWeek(
@@ -315,10 +317,28 @@ def parse_maintenance(data: object, request: ProposalRequest) -> Proposal:
     if any(item.week < first for item in (*body.sessions, *body.lifts)):
         msg = f"Weeks before week {first} have started: give weeks {first} to {MAINTENANCE_WEEKS}."
         raise InvalidProposalError(msg)
+    _check_first_day(body.sessions, body.lifts, request.starts_on, request.first_day)
     sessions = _runs(body.sessions, request.starts_on, request.unit)
     lifts = _lifts(body.lifts, request.starts_on, request.weight)
     numbers = range(first, MAINTENANCE_WEEKS + 1)
     return Proposal(maintenance_weeks(request.starts_on, numbers, sessions, lifts), sessions, lifts)
+
+
+def _check_first_day(
+    sessions: Sequence[SessionBody],
+    lifts: Sequence[LiftBody],
+    starts_on: date,
+    first_day: date | None,
+) -> None:
+    """Refuse a session or lift of a replan before its first day: those days stay as they are."""
+    if first_day is None:
+        return
+    if any(_on(starts_on, item.week, item.weekday) < first_day for item in (*sessions, *lifts)):
+        msg = (
+            f"The days before {first_day.strftime('%A')} {first_day} stay as they are: give "
+            "sessions from that day on."
+        )
+        raise InvalidProposalError(msg)
 
 
 def _runs(
@@ -614,6 +634,35 @@ def _kept_weeks(request: ProposalRequest) -> str:
     return f"\nThe weeks before week {request.first_week} have started and stay: {weeks}."
 
 
+def _kept_days(request: ProposalRequest) -> str:
+    """The sessions of the week of a replan's first day that stay, before that day. None with
+    no replan."""
+    first = request.first_day
+    if first is None:
+        return ""
+    week = week_of(request.starts_on, first)
+    kept = request.kept or Proposal((), ())
+    unit = request.unit
+
+    def day(on: date) -> str:
+        return f"{on.strftime('%A')} {on}"
+
+    items = [
+        (s.on, f"{day(s.on)}: {s.run_type} run {distance_text(s.distance_m, unit)} ({s.state})")
+        for s in kept.sessions
+        if week_of(request.starts_on, s.on) == week
+    ] + [
+        (lift.on, f"{day(lift.on)}: lifting session ({lift.state})")
+        for lift in kept.lifts
+        if week_of(request.starts_on, lift.on) == week
+    ]
+    listed = "; ".join(text for _, text in sorted(items)) or "none"
+    return f"""
+This is a replan from {day(first)}. The sessions of week {week} before that day stay, and \
+count in its volume and long run: {listed}. Give the row of week {week} with them, and no session \
+or lifting session before {first}."""
+
+
 def _event_prompt(request: ProposalRequest, event: Event) -> str:
     unit, baseline, first = request.unit, request.baseline.weekly_distance_m, request.first_week
     # Week 1 between the start volume and the weekly increase over the baseline, as the rules say.
@@ -634,7 +683,7 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
 {taper_weeks(event.distance_m)} weeks taper.
-{_runner(request)}{start}{_tune_ups(request, event)}
+{_runner(request)}{start}{_kept_days(request)}{_tune_ups(request, event)}
 If the exercise list is empty or there are no lifting days, give no lifting sessions and \
 lift_sets 0.
 Give the skeleton for weeks {first} to {request.weeks} and {sessions}."""
@@ -676,7 +725,7 @@ def _maintenance_prompt(request: ProposalRequest) -> str:
 Weekly volume target: {target} per week.
 {_runner(request)}
 If the exercise list is empty or there are no lifting days, give no lifting sessions.{kept}\
-{_aims(request)}
+{_kept_days(request)}{_aims(request)}
 Give sessions for weeks {first} to {last} only."""
 
 

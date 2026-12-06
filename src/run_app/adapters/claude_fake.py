@@ -125,7 +125,7 @@ class GeneratedProposer:
         event = request.event
         first = self._retry and request.previous is None and not request.failures
         if event is None:
-            return _maintenance(request, broken=first)
+            return _replanned(request, _maintenance(request, broken=first))
         last = window_end(event, request.detail_through)
         broken = max(last, request.weeks // 2) + 1 if first else None
         weeks = _weeks(request, event, broken)
@@ -156,10 +156,13 @@ class GeneratedProposer:
         def open_week(on: date) -> bool:
             return week_of(request.starts_on, on) >= first
 
-        return Proposal(
-            tuple(week for week in weeks if week.number >= first),
-            tuple(s for s in sessions if open_week(s.on)),
-            tuple(lift for lift in detail if open_week(lift.on)),
+        return _replanned(
+            request,
+            Proposal(
+                tuple(week for week in weeks if week.number >= first),
+                tuple(s for s in sessions if open_week(s.on)),
+                tuple(lift for lift in detail if open_week(lift.on)),
+            ),
         )
 
     def propose_lift(self, request: LiftRequest) -> LiftingSession:
@@ -397,6 +400,43 @@ def _trigger_name(trigger: Trigger | None) -> str:
         TriggerKind.NIGGLE: "new niggle",
     }
     return names[trigger.kind]
+
+
+def _replanned(request: ProposalRequest, proposal: Proposal) -> Proposal:
+    """A replan gives no session before its first day. The row of that day's week counts the
+    kept sessions in place of the ones that it drops: their volume, their long run and the sets
+    of their lifts."""
+    first = request.first_day
+    if first is None:
+        return proposal
+    number = week_of(request.starts_on, first)
+    kept = request.kept or Proposal((), ())
+
+    def own(on: date) -> bool:
+        return week_of(request.starts_on, on) == number
+
+    dropped = [s for s in proposal.sessions if s.on < first]
+    held = [s for s in kept.sessions if own(s.on)]
+    sets = sum(e.sets for lift in proposal.lifts if lift.on < first for e in lift.exercises)
+    kept_sets = sum(e.sets for lift in kept.lifts if own(lift.on) for e in lift.exercises)
+    longs = [s.distance_m for s in held if s.run_type == RunType.LONG]
+
+    def row(week: SkeletonWeek) -> SkeletonWeek:
+        if week.number != number:
+            return week
+        volume = sum(s.distance_m for s in held) - sum(s.distance_m for s in dropped)
+        return replace(
+            week,
+            volume_m=week.volume_m + volume,
+            long_run_m=longs[0] if longs else week.long_run_m,
+            lift_sets=week.lift_sets - sets + kept_sets,
+        )
+
+    return Proposal(
+        tuple(map(row, proposal.weeks)),
+        tuple(s for s in proposal.sessions if s.on >= first),
+        tuple(lift for lift in proposal.lifts if lift.on >= first),
+    )
 
 
 def _meters(

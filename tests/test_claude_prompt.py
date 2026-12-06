@@ -278,6 +278,13 @@ def test_a_rebuild_answer_has_no_week_that_has_started() -> None:
     ):
         with pytest.raises(InvalidProposalError):
             parse_proposal(data, STARTS_ON, MILES, LB, first_week=3)
+    # A replan from Tuesday of week 1 takes Tuesday on: no lift on Monday, no run before Tuesday.
+    replan = {"weeks": [WEEK], "sessions": [SESSION], "lifts": []}
+    assert len(parse_proposal(replan, STARTS_ON, MILES, LB, first_day=day(1, 1)).sessions) == 1
+    with pytest.raises(InvalidProposalError, match="stay as they are"):
+        parse_proposal({**replan, "lifts": [LIFT]}, STARTS_ON, MILES, LB, first_day=day(1, 1))
+    with pytest.raises(InvalidProposalError, match="stay as they are"):
+        parse_proposal(replan, STARTS_ON, MILES, LB, first_day=day(1, 2))
 
 
 def test_a_proposal_turns_back_into_the_answer() -> None:
@@ -333,6 +340,21 @@ def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
         "own on the day of a tune-up race and no hard run in the 1 day before it."
     ) in with_races
     assert "Give the skeleton for weeks 1 to 16 and sessions for weeks 1 to 2 only." in prompt
+
+
+def test_a_replan_prompt_lists_the_kept_days_of_its_week() -> None:
+    plan = design_plan()
+    kept = Proposal((), tuple(s for s in plan.sessions if s.on < day(1, 3)), plan.lifts[:1])
+    prompt = user_prompt(replace(_request(), first_day=day(1, 3), kept=kept))
+
+    assert (
+        "This is a replan from Thursday 2026-12-10. The sessions of week 1 before that day stay, "
+        "and count in its volume and long run: Monday 2026-12-07: lifting session (planned); "
+        "Tuesday 2026-12-08: easy run 5.0 mi (planned); Wednesday 2026-12-09: threshold run "
+        "5.0 mi (planned). Give the row of week 1 with them, and no session or lifting session "
+        "before 2026-12-10."
+    ) in prompt
+    assert "This is a replan" not in user_prompt(_request())
 
 
 def test_a_rebuild_prompt_lists_the_weeks_that_have_started() -> None:
