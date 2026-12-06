@@ -4,19 +4,22 @@ import type { ReactElement } from "react";
 import type { Niggle } from "../api";
 import { useSick } from "../sick";
 
-/** Every niggle, newest first, read again after each entry is saved. Null while it loads or
- * when it fails to load. */
-export function useNiggles(): Niggle[] | null {
+const asError = (failure: unknown): Error =>
+  failure instanceof Error ? failure : new Error("Unknown error.");
+
+/** Every niggle, newest first, read again after each entry is saved. Null while it loads, and
+ * the error when it fails to load. */
+export function useNiggles(): Niggle[] | Error | null {
   const { niggles, version } = useSick();
-  const [list, setList] = useState<Niggle[] | null>(null);
+  const [list, setList] = useState<Niggle[] | Error | null>(null);
   useEffect(() => {
     let active = true;
     niggles.list().then(
       (loaded) => {
         if (active) setList(loaded.niggles);
       },
-      () => {
-        if (active) setList(null);
+      (failure: unknown) => {
+        if (active) setList(asError(failure));
       },
     );
     return () => {
@@ -31,9 +34,18 @@ export function useNiggles(): Niggle[] | null {
 export function NiggleCards({
   niggles,
 }: {
-  niggles: Niggle[] | null;
+  niggles: Niggle[] | Error | null;
 }): ReactElement | null {
   const { open } = useSick();
+  if (niggles instanceof Error) {
+    return (
+      <section className="card" aria-label="Niggles">
+        <p role="alert" className="form-error">
+          {niggles.message}
+        </p>
+      </section>
+    );
+  }
   const opened = (niggles ?? []).filter((n) => n.resolvedOn === null);
   if (opened.length === 0) return null;
   return (

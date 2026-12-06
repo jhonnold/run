@@ -12438,6 +12438,33 @@ describe("Sick pages", () => {
     expect(within(week2).queryByText("Ramp")).toBeNull();
   });
 
+  it("marks only the run that the ramp eased in Today's week strip", async () => {
+    const plans = changeRuns(PLAN_PLANS, {
+      "2026-12-02": { id: 21 },
+      "2026-12-05": { id: 22 },
+    });
+    const last = {
+      ...SICK,
+      startsOn: "2026-11-30",
+      endsOn: "2026-12-01",
+      eased: [21],
+    };
+    renderAt("/", {
+      plans: plansWith(plans),
+      sick: {
+        ...sickWith(),
+        current: () =>
+          Promise.resolve({ open: null, last, limits: SICK_LIMITS }),
+      },
+      now: WEDNESDAY,
+    });
+
+    const strip = await screen.findByRole("region", { name: "This week" });
+    await waitFor(() => {
+      expect(within(strip).getAllByText("Ramp")).toHaveLength(1);
+    });
+  });
+
   it("logs sick from the Disruptions page, and the list reads again", async () => {
     const list = vi.fn(() =>
       Promise.resolve({ disruptions: [], limits: DISRUPTION_LIMITS }),
@@ -12656,6 +12683,60 @@ describe("Niggle entry", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
+  it("clears a refused preview when the body part or side changes", async () => {
+    const sentence = "Your left Achilles niggle is open since Nov 25.";
+    renderNiggle(
+      { niggle: null },
+      nigglesWith([], {
+        preview: (draft) =>
+          draft.bodyPart === "achilles"
+            ? Promise.reject(new NiggleError(sentence))
+            : Promise.resolve({
+                limits: linesOf(draft),
+                changes: [],
+                kept: [],
+                empty: true,
+              }),
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+
+    fireEvent.change(screen.getByLabelText("Body part"), {
+      target: { value: "knee" },
+    });
+
+    await screen.findByRole("list", { name: "Limits" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reads the severity, the severe threshold and the start dates from the backend", async () => {
+    renderNiggle(
+      { niggle: null },
+      nigglesWith([], {
+        list: () =>
+          Promise.resolve({
+            niggles: [],
+            limits: {
+              ...NIGGLE_LIMITS,
+              severityMax: 8,
+              hardSeverity: 5,
+              backdateDays: 14,
+            },
+          }),
+      }),
+    );
+
+    const severity = await screen.findByLabelText("Severity: 3 of 8");
+    expect(severity).toHaveAttribute("max", "8");
+    expect(screen.getByText("Severe from 5: no hard session.")).toBeVisible();
+    const first = new Date(NOW);
+    first.setDate(first.getDate() - 14);
+    expect(screen.getByLabelText("Since")).toHaveAttribute(
+      "min",
+      isoDate(first),
+    );
+  });
+
   it("marks a niggle resolved after saying what that means", async () => {
     const resolve = vi.fn(() =>
       Promise.resolve({ ...LEFT_ACHILLES, resolvedOn: isoDate(NOW) }),
@@ -12766,6 +12847,40 @@ describe("Niggles on the Disruptions page", () => {
     expect(screen.getByRole("region", { name: "History" })).toHaveTextContent(
       "Left Achilles, 7 of 10",
     );
+  });
+
+  it("says that deleted sessions come back with the limits of an open niggle", async () => {
+    renderAt("/disruptions", {
+      niggles: nigglesWith([open]),
+      disruptions: disruptionsWith([TRAVEL]),
+    });
+    await screen.findByRole("region", { name: "Left Achilles niggle" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Delete this disruption?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Sessions come back with the limits of your open niggle.",
+    );
+  });
+
+  it("shows why the niggles did not load, not that nothing is upcoming", async () => {
+    renderAt("/disruptions", {
+      niggles: nigglesWith([], {
+        list: () => Promise.reject(new NiggleError("The database is busy.")),
+      }),
+      disruptions: disruptionsWith([]),
+    });
+
+    const card = await screen.findByRole("region", { name: "Niggles" });
+    expect(within(card).getByRole("alert")).toHaveTextContent(
+      "The database is busy.",
+    );
+    expect(
+      screen.queryByText("No disruption is active or upcoming."),
+    ).toBeNull();
   });
 
   it("logs a niggle from the Disruptions page and from the phone menu", async () => {

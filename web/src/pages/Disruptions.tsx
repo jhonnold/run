@@ -285,7 +285,9 @@ export function Disruptions({
   const today = isoDate(useSync().now);
   const { refresh } = useWaiting();
   const { sick, version: sickVersion, open: openEntry } = useSick();
-  const niggles = useNiggles();
+  const read = useNiggles();
+  const niggles = read instanceof Error ? null : read;
+  const niggleOpen = (niggles ?? []).some((n) => n.resolvedOn === null);
   const [state, setState] = useState<State>({ kind: "loading" });
   const [version, setVersion] = useState(0);
   const [params, setParams] = useSearchParams();
@@ -408,7 +410,7 @@ export function Disruptions({
           {/* Other hard inputs (a sick entry, a niggle) put their cards first in this row. */}
           <div className="disruption-cards">
             <SickCard />
-            <NiggleCards niggles={niggles} />
+            <NiggleCards niggles={read} />
             {open.map((d) => (
               <DisruptionCard
                 key={d.id}
@@ -444,7 +446,8 @@ export function Disruptions({
             ))}
             {open.length === 0 &&
               (sick?.open ?? null) === null &&
-              !(niggles ?? []).some((n) => n.resolvedOn === null) && (
+              !niggleOpen &&
+              !(read instanceof Error) && (
                 <section className="card" aria-label="Upcoming disruption">
                   <span className="label">Upcoming</span>
                   <p className="muted">No disruption is active or upcoming.</p>
@@ -497,6 +500,7 @@ export function Disruptions({
             <DeleteDisruptionDialog
               client={client}
               disruption={changing.disruption}
+              niggleOpen={niggleOpen}
               onClose={() => {
                 setChanging(null);
               }}

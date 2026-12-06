@@ -309,6 +309,8 @@ function PreviewLines({
 interface DeleteDisruptionDialogProps {
   client: DisruptionsClient;
   disruption: Disruption;
+  /** An open niggle limits the sessions that come back. */
+  niggleOpen?: boolean;
   onClose: () => void;
   onDeleted: (deleted: DeletedDisruption) => void;
 }
@@ -317,6 +319,7 @@ interface DeleteDisruptionDialogProps {
 export function DeleteDisruptionDialog({
   client,
   disruption,
+  niggleOpen = false,
   onClose,
   onDeleted,
 }: DeleteDisruptionDialogProps): ReactElement {
@@ -341,8 +344,11 @@ export function DeleteDisruptionDialog({
         {day(disruption.endsOn ?? disruption.startsOn)}
       </p>
       <p>
-        The sessions in the range come back as they were. Claude&apos;s approved
-        changes near it stay; undo them from the adjustment log.
+        {niggleOpen
+          ? "Sessions come back with the limits of your open niggle."
+          : "The sessions in the range come back as they were."}{" "}
+        Claude&apos;s approved changes near it stay; undo them from the
+        adjustment log.
       </p>
       {error !== null && (
         <p role="alert" className="form-error">
