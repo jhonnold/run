@@ -22,8 +22,8 @@ from run_app.managers.plans import (
     PaceZoneSource,
     SettingsSource,
     gear_names,
-    guardrail_context,
     home_exercises,
+    stored_context,
 )
 from run_app.models import (
     EquipmentProfile,
@@ -225,14 +225,10 @@ class LiftManager:
             msg = "Log a race or time trial first. Your pace zones come from it."
             raise MissingPlanInputError(msg)
         settings = self._settings
-        context = guardrail_context(
+        context = stored_context(
             settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
+            plan,
             zones,
-            weekly_target_m=plan.weekly_target_m,
-            detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions(),
             niggles=self._disruptions.niggles(),
         )
