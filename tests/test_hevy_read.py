@@ -20,6 +20,7 @@ from run_app.errors import (
 from run_app.hevy import DeletedWorkout, HevyWorkout, StoredHevyKey, WorkoutRead
 from run_app.managers.hevy_workouts import (
     BACKFILL,
+    EVENT_ORDER,
     MAX_READ_PAGES,
     OVERLAP,
     TOO_MANY_WORKOUTS,
@@ -124,7 +125,7 @@ def _history(count: int) -> list[HevyWorkout]:
 
 
 def test_a_read_over_the_page_cap_stores_the_oldest_pages_and_moves_the_cursor_past_them(
-    reader: _Reader,
+    reader: _Reader, caplog: pytest.LogCaptureFixture
 ) -> None:
     history = _history(MAX_READ_PAGES + 1)
     reader.hevy.known_events = [*history]
@@ -137,11 +138,17 @@ def test_a_read_over_the_page_cap_stores_the_oldest_pages_and_moves_the_cursor_p
     assert reader.store.saved == [w.id for w in oldest]
     since = oldest[0].updated_at - timedelta(seconds=1)
     assert reader.store.read_state() == WorkoutRead(since, NOW, TOO_MANY_WORKOUTS)
-    # Events that come oldest first, against the assumption, never move the cursor.
+    # Events that come oldest first, against the assumption, never move the cursor: the read
+    # says so, stores no workout and logs one warning.
     reader.store.save_read(WorkoutRead())
     reader.hevy.known_events = [*reversed(history)]
-    reader.manager.read()
-    assert reader.store.read_state() == WorkoutRead(None, NOW, TOO_MANY_WORKOUTS)
+    with caplog.at_level(logging.DEBUG):
+        reader.manager.read()
+    assert reader.store.read_state() == WorkoutRead(None, NOW, EVENT_ORDER)
+    assert reader.store.saved == [w.id for w in oldest]
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    assert KEY.api_key not in caplog.text
+    assert "w0" not in caplog.text
 
 
 def test_a_long_history_is_read_in_full_over_runs_and_an_error_keeps_the_progress(

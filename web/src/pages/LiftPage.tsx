@@ -65,7 +65,8 @@ interface Linking {
   sessionId: number | null;
 }
 
-/** What recorded the session: the Hevy workout, the Garmin strength activity, the hand mark. */
+/** What recorded the session: the Hevy workout, the Garmin strength activity, the hand mark.
+ * Then the Hevy workouts of its week with no link, each to link here by hand. */
 function RecordedBy({
   review,
   onLink,
@@ -73,7 +74,7 @@ function RecordedBy({
   review: LiftReview;
   onLink: (linking: Linking) => void;
 }): ReactElement {
-  const { workout, garminId, garminDurationS, markedAt } = review;
+  const { workout, garminId, garminDurationS, markedAt, unlinked } = review;
   const empty = workout === null && garminId === null && markedAt === null;
   return (
     <section aria-label="Recorded by" className="card linked-session">
@@ -118,6 +119,31 @@ function RecordedBy({
           </li>
         )}
       </ul>
+      {unlinked.length > 0 && (
+        <>
+          <h3 className="label">Hevy workouts of this week with no link</h3>
+          <ul className="lift-sources">
+            {unlinked.map((other) => (
+              <li key={other.id}>
+                <b>{other.title}</b>
+                <span className="muted">
+                  {formatDateClock(other.startedAt)} ·{" "}
+                  {minutesBetween(other.startedAt, other.endedAt)} min
+                </span>
+                <button
+                  type="button"
+                  className="button lift-sources__button"
+                  onClick={() => {
+                    onLink({ workout: other, sessionId: review.sessionId });
+                  }}
+                >
+                  Link here
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

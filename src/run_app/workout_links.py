@@ -117,7 +117,7 @@ def link_workouts(  # noqa: PLR0913 - the plan's first day and the time zone are
         for i, lift in enumerate(lifts)
         if lift.on == local_date(w, tz)
     )
-    for pairs in (sorted(by_routine), by_hand, by_date):
+    for pairs in (by_hand, sorted(by_routine), by_date):
         for _, _, workout_id, *_, i in pairs:
             if i not in links and workout_id not in taken:
                 links[i] = (workout_id, False)
@@ -137,6 +137,25 @@ def held_by_hand(lifts: Sequence[LiftingSession], workout: HevyWorkout) -> Lifti
     workout: the session the workout records."""
     return next(
         (s for s in lifts if s.manual_link and s.activity and _overlap(s.activity, workout)), None
+    )
+
+
+def held_by_workout(
+    lifts: Sequence[LiftingSession], activity: Activity, workouts: Sequence[HevyWorkout]
+) -> LiftingSession | None:
+    """The lift with the Hevy workout that the runner linked by hand at the time of the strength
+    activity: the session the activity records."""
+    by_id = {w.id: w for w in workouts}
+    return next(
+        (
+            s
+            for s in lifts
+            if activity.type is ActivityType.STRENGTH
+            and s.hevy_manual_link
+            and (w := by_id.get(s.hevy_workout_id or ""))
+            and _overlap(activity, w)
+        ),
+        None,
     )
 
 

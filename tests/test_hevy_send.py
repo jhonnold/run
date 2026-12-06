@@ -596,6 +596,35 @@ def test_hevy_out_of_reach_ends_the_retitles_and_each_one_left_waits(
     }
 
 
+class _FirstUpdateFails(FakeHevyClient):
+    """Hevy that answers the first routine update with a server error."""
+
+    def update_routine(self, api_key: str, routine_id: str, draft: RoutineDraft) -> None:
+        first = all(name != "update_routine" for name, _ in self.calls)
+        super().update_routine(api_key, routine_id, draft)
+        if first:
+            raise HevyUnavailableError
+
+
+def test_a_server_error_fails_only_its_retitle_and_the_next_routine_is_still_removed(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    once = _FirstUpdateFails()
+    once.known_folders, once.known_templates = hevy.known_folders, hevy.known_templates
+    manager = manager_with(migrated_engine, once, FakeClock())
+    manager.send()
+    approved(migrated_engine, LIFTS[:2])
+    manager.send()
+
+    assert [args[1] for name, args in once.calls if name == "update_routine"] == ["r2", "r3"]
+    routines = store.routines()
+    assert [(routines[s].state, routines[s].error) for s in FUTURE[1:]] == [
+        (RoutineState.REMOVED, UNREACHABLE),
+        (RoutineState.REMOVED, None),
+    ]
+
+
 def test_a_past_routine_and_a_kept_lift_are_not_removed(
     migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
 ) -> None:

@@ -41,7 +41,9 @@ from run_app.managers.adjustments import RESTARTED
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
+from run_app.managers.poller import TickLinker
 from run_app.managers.settings import SettingsManager
+from run_app.managers.sync import SyncManager
 from run_app.models import (
     AdjustmentStatus,
     BaselineCorrections,
@@ -798,13 +800,13 @@ def test_the_app_links_at_startup_so_past_sessions_are_missed(
     assert states() == {"missed"}
 
 
-@pytest.mark.parametrize("tick", ["startup", "each minute"])
+@pytest.mark.parametrize("tick", ["startup", "each minute", "hevy read", "garmin sync"])
 def test_the_app_skips_the_days_of_an_open_sick_entry_at_startup_before_it_links(
     migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch, tick: str
 ) -> None:
     """A plan from the Monday a week before the real today's, and a sick entry from 2 days
-    ago with no skip yet, as after downtime. Each minute: the startup link does nothing, and
-    the test runs the tick that the job would run a minute later."""
+    ago with no skip yet, as after downtime. Otherwise the startup link does nothing, and the
+    test runs the tick of the job a minute later, of the Hevy read, or the Garmin sync's skip."""
     today = date.today()  # noqa: DTZ011 - the app's local today
     monday = today - timedelta(days=today.weekday() + 7)
     shift = monday - STARTS_ON
@@ -820,20 +822,40 @@ def test_the_app_skips_the_days_of_an_open_sick_entry_at_startup_before_it_links
     entry = Disruption(today - timedelta(days=2), None, DisruptionMode.SICK)
     SqlSickStore(migrated_engine).start_sick(entry, None, (), "", today=today, at=NOW)
     monkeypatch.setenv("RUN_LINK_JOB", "1")
-    ticks: list[Callable[[], None]] = []
+    ticks: list[Callable[[], object]] = []
 
     def no_link(link: Callable[[], None]) -> None:
         del link
 
     async def first_tick(link: Callable[[], None]) -> None:
-        ticks.append(link)
+        if tick == "each minute":
+            ticks.append(link)
 
-    if tick == "each minute":
+    class HevyReadTick(TickLinker):
+        def __init__(self, skip: Callable[[], None], link: Callable[[], None]) -> None:
+            super().__init__(skip, link)
+            ticks.append(self.link)
+
+    def garmin_sync[**P](make: Callable[P, SyncManager]) -> Callable[P, SyncManager]:
+        def made(*args: P.args, **kwargs: P.kwargs) -> SyncManager:
+            skip = kwargs["skip"]
+            assert callable(skip)
+            ticks.append(skip)
+            return make(*args, **kwargs)
+
+        return made
+
+    sync = garmin_sync(SyncManager)
+    if tick != "startup":
         monkeypatch.setattr("run_app.app.link_once", no_link)
         monkeypatch.setattr("run_app.app.link_sessions", first_tick)
+    jobs = {"hevy read": ("TickLinker", HevyReadTick), "garmin sync": ("SyncManager", sync)}
+    if tick in jobs:
+        monkeypatch.setattr(f"run_app.app.{jobs[tick][0]}", jobs[tick][1])
 
-    with TestClient(build_app()) as client:
-        for later in ticks:
+    app = build_app()
+    with TestClient(app) as client:
+        for later in (*ticks, app.state.link_manager.link):  # then a link alone
             later()
         active = client.get("/api/plans").json()["active"]
 
