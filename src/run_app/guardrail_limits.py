@@ -1,6 +1,8 @@
 """The values of the guardrails, and the limits of a disruption. The Plan page shows them and the
 prompt quotes them."""
 
+from run_app.models import BodyPart, ExerciseKey
+
 TOLERANCE = 0.005
 """Every limit allows this share more, so that the rounding of meters cannot tip a plan over."""
 
@@ -81,6 +83,94 @@ SICK_RAMP_DAYS = 7
 SICK_RAMP_SHARE = 0.7
 """The runs of the ramp add up to at most this share of the volume of the week before the sick
 entry."""
+
+NIGGLE_SEVERITY_MAX = 10
+"""The severity of a niggle runs from 1 to this."""
+
+NIGGLE_HARD_SEVERITY = 6
+"""From this severity, an open niggle allows no hard session, and each run lasts at most
+`NIGGLE_SEVERE_RUN_MAX_MIN`."""
+
+NIGGLE_LONG_RUN_MAX_MIN = 75
+"""While a niggle is open, a long run lasts at most this many minutes at the slow end of the easy
+zone."""
+
+NIGGLE_SEVERE_RUN_MAX_MIN = 45
+"""From `NIGGLE_HARD_SEVERITY`, each run lasts at most this many minutes at the slow end of the
+easy zone."""
+
+NIGGLE_WORDS = ("hill", "stride")
+"""While a niggle is open, no run holds these words in its description: no hills and no strides.
+"Hills", "uphill", "downhill" and "strides" match too."""
+
+NIGGLE_BACKDATE_DAYS = 28
+"""A niggle starts today or at most this many days before."""
+
+_LOWER_LEG = frozenset(
+    {
+        ExerciseKey.BOX_JUMP,
+        ExerciseKey.SINGLE_LEG_CALF_RAISE,
+        ExerciseKey.STEP_UP,
+        ExerciseKey.BULGARIAN_SPLIT_SQUAT,
+        ExerciseKey.REVERSE_LUNGE,
+    }
+)
+NIGGLE_EXERCISES: dict[BodyPart, frozenset[ExerciseKey]] = {
+    BodyPart.FOOT: _LOWER_LEG,
+    BodyPart.ANKLE: _LOWER_LEG,
+    BodyPart.ACHILLES: _LOWER_LEG,
+    BodyPart.CALF: _LOWER_LEG,
+    BodyPart.SHIN: _LOWER_LEG,
+    BodyPart.KNEE: frozenset(
+        {
+            ExerciseKey.BACK_SQUAT,
+            ExerciseKey.GOBLET_SQUAT,
+            ExerciseKey.LEG_PRESS,
+            ExerciseKey.BULGARIAN_SPLIT_SQUAT,
+            ExerciseKey.REVERSE_LUNGE,
+            ExerciseKey.STEP_UP,
+            ExerciseKey.BOX_JUMP,
+        }
+    ),
+    BodyPart.HAMSTRING: frozenset(
+        {
+            ExerciseKey.ROMANIAN_DEADLIFT,
+            ExerciseKey.KETTLEBELL_SWING,
+            ExerciseKey.SINGLE_LEG_GLUTE_BRIDGE,
+            ExerciseKey.BOX_JUMP,
+        }
+    ),
+    BodyPart.QUAD: frozenset(
+        {
+            ExerciseKey.BACK_SQUAT,
+            ExerciseKey.GOBLET_SQUAT,
+            ExerciseKey.LEG_PRESS,
+            ExerciseKey.BULGARIAN_SPLIT_SQUAT,
+            ExerciseKey.STEP_UP,
+            ExerciseKey.BOX_JUMP,
+        }
+    ),
+    BodyPart.HIP: frozenset(
+        {
+            ExerciseKey.COPENHAGEN_PLANK,
+            ExerciseKey.BANDED_LATERAL_WALK,
+            ExerciseKey.BULGARIAN_SPLIT_SQUAT,
+            ExerciseKey.REVERSE_LUNGE,
+            ExerciseKey.BOX_JUMP,
+        }
+    ),
+    BodyPart.BACK: frozenset(
+        {
+            ExerciseKey.BACK_SQUAT,
+            ExerciseKey.ROMANIAN_DEADLIFT,
+            ExerciseKey.KETTLEBELL_SWING,
+            ExerciseKey.SUITCASE_CARRY,
+            ExerciseKey.OVERHEAD_PRESS,
+        }
+    ),
+}
+"""The lifting exercises that load each body part. An open niggle removes them from each lifting
+session. The side does not change them."""
 
 
 def taper_weeks(distance_m: float) -> int:

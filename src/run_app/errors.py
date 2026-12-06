@@ -284,3 +284,16 @@ class HevySendRefusedError(Exception):
 
 class HevyWorkoutNotFoundError(Exception):
     """No Hevy workout of the active plan has the id: it is not stored, or it is deleted."""
+
+
+class InvalidNiggleError(Exception):
+    """The niggle cannot be saved. The message is the plain sentence for the runner."""
+
+
+class NiggleNotFoundError(Exception):
+    """No niggle has the id."""
+
+
+class NiggleRefusedError(Exception):
+    """The app refuses to save the niggle now, and nothing changed. The message is the plain
+    sentence for the runner."""

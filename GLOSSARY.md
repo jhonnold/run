@@ -186,7 +186,7 @@ A statement from you that the plan must obey. A disruption, a sick entry and a n
 
 ## Niggle
 
-A minor pain or injury that you log. It limits the sessions near it.
+A minor pain or injury that you log, with a body part, a side, a severity from 1 to 10 and a start date. While it is open, it limits the sessions from today on: no hills or strides, a shorter long run and no lifting exercise that loads the body part. From a severity of 6, it also removes every hard session and keeps each run short. You can change its severity or mark it resolved.
 
 ## Equipment profile
 
