@@ -20,9 +20,8 @@ export function LiftRoutine({
 }: {
   lift: LiftingSession;
 }): ReactElement | null {
-  const { state, routines, sendAgain } = useHevy();
+  const { state, routines, sendAgain, sending } = useHevy();
   const { now } = useSync();
-  const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { id } = lift;
@@ -31,18 +30,16 @@ export function LiftRoutine({
   }
   const routine = routines.get(id);
   const sendable = lift.state === "planned" && lift.on >= isoDate(now);
+  const busy = sending.has(id);
 
   function send(sessionId: number): void {
-    setBusy(true);
     setSent(false);
     setError(null);
     sendAgain(sessionId).then(
       () => {
-        setBusy(false);
         setSent(true);
       },
       (failure: unknown) => {
-        setBusy(false);
         setError(messageOf(failure));
       },
     );
@@ -74,7 +71,7 @@ export function LiftRoutine({
           </button>
         </div>
       )}
-      {sent && (
+      {sent && routine?.state !== "failed" && (
         <p className="muted" role="status">
           Hevy gets the routine again now.
         </p>

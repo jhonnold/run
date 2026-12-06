@@ -125,7 +125,7 @@ def _hevy_api() -> HevyApi | FakeHevyApi:
         case "real":
             return HevyApi()
         case "fake":
-            return FakeHevyApi(config.hevy_fake_file())
+            return FakeHevyApi(config.hevy_fake_file(), workouts_today=config.hevy_fake_workouts())
         case other:
             msg = f"RUN_HEVY must be real or fake, not {other}"
             raise ValueError(msg)

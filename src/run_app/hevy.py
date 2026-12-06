@@ -310,18 +310,19 @@ def slots(lifts: Iterable[LiftingSession]) -> dict[RoutineSlot, LiftingSession]:
     return found
 
 
-def _day(on: date) -> str:
+def day_title(on: date) -> str:
+    """The date in a routine title, for example "Tue Dec 8"."""
     return f"{on:%a %b} {on.day}"
 
 
 def routine_title(lift: LiftingSession, slot: int) -> str:
     """For example "RUN · Lift A · Tue Dec 8". The date and slot make each title unique."""
-    title = f"{FOLDER_TITLE} · {lift.description or 'Lifting'} · {_day(lift.on)}"
+    title = f"{FOLDER_TITLE} · {lift.description or 'Lifting'} · {day_title(lift.on)}"
     return f"{title} ({slot + 1})" if slot > 0 else title
 
 
 def removed_title(on: date) -> str:
-    return f"{FOLDER_TITLE} · not in the plan · {_day(on)}"
+    return f"{FOLDER_TITLE} · not in the plan · {day_title(on)}"
 
 
 def set_weight_kg(load_kg: float) -> float | None:

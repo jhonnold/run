@@ -47,6 +47,8 @@ interface HevyContextValue {
    * the session's routine changed by the send, or after SEND_POLLS reads. A refusal is
    * thrown. */
   sendAgain: (sessionId: number) => Promise<void>;
+  /** The sessions whose send again has not resolved yet, on every page. */
+  sending: ReadonlySet<number>;
 }
 
 const HevyContext = createContext<HevyContextValue | null>(null);
@@ -70,6 +72,7 @@ export function HevyProvider({
   const [routines, setRoutines] = useState<ReadonlyMap<number, RoutineStatus>>(
     new Map(),
   );
+  const [sending, setSending] = useState<ReadonlySet<number>>(new Set());
   const connected = state.kind === "ready" && state.connection.connected;
 
   useEffect(() => {
@@ -133,15 +136,24 @@ export function HevyProvider({
     async (sessionId: number) => {
       const find = (list: RoutineStatus[]): RoutineStatus | undefined =>
         list.find((item) => item.sessionId === sessionId);
-      const before = find((await client.sendAgain(sessionId)).routines);
-      for (let poll = 0; poll < SEND_POLLS; poll += 1) {
-        await wait(SEND_POLL_MS);
-        const body = await client.routines().catch(() => null);
-        if (body === null) continue;
-        setRoutines(
-          new Map(body.routines.map((item) => [item.sessionId, item])),
-        );
-        if (!sameRoutine(before, find(body.routines))) return;
+      setSending((ids) => new Set(ids).add(sessionId));
+      try {
+        const before = find((await client.sendAgain(sessionId)).routines);
+        for (let poll = 0; poll < SEND_POLLS; poll += 1) {
+          await wait(SEND_POLL_MS);
+          const body = await client.routines().catch(() => null);
+          if (body === null) continue;
+          setRoutines(
+            new Map(body.routines.map((item) => [item.sessionId, item])),
+          );
+          if (!sameRoutine(before, find(body.routines))) return;
+        }
+      } finally {
+        setSending((ids) => {
+          const left = new Set(ids);
+          left.delete(sessionId);
+          return left;
+        });
       }
     },
     [client],
@@ -151,8 +163,8 @@ export function HevyProvider({
     setAttempt((count) => count + 1);
   }, []);
   const value = useMemo(
-    () => ({ state, routines, connect, retry, refresh, sendAgain }),
-    [state, routines, connect, retry, refresh, sendAgain],
+    () => ({ state, routines, connect, retry, refresh, sendAgain, sending }),
+    [state, routines, connect, retry, refresh, sendAgain, sending],
   );
 
   return <HevyContext value={value}>{children}</HevyContext>;

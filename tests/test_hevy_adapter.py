@@ -3,7 +3,7 @@ import json
 import logging
 import traceback
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,6 +36,7 @@ from run_app.hevy import (
     RoutineDraft,
     RoutineExercise,
     RoutineSet,
+    removed_title,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hevy"
@@ -321,7 +322,7 @@ def test_the_fake_hevy_takes_only_e2e_keys_and_writes_its_routines(tmp_path: Pat
     file = tmp_path / "hevy.json"
     file.write_text("stale", encoding="utf-8")
     fake = FakeHevyApi(file)
-    assert json.loads(file.read_text(encoding="utf-8")) == {"routines": []}
+    assert json.loads(file.read_text(encoding="utf-8")) == {"routines": [], "updates": {}}
 
     with pytest.raises(HevyKeyRejectedError):
         fake.user("wrong-key")
@@ -331,11 +332,34 @@ def test_the_fake_hevy_takes_only_e2e_keys_and_writes_its_routines(tmp_path: Pat
     fake.update_routine("e2e-key", routine_id, replace(DRAFT, title="RUN · new", folder_id=folder))
 
     assert json.loads(file.read_text(encoding="utf-8")) == {
-        "routines": [{"id": routine_id, "title": "RUN · new", "folder": "RUN", "exercises": 2}]
+        "routines": [{"id": routine_id, "title": "RUN · new", "folder": "RUN", "exercises": 2}],
+        "updates": {routine_id: 1},
     }
     with pytest.raises(HevyNotFoundError):
         fake.update_routine("e2e-key", "gone", DRAFT)
     assert fake.workout_events("e2e-key", datetime(2026, 12, 1, tzinfo=UTC), 1) == ([], 1)
+
+
+def test_the_fake_hevy_gives_todays_first_routine_done_as_sent() -> None:
+    today = date(2026, 12, 8)
+    fake = FakeHevyApi(workouts_today=True, today=lambda: today)
+    first = fake.create_routine("e2e-key", DRAFT)
+    for title in ("RUN · Lift B · Tue Dec 8 (2)", "RUN · Lift A · Wed Dec 9", removed_title(today)):
+        fake.create_routine("e2e-key", replace(DRAFT, title=title))
+
+    items, pages = fake.workout_events("e2e-key", datetime(2026, 12, 1, tzinfo=UTC), 1)
+
+    assert pages == 1
+    [workout] = items
+    assert isinstance(workout, HevyWorkout)
+    start = datetime.combine(today, time(18)).astimezone(UTC)
+    assert (workout.id, workout.routine_id, workout.title) == (f"w-{first}", first, DRAFT.title)
+    assert (workout.started_at, workout.ended_at) == (start, start + timedelta(minutes=40))
+    assert [(e.template_id, e.sets) for e in workout.exercises] == [
+        ("3BC06AD3", (DoneSet("normal", 8, None, 22.68),)),
+        ("99", (DoneSet("normal", None, 30, None),)),
+    ]
+    assert fake.workout_events("e2e-key", start, 2) == ([], 1)
 
 
 SINCE = datetime(2026, 12, 7, 6, tzinfo=timezone(timedelta(hours=-6)))

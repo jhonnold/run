@@ -99,7 +99,7 @@ import type {
   HealthSignalsClient,
   HealthSyncStatus,
 } from "./healthSignalsApi";
-import { HevyProvider, SEND_POLL_MS, useHevy } from "./hevy";
+import { HevyProvider, SEND_POLL_MS, SEND_POLLS, useHevy } from "./hevy";
 import { HevyError } from "./hevyApi";
 import type {
   DoneSet,
@@ -107,6 +107,7 @@ import type {
   HevyConnection,
   LiftReview,
   RoutineStatus,
+  WorkoutLinkPreview,
 } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { SettingsProvider } from "./settings";
@@ -9524,6 +9525,69 @@ describe("lifting session page", () => {
     ).toBeEnabled();
   });
 
+  it("is still Sending… when the runner leaves the page and comes back within the wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      review: () =>
+        Promise.resolve({ ...REVIEW, state: "planned", workout: null }),
+    });
+    renderAt("/lifts/11", { plans: plansWith(activeWith()), hevy });
+    const before = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+    fireEvent.click(
+      within(before).getByRole("button", { name: "Send again now" }),
+    );
+
+    fireEvent.click(within(nav("Main")).getByRole("link", { name: "Plan" }));
+    fireEvent.click(
+      await screen.findByRole("link", { name: "Open the session page" }),
+    );
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+
+    expect(
+      within(routine).getByRole("button", { name: "Sending…" }),
+    ).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(SEND_POLLS * SEND_POLL_MS));
+    expect(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    ).toBeEnabled();
+    expect(hevy.sent).toEqual([11]);
+  });
+
+  it("shows only the failed routine line after a send that failed in the background", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const failed: RoutineStatus = {
+      sessionId: 12,
+      state: "failed",
+      sentAt: null,
+      error: "Hevy is not reachable.",
+      retryAt: null,
+    };
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      routines: [failed],
+      review: () =>
+        Promise.resolve({ ...REVIEW, state: "planned", workout: null }),
+    });
+    renderAt("/lifts/12", { plans: plansWith(activeWith()), hevy });
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+
+    fireEvent.click(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(SEND_POLL_MS));
+
+    expect(
+      await within(routine).findByRole("button", { name: "Send again now" }),
+    ).toBeEnabled();
+    expect(routine).toHaveTextContent("Not in Hevy · Hevy is not reachable.");
+    expect(within(routine).queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("shows a busy Hevy as an alert, and the button works again", async () => {
     const hevy = hevyWith(HEVY_CONNECTED, {
       review: () =>
@@ -9607,6 +9671,8 @@ describe("lifting session page", () => {
     const saved: (number | null)[] = [];
     const previews: (number | null)[] = [];
     let reviews = 0;
+    let held = false; // the preview after the refusal answers once `release` is called
+    let release: () => void = () => undefined;
     const lifted = { id: "w-1", title: "RUN · Lift A · Dec 3" };
     renderAt("/lifts/12", {
       plans: plansWith(activeWith({ state: "completed" })),
@@ -9619,7 +9685,7 @@ describe("lifting session page", () => {
           linkChoices: () => Promise.resolve(CHOICES),
           linkPreview: (_, sessionId) => {
             previews.push(sessionId);
-            return Promise.resolve({
+            const value: WorkoutLinkPreview = {
               workouts: [
                 { ...lifted, session: sessionId === null ? null : LIFT_B },
               ],
@@ -9631,6 +9697,12 @@ describe("lifting session page", () => {
                   activityName: null,
                 },
               ],
+            };
+            if (!held) return Promise.resolve(value);
+            return new Promise((resolve) => {
+              release = () => {
+                resolve(value);
+              };
             });
           },
           saveLink: (_, sessionId) => {
@@ -9683,6 +9755,7 @@ describe("lifting session page", () => {
       ),
     ).toBeInTheDocument();
     const read = previews.length;
+    held = true;
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Remove link" }),
     );
@@ -9690,13 +9763,18 @@ describe("lifting session page", () => {
       "The plan changed. Open the link again.",
     );
     expect(saved).toEqual([11, null]);
-    // The refusal reads the preview of the pick again; the alert stays.
+    // The refusal reads the preview of the pick again: Remove waits for it; the alert stays.
     await waitFor(() => {
       expect(previews.slice(read)).toEqual([null]);
     });
-    expect(
-      await within(dialog).findByRole("button", { name: "Remove link" }),
-    ).toBeEnabled();
+    const remove = within(dialog).getByRole("button", { name: "Remove link" });
+    expect(remove).toBeDisabled();
+    act(() => {
+      release();
+    });
+    await waitFor(() => {
+      expect(remove).toBeEnabled();
+    });
     expect(within(dialog).getByRole("alert")).toBeInTheDocument();
   });
 
