@@ -884,13 +884,13 @@ def _cut_m(sessions: list[RunSession], week: SkeletonWeek, context: GuardrailCon
     caps, from the distance that the rule kept with it (`uncapped_m`). A missing run, or one with
     no kept distance, takes nothing away. The week before the caps must pass too: a kept distance
     counts only while an open niggle caps the run, and only when it passes `_session_length` in
-    the run's zone (a long run: its skeleton long run), and none counts when the runs with them
-    add up to more than the week's volume allows."""
+    the zone that the rule kept with it (a long run: its skeleton long run), and none counts when
+    the runs with them add up to more than the week's volume allows."""
 
     def kept(s: RunSession) -> bool:
         if s.run_type is RunType.LONG:
             return within(s.uncapped_m or 0, week.long_run_m * (1 + LONG_RUN_MATCH))
-        minutes = _minutes(s.uncapped_m or 0, s.pace_zone, context.zones)
+        minutes = _minutes(s.uncapped_m or 0, s.uncapped_zone or s.pace_zone, context.zones)
         return minutes is not None and within(minutes, context.template.max_session_min)
 
     cut = sum(
