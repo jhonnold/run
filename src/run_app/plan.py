@@ -11,9 +11,11 @@ from run_app.models import (
     PaceZoneName,
     Phase,
     Plan,
+    PlanSession,
     Proposal,
     RunSession,
     RunType,
+    SessionState,
     SkeletonWeek,
 )
 
@@ -72,24 +74,32 @@ def first_open_week(starts_on: date, today: date) -> int:
     return max(1, week_of(starts_on, today) + 1)
 
 
-def tune_up_sessions(event: Event, starts_on: date, first_week: int) -> tuple[RunSession, ...]:
-    """A fixed race session for each tune-up race from week `first_week`. A tune-up race is
-    always before the event week."""
+def tune_up_sessions(
+    event: Event, starts_on: date, first_week: int, first_day: date | None = None
+) -> tuple[RunSession, ...]:
+    """A fixed race session for each tune-up race from week `first_week`, or from the day
+    `first_day` of a replan. A tune-up race is always before the event week."""
+    first = first_day or starts_on + timedelta(weeks=first_week - 1)
     return tuple(
         RunSession(race.run_on, RunType.RACE, race.distance_m, ZONE_OF[RunType.RACE], race.name)
         for race in event.tune_ups
-        if week_of(starts_on, race.run_on) >= first_week
+        if race.run_on >= first
     )
 
 
 def with_tune_ups(
-    proposal: Proposal, event: Event | None, starts_on: date, first_week: int
+    proposal: Proposal,
+    event: Event | None,
+    starts_on: date,
+    first_week: int,
+    first_day: date | None = None,
 ) -> Proposal:
     """The proposal with the fixed sessions of the event's tune-up races from week `first_week`,
-    in date order. Claude proposes none: code places them."""
+    or from the day `first_day` of a replan, in date order. Claude proposes none: code places
+    them."""
     if event is None:
         return proposal
-    races = tune_up_sessions(event, starts_on, first_week)
+    races = tune_up_sessions(event, starts_on, first_week, first_day)
     return replace(
         proposal, sessions=tuple(sorted((*proposal.sessions, *races), key=lambda s: s.on))
     )
@@ -124,6 +134,39 @@ def split_at(plan: Plan, first_week: int) -> tuple[Proposal, Proposal]:
             tuple(week for week in plan.weeks if (week.number < first_week) == before),
             tuple(s for s in plan.sessions if keep(s.on)),
             tuple(lift for lift in plan.lifts if keep(lift.on)),
+        )
+
+    return part(before=True), part(before=False)
+
+
+def stays(session: PlanSession, today: date) -> bool:
+    """Done, partial, skipped or missed, linked or marked, or its day has passed."""
+    return (
+        session.state is not SessionState.PLANNED
+        or session.activity is not None
+        or (isinstance(session, LiftingSession) and session.mark is not None)
+        or session.on < today
+    )
+
+
+def replan_day(plan: Plan, today: date) -> date:
+    """The first day that a replan of `plan` changes: today, or tomorrow when a session of today
+    stays, and never before the plan starts."""
+    held = any(s.on == today and stays(s, today) for s in (*plan.sessions, *plan.lifts))
+    return max(plan.starts_on, today + timedelta(days=1) if held else today)
+
+
+def split_on(plan: Plan, first_day: date) -> tuple[Proposal, Proposal]:
+    """The plan before the day `first_day` of a replan, and the plan from it. The week rows
+    before the week of `first_day` stay; the row of that week and the later rows go with the
+    second part, for the replan proposes them again. Sessions and lifts split by their date."""
+    first_week = week_of(plan.starts_on, first_day)
+
+    def part(*, before: bool) -> Proposal:
+        return Proposal(
+            tuple(week for week in plan.weeks if (week.number < first_week) == before),
+            tuple(s for s in plan.sessions if (s.on < first_day) == before),
+            tuple(lift for lift in plan.lifts if (lift.on < first_day) == before),
         )
 
     return part(before=True), part(before=False)

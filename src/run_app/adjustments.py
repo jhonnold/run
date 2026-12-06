@@ -52,7 +52,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
-from run_app.plan import ZONE_OF, week_of
+from run_app.plan import ZONE_OF, stays, week_of
 from run_app.units import meters_per
 
 DAYS = list(Weekday)
@@ -571,10 +571,10 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
             raise PlanChangedError
         found.append((before, current))
     changes: list[AdjustedSession] = []
-    stays: set[int] = set()
+    stayed: set[int] = set()
     for before, current in found:
-        if _stays(current, today):
-            stays |= {week_of(plan.starts_on, before.on), week_of(plan.starts_on, current.on)}
+        if stays(current, today):
+            stayed |= {week_of(plan.starts_on, before.on), week_of(plan.starts_on, current.on)}
         elif before.on < today and before.state is not SessionState.MISSED:
             raise InvalidUndoError(UndoProblem.PAST_DAY)
         else:
@@ -584,7 +584,7 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
     if run_clash(plan, changes):
         raise InvalidUndoError(UndoProblem.RUN_ON_RUN)
     undone = follow_weeks(plan, replay(plan, changes, ()))
-    stored = {w.number: w for w in row.weeks if w.number not in stays}
+    stored = {w.number: w for w in row.weeks if w.number not in stayed}
 
     def back(week: SkeletonWeek, followed: SkeletonWeek) -> SkeletonWeek:
         w = stored.get(week.number)
@@ -603,16 +603,6 @@ def run_clash(plan: Plan, changes: Sequence[AdjustedSession]) -> bool:
     ids = {c.after.id for c in changes if c.after is not None}
     days = {s.on for s in plan.sessions if s.id not in ids}
     return any(isinstance(c.after, RunSession) and c.after.on in days for c in changes)
-
-
-def _stays(session: PlanSession, today: date) -> bool:
-    """Done, partial, skipped or missed, linked or marked, or its day has passed."""
-    return (
-        session.state is not SessionState.PLANNED
-        or session.activity is not None
-        or (isinstance(session, LiftingSession) and session.mark is not None)
-        or session.on < today
-    )
 
 
 def hand_move(plan: Plan, session_id: int, on: date, today: date) -> AdjustedSession:

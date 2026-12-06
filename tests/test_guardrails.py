@@ -743,6 +743,44 @@ def test_failures_before_the_first_week_do_not_count() -> None:
     assert Guardrail.TUNE_UP not in {f.guardrail for f in rebuild}
 
 
+def test_failures_before_the_first_day_of_a_replan_do_not_count() -> None:
+    # A new template: no run on Tuesday, and the long run on Saturday.
+    template = replace(
+        context().template,
+        run_days=context().template.run_days - {Weekday.TUESDAY},
+        long_run_day=Weekday.SATURDAY,
+    )
+    moved = replace(context(), template=template)
+    days = {Guardrail.RUN_DAYS, Guardrail.LONG_RUN_DAY}
+
+    def found(
+        proposal: Proposal, guardrail_context: GuardrailContext
+    ) -> set[tuple[Guardrail, int]]:
+        failures = check(proposal, guardrail_context)
+        return {(f.guardrail, f.week or 0) for f in failures if f.guardrail in days}
+
+    assert found(design_plan(), moved) == {
+        (Guardrail.RUN_DAYS, 1),
+        (Guardrail.RUN_DAYS, 2),
+        (Guardrail.LONG_RUN_DAY, 1),
+        (Guardrail.LONG_RUN_DAY, 2),
+    }
+    # From Sunday of week 1, Tuesday's run stays, and week 1 may have no long run: Saturday has
+    # passed. Week 2 keeps every rule.
+    replan = replace(moved, first_day=day(1, 6))
+    assert found(_without(design_plan(), day(1, 6)), replan) == {
+        (Guardrail.RUN_DAYS, 2),
+        (Guardrail.LONG_RUN_DAY, 2),
+    }
+    # A long run before the first day stays as the week's long run, on any day.
+    plan = design_plan()
+    friday = tuple(replace(s, on=day(1, 4)) if s.on == day(1, 6) else s for s in plan.sessions)
+    assert found(replace(plan, sessions=friday), replace(moved, first_day=day(1, 5))) == {
+        (Guardrail.RUN_DAYS, 2),
+        (Guardrail.LONG_RUN_DAY, 2),
+    }
+
+
 def test_each_lift_has_the_exercises_of_its_own_equipment_profile() -> None:
     squat = _exercise(
         design_plan(), day(1, 0), ExerciseKey.GOBLET_SQUAT, exercise=ExerciseKey.BACK_SQUAT

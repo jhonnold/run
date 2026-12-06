@@ -145,7 +145,7 @@ def _hard_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailF
     previous: date | None = None
     for day in hard_days:
         in_a_row = in_a_row + 1 if previous == day - timedelta(days=1) else 1
-        if in_a_row == MAX_HARD_DAYS_IN_A_ROW + 1:
+        if in_a_row == MAX_HARD_DAYS_IN_A_ROW + 1 and _open(day, context):
             failures.append(
                 GuardrailFailure(
                     Guardrail.HARD_DAYS,
@@ -180,7 +180,9 @@ def _heavy_legs(proposal: Proposal, context: GuardrailContext) -> list[Guardrail
             week_of(context.starts_on, lift.on + timedelta(days=1)),
         )
         for lift in proposal.lifts
-        if heavy_legs(lift) and lift.on + timedelta(days=1) in hard_or_long
+        if heavy_legs(lift)
+        and lift.on + timedelta(days=1) in hard_or_long
+        and _open(lift.on + timedelta(days=1), context)
     ]
 
 
@@ -461,6 +463,12 @@ def _weekday(on: date) -> Weekday:
     return list(Weekday)[on.weekday()]
 
 
+def _open(on: date, context: GuardrailContext) -> bool:
+    """Whether a session on `on` is the plan's to answer for: in a replan, the sessions before
+    its first day stay as they were, so a rule on one of them alone does not count."""
+    return context.first_day is None or on >= context.first_day
+
+
 def _run_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     return [
         GuardrailFailure(
@@ -470,6 +478,7 @@ def _run_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFa
         )
         for session in proposal.sessions
         if session.run_type != RunType.RACE
+        and _open(session.on, context)
         and _weekday(session.on) not in context.template.run_days
     ]
 
@@ -482,7 +491,7 @@ def _lifting_days(proposal: Proposal, context: GuardrailContext) -> list[Guardra
             week_of(context.starts_on, lift.on),
         )
         for lift in proposal.lifts
-        if _weekday(lift.on) not in context.template.lifting_days
+        if _open(lift.on, context) and _weekday(lift.on) not in context.template.lifting_days
     ]
     failures.extend(
         GuardrailFailure(
@@ -523,10 +532,27 @@ def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[Guardra
         for number, sessions in sorted(weeks.items())
         if number in _window(context)
         and number != event_week
-        and (longs := [_weekday(s.on) for s in sessions if s.run_type == RunType.LONG]) != [day]
+        and list(map(_weekday, longs := _long_days(sessions))) != [day]
         and not (longs == [] and any(s.run_type == RunType.RACE for s in sessions))
         and not (longs == [] and _disrupted(context, number))
+        and not _replanned_long_run(longs, number, context)
     ]
+
+
+def _long_days(sessions: list[RunSession]) -> list[date]:
+    return [s.on for s in sessions if s.run_type == RunType.LONG]
+
+
+def _replanned_long_run(longs: list[date], number: int, context: GuardrailContext) -> bool:
+    """In the week of a replan's first day, a long run before that day stays as the week's long
+    run on any day; with the long run day before it, the week may have none."""
+    first = context.first_day
+    if first is None or week_of(context.starts_on, first) != number:
+        return False
+    if longs == []:
+        monday = context.starts_on + timedelta(weeks=number - 1)
+        return monday + timedelta(days=list(Weekday).index(context.template.long_run_day)) < first
+    return len(longs) == 1 and longs[0] < first
 
 
 def _session_length(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -540,6 +566,7 @@ def _session_length(proposal: Proposal, context: GuardrailContext) -> list[Guard
         )
         for session in proposal.sessions
         if session.run_type != RunType.RACE
+        and _open(session.on, context)
         and (minutes := session_minutes(session, context.zones)) is not None
         and not within(
             minutes,
@@ -569,7 +596,8 @@ def _session_length(proposal: Proposal, context: GuardrailContext) -> list[Guard
             week_of(context.starts_on, lift.on),
         )
         for lift in proposal.lifts
-        if not within(length := lift_minutes(lift), template.max_session_min)
+        if _open(lift.on, context)
+        and not within(length := lift_minutes(lift), template.max_session_min)
     )
     return failures
 
@@ -763,13 +791,19 @@ def _lifting_sessions(proposal: Proposal, context: GuardrailContext) -> list[Gua
             on
             for on in (monday + timedelta(days=d) for d in range(7))
             if _weekday(on) in context.template.lifting_days
+            and _open(on, context)
             and not any(inside(disruption, on) for disruption in context.disruptions)
         ]
-        expected = min(MAINTENANCE_LIFTS, len(days)) if context.exercises else 0
-        count = sum(
-            week_of(context.starts_on, lift.on) == number and lift.state is not SessionState.SKIPPED
+        own = [
+            lift
             for lift in proposal.lifts
-        )
+            if week_of(context.starts_on, lift.on) == number
+            and lift.state is not SessionState.SKIPPED
+        ]
+        # In a replan, the lifts before its first day stay, on any day.
+        kept = sum(not _open(lift.on, context) for lift in own)
+        expected = min(MAINTENANCE_LIFTS, kept + len(days)) if context.exercises else 0
+        count = len(own)
         # An open niggle may skip a lift with no exercise left, never add one. A lift on a day of
         # a disruption or a sick entry is never the niggle's.
         emptied_lifts = sum(
