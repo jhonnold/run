@@ -57,8 +57,10 @@ from run_app.models import (
     Disruption,
     DisruptionMode,
     DistanceUnit,
+    ExerciseKey,
     Guardrail,
     HandMark,
+    LiftExercise,
     LiftingSession,
     MobilitySession,
     Niggle,
@@ -634,7 +636,16 @@ ACHILLES_7 = Niggle(TODAY, BodyPart.ACHILLES, Side.LEFT, 7, 1)
 
 @pytest.mark.parametrize("change", ["delete", "edit"])
 def test_the_sessions_that_come_back_hold_the_limits_of_an_open_niggle(change: str) -> None:
-    disrupt = Disrupt(_plan())
+    # Monday's lift holds only exercises that the niggle rules out, with the same sets: it stays
+    # skipped.
+    plan = _plan()
+    sets = sum(e.sets for e in plan.lifts[0].exercises)
+    out = (
+        LiftExercise(ExerciseKey.REVERSE_LUNGE, sets - 3, 8, 0),
+        LiftExercise(ExerciseKey.SINGLE_LEG_CALF_RAISE, 3, 12, 0),
+    )
+    monday = replace(plan.lifts[0], exercises=out)
+    disrupt = Disrupt(replace(plan, lifts=(monday, *plan.lifts[1:])))
     saved = disrupt.manager.add(replace(WEEK_1, mode=OFF))
     # The niggle is saved after the disruption: its rules leave the skipped sessions as they are.
     [plan] = disrupt.plans.plans
@@ -644,12 +655,14 @@ def test_the_sessions_that_come_back_hold_the_limits_of_an_open_niggle(change: s
     disrupt.niggles.rows.append(ACHILLES_7)
 
     if change == "delete":
-        disrupt.manager.delete(saved.disruption.id or 0)
+        # The lift that the niggle keeps skipped counts as one that stays as it is.
+        assert disrupt.manager.delete(saved.disruption.id or 0) == DeletedDisruption(6, 1)
     else:
         disrupt.manager.edit(saved.disruption.id or 0, WEEK_1)
 
     [plan] = disrupt.plans.plans
     week_1 = [s for s in (*plan.sessions, *plan.lifts) if inside(WEEK_1, s.on)]
+    assert [s.state for s in plan.lifts if s.on == day(1, 0)] == [SessionState.SKIPPED]
     # The threshold run of Wednesday comes back an easy run, not the hard session it was.
     assert [s.run_type for s in plan.sessions if s.on == day(1, 2)] == [RunType.EASY]
     assert not [s for s in week_1 if breaks(s, (ACHILLES_7,), ZONES)]

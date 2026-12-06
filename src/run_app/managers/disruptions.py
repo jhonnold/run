@@ -214,7 +214,9 @@ class DisruptionManager:
         restored, kept = restore_changes(
             plan, rows, stored, today, rolled_from=self._rolled_from(plan)
         )
-        restored = self._niggled(restored, zones)
+        ruled = self._niggled(restored, zones)
+        # A session that the limits of an open niggle leave as it is now stays as it is.
+        kept, restored = kept + len(restored) - len(ruled), ruled
         others = as_of([d for d in self._store.disruptions() if d.id != disruption_id], today)
         _no_run_on_run(plan, restored)
         self._check(plan, zones, restored, others, RESTORE_BREAKS, own=None)
