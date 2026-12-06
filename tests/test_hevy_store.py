@@ -17,9 +17,11 @@ from run_app.hevy import (
     RoutineSlot,
     RoutineState,
     StoredHevyKey,
+    WorkoutRead,
 )
 from run_app.models import ExerciseKey
 from tests.fakes import a_workout
+from tests.test_hevy_send import approved
 
 NOW = datetime(2026, 12, 4, 18, tzinfo=UTC)
 TUESDAY = RoutineSlot(date(2026, 12, 8), 0)
@@ -221,3 +223,47 @@ def test_the_unplanned_workouts_and_the_slot_of_every_routine_with_an_id(
 
     assert store.unplanned_workouts() == frozenset({"w2"})
     assert store.routine_slots() == {"r1": TUESDAY, "r0": past.slot}
+
+
+def _links(engine: Engine) -> list[tuple[str | None, bool]]:
+    with engine.connect() as connection:
+        query = "SELECT hevy_workout_id, hevy_manual_link FROM plan_session WHERE kind = 'lift'"
+        return sorted({(row[0], bool(row[1])) for row in connection.execute(text(query))}, key=str)
+
+
+def test_the_read_cursor_round_trips_and_a_failed_read_keeps_it(migrated_engine: Engine) -> None:
+    store = SqlHevyStore(migrated_engine)
+    store.save_read(WorkoutRead(START, READ))  # No key: nothing is stored.
+    assert store.read_state() == WorkoutRead()
+    store = _connected(migrated_engine)
+    assert store.read_state() == WorkoutRead()
+
+    store.save_read(WorkoutRead(START, READ))
+    store.save_read(WorkoutRead(START, LATER, "Hevy is not reachable."))
+
+    assert store.read_state() == WorkoutRead(START, LATER, "Hevy is not reachable.")
+
+
+def test_a_key_of_another_user_forgets_the_workouts_the_cursor_and_the_hevy_links(
+    migrated_engine: Engine,
+) -> None:
+    store = _connected(migrated_engine)
+    approved(migrated_engine)
+    store.save_workouts([a_workout("w1", START, 40)], READ)
+    store.save_read(WorkoutRead(START, READ))
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE plan_session SET hevy_workout_id = 'w1', hevy_manual_link = 1"
+                " WHERE id = (SELECT min(id) FROM plan_session WHERE kind = 'lift')"
+            )
+        )
+
+    store.save_key(StoredHevyKey("key-2", "u1"), NOW)
+    assert store.workouts(date(2026, 12, 8)) == [a_workout("w1", START, 40)]
+    assert store.read_state() == WorkoutRead(START, READ)
+    assert _links(migrated_engine) == [("w1", True), (None, False)]
+
+    store.save_key(StoredHevyKey("key-3", "u2"), NOW)
+    assert (store.workouts(date(2026, 12, 8)), store.read_state()) == ([], WorkoutRead())
+    assert _links(migrated_engine) == [(None, False)]
