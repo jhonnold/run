@@ -968,6 +968,11 @@ def test_the_guardrail_values(client: TestClient) -> None:
     assert (limits["weekly_target_match"], limits["light_quality_share_max"]) == (0.1, 0.2)
     assert (limits["disruption_max_days"], limits["disruption_proposal_min_days"]) == (28, 4)
     assert (limits["sick_ramp_days"], limits["sick_ramp_share"]) == (7, 0.7)
+    assert (
+        limits["niggle_hard_severity"],
+        limits["niggle_long_run_max_min"],
+        limits["niggle_severe_run_max_min"],
+    ) == (6, 75, 45)
     assert limits["maintenance_lifts"] == MAINTENANCE_LIFTS
 
 
