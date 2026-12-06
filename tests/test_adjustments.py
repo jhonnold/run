@@ -4728,6 +4728,14 @@ def _sick(suggest: Suggest, starts_on: date, ends_on: date | None) -> None:
     suggest.disruptions.rows[1] = Disruption(starts_on, ends_on, DisruptionMode.SICK, 1)
 
 
+def _flattened(suggest: Suggest) -> None:
+    """A mild open niggle that already flattened tomorrow's interval run."""
+    suggest.niggles.rows.append(_niggle(NIGGLE_HARD_SEVERITY - 1))
+    plan = suggest.plans.plans[0]
+    position = plan.sessions.index(_interval(plan))
+    suggest.plans.plans[0] = _session(plan, position, description=NIGGLE_RUN)
+
+
 RULED_OUT: dict[str, Callable[[Suggest], object]] = {
     "no plan": _no_plan,
     "recovery block": _recovery_block,
@@ -4736,6 +4744,7 @@ RULED_OUT: dict[str, Callable[[Suggest], object]] = {
     ),
     "open sick entry": lambda s: _sick(s, day(2, 0), None),
     "sick ramp": lambda s: _sick(s, day(1, 4), day(1, 6)),
+    "niggle flattened it": _flattened,
     "event week": lambda s: s.plans.plans.__setitem__(
         0, replace(_plan(), event=replace(HALF, run_on=day(2, 6)))
     ),
