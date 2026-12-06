@@ -35,6 +35,7 @@ import { TodaySession } from "./TodaySession";
 import { SuggestionCards } from "./SuggestionCard";
 import { WaitingCards } from "./WaitingCard";
 import { WeekStrip } from "./WeekStrip";
+import { useReplanFrom } from "./replanFrom";
 import type { ActivitiesState } from "./WeekStrip";
 
 type PlansState =
@@ -98,6 +99,10 @@ export function Today({
   }, []);
   // A maintenance plan offers an event only while no build runs.
   const { build } = useBuild(builds, reload);
+  const replanFrom = useReplanFrom(
+    builds,
+    state.kind === "ready" ? (state.plans.pending?.id ?? null) : null,
+  );
   // A decision on a proposal may change the plan.
   const { revision, waiting } = useWaiting();
   const { sick, open } = useSick();
@@ -244,6 +249,9 @@ export function Today({
             <span className="row__title">
               A new plan waits for your approval
             </span>
+            {replanFrom !== null && (
+              <span className="muted">{`From ${formatDay(replanFrom)}`}</span>
+            )}
             <Link to="/plan">Review the plan</Link>
           </section>
         ) : (

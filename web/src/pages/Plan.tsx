@@ -12,7 +12,12 @@ import type {
   PredictionsClient,
 } from "../api";
 import { useFitness } from "../fitness";
-import { formatDate, formatFullDay, formatMonthDay } from "../format";
+import {
+  formatDate,
+  formatDay,
+  formatFullDay,
+  formatMonthDay,
+} from "../format";
 import { useHevy } from "../hevy";
 import { useSettings } from "../settings";
 import { useSick } from "../sick";
@@ -30,6 +35,7 @@ import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
 import { RecoveryCard } from "./RecoveryCard";
+import { useReplanFrom } from "./replanFrom";
 import { SickCard } from "./SickCard";
 import { Skeleton } from "./Skeleton";
 import { TuneUpCard } from "./TuneUpCard";
@@ -114,6 +120,10 @@ export function Plan({
     setAddingTuneUp(false);
   }, []);
   const [editing, setEditing] = useState(false);
+  const replanFrom = useReplanFrom(
+    builds,
+    state.kind === "ready" ? (state.plans.pending?.id ?? null) : null,
+  );
   const closeEdit = useCallback(() => {
     setEditing(false);
   }, []);
@@ -231,6 +241,7 @@ export function Plan({
         <PendingBanner
           client={plans}
           plan={state.plans.pending}
+          replanFrom={replanFrom}
           active={active}
           showActive={showActive}
           onSwitch={() => {
@@ -440,6 +451,8 @@ export function Plan({
 interface PendingBannerProps {
   client: PlansClient;
   plan: PlanModel;
+  /** The first day of a replan, an ISO date: the active plan keeps the days before it. */
+  replanFrom: string | null;
   /** The active plan, which stays active until the runner approves the new plan. */
   active: PlanModel | null;
   showActive: boolean;
@@ -454,6 +467,7 @@ interface PendingBannerProps {
 function PendingBanner({
   client,
   plan,
+  replanFrom,
   active,
   showActive,
   onSwitch,
@@ -488,6 +502,11 @@ function PendingBanner({
             ? "It passed the guardrails. Approve it to make it your active plan."
             : `It passed the guardrails. Your ${active.kind === "maintenance" ? "maintenance plan" : active.kind === "recovery" ? "recovery block" : "event plan"} stays active until you approve this one.`}
         </span>
+        {replanFrom !== null && (
+          <span className="muted">
+            {`From ${formatDay(replanFrom)}: the days before it stay as they are.`}
+          </span>
+        )}
       </div>
       <div className="row__actions">
         {active !== null && (
