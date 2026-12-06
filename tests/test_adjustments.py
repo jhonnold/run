@@ -4760,9 +4760,19 @@ def test_nothing_is_suggested_when_the_plan_or_a_hard_input_rules_it_out(
     assert suggest.store.rows == rows
 
 
-def test_an_expired_waiting_suggestion_does_not_block_todays() -> None:
+@pytest.mark.parametrize(
+    ("kind", "key", "on"),
+    [
+        (TriggerKind.HEALTH, "health:session:99", day(2, 1)),
+        (TriggerKind.PACE, "activity:1", day(2, 6)),
+    ],
+    ids=["expired suggestion", "proposal of another day"],
+)
+def test_an_expired_suggestion_or_a_proposal_of_another_day_does_not_block_todays(
+    kind: TriggerKind, key: str, on: date
+) -> None:
     suggest = Suggest()
-    _rows_on_interval(suggest, TriggerKind.HEALTH, "health:session:99", day(2, 1))
+    _rows_on_interval(suggest, kind, key, on)
 
     assert suggest.suggestions.suggest() is not None
 
