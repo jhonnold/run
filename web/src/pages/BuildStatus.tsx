@@ -9,6 +9,37 @@ export const MAX_TRIES = 3;
 export const POLL_MS = 2000;
 
 /**
+ * The first day of the replan that built the pending plan, an ISO date; null when that plan is
+ * not a replan or no plan waits. The days before it stay as they are.
+ */
+export function useReplanFrom(
+  builds: BuildsClient,
+  pendingId: number | null,
+): string | null {
+  const [replan, setReplan] = useState<{ planId: number; from: string } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (pendingId === null) return;
+    let active = true;
+    builds.latest().then(
+      (build) => {
+        const planId = build?.planId ?? null;
+        const from = build?.replanFrom ?? null;
+        if (active && planId !== null && from !== null) {
+          setReplan({ planId, from });
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [builds, pendingId]);
+  return replan !== null && replan.planId === pendingId ? replan.from : null;
+}
+
+/**
  * The latest plan build, once this page has seen it run, or when it failed: its failures stay
  * on view after a reload. While it runs, read it again every 2 s; when it is ready, call
  * `onReady`. `started` shows a build that the page just started.

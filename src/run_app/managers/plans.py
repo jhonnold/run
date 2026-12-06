@@ -386,8 +386,9 @@ class PlanManager:
         for approval like any new plan.
 
         No replan starts for the template that is saved already, with a pending plan, with no
-        active plan, during a recovery block or with a running build. The outcome says which. A
-        template that the active maintenance plan cannot hold saves nothing.
+        active plan or an event plan whose event has passed, during a recovery block or with a
+        running build. The outcome says which. A template that the active maintenance plan cannot
+        hold saves nothing.
         """
         active = self._plans.active()
         if (
@@ -403,7 +404,10 @@ class PlanManager:
             return TemplateChange(template, RebuildOutcome.UNCHANGED)
         if self._plans.pending() is not None:
             return TemplateChange(template, RebuildOutcome.PLAN_PENDING)
-        if active is None:
+        if active is None or (
+            active.event is not None and replan_day(active, self._today()) > active.event.run_on
+        ):
+            # With no plan, or once the event has passed, the next plan follows the template.
             return TemplateChange(template, RebuildOutcome.NO_PLAN)
         if active.kind is PlanKind.RECOVERY:
             return TemplateChange(template, RebuildOutcome.RECOVERY)

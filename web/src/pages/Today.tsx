@@ -20,7 +20,7 @@ import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
 import { waitingTitle } from "./Adjustments";
-import { useBuild } from "./BuildStatus";
+import { useBuild, useReplanFrom } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { HealthStrip } from "./HealthStrip";
@@ -35,7 +35,6 @@ import { TodaySession } from "./TodaySession";
 import { SuggestionCards } from "./SuggestionCard";
 import { WaitingCards } from "./WaitingCard";
 import { WeekStrip } from "./WeekStrip";
-import { useReplanFrom } from "./replanFrom";
 import type { ActivitiesState } from "./WeekStrip";
 
 type PlansState =
