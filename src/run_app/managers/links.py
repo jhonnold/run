@@ -24,18 +24,23 @@ from run_app.links import (
 from run_app.models import (
     Activity,
     ActivityType,
+    AdjustedSession,
     Disruption,
     ExerciseKey,
     LiftingSession,
     LinkChoices,
     LinkPreview,
     MobilitySession,
+    Niggle,
+    PaceZones,
     Plan,
     PlanSession,
     RunSession,
     SessionState,
     SkeletonWeek,
+    Units,
 )
+from run_app.niggles import niggled
 from run_app.plan import week_of
 from run_app.recovery import optional_through
 from run_app.workout_links import (
@@ -61,7 +66,7 @@ FIRST = "Change that link first."
 class LinkStore(Protocol):
     def active(self) -> Plan | None: ...
 
-    def save_links(
+    def save_links(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         runs: Sequence[RunSession],
@@ -69,17 +74,20 @@ class LinkStore(Protocol):
         mobility: Sequence[MobilitySession] = (),
         *,
         loads: Sequence[LiftingSession] = (),
+        ruled: Sequence[AdjustedSession] = (),
     ) -> None:
         """Store the linked activity and the state of each session, by its id, and the state of
         each mobility session. Only the active plan changes, and a session with a hand mark stays
-        completed. In the same transaction, raise the loads of `loads`, planned lifts only."""
+        completed. In the same transaction, write the niggle rule changes `ruled` and raise the
+        loads of `loads`, planned lifts only. A rule change whose session changed meanwhile
+        writes nothing at all."""
         ...
 
     def unplanned_by_hand(self) -> frozenset[int]:
         """The Garmin ids of the activities whose link the runner removed."""
         ...
 
-    def save_change(
+    def save_change(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         garmin_id: int,
@@ -87,12 +95,14 @@ class LinkStore(Protocol):
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
-        """Store the sessions as `save_links` does, and with `removed_at` the activity as
-        unplanned by hand, else not, in one transaction. False when the plan is not active."""
+        """Store the sessions and `ruled` as `save_links` does, and with `removed_at` the
+        activity as unplanned by hand, else not, in one transaction. False when the plan is not
+        active or a rule change's session changed meanwhile."""
         ...
 
-    def save_workout_change(
+    def save_workout_change(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         workout_id: str,
@@ -100,10 +110,12 @@ class LinkStore(Protocol):
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
-        """Store the sessions as `save_links` does, and with `removed_at` the Hevy workout as
-        unplanned by hand, else not, in one transaction. False, and nothing changes, when the
-        plan is not active or the workout is not stored or is deleted."""
+        """Store the sessions and `ruled` as `save_links` does, and with `removed_at` the Hevy
+        workout as unplanned by hand, else not, in one transaction. False, and nothing changes,
+        when the plan is not active, the workout is not stored or is deleted, or a rule change's
+        session changed meanwhile."""
         ...
 
 
@@ -131,6 +143,18 @@ class ActivityList(Protocol):
 
 class DisruptionList(Protocol):
     def disruptions(self) -> tuple[Disruption, ...]: ...
+
+
+class NiggleList(Protocol):
+    def niggles(self) -> tuple[Niggle, ...]: ...
+
+
+class ZoneSource(Protocol):
+    def current(self) -> PaceZones | None: ...
+
+
+class UnitSource(Protocol):
+    def units(self) -> Units: ...
 
 
 class HevyWorkouts(Protocol):
@@ -168,8 +192,16 @@ class LinkManager:
         disruptions: DisruptionList | None = None,
         workouts: HevyWorkouts | None = None,
         tz: tzinfo | None = None,
+        niggles: NiggleList | None = None,
+        zones: ZoneSource | None = None,
+        settings: UnitSource | None = None,
     ) -> None:
-        """`tz` gives the local date of a Hevy workout; None is the server's time zone."""
+        """`tz` gives the local date of a Hevy workout; None is the server's time zone. A
+        session that loses its link inside an open niggle of `niggles` comes back within its
+        limits, which need the pace `zones` and the distance unit of `settings`."""
+        self._niggles = niggles
+        self._zones = zones
+        self._settings = settings
         self._workouts = workouts
         self._tz = tz
         self._plans = plans
@@ -186,7 +218,7 @@ class LinkManager:
             if plan is None:
                 return
             workouts = self._read_workouts(plan)
-            runs, lifts = self._recompute(
+            runs, lifts, ruled = self._recompute(
                 plan, plan.sessions, plan.lifts, self._plans.unplanned_by_hand(), workouts
             )
             changed_runs, changed_lifts = _changed(plan.sessions, runs), _changed(plan.lifts, lifts)
@@ -198,7 +230,9 @@ class LinkManager:
             ]
             loads = self._loads(lifts, workouts or [])
             if changed_runs or changed_lifts or mobility or loads:
-                self._plans.save_links(plan.id, changed_runs, changed_lifts, mobility, loads=loads)
+                self._plans.save_links(
+                    plan.id, changed_runs, changed_lifts, mobility, loads=loads, ruled=ruled
+                )
 
     def _read_workouts(self, plan: Plan) -> list[HevyWorkout] | None:
         """The Hevy workouts of the plan, read once a link pass; None with no Hevy store."""
@@ -264,20 +298,21 @@ class LinkManager:
         """What a manual link to the session, or with None a removal, would change. It writes
         nothing."""
         with self._lock:
-            plan, activity, runs, lifts = self._apply(garmin_id, session_id)
+            plan, activity, runs, lifts, _ = self._apply(garmin_id, session_id)
             return link_preview(plan.sessions, plan.lifts, runs, lifts, activity)
 
     def change(self, garmin_id: int, session_id: int | None) -> LinkPreview:
         """Link the activity by hand to the session, or with None remove its link, and store the
         full recompute that follows. Give what it changed."""
         with self._lock:
-            plan, activity, runs, lifts = self._apply(garmin_id, session_id)
+            plan, activity, runs, lifts, ruled = self._apply(garmin_id, session_id)
             saved = self._plans.save_change(
                 plan.id,
                 garmin_id,
                 _changed(plan.sessions, runs),
                 _changed(plan.lifts, lifts),
                 removed_at=self._now() if session_id is None else None,
+                ruled=ruled,
             )
             if not saved:
                 raise LinkNotChangeableError(PLAN_CHANGED)
@@ -305,13 +340,14 @@ class LinkManager:
         """Link the Hevy workout by hand to the lift, or with None remove its link, and store the
         full recompute that follows. A refused change stores nothing. Give what it changed."""
         with self._lock:
-            plan, preview, runs, lifts = self._apply_workout(workout_id, session_id)
+            plan, preview, runs, lifts, ruled = self._apply_workout(workout_id, session_id)
             saved = self._plans.save_workout_change(
                 plan.id,
                 workout_id,
                 _changed(plan.sessions, runs),
                 _changed(plan.lifts, lifts),
                 removed_at=self._now() if session_id is None else None,
+                ruled=ruled,
             )
             if not saved:
                 raise LinkNotChangeableError(PLAN_CHANGED)
@@ -338,7 +374,13 @@ class LinkManager:
 
     def _apply_workout(
         self, workout_id: str, session_id: int | None
-    ) -> tuple[Plan, WorkoutPreview, tuple[RunSession, ...], tuple[LiftingSession, ...]]:
+    ) -> tuple[
+        Plan,
+        WorkoutPreview,
+        tuple[RunSession, ...],
+        tuple[LiftingSession, ...],
+        tuple[AdjustedSession, ...],
+    ]:
         """The runner's choice for the Hevy workout, checked, then the full recompute."""
         plan, workout, workouts = self._read_workout(workout_id)
         week = self._workout_week(plan, workout)
@@ -356,12 +398,12 @@ class LinkManager:
                 raise LinkNotChangeableError(message)
         unplanned = self._workouts.unplanned_workouts() if self._workouts else frozenset[str]()
         lifts, unplanned = choose_workout(plan.lifts, workout_id, session_id, unplanned)
-        runs, lifts = self._recompute(
+        runs, lifts, ruled = self._recompute(
             plan, plan.sessions, lifts, self._plans.unplanned_by_hand(), unplanned=unplanned
         )
         by_id = {w.id: w for w in workouts}
         preview = workout_preview(plan.sessions, plan.lifts, runs, lifts, workout, workouts=by_id)
-        return plan, preview, runs, lifts
+        return plan, preview, runs, lifts, ruled
 
     def _read(self, garmin_id: int) -> tuple[Plan, Activity]:
         activity = self._activities.get(garmin_id)
@@ -374,7 +416,13 @@ class LinkManager:
 
     def _apply(
         self, garmin_id: int, session_id: int | None
-    ) -> tuple[Plan, Activity, tuple[RunSession, ...], tuple[LiftingSession, ...]]:
+    ) -> tuple[
+        Plan,
+        Activity,
+        tuple[RunSession, ...],
+        tuple[LiftingSession, ...],
+        tuple[AdjustedSession, ...],
+    ]:
         """The runner's choice, checked, then the full recompute of the active plan."""
         plan, activity = self._read(garmin_id)
         _choice(plan, activity, session_id)
@@ -397,11 +445,12 @@ class LinkManager:
         read: list[HevyWorkout] | None = None,
         *,
         unplanned: frozenset[str] | None = None,
-    ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
+    ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...], tuple[AdjustedSession, ...]]:
         """The link function over the activities of the plan. It takes no lock. Week 1 of a
         recovery block is optional. A session that a disruption skips stays skipped when it
-        loses its link. `read` are the Hevy workouts when the caller has read them; `unplanned`
-        replaces the stored unplanned Hevy workouts."""
+        loses its link, and one that is planned again comes back within the limits of the open
+        niggles, which the third item gives as rule changes. `read` are the Hevy workouts when
+        the caller has read them; `unplanned` replaces the stored unplanned Hevy workouts."""
         activities = self._activities.list(since=plan.starts_on)
         workouts: list[HevyWorkout] = []
         if self._workouts is not None:  # The Hevy link first: link_sessions keeps it.
@@ -422,7 +471,27 @@ class LinkManager:
             workouts=workouts,
         )
         ds = () if self._disruptions is None else self._disruptions.disruptions()
-        return tuple(_excused(s, ds) for s in runs), tuple(_excused(s, ds) for s in lifts)
+        runs = [_excused(s, ds) for s in runs]
+        lifts = [_excused(s, ds) for s in lifts]
+        ruled_runs, ruled_lifts = self._ruled(plan.sessions, runs), self._ruled(plan.lifts, lifts)
+        pairs = zip((*runs, *lifts), (*ruled_runs, *ruled_lifts), strict=True)
+        return ruled_runs, ruled_lifts, tuple(AdjustedSession(b, a) for b, a in pairs if b != a)
+
+    def _ruled[S: RunSession | LiftingSession](
+        self, old: Sequence[S], new: Sequence[S]
+    ) -> tuple[S, ...]:
+        """`new`, with each session that loses its link and is planned again within the limits
+        of the open niggles, as a build would rule it. No log row, as for a disruption's
+        restore."""
+        niggles = () if self._niggles is None else self._niggles.niggles()
+        zones = None if self._zones is None or not niggles else self._zones.current()
+        if zones is None or self._settings is None:
+            return tuple(new)
+        unit = self._settings.units().distance
+        return tuple(
+            niggled(n, niggles, zones, unit) if _linked(o) and not _linked(n) else n
+            for o, n in zip(old, new, strict=True)
+        )
 
 
 def _excused[S: RunSession | LiftingSession](s: S, disruptions: Sequence[Disruption]) -> S:
@@ -432,6 +501,12 @@ def _excused[S: RunSession | LiftingSession](s: S, disruptions: Sequence[Disrupt
     if unlinked and any(inside(d, s.on) and skips(s, d) for d in disruptions):
         return replace(s, state=SessionState.SKIPPED)
     return s
+
+
+def _linked(s: PlanSession) -> bool:
+    return s.activity is not None or (
+        isinstance(s, LiftingSession) and s.hevy_workout_id is not None
+    )
 
 
 def _changed[S: RunSession | LiftingSession](old: Sequence[S], new: Sequence[S]) -> list[S]:

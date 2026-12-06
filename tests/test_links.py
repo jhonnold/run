@@ -22,7 +22,9 @@ from run_app.links import (
     unplanned,
 )
 from run_app.managers.links import LinkManager
+from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityMove,
@@ -60,9 +62,12 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeDisruptions,
     FakeHevyWorkouts,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeReplacedMeanwhilePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
     a_run,
     a_strength,
     a_workout,
@@ -78,6 +83,7 @@ from tests.plans import (
     design_plan,
     run,
 )
+from tests.test_disruptions import HALF_RESULT
 
 TODAY = day(1, 3)
 """Thursday of week 1."""
@@ -620,6 +626,54 @@ def test_a_removed_hevy_link_stays_removed_until_the_runner_links_it_again() -> 
     assert _hevy_lifts(plans) == [(None, MISSED, False), (None, PLANNED, False)]
     manager.change_workout("w0", 150)
     assert (plans.unplanned_workouts, _hevy_lifts(plans)[0]) == ({}, ("w0", DONE, True))
+
+
+@pytest.mark.parametrize("by", ["hand", "job"])
+def test_a_lift_planned_again_inside_an_open_niggle_comes_back_without_its_banned_exercises(
+    by: str,
+) -> None:
+    """Friday's routine, done on Monday, completes Friday's lift. When the workout's link is
+    removed by hand, or the workout is deleted in Hevy, the lift is planned again without the
+    exercises that the open Achilles niggle bans."""
+    plans = _store()
+    hevy = FakeHevyWorkouts(a_workout("w1", datetime.combine(MON, time(18), UTC), 40, "r1"))
+    hevy.slots = {"r1": RoutineSlot(day(1, 4), 0)}
+    hevy.unplanned = plans.unplanned_workouts.keys()
+    achilles = Niggle(MON, BodyPart.ACHILLES, Side.LEFT, 3, 1)
+    manager = LinkManager(
+        plans,
+        FakeActivityLookup(),
+        today=lambda: TODAY,
+        now=lambda: MARK.at,
+        workouts=hevy,
+        tz=UTC,
+        niggles=HardInputs(FakeDisruptions(), lambda: TODAY, FakeNiggles(achilles)),
+        zones=PaceZoneManager(
+            FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: TODAY, lambda: MARK.at
+        ),
+        settings=SettingsManager(FakeSettingsStore()),
+    )
+    manager.link()
+    assert _hevy_lifts(plans)[1] == ("w1", DONE, False)
+
+    if by == "hand":
+        manager.change_workout("w1", None)
+    else:
+        hevy.known = []
+        manager.link()
+
+    plan = plans.get(1)
+    assert plan is not None
+    friday = plan.lifts[1]
+    assert (friday.state, friday.hevy_workout_id) == (PLANNED, None)
+    assert [e.exercise for e in friday.exercises] == [
+        ExerciseKey.SIDE_PLANK,
+        ExerciseKey.DUMBBELL_ROW,
+    ]
+    assert {e.exercise for e in friday.ruled_out} == {
+        ExerciseKey.REVERSE_LUNGE,
+        ExerciseKey.SINGLE_LEG_CALF_RAISE,
+    }
 
 
 def _sick_monday(

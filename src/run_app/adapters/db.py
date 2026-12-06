@@ -836,7 +836,7 @@ class SqlPlanStore:
             raise DatabaseUnavailableError from error
         return saved
 
-    def save_links(
+    def save_links(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         runs: Sequence[RunSession],
@@ -844,6 +844,7 @@ class SqlPlanStore:
         mobility: Sequence[MobilitySession] = (),
         *,
         loads: Sequence[LiftingSession] = (),
+        ruled: Sequence[AdjustedSession] = (),
     ) -> None:
         """Store the linked activity and the state of each session, by its id, in one transaction.
 
@@ -851,12 +852,16 @@ class SqlPlanStore:
         the id of a session of another plan, is skipped. A session with a hand mark stays
         completed. Every link goes to NULL first, so that an activity that moves from one session
         to another does not break the unique index. A mobility session has a state only. The
-        loads of `loads` rise, never fall, and only in a lift that is planned.
+        niggle rule changes `ruled` follow, and nothing is written when one's session changed
+        meanwhile. The loads of `loads` rise, never fall, and only in a lift that is planned.
         """
         try:
             with Session(self._engine) as session, session.begin():
                 if _write_links(session, plan_id, runs, lifts, mobility):
+                    _write_ruled(session, plan_id, ruled)
                     _raise_loads(session, plan_id, loads)
+        except PlanChangedError:
+            return  # the next link catches up
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -868,7 +873,7 @@ class SqlPlanStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
-    def save_change(
+    def save_change(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         garmin_id: int,
@@ -876,15 +881,17 @@ class SqlPlanStore:
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
-        """Store the links of a change by the runner, as `save_links` does, in one transaction.
-        With `removed_at`, the runner removed the activity's link and it is unplanned by hand
-        from then on; with None, the runner linked it by hand. False, and nothing changes, when
-        the plan is not active."""
+        """Store the links and rule changes of a change by the runner, as `save_links` does, in
+        one transaction. With `removed_at`, the runner removed the activity's link and it is
+        unplanned by hand from then on; with None, the runner linked it by hand. False, and
+        nothing changes, when the plan is not active or a ruled session changed meanwhile."""
         try:
             with Session(self._engine) as session, session.begin():
                 if not _write_links(session, plan_id, runs, lifts):
                     return False
+                _write_ruled(session, plan_id, ruled)
                 row = session.scalars(
                     select(UnplannedActivityRow).where(UnplannedActivityRow.garmin_id == garmin_id)
                 ).first()
@@ -892,11 +899,13 @@ class SqlPlanStore:
                     session.add(UnplannedActivityRow(garmin_id=garmin_id, at=_to_db(removed_at)))
                 elif removed_at is None and row is not None:
                     session.delete(row)
+        except PlanChangedError:
+            return False
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         return True
 
-    def save_workout_change(
+    def save_workout_change(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         workout_id: str,
@@ -904,11 +913,13 @@ class SqlPlanStore:
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
-        """Store the links of a change of a Hevy workout's link by the runner, as `save_links`
-        does, in one transaction. With `removed_at`, the runner removed the workout's link and it
-        is unplanned by hand from then on; with None, the runner linked it by hand. False, and
-        nothing changes, when the plan is not active or the workout is not stored or deleted."""
+        """Store the links and rule changes of a change of a Hevy workout's link by the runner,
+        as `save_links` does, in one transaction. With `removed_at`, the runner removed the
+        workout's link and it is unplanned by hand from then on; with None, the runner linked it
+        by hand. False, and nothing changes, when the plan is not active, the workout is not
+        stored or deleted, or a ruled session changed meanwhile."""
         try:
             with Session(self._engine) as session, session.begin():
                 # The write lock first, as in `_write_links`: no read or link commits between the
@@ -923,10 +934,13 @@ class SqlPlanStore:
                     return False
                 if not _write_links(session, plan_id, runs, lifts):
                     return False
+                _write_ruled(session, plan_id, ruled)
                 if removed_at is None:
                     row.unplanned_at = None
                 elif row.unplanned_at is None:
                     row.unplanned_at = _to_db(removed_at)
+        except PlanChangedError:
+            return False
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
         return True
@@ -1169,6 +1183,17 @@ def _write_links(
         ):
             row.state = m.state.value
     return True
+
+
+def _write_ruled(session: Session, plan_id: int, ruled: Sequence[AdjustedSession]) -> None:
+    """Write the niggle rule changes of the sessions that a link write just planned again.
+    Raise `PlanChangedError` when a row is not its before with the state just written."""
+    plan = session.get(PlanRow, plan_id)
+    for c in ruled:
+        if plan is None or c.before is None or c.after is None:
+            raise PlanChangedError
+        before = replace(c.before, state=c.after.state, manual_link=False)
+        _set_session(session, plan, AdjustedSession(before, c.after))
 
 
 def _raise_loads(session: Session, plan_id: int, lifts: Sequence[LiftingSession]) -> None:

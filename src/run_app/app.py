@@ -291,8 +291,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         activities,
         today=date.today,
         now=now,
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
         workouts=SqlHevyStore(engine),
+        niggles=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
+        zones=pace_zone_manager,
+        settings=settings_manager,
     )
     app.state.link_manager = link_manager
     sync_manager = SyncManager(
