@@ -433,7 +433,8 @@ def test_each_adjustment_tick_checks_the_triggers_then_the_suggestions_after_any
     tick()
 
     assert calls == ["check", "suggest"] * 2
-    assert caplog.messages == ["Checking the triggers failed"] * 4
+    failed = ["Checking the triggers failed", "Checking the suggestions failed"]
+    assert caplog.messages == failed * 2
 
 
 @pytest.mark.parametrize("value", ["0", "0.5", "-1", "nan"])

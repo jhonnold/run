@@ -134,13 +134,16 @@ async def adjust_plan(
         await sleep(ADJUST_SECONDS)
 
 
-def adjust_each(*checks: Callable[[], None]) -> Callable[[], None]:
-    """One tick of the adjustment job: each of `checks` in turn, the trigger check first. An
-    error in one is logged, so that the others still run."""
+def adjust_each(check: Callable[[], None], suggest: Callable[[], None]) -> Callable[[], None]:
+    """One tick of the adjustment job: the trigger check, then the suggestion check. An error in
+    one is logged, under its own name, so that the other still runs."""
 
     def tick() -> None:
-        for check in checks:
-            adjust_once(check)
+        adjust_once(check)
+        try:
+            suggest()
+        except Exception:  # Every error is logged, and the next tick tries again.
+            logger.exception("Checking the suggestions failed")
 
     return tick
 
