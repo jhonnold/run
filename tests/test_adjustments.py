@@ -142,6 +142,7 @@ from run_app.models import (
     NoCheck,
     PaceZone,
     PaceZoneName,
+    PaceZones,
     Phase,
     Plan,
     PlanKind,
@@ -167,7 +168,7 @@ from run_app.models import (
     Weekday,
     WeeklyTemplate,
 )
-from run_app.niggles import NIGGLE_RUN
+from run_app.niggles import NIGGLE_RUN, apply_niggles, breaks, from_today
 from run_app.plan import ZONE_OF, maintenance_weeks, week_of
 from run_app.suggestions import (
     HealthCause,
@@ -4915,16 +4916,61 @@ def _tomorrow(suggest: Suggest) -> RunSession:
     return next(s for s in suggest.plans.plans[0].sessions if s.on == INTERVAL_DAY)
 
 
-def test_accept_applies_the_suggestion_as_an_approve_that_the_runner_can_undo() -> None:
-    suggest, suggestion = _suggested()
+def _zones(suggest: Suggest) -> PaceZones:
+    zones = PaceZoneManager(suggest.results, FakeActivityLookup(), lambda: day(2, 1), lambda: AT)
+    current = zones.current()
+    assert current is not None
+    return current
+
+
+def _niggled_plan(suggest: Suggest, niggles: tuple[Niggle, ...]) -> None:
+    """Open `niggles` and apply their limits to the active plan, as their save does: a mild
+    niggle caps the long runs of its weeks."""
+    suggest.niggles.rows.extend(niggles)
+    plan, unit = suggest.plans.plans[0], suggest.settings.units().distance
+    limits = from_today(niggles, day(2, 1))
+    ruled = apply_niggles(
+        Proposal(plan.weeks, plan.sessions, plan.lifts), limits, _zones(suggest), unit
+    )
+    suggest.plans.plans[0] = replace(plan, sessions=ruled.sessions, lifts=ruled.lifts)
+
+
+def _niggle_breaks(suggest: Suggest) -> list[str]:
+    """What in the active plan breaks the limits of the open niggles, from today on."""
+    plan, limits = suggest.plans.plans[0], from_today(suggest.niggles.open(), day(2, 1))
+    sessions = (*plan.sessions, *plan.lifts)
+    return [b for s in sessions if (b := breaks(s, limits, _zones(suggest))) is not None]
+
+
+@pytest.mark.parametrize(
+    ("plan", "niggles"),
+    [
+        (_plan(), ()),
+        (_plan(), (_niggle(NIGGLE_HARD_SEVERITY - 1),)),
+        (_maintenance(), (_niggle(NIGGLE_HARD_SEVERITY - 1),)),
+    ],
+    ids=["no niggle", "an open niggle", "an open niggle on a maintenance plan"],
+)
+def test_accept_applies_the_suggestion_as_an_approve_that_the_runner_can_undo(
+    plan: Plan, niggles: tuple[Niggle, ...]
+) -> None:
+    suggest = Suggest(plan, template=TEMPLATE if plan.event else MAINTENANCE_TEMPLATE)
+    _niggled_plan(suggest, niggles)
+    capped = [s for s in suggest.plans.plans[0].sessions if s.uncapped_m is not None]
+    assert (bool(capped), _niggle_breaks(suggest)) == (bool(niggles), [])
+    before = suggest.plans.plans[0].sessions
+    suggestion = suggest.suggestions.suggest() or 0
 
     approved = suggest.manager.approve(suggestion)
 
     assert approved.status is AdjustmentStatus.APPROVED
-    assert (_tomorrow(suggest).run_type, _tomorrow(suggest).description) == (RunType.EASY, "")
+    if plan.event is not None:
+        assert (_tomorrow(suggest).run_type, _tomorrow(suggest).description) == (RunType.EASY, "")
+    assert _tomorrow(suggest).distance_m <= _interval(plan).distance_m
+    assert _niggle_breaks(suggest) == []
     assert undoable(approved)
     suggest.manager.undo(suggestion)
-    assert _tomorrow(suggest) == _interval(_plan())
+    assert (suggest.plans.plans[0].sessions, _niggle_breaks(suggest)) == (before, [])
     assert (suggest.proposer.requests, suggest.manager.log().calls_7_days) == ([], 0)
 
 
