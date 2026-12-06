@@ -2720,7 +2720,7 @@ def test_while_sick_the_link_skips_up_to_today_and_a_run_on_a_sick_day_completes
         SqlActivityStore(migrated_engine),
         today=lambda: TODAY,
         now=lambda: AT,
-        disruptions=HardInputs(store, lambda: TODAY),
+        disruptions=HardInputs(store, lambda: TODAY, FakeNiggles()),
     )
 
     links.link()

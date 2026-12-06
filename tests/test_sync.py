@@ -29,6 +29,7 @@ from run_app.managers.poller import (
     LINK_SECONDS,
     REVIEW_SECONDS,
     TickLinker,
+    adjust_each,
     adjust_plan,
     advance_plans,
     link_sessions,
@@ -412,6 +413,28 @@ def test_each_link_tick_skips_the_sick_days_first_and_links_after_any_error(
 
     assert calls == ["skip", "link", "skip", "link", "skip", "link"]
     assert "Skipping the sick days failed" in caplog.text
+
+
+def test_each_adjustment_tick_checks_the_triggers_then_the_suggestions_after_any_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[str] = []
+
+    def check() -> None:
+        calls.append("check")
+        raise KeyError
+
+    def suggest() -> None:
+        calls.append("suggest")
+        raise ValueError
+
+    tick = adjust_each(check, suggest)
+    tick()
+    tick()
+
+    assert calls == ["check", "suggest"] * 2
+    failed = ["Checking the triggers failed", "Checking the suggestions failed"]
+    assert caplog.messages == failed * 2
 
 
 @pytest.mark.parametrize("value", ["0", "0.5", "-1", "nan"])

@@ -53,6 +53,7 @@ from run_app.errors import (
     AdjustmentNotWaitingError,
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
+    DatabaseUnavailableError,
     HandMoveRefusedError,
     InvalidMoveError,
     InvalidNoteError,
@@ -68,7 +69,13 @@ from run_app.errors import (
 )
 from run_app.guardrail_limits import NIGGLE_HARD_SEVERITY
 from run_app.guardrails import check
-from run_app.health_signals import HealthSignal, HealthValue, NormalRange
+from run_app.health_signals import (
+    HealthSignal,
+    HealthSyncAttempt,
+    HealthSyncHistory,
+    HealthValue,
+    NormalRange,
+)
 from run_app.managers.adjustments import (
     BUILDING,
     BUSY,
@@ -4814,7 +4821,8 @@ def test_after_the_weekly_review_rolls_the_plan_only_a_suggestion_the_roll_ended
         local_now=lambda: suggest.local_now,
         now=lambda: AT,
     )
-    first = suggestions.suggest() or 0
+    suggestions.suggest_if_due()
+    [first] = [r.id for r in store.list() if r.trigger is TriggerKind.HEALTH]
     if dismissed:
         store.reject(first, None, AT, BUSY)
 
@@ -4829,15 +4837,16 @@ def test_after_the_weekly_review_rolls_the_plan_only_a_suggestion_the_roll_ended
 
     assert new != old
     if dismissed:
-        assert suggestions.suggest() is None
+        suggestions.suggest_if_due()
         assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
         return
     # The sweep of the next check ends the waiting one, with no decision of the runner.
     store.end_waiting(first, AdjustmentStatus.FAILED, REPLACED)
-    again = suggestions.suggest()
+    # The new active plan makes the job's check due, on the same day and with no new read.
+    suggestions.suggest_if_due()
     row = store.by_key(f"health:session:{new}")
     assert row is not None
-    assert (row.id, row.status) == (again, AdjustmentStatus.WAITING)
+    assert row.status is AdjustmentStatus.WAITING
     assert suggestions.suggest() is None
     assert [r.trigger for r in store.list()].count(TriggerKind.HEALTH) == 2
 
@@ -5064,3 +5073,43 @@ def test_a_suggestion_waits_is_approved_and_undone_in_the_database(migrated_engi
     back = plans.active()
     assert back is not None
     assert [s.run_type for s in back.sessions if s.on == INTERVAL_DAY] == [RunType.INTERVAL]
+
+
+def test_the_job_suggests_at_its_first_tick_after_each_new_health_read_and_each_day() -> None:
+    week_1 = SUGGEST_NOW - timedelta(days=7)  # tomorrow holds week 1's threshold run
+    suggest = Suggest(health=_health(week_1.date(), (57.0, 58.0, 56.0)), local_now=week_1)
+    read = HealthSyncAttempt(AT, AT)
+
+    suggest.suggestions.suggest_if_due()
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 1
+    suggest.health.last = HealthSyncHistory(read, read)
+    suggest.suggestions.suggest_if_due()
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 2
+    suggest.local_now = SUGGEST_NOW  # a new day, whose tomorrow holds the interval run
+    suggest.health.rows = _health(suggest.local_now.date(), (57.0, 58.0, 56.0)).rows
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 3
+    # A check that fails is due again at the next tick, with no new read and on the same day.
+    later = HealthSyncAttempt(AT + timedelta(hours=6), AT + timedelta(hours=6))
+    suggest.health.last = HealthSyncHistory(later, later)
+    suggest.health.error = DatabaseUnavailableError()
+    with pytest.raises(DatabaseUnavailableError):
+        suggest.suggestions.suggest_if_due()
+    suggest.health.error = None
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 5
+
+
+def test_a_dismissed_suggestion_does_not_come_back_when_the_job_runs_again() -> None:
+    suggest = Suggest()
+    suggest.suggestions.suggest_if_due()
+    [row] = suggest.store.rows.values()
+    suggest.manager.reject(row.id, None)
+
+    later = HealthSyncAttempt(AT + timedelta(hours=6), AT + timedelta(hours=6))
+    suggest.health.last = HealthSyncHistory(later, later)
+    suggest.suggestions.suggest_if_due()
+
+    assert [r.status for r in suggest.store.rows.values()] == [AdjustmentStatus.REJECTED]
