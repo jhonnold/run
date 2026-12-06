@@ -77,6 +77,17 @@ def link_tick(skip: Callable[[], None], link: Callable[[], None]) -> Callable[[]
     return tick
 
 
+class TickLinker:
+    """The link of a job that links after its own work, the Hevy read: one tick of the link job,
+    so that it skips the sick days first too."""
+
+    def __init__(self, skip: Callable[[], None], link: Callable[[], None]) -> None:
+        self._tick = link_tick(skip, link)
+
+    def link(self) -> None:
+        self._tick()
+
+
 def link_once(link: Callable[[], None]) -> None:
     """Call `link` and log any error, so that a bug in linking never ends the job or the app."""
     try:
@@ -89,8 +100,10 @@ async def poll_hevy(
     send: Callable[[], None],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     seconds: float = CHECK_SECONDS,
+    name: str = "send",
 ) -> None:
-    """Call `send` in a worker thread every `seconds` until the task is cancelled.
+    """Call `send` in a worker thread every `seconds` until the task is cancelled. The workout
+    read runs the same way, with `name` "read" in its log.
 
     Any error of a send is logged, so this task never ends on one and the Garmin poll, which is
     another task, never depends on Hevy.
@@ -99,7 +112,7 @@ async def poll_hevy(
         try:
             await asyncio.to_thread(send)
         except Exception:
-            logger.exception("The Hevy send failed")
+            logger.exception("The Hevy %s failed", name)
         await sleep(seconds)
 
 
