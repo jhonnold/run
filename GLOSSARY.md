@@ -110,7 +110,7 @@ One of three pace ranges within one run: the slowest third, the middle third and
 
 ## Link
 
-The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load. A manual link is a link that you set by hand. Code does not change it. When you remove a link, the activity stays unplanned until you link it again.
+The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load. A manual link is a link that you set by hand. Code does not change it. When you remove a link, the activity stays unplanned until you link it again. A lifting session can link to one Garmin strength activity and one Hevy workout.
 
 ## Weekly template
 
@@ -207,6 +207,12 @@ The exercises that you approved for lifting sessions. The app suggests exercises
 A lifting session as Hevy holds it, in the folder RUN: the exercises, sets, repetitions and loads, each exercise matched to a Hevy exercise template. The app sends each planned lifting session from today on as one routine and updates it when the session changes. Hevy cannot delete a routine, so the app renames the routine of a removed session to "not in the plan" and reuses it later.
 
 _Avoid:_ workout (a workout is what you did in Hevy).
+
+## Hevy workout
+
+A lifting activity from Hevy: the exercises and sets that you did, from a routine or not. It links to a lifting session and completes it.
+
+_Avoid:_ workout alone, for a session.
 
 ## Trigger
 

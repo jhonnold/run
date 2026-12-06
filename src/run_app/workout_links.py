@@ -1,0 +1,90 @@
+"""The Hevy link: it pairs the Hevy workouts with the lifting sessions of a plan.
+
+It runs before `links.link_sessions`, which keeps the Hevy link of each lift and sets its state:
+a Hevy workout completes its lift. A lifting session links to one Hevy workout at most, and a
+Hevy workout to one lifting session at most. The rules, in order:
+
+1. A manual link, which the runner set by hand, stays while its Hevy workout is not deleted.
+2. A workout done from the routine of a lift links to that lift, when the workout's local date
+   is in the lift's plan week. A routine belongs to a slot (see `hevy`), so this rule reads the
+   lifts by slot, which orders the lifts of one date by session id. It is the one rule that
+   depends on session ids, as the routines were sent by them.
+3. Any other workout links to a lift on its local date, the nearest in duration.
+4. The rest stays unplanned, and so does a workout whose link the runner removed.
+
+Hevy gives UTC times only, so the local date of a workout is its start in the server's time
+zone, or `tz` when given.
+"""
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
+from datetime import date, datetime, tzinfo
+
+from run_app.hevy import HevyWorkout, RoutineSlot, slots
+from run_app.lifting import minutes
+from run_app.models import LiftingSession
+from run_app.plan import week_of
+
+
+def local_date(workout: HevyWorkout, tz: tzinfo | None = None) -> date:
+    """The date of the workout's start in `tz`, or in the server's time zone with None."""
+    return workout.started_at.astimezone(tz).date()
+
+
+def _cost(workout: HevyWorkout, lift: LiftingSession) -> float:
+    return abs((workout.ended_at - workout.started_at).total_seconds() - minutes(lift) * 60)
+
+
+def link_workouts(  # noqa: PLR0913 - the plan's first day and the time zone are keywords
+    lifts: Sequence[LiftingSession],
+    workouts: Sequence[HevyWorkout],
+    routine_slots: Mapping[str, RoutineSlot],
+    unplanned: Collection[str],
+    *,
+    starts_on: date,
+    tz: tzinfo | None = None,
+) -> tuple[LiftingSession, ...]:
+    """Every lift in its input order, with the id of its Hevy workout, or None.
+
+    `lifts` are every lift of the plan that starts on `starts_on`; `workouts` the Hevy workouts
+    that are not deleted; `routine_slots` the slot of each routine by its id, past slots too;
+    `unplanned` the ids of the workouts whose link the runner removed. The links come again
+    from the start, apart from a manual link.
+    """
+    known = {w.id for w in workouts}
+    links: dict[int, tuple[str, bool]] = {
+        i: (lift.hevy_workout_id, True)
+        for i, lift in enumerate(lifts)
+        if lift.hevy_manual_link and lift.hevy_workout_id in known
+    }
+    taken = {workout_id for workout_id, _ in links.values()}
+    free = [w for w in workouts if w.id not in taken and w.id not in unplanned]
+    position = {id(lift): i for i, lift in enumerate(lifts)}
+    by_slot = {slot: position[id(lift)] for slot, lift in slots(lifts).items()}
+    by_routine: list[tuple[float, datetime, str, int]] = []
+    for w in free:
+        slot = None if w.routine_id is None else routine_slots.get(w.routine_id)
+        i = None if slot is None else by_slot.get(slot)
+        if i is not None and week_of(starts_on, local_date(w, tz)) == week_of(
+            starts_on, lifts[i].on
+        ):
+            by_routine.append((_cost(w, lifts[i]), w.started_at, w.id, i))
+    by_date = sorted(
+        (_cost(w, lift), w.started_at, w.id, -minutes(lift), lift.description, i)
+        for w in free
+        for i, lift in enumerate(lifts)
+        if lift.on == local_date(w, tz)
+    )
+    for pairs in (sorted(by_routine), by_date):
+        for _, _, workout_id, *_, i in pairs:
+            if i not in links and workout_id not in taken:
+                links[i] = (workout_id, False)
+                taken.add(workout_id)
+    return tuple(
+        replace(
+            lift,
+            hevy_workout_id=links[i][0] if i in links else None,
+            hevy_manual_link=links[i][1] if i in links else False,
+        )
+        for i, lift in enumerate(lifts)
+    )

@@ -827,6 +827,10 @@ class LiftingSession:
     """The activity linked to the session."""
     manual_link: bool = False
     """The runner set the link by hand; later syncs keep it."""
+    hevy_workout_id: str | None = None
+    """The Hevy workout linked to the session, by its Hevy id."""
+    hevy_manual_link: bool = False
+    """The runner set the Hevy link by hand; later links keep it."""
 
 
 PlanSession = RunSession | LiftingSession
