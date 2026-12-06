@@ -3,6 +3,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -98,6 +99,7 @@ import type {
   HealthSignalsClient,
   HealthSyncStatus,
 } from "./healthSignalsApi";
+import { HevyProvider, SEND_POLL_MS, useHevy } from "./hevy";
 import { HevyError } from "./hevyApi";
 import type { HevyClient, HevyConnection, RoutineStatus } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
@@ -455,6 +457,7 @@ const LIFTS: LiftingSession[] = [
       exercise("Side plank", "core", 2, 30, 0, true),
     ],
     activity: null,
+    hevyWorkoutId: null,
   },
   {
     id: 12,
@@ -473,6 +476,7 @@ const LIFTS: LiftingSession[] = [
       exercise("Push-up", "upper", 2, 12),
     ],
     activity: null,
+    hevyWorkoutId: null,
   },
 ];
 
@@ -8749,10 +8753,14 @@ describe("Run review", () => {
 const HEVY_NOT_CONNECTED: HevyConnection = {
   connected: false,
   connectedAt: null,
+  workoutsReadAt: null,
+  workoutsError: null,
 };
 const HEVY_CONNECTED: HevyConnection = {
   connected: true,
   connectedAt: "2026-11-30T20:00:00Z",
+  workoutsReadAt: null,
+  workoutsError: null,
 };
 
 /** A fake Hevy client that counts its calls. */
@@ -8783,10 +8791,57 @@ function hevyWith(
         routines: typeof routines === "function" ? routines() : routines,
       });
     },
+    review: () => Promise.reject(new Error("No lifting session page here.")),
+    sendAgain: () =>
+      Promise.resolve({ connected: connection.connected, routines: [] }),
     routineCalls: () => calls,
     keys,
   };
 }
+
+describe("the Hevy context", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends again and reads the routines until the send changed the session's routine", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const sent: RoutineStatus = {
+      sessionId: 11,
+      state: "sent",
+      sentAt: "2026-12-07T18:00:00Z",
+      error: null,
+      retryAt: null,
+    };
+    const again = { ...sent, sentAt: "2026-12-08T09:00:05Z" };
+    const reads = [sent, sent, sent, again];
+    const client = hevyWith(HEVY_CONNECTED, {
+      routines: () => [reads.shift() ?? again],
+    });
+    client.sendAgain = () =>
+      Promise.resolve({ connected: true, routines: [sent] });
+    const { result } = renderHook(() => useHevy(), {
+      wrapper: ({ children }) => (
+        <HevyProvider client={client}>{children}</HevyProvider>
+      ),
+    });
+    await waitFor(() => {
+      expect(result.current.routines.get(11)).toEqual(sent);
+    });
+    let done = false;
+    void result.current.sendAgain(11).then(() => {
+      done = true;
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(2 * SEND_POLL_MS));
+    expect(done).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(SEND_POLL_MS));
+    await waitFor(() => {
+      expect(done).toBe(true);
+    });
+    expect(result.current.routines.get(11)).toEqual(again);
+  });
+});
 
 describe("Hevy in Settings", () => {
   afterEach(() => {

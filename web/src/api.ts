@@ -2318,7 +2318,7 @@ export interface SkeletonWeek {
   liftSets: number;
 }
 
-const SESSION_STATES = [
+export const SESSION_STATES = [
   "planned",
   "completed",
   "partial",
@@ -2364,7 +2364,7 @@ export interface LiftExercise {
   loadKg: number;
 }
 
-const EQUIPMENT_PROFILES = ["home", "gym"] as const;
+export const EQUIPMENT_PROFILES = ["home", "gym"] as const;
 
 /** Home gym: the gear of the home gym. Gym: every gear in the catalog. */
 export type EquipmentProfile = (typeof EQUIPMENT_PROFILES)[number];
@@ -2387,6 +2387,8 @@ export interface LiftingSession {
   exercises: LiftExercise[];
   /** The activity linked to the session; null with no link. */
   activity: SessionActivity | null;
+  /** The Hevy id of the Hevy workout linked to the session; null with no link. */
+  hevyWorkoutId: string | null;
 }
 
 export interface Plan {
@@ -2525,7 +2527,7 @@ export class PlansError extends Error {
   override name = "PlansError";
 }
 
-function isOneOf<T extends string>(
+export function isOneOf<T extends string>(
   values: readonly T[],
   value: unknown,
 ): value is T {
@@ -2711,7 +2713,9 @@ function parseLiftingSession(item: unknown): LiftingSession {
     isNumberOrNull(item.marked_min) &&
     "exercises" in item &&
     Array.isArray(item.exercises) &&
-    "activity" in item
+    "activity" in item &&
+    "hevy_workout_id" in item &&
+    isNullableString(item.hevy_workout_id)
   ) {
     return {
       id: item.id,
@@ -2726,6 +2730,7 @@ function parseLiftingSession(item: unknown): LiftingSession {
       markedMin: item.marked_min,
       exercises: item.exercises.map(parseLiftExercise),
       activity: parseSessionActivity(item.activity),
+      hevyWorkoutId: item.hevy_workout_id,
     };
   }
   throw new PlansError(INVALID);
