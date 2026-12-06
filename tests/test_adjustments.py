@@ -66,6 +66,7 @@ from run_app.errors import (
     SessionNotFoundError,
     UndoRefusedError,
 )
+from run_app.guardrail_limits import NIGGLE_HARD_SEVERITY
 from run_app.guardrails import check
 from run_app.health_signals import HealthSignal, HealthValue, NormalRange
 from run_app.managers.adjustments import (
@@ -162,6 +163,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
+from run_app.niggles import NIGGLE_RUN
 from run_app.plan import ZONE_OF, maintenance_weeks, week_of
 from run_app.suggestions import (
     HealthCause,
@@ -448,15 +450,22 @@ def test_a_suggestion_targets_only_tomorrows_planned_hard_session(
     assert target(plan, today, (), ()) == (_interval(plan) if found else None)
 
 
+def _niggle(severity: int) -> Niggle:
+    return Niggle(day(2, 1), BodyPart.ACHILLES, Side.LEFT, severity, 1)
+
+
 @pytest.mark.parametrize(
-    ("disruption", "found"),
+    ("ruling", "description", "found"),
     [
-        (Disruption(INTERVAL_DAY, INTERVAL_DAY, DisruptionMode.OFF), False),
-        (Disruption(day(2, 0), None, SICK), False),
-        (Disruption(day(2, 0), day(2, 1), SICK, still_open=True), False),
-        (Disruption(day(1, 3), day(1, 6), SICK), False),
-        (Disruption(day(1, 0), day(1, 1), SICK), True),
-        (Disruption(day(2, 3), day(2, 4), DisruptionMode.REDUCED), True),
+        (Disruption(INTERVAL_DAY, INTERVAL_DAY, DisruptionMode.OFF), None, False),
+        (Disruption(day(2, 0), None, SICK), None, False),
+        (Disruption(day(2, 0), day(2, 1), SICK, still_open=True), None, False),
+        (Disruption(day(1, 3), day(1, 6), SICK), None, False),
+        (Disruption(day(1, 0), day(1, 1), SICK), None, True),
+        (Disruption(day(2, 3), day(2, 4), DisruptionMode.REDUCED), None, True),
+        (_niggle(NIGGLE_HARD_SEVERITY), None, False),
+        (_niggle(NIGGLE_HARD_SEVERITY - 1), NIGGLE_RUN, False),
+        (_niggle(NIGGLE_HARD_SEVERITY - 1), None, True),
     ],
     ids=[
         "a disruption tomorrow",
@@ -465,14 +474,20 @@ def test_a_suggestion_targets_only_tomorrows_planned_hard_session(
         "a ramp day",
         "after the ramp",
         "a disruption later",
+        "a niggle rules out hard sessions",
+        "a niggle flattened it",
+        "a milder niggle",
     ],
 )
-def test_no_suggestion_targets_a_day_that_a_disruption_rules_or_a_sick_entry_eases(
-    disruption: Disruption, *, found: bool
+def test_no_suggestion_targets_a_day_that_a_hard_input_rules_or_eases(
+    ruling: Disruption | Niggle, description: str | None, *, found: bool
 ) -> None:
     plan = _plan()
+    if description is not None:
+        plan = _session(plan, plan.sessions.index(_interval(plan)), description=description)
+    hard = ((ruling,), ()) if isinstance(ruling, Disruption) else ((), (ruling,))
 
-    assert (target(plan, day(2, 1), (), (disruption,)) is not None) is found
+    assert (target(plan, day(2, 1), (), *hard) is not None) is found
 
 
 def test_a_suggestion_does_not_target_a_session_that_a_waiting_row_holds() -> None:

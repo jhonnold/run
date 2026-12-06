@@ -11,7 +11,16 @@ from typing import Literal
 from run_app.disruptions import eased_until, inside
 from run_app.guardrails import HARD_RUNS
 from run_app.health_signals import HealthSignal, HealthValue, NormalRange, normal_range
-from run_app.models import Disruption, DistanceUnit, Plan, RunSession, SessionEdit, SessionState
+from run_app.models import (
+    Disruption,
+    DistanceUnit,
+    Niggle,
+    Plan,
+    RunSession,
+    SessionEdit,
+    SessionState,
+)
+from run_app.niggles import NIGGLE_RUN, severe
 from run_app.trigger_limits import SUGGESTION_DAYS, SUGGESTION_SHORTER_SHARE
 from run_app.units import meters_per
 
@@ -56,13 +65,21 @@ def causes(values: Sequence[HealthValue], today: date) -> tuple[HealthCause, ...
 
 
 def target(
-    plan: Plan, today: date, held: Collection[int], disruptions: Sequence[Disruption]
+    plan: Plan,
+    today: date,
+    held: Collection[int],
+    disruptions: Sequence[Disruption],
+    niggles: Sequence[Niggle] = (),
 ) -> RunSession | None:
     """Tomorrow's hard session, planned, with no link and held by no waiting row. None on a day
-    that a disruption rules or that a sick entry or its ramp eases, and in the week of the goal
-    event. `disruptions` are as the plan's readers see them: an open sick entry ends today."""
+    that a disruption rules or that a sick entry or its ramp eases, in the week of the goal
+    event, and when an open niggle rules out each hard session or already eased this one.
+    `disruptions` and `niggles` are as the plan's readers see them: an open sick entry ends
+    today, and each open niggle starts today at the latest."""
     tomorrow = today + timedelta(days=1)
     if any(inside(replace(d, ends_on=eased_until(d)), tomorrow) for d in disruptions):
+        return None
+    if severe(niggles):
         return None
     event = plan.event
     if event is not None and _monday(event.run_on) == _monday(tomorrow):
@@ -77,6 +94,7 @@ def target(
             and s.activity is None
             and s.id is not None
             and s.id not in held
+            and not (niggles and s.description == NIGGLE_RUN)
         ),
         None,
     )
