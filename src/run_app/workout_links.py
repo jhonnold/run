@@ -132,6 +132,14 @@ def link_workouts(  # noqa: PLR0913 - the plan's first day and the time zone are
     )
 
 
+def held_by_hand(lifts: Sequence[LiftingSession], workout: HevyWorkout) -> LiftingSession | None:
+    """The lift with the strength activity that the runner linked by hand at the time of the
+    workout: the session the workout records."""
+    return next(
+        (s for s in lifts if s.manual_link and s.activity and _overlap(s.activity, workout)), None
+    )
+
+
 def _overlap(activity: Activity, workout: HevyWorkout) -> bool:
     end = activity.started_at_utc + timedelta(seconds=activity.duration_s)
     return activity.started_at_utc < workout.ended_at and workout.started_at < end

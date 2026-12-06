@@ -280,3 +280,7 @@ class HevyUnreachableError(HevyUnavailableError):
 class HevySendRefusedError(Exception):
     """The routine of the lifting session is not sent again, and nothing changed. The message is
     the plain sentence for the runner."""
+
+
+class HevyWorkoutNotFoundError(Exception):
+    """No Hevy workout of the active plan has the id: it is not stored, or it is deleted."""
