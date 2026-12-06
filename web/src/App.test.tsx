@@ -1628,6 +1628,37 @@ describe("Today", () => {
     expect(document.querySelector(".nav-badge, .menu-dot")).toBeNull();
     cleanup();
 
+    // Beside a waiting proposal: both show, and the badge counts the proposal only.
+    let accepted = (): void => undefined;
+    const both = {
+      ...waitingWith([SUGGESTION, WAITING]),
+      approve: (id: number) =>
+        new Promise<Adjustment>((resolve) => {
+          accepted = () => {
+            resolve({ ...SUGGESTION, id, status: "approved" });
+          };
+        }),
+    };
+    await sessionOn(5, { waiting: both });
+    const beside = await screen.findByRole("region", { name: "Suggestion" });
+    expect(
+      screen.getByRole("region", { name: "Adjustment waiting for approval" }),
+    ).toBeInTheDocument();
+    expect(
+      await within(nav("Main")).findByRole("link", {
+        name: "Adjustments, 1 waiting for approval",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(beside).getByRole("button", { name: "Accept" }));
+    for (const name of ["Accept", "Dismiss"]) {
+      expect(within(beside).getByRole("button", { name })).toBeDisabled();
+    }
+    accepted();
+    expect(
+      await screen.findByText("Accepted: the session is easier."),
+    ).toBeInTheDocument();
+    cleanup();
+
     await sessionOn(5);
     expect(screen.queryByRole("region", { name: "Suggestion" })).toBeNull();
   });
