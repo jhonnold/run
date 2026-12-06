@@ -3385,3 +3385,8 @@ a.activity-name:hover {
 .hevy-line a {
   color: inherit;
 }
+
+.lift-sources__button {
+  align-self: flex-start;
+  margin-top: 4px;
+}

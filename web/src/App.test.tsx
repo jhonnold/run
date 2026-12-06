@@ -9577,6 +9577,129 @@ describe("lifting session page", () => {
     ).not.toBeInTheDocument();
   });
 
+  const LIFT_A: ActivitySession = {
+    id: 12,
+    on: "2026-12-03",
+    kind: "lift",
+    runType: null,
+    description: "Lift A",
+    distanceM: null,
+    state: "completed",
+    manualLink: false,
+  };
+  const LIFT_B: ActivitySession = {
+    ...LIFT_A,
+    id: 11,
+    on: "2026-12-01",
+    description: "Lift B",
+    state: "planned",
+  };
+  const CHOICES: LinkChoices = {
+    weekStartsOn: "2026-11-30",
+    currentSessionId: 12,
+    sessions: [
+      { session: LIFT_B, activityName: null },
+      { session: LIFT_A, activityName: "RUN · Lift A · Dec 3" },
+    ],
+  };
+
+  it("moves or removes the link of the Hevy workout with a preview, then loads the page again", async () => {
+    const saved: (number | null)[] = [];
+    const previews: (number | null)[] = [];
+    let reviews = 0;
+    const lifted = { id: "w-1", title: "RUN · Lift A · Dec 3" };
+    renderAt("/lifts/12", {
+      plans: plansWith(activeWith({ state: "completed" })),
+      hevy: hevyWith(HEVY_CONNECTED, {
+        review: () => {
+          reviews += 1;
+          return Promise.resolve(REVIEW);
+        },
+        link: {
+          linkChoices: () => Promise.resolve(CHOICES),
+          linkPreview: (_, sessionId) => {
+            previews.push(sessionId);
+            return Promise.resolve({
+              workouts: [
+                { ...lifted, session: sessionId === null ? null : LIFT_B },
+              ],
+              activities: [],
+              sessions: [
+                {
+                  before: "completed",
+                  session: { ...LIFT_A, state: "planned" },
+                  activityName: null,
+                },
+              ],
+            });
+          },
+          saveLink: (_, sessionId) => {
+            saved.push(sessionId);
+            return sessionId === null
+              ? Promise.reject(
+                  new HevyError("The plan changed. Open the link again."),
+                )
+              : Promise.resolve({ workouts: [], activities: [], sessions: [] });
+          },
+        },
+      }),
+    });
+    const change = await screen.findByRole("button", { name: "Change link" });
+
+    fireEvent.click(change);
+    let dialog = await screen.findByRole("dialog", {
+      name: "Link to a session",
+    });
+    expect(dialog).toHaveTextContent(
+      "Hevy workout · RUN · Lift A · Dec 3 · Dec 3, 6:00 PM · 40 min",
+    );
+    fireEvent.click(
+      await within(dialog).findByRole("radio", { name: /Lift B/ }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "RUN · Lift A · Dec 3 links to Tue · Lift B.",
+      ),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Thu · Lift A becomes planned.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save link" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Link saved" }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(reviews).toBe(2);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(change);
+    dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      await within(dialog).findByRole("radio", { name: /No session/ }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "RUN · Lift A · Dec 3 becomes unplanned.",
+      ),
+    ).toBeInTheDocument();
+    const read = previews.length;
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove link" }),
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "The plan changed. Open the link again.",
+    );
+    expect(saved).toEqual([11, null]);
+    // The refusal reads the preview of the pick again; the alert stays.
+    await waitFor(() => {
+      expect(previews.slice(read)).toEqual([null]);
+    });
+    expect(
+      await within(dialog).findByRole("button", { name: "Remove link" }),
+    ).toBeEnabled();
+    expect(within(dialog).getByRole("alert")).toBeInTheDocument();
+  });
+
   it("says it loads until the session comes", async () => {
     renderAt("/lifts/12", {
       plans: plansWith(activeWith()),

@@ -9,12 +9,13 @@ import type {
   WeightUnit,
 } from "../api";
 import { formatDateClock, formatDay } from "../format";
-import type { HevyClient, LiftReview } from "../hevyApi";
+import type { HevyClient, HevyWorkoutSummary, LiftReview } from "../hevyApi";
 import { useSettings } from "../settings";
 import { liftSummary } from "./LiftingCard";
 import { ResultTable, plannedText } from "./LiftResults";
 import { LiftRoutine } from "./LiftRoutine";
 import { SessionChip } from "./SessionChip";
+import { WorkoutLinkDialog } from "./WorkoutLinkDialog";
 
 type PageState =
   | { kind: "loading" }
@@ -58,8 +59,20 @@ function minutesBetween(start: string, end: string): number {
   return Math.round((Date.parse(end) - Date.parse(start)) / 60_000);
 }
 
+/** The Hevy workout to link by hand, and the session to pick first, or null for its own. */
+interface Linking {
+  workout: HevyWorkoutSummary;
+  sessionId: number | null;
+}
+
 /** What recorded the session: the Hevy workout, the Garmin strength activity, the hand mark. */
-function RecordedBy({ review }: { review: LiftReview }): ReactElement {
+function RecordedBy({
+  review,
+  onLink,
+}: {
+  review: LiftReview;
+  onLink: (linking: Linking) => void;
+}): ReactElement {
   const { workout, garminId, garminDurationS, markedAt } = review;
   const empty = workout === null && garminId === null && markedAt === null;
   return (
@@ -76,6 +89,15 @@ function RecordedBy({ review }: { review: LiftReview }): ReactElement {
               {formatDateClock(workout.startedAt)} ·{" "}
               {minutesBetween(workout.startedAt, workout.endedAt)} min
             </span>
+            <button
+              type="button"
+              className="button lift-sources__button"
+              onClick={() => {
+                onLink({ workout, sessionId: null });
+              }}
+            >
+              Change link
+            </button>
           </li>
         )}
         {garminId !== null && (
@@ -112,6 +134,9 @@ export function LiftPage({ plans, hevy }: LiftPageProps): ReactElement {
   const sessionId = Number(param);
   const unit = useSettings().units.weight;
   const [state, setState] = useState<PageState>({ kind: "loading" });
+  const [linking, setLinking] = useState<Linking | null>(null);
+  // A saved link loads the page again. The old page shows until the new one comes.
+  const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -132,7 +157,7 @@ export function LiftPage({ plans, hevy }: LiftPageProps): ReactElement {
     return () => {
       active = false;
     };
-  }, [plans, hevy, sessionId]);
+  }, [plans, hevy, sessionId, reloads]);
 
   if (state.kind !== "ready") {
     return (
@@ -160,7 +185,20 @@ export function LiftPage({ plans, hevy }: LiftPageProps): ReactElement {
         </div>
         <SessionChip state={lift.state} labels="activity" />
       </header>
-      <RecordedBy review={review} />
+      <RecordedBy review={review} onLink={setLinking} />
+      {linking !== null && (
+        <WorkoutLinkDialog
+          workout={linking.workout}
+          sessionId={linking.sessionId}
+          hevy={hevy}
+          onClose={() => {
+            setLinking(null);
+          }}
+          onSaved={() => {
+            setReloads((count) => count + 1);
+          }}
+        />
+      )}
       <LiftRoutine lift={lift} />
       <section aria-label="Planned against done" className="card card--flush">
         <div className="section-head">
