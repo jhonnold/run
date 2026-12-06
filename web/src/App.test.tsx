@@ -12099,7 +12099,8 @@ describe("Health page", () => {
 
 describe("Health page suggestions", () => {
   it("shows a suggestion with its values and change, and Accept approves it", async () => {
-    const waiting = waitingWith([SUGGESTION], []);
+    // The list still holds the suggestion after the accept, as while it loads again.
+    const waiting = waitingWith([SUGGESTION]);
     renderAt("/health", { healthSignals: healthSignalsWith(), waiting });
 
     const card = await screen.findByRole("region", { name: "Suggestion" });

@@ -71,13 +71,21 @@ export function SuggestionCards(): ReactElement | null {
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (suggestions.length === 0 && done === null && error === null) return null;
-  const decide = (action: () => Promise<unknown>, text: string): void => {
+  // A decided suggestion stays hidden while the list loads again, so it is not decided twice.
+  const [decided, setDecided] = useState<ReadonlySet<number>>(new Set());
+  const shown = suggestions.filter((a) => !decided.has(a.id));
+  if (shown.length === 0 && done === null && error === null) return null;
+  const decide = (
+    id: number,
+    action: () => Promise<unknown>,
+    text: string,
+  ): void => {
     setBusy(true);
     setDone(null);
     setError(null);
     action().then(
       () => {
+        setDecided((ids) => new Set(ids).add(id));
         setDone(text);
         setBusy(false);
       },
@@ -101,16 +109,20 @@ export function SuggestionCards(): ReactElement | null {
           {error}
         </p>
       )}
-      {suggestions.map((adjustment) => (
+      {shown.map((adjustment) => (
         <SuggestionCard
           key={adjustment.id}
           adjustment={adjustment}
           busy={busy}
           onAccept={() => {
-            decide(() => approve(adjustment.id), DONE.accepted);
+            decide(adjustment.id, () => approve(adjustment.id), DONE.accepted);
           }}
           onDismiss={() => {
-            decide(() => reject(adjustment.id, null), DONE.dismissed);
+            decide(
+              adjustment.id,
+              () => reject(adjustment.id, null),
+              DONE.dismissed,
+            );
           }}
         />
       ))}
