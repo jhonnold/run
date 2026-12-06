@@ -34,7 +34,7 @@ from run_app.errors import (
     RequestRunningError,
     SessionNotFoundError,
 )
-from run_app.health_signals import HealthFetch, HealthSignal, HealthValue
+from run_app.health_signals import HealthFetch, HealthSignal, HealthSyncHistory, HealthValue
 from run_app.hevy import (
     CustomTemplate,
     DeletedWorkout,
@@ -2194,6 +2194,23 @@ class FakeHealthSignalSource:
         del api_key
         response = GarminResponse("/health", FakeClock.START, "{}")
         return HealthFetch((response,), self.values, self.unread)
+
+
+class FakeHealthValues:
+    """Give the stored health values and the history of the reads. `reads` counts the calls of
+    `values`."""
+
+    def __init__(self, *values: HealthValue, history: HealthSyncHistory | None = None) -> None:
+        self.rows = list(values)
+        self.last = history or HealthSyncHistory()
+        self.reads = 0
+
+    def values(self, start: date, end: date) -> list[HealthValue]:
+        self.reads += 1
+        return [value for value in self.rows if start <= value.day <= end]
+
+    def history(self) -> HealthSyncHistory:
+        return self.last
 
 
 class UnavailableResponseLog:

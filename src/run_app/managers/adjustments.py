@@ -54,7 +54,7 @@ from run_app.managers.plans import (
     DisruptionSource,
     PaceZoneSource,
     SettingsSource,
-    guardrail_context,
+    plan_context,
 )
 from run_app.managers.review import RUN_SPORTS, ActivityLookup, HeartRateZoneLookup
 from run_app.models import (
@@ -956,17 +956,7 @@ class AdjustmentManager:
         """The context of every check of a change to the active plan, with the stored
         disruptions: triggers, approve, a follow-up after a reject, undo, the runner's request,
         and the runner's hand move (#29), which must check through it too."""
-        return guardrail_context(
-            self._settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
-            zones,
-            weekly_target_m=plan.weekly_target_m,
-            detail_through=plan.detail_through,
-            disruptions=self._disruptions.disruptions() if disruptions is None else disruptions,
-            niggles=self._disruptions.niggles(),
-        )
+        return plan_context(self._settings, plan, zones, self._disruptions, disruptions)
 
     def _apply(  # noqa: PLR0913 - the result, the disruptions it saw, and whether it waits
         self,

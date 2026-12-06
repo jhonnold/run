@@ -111,6 +111,7 @@ from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import NOT_LOGGED_IN, HardInputs
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sick import SickManager
+from run_app.managers.suggestions import SuggestionManager
 from run_app.models import (
     Activity,
     ActivityType,
@@ -162,6 +163,7 @@ from run_app.models import (
     UndoProblem,
     WeekChange,
     Weekday,
+    WeeklyTemplate,
 )
 from run_app.niggles import NIGGLE_RUN
 from run_app.plan import ZONE_OF, maintenance_weeks, week_of
@@ -176,6 +178,7 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
     FakeAdjustmentStore,
+    FakeHealthValues,
     FakeHeartRateZoneStore,
     FakeNiggles,
     FakePlanBuildStore,
@@ -192,6 +195,7 @@ from tests.fakes import (
 )
 from tests.plans import (
     HALF,
+    MAINTENANCE_TEMPLATE,
     MILE_M,
     STARTS_ON,
     TEMPLATE,
@@ -4593,3 +4597,248 @@ def test_the_ramp_days_after_well_again_take_an_easy_run_and_no_hard_session() -
     assert str(hard.value) == _breaks_disruptions(detail)
     [plan] = adjust.plans.plans
     assert next(s.on for s in plan.sessions if s.id == MONDAY_3) == day(3, 1)
+
+
+SUGGEST_NOW = datetime.combine(day(2, 1), time(7))
+"""Tuesday of week 2: tomorrow holds the design plan's interval run."""
+LOW = (40.0, 39.0, 38.0)
+
+
+def _health(
+    today: date,
+    hrv: tuple[float, float, float] = LOW,
+    *,
+    days: int = 60,
+    gap: date | None = None,
+) -> FakeHealthValues:
+    """`days` days of values that end today: HRV at 55 and 60 ms and resting heart rate at 48
+    and 50 bpm in turn, then `hrv` on the last 3 days. HRV has no value on `gap`."""
+    values: list[HealthValue] = []
+    for n in range(days):
+        on = today - timedelta(days=n)
+        if on != gap:
+            value = hrv[2 - n] if n < 3 else 55.0 + 5 * (n % 2)
+            values.append(HealthValue(on, HealthSignal.HRV, value))
+        values.append(HealthValue(on, HealthSignal.RESTING_HR, 48.0 + 2 * (n % 2)))
+    return FakeHealthValues(*values)
+
+
+class Suggest(Adjust):
+    """The design plan active on `local_now`, poor HRV on the last 3 days, and the suggestion
+    manager beside the adjustment manager, with the same store, clock and hard inputs."""
+
+    def __init__(
+        self,
+        plan: Plan | None = None,
+        *,
+        health: FakeHealthValues | None = None,
+        template: WeeklyTemplate = TEMPLATE,
+        local_now: datetime = SUGGEST_NOW,
+        store: Callable[[FakePlanStore], FakeAdjustmentStore] = FakeAdjustmentStore,
+    ) -> None:
+        plans = FakePlanStore(FakePlanBuildStore(), plan or _plan())
+        super().__init__(plans=plans, local_now=local_now, store=store)
+        self.settings_store.template = template
+        self.health = health or _health(local_now.date())
+        self.suggestions = SuggestionManager(
+            self.store,
+            self.health,
+            self.plans,
+            builds=self.builds,
+            zones=PaceZoneManager(self.results, FakeActivityLookup(), self._today, lambda: AT),
+            settings=self.settings,
+            local_now=lambda: self.local_now,
+            now=lambda: AT,
+            disruptions=HardInputs(self.disruptions, self._today, self.niggles),
+        )
+
+
+def test_poor_hrv_before_an_interval_day_suggests_an_easy_run_that_waits_and_calls_no_claude() -> (
+    None
+):
+    suggest = Suggest()
+    interval = _interval(_plan())
+
+    adjustment_id = suggest.suggestions.suggest()
+
+    row = suggest.row()
+    assert adjustment_id == row.id
+    assert (row.status, row.kind, row.trigger, row.trigger_on, row.trigger_run_type) == (
+        AdjustmentStatus.WAITING,
+        AdjustmentKind.MAJOR,
+        TriggerKind.HEALTH,
+        INTERVAL_DAY,
+        RunType.INTERVAL,
+    )
+    assert suggest.store.key_of(row.id) == f"health:session:{interval.id}"
+    [change] = row.changes
+    assert isinstance(change.before, RunSession)
+    assert isinstance(change.after, RunSession)
+    assert (change.before.id, change.before.run_type) == (interval.id, RunType.INTERVAL)
+    assert (change.after.run_type, change.after.distance_m) == (RunType.EASY, interval.distance_m)
+    assert row.reason == (
+        "HRV was 40, 39 and 38 ms on Dec 13, Dec 14 and Dec 15, under its normal range of 55 to "
+        "60 ms. Suggested: an easy run in place of the interval run."
+    )
+    assert suggest.plans.plans == suggest.before
+    assert (row.tries, suggest.proposer.requests, suggest.manager.log().calls_7_days) == (0, [], 0)
+
+
+@pytest.mark.parametrize(
+    "health",
+    [
+        _health(SUGGEST_NOW.date(), (57.0, 58.0, 56.0)),
+        _health(SUGGEST_NOW.date(), gap=day(2, 0)),
+        _health(SUGGEST_NOW.date(), days=13),
+    ],
+    ids=["normal signals", "a missing day", "a short history"],
+)
+def test_normal_signals_a_missing_day_or_a_short_history_suggest_nothing(
+    health: FakeHealthValues,
+) -> None:
+    suggest = Suggest(health=health)
+
+    assert suggest.suggestions.suggest() is None
+    assert suggest.store.rows == {}
+
+
+def test_on_a_maintenance_plan_the_threshold_run_is_suggested_30_percent_shorter() -> None:
+    suggest = Suggest(_maintenance(), template=MAINTENANCE_TEMPLATE)
+
+    assert suggest.suggestions.suggest() is not None
+
+    [change] = suggest.row().changes
+    assert isinstance(change.before, RunSession)
+    assert isinstance(change.after, RunSession)
+    assert change.after.run_type is RunType.THRESHOLD
+    assert change.after.distance_m == pytest.approx(3.1 * MILE_M)
+    assert suggest.row().reason.endswith("Suggested: the threshold run 30% shorter.")
+
+
+def _rows_on_interval(suggest: Suggest, kind: TriggerKind, key: str, on: date) -> None:
+    """A waiting row of `kind` that changes the session on `on`."""
+    plan = suggest.plans.plans[0]
+    session = next(s for s in plan.sessions if s.on == on)
+    row_id = suggest.store.start(Trigger(kind, key, session), plan.id, AT) or 0
+    shorter = replace(session, distance_m=session.distance_m - 1000)
+    suggest.store.wait(row_id, (AdjustedSession(session, shorter),), (), {MajorRule.VOLUME}, "-")
+
+
+def _sick(suggest: Suggest, starts_on: date, ends_on: date | None) -> None:
+    suggest.disruptions.rows[1] = Disruption(starts_on, ends_on, DisruptionMode.SICK, 1)
+
+
+def _flattened(suggest: Suggest) -> None:
+    """A mild open niggle that already flattened tomorrow's interval run."""
+    suggest.niggles.rows.append(_niggle(NIGGLE_HARD_SEVERITY - 1))
+    plan = suggest.plans.plans[0]
+    position = plan.sessions.index(_interval(plan))
+    suggest.plans.plans[0] = _session(plan, position, description=NIGGLE_RUN)
+
+
+RULED_OUT: dict[str, Callable[[Suggest], object]] = {
+    "no plan": _no_plan,
+    "recovery block": _recovery_block,
+    "disruption tomorrow": lambda s: s.disruptions.rows.update(
+        {1: Disruption(INTERVAL_DAY, INTERVAL_DAY, DisruptionMode.OFF, 1, "Trip")}
+    ),
+    "open sick entry": lambda s: _sick(s, day(2, 0), None),
+    "sick ramp": lambda s: _sick(s, day(1, 4), day(1, 6)),
+    "niggle flattened it": _flattened,
+    "event week": lambda s: s.plans.plans.__setitem__(
+        0, replace(_plan(), event=replace(HALF, run_on=day(2, 6)))
+    ),
+    "waiting proposal holds it": lambda s: _rows_on_interval(
+        s, TriggerKind.PACE, "activity:1", INTERVAL_DAY
+    ),
+    "waiting suggestion": lambda s: _rows_on_interval(
+        s, TriggerKind.HEALTH, "health:session:99", day(2, 6)
+    ),
+}
+
+
+@pytest.mark.parametrize("meanwhile", RULED_OUT.values(), ids=RULED_OUT.keys())
+def test_nothing_is_suggested_when_the_plan_or_a_hard_input_rules_it_out(
+    meanwhile: Callable[[Suggest], object],
+) -> None:
+    suggest = Suggest()
+    meanwhile(suggest)
+    rows = dict(suggest.store.rows)
+
+    assert suggest.suggestions.suggest() is None
+    assert suggest.store.rows == rows
+
+
+@pytest.mark.parametrize(
+    ("kind", "key", "on"),
+    [
+        (TriggerKind.HEALTH, "health:session:99", day(2, 1)),
+        (TriggerKind.PACE, "activity:1", day(2, 6)),
+    ],
+    ids=["expired suggestion", "proposal of another day"],
+)
+def test_an_expired_suggestion_or_a_proposal_of_another_day_does_not_block_todays(
+    kind: TriggerKind, key: str, on: date
+) -> None:
+    suggest = Suggest()
+    _rows_on_interval(suggest, kind, key, on)
+
+    assert suggest.suggestions.suggest() is not None
+
+
+def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls_the_plan(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start_maintenance(24 * MILE_M, None, AT)
+    builds.add_try(build.id, ())
+    builds.finish(build.id, BuildState.READY, AT)
+    plan = plans.approve(plans.add_pending(build.id, maintenance_plan(), STARTS_ON, 0, AT).id, AT)
+    suggest = Suggest(_maintenance(), template=MAINTENANCE_TEMPLATE)
+    store = SqlAdjustmentStore(migrated_engine)
+    suggestions = SuggestionManager(
+        store,
+        suggest.health,
+        plans,
+        builds=builds,
+        zones=PaceZoneManager(suggest.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
+        settings=suggest.settings,
+        local_now=lambda: suggest.local_now,
+        now=lambda: AT,
+    )
+    store.reject(suggestions.suggest() or 0, None, AT, BUSY)
+
+    # The weekly review rolls the plan: tomorrow's threshold run takes a new id.
+    reviews = SqlWeeklyReviewStore(migrated_engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-1", plan.id, AT) or 0
+    rolled = reviews.roll(
+        review, plan.id, 1, added=Proposal((), ()), baseline_m=0, reason="-", at=AT
+    )
+    [old] = [s.id for s in plan.sessions if s.on == day(2, 2)]
+    [new] = [s.id for s in rolled.sessions if s.on == day(2, 2)]
+
+    assert new != old
+    assert suggestions.suggest() is None
+    assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
+
+
+def test_a_session_gets_one_suggestion_after_a_second_run_a_dismiss_or_a_move_by_hand() -> None:
+    suggest = Suggest()
+    first = suggest.suggestions.suggest() or 0
+    assert suggest.suggestions.suggest() is None
+    assert len(suggest.store.rows) == 1
+
+    suggest.store.reject(first, None, AT, BUSY)
+    assert suggest.suggestions.suggest() is None
+
+    # Moved by hand to Friday, it is tomorrow's hard session on Thursday, with poor HRV still.
+    plan = suggest.plans.plans[0]
+    friday = hand_move(plan, _interval(plan).id or 0, day(2, 4), day(2, 1))
+    suggest.store.move(plan.id, friday, "-", AT)
+    suggest.local_now = datetime.combine(day(2, 3), time(7))
+    suggest.health.rows = _health(day(2, 3)).rows
+    assert suggest.suggestions.suggest() is None
+    assert len(suggest.store.rows) == 2  # the suggestion and the move
+    # With no suggestion before, the moved session gets one.
+    fresh = Suggest(suggest.plans.plans[0], local_now=suggest.local_now)
+    assert fresh.suggestions.suggest() is not None
