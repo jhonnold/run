@@ -1112,6 +1112,7 @@ class FakeAdjustmentStore:
                     pace_zone=new.pace_zone,
                     description=new.description,
                     uncapped_m=new.uncapped_m,
+                    uncapped_zone=new.uncapped_zone,
                 )
             return replace(s, on=new.on, state=SessionState.PLANNED)
 
@@ -1211,6 +1212,7 @@ class FakeAdjustmentStore:
                     pace_zone=new.pace_zone,
                     description=new.description,
                     uncapped_m=new.uncapped_m,
+                    uncapped_zone=new.uncapped_zone,
                 )
             return s if new is None else replace(s, on=new.on, state=new.state)
 
@@ -1498,6 +1500,7 @@ class FakeDisruptionStore:
                     pace_zone=new.pace_zone,
                     description=new.description,
                     uncapped_m=new.uncapped_m,
+                    uncapped_zone=new.uncapped_zone,
                 )
             if isinstance(s, LiftingSession) and isinstance(new, LiftingSession):
                 return replace(

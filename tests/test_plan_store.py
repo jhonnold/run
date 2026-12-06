@@ -872,7 +872,10 @@ def _linked_and_marked(engine: Engine, stores: Stores) -> tuple[Plan, Plan]:
     SqlActivityStore(engine).upsert([run])
     proposal = design_plan()
     sessions = [
-        replace(s, uncapped_m=10 * MILE_M) if s.on == day(1, 6) else s for s in proposal.sessions
+        replace(s, uncapped_m=10 * MILE_M, uncapped_zone=PaceZoneName.EASY)
+        if s.on == day(1, 6)
+        else s
+        for s in proposal.sessions
     ]
     proposal = replace(proposal, sessions=tuple(sessions))
     pending = plans.add_pending(_built(builds), proposal, STARTS_ON, BASELINE_M, AT)
@@ -2142,7 +2145,10 @@ def _rolling(engine: Engine, stores: ReviewStores) -> tuple[Plan, int]:
     proposal = maintenance_plan()
     # A run of week 3 that a niggle capped: the copy keeps its distance from before the cap.
     sessions = [
-        replace(s, uncapped_m=6 * MILE_M) if s.on == day(3, 1) else s for s in proposal.sessions
+        replace(s, uncapped_m=6 * MILE_M, uncapped_zone=PaceZoneName.THRESHOLD)
+        if s.on == day(3, 1)
+        else s
+        for s in proposal.sessions
     ]
     proposal = replace(proposal, sessions=tuple(sessions))
     pending = plans.add_pending(
@@ -2220,7 +2226,9 @@ def test_a_roll_replaces_the_maintenance_plan_with_its_next_4_weeks(
         merged(kept, roll.added)
     )
     assert new.sessions[5].activity == late
-    assert [s.uncapped_m for s in new.sessions if s.on == day(3, 1)] == [6 * MILE_M]
+    assert [(s.uncapped_m, s.uncapped_zone) for s in new.sessions if s.on == day(3, 1)] == [
+        (6 * MILE_M, PaceZoneName.THRESHOLD)
+    ]
     assert [(s.state, s.manual_link) for s in new.sessions[:3]] == [
         (SessionState.COMPLETED, False),
         (SessionState.COMPLETED, True),
