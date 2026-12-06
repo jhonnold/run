@@ -159,6 +159,15 @@ function workoutsServer() {
   });
 }
 
+// The suggest spec has its own server and database, with the adjustment job on: synthetic poor
+// health signals make its first tick suggest an easier session. The spec renews tomorrow's
+// session and reads again during the run, so the path of its database is in the environment.
+const SUGGEST_PORT = 8140;
+const SUGGEST_DB = (process.env["RUN_E2E_SUGGEST_DB"] ??= `sqlite:///${join(
+  mkdtempSync(join(tmpdir(), "run-e2e-suggest-")),
+  "run.db",
+)}`);
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -183,6 +192,7 @@ export default defineConfig({
         "sick.spec.ts",
         "workouts.spec.ts",
         "niggle.spec.ts",
+        "suggest.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -266,6 +276,11 @@ export default defineConfig({
       testMatch: "niggle.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(NIGGLE_PORT)}` },
     },
+    {
+      name: "suggest",
+      testMatch: "suggest.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(SUGGEST_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -305,6 +320,12 @@ export default defineConfig({
       ...NO_ADJUST,
       RUN_LINK_JOB: "0",
       RUN_HEVY_SEND: "off",
+    }),
+    server(SUGGEST_PORT, "fake", "seed_suggest.py", {
+      RUN_ADJUST_JOB: "1",
+      RUN_LINK_JOB: "0",
+      RUN_HEVY_SEND: "off",
+      RUN_DATABASE_URL: SUGGEST_DB,
     }),
   ],
 });
