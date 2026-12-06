@@ -1,10 +1,15 @@
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
 
 from run_app.disruptions import apply_rules, easy_m
-from run_app.errors import InvalidNiggleError
+from run_app.errors import InvalidNiggleError, NiggleRefusedError
+from run_app.managers.disruptions import BUILDING, NO_ZONES, PENDING
+from run_app.managers.niggles import NiggleManager
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityType,
@@ -20,11 +25,16 @@ from run_app.models import (
     Niggle,
     PaceZoneName,
     Plan,
+    PlanKind,
+    PlanState,
     Proposal,
+    Result,
     RunSession,
     RunType,
     SessionState,
     Side,
+    Units,
+    WeightUnit,
 )
 from run_app.niggles import (
     FUTURE_START,
@@ -45,7 +55,16 @@ from run_app.niggles import (
     niggled_week,
 )
 from run_app.plan import ZONE_OF
-from tests.plans import MILE_M, STARTS_ON, ZONES, active, day, lift, maintenance_plan, run
+from tests.fakes import (
+    FakeActivityLookup,
+    FakeAdjustmentStore,
+    FakeNiggleStore,
+    FakePlanBuildStore,
+    FakePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
+)
+from tests.plans import HALF, MILE_M, STARTS_ON, ZONES, active, day, lift, maintenance_plan, run
 
 TODAY = date(2026, 12, 9)
 ACHILLES = Niggle(TODAY, BodyPart.ACHILLES, Side.LEFT, 3)
@@ -305,3 +324,169 @@ def test_an_open_niggle_limits_from_today_and_eases_its_weeks() -> None:
     clipped = from_today([old], day(2, 3))
     assert [niggled_week(STARTS_ON, clipped, n) for n in (1, 2, 3)] == [False, True, True]
     assert not niggled_week(STARTS_ON, [resolved], 4)
+
+
+AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
+HALF_RESULT = Result(21_097.5, 6300, date(2026, 11, 1), "Half")
+
+
+class Niggles:
+    """The maintenance plan with strides and hill reps, active, on Monday of week 2 (`today`)."""
+
+    def __init__(self, plan: Plan | None = None) -> None:
+        self.today = day(2, 0)
+        self.builds = FakePlanBuildStore()
+        self.plans = FakePlanStore(self.builds, plan or _plan())
+        self.log = FakeAdjustmentStore(self.plans)
+        self.store = FakeNiggleStore(self.plans, self.log)
+        self.results = FakeResultStore(HALF_RESULT)
+        settings = FakeSettingsStore()
+        settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
+        zones = PaceZoneManager(self.results, FakeActivityLookup(), AT.date, lambda: AT)
+        self.manager = NiggleManager(
+            self.store,
+            self.plans,
+            builds=self.builds,
+            zones=zones,
+            settings=SettingsManager(settings),
+            today=lambda: self.today,
+            now=lambda: AT,
+        )
+
+    def state(self) -> object:
+        return list(self.plans.plans), dict(self.store.rows), self.log.list()
+
+
+def test_at_7_the_niggle_leaves_no_hard_session_as_the_preview_showed_and_logs_one_row() -> None:
+    niggles = Niggles()
+    draft = Niggle(day(1, 4), BodyPart.ACHILLES, Side.LEFT, 7)
+    before = niggles.state()
+
+    preview = niggles.manager.preview(draft)
+
+    assert niggles.state() == before
+    assert preview.limits[:3] == (
+        "No hills and no strides",
+        "No hard session",
+        "Each run at most 45 min",
+    )
+    saved = niggles.manager.add(draft)
+    (row,) = niggles.log.list()
+    assert (saved.rule_row_id, row.changes, row.niggle_id) == (row.id, preview.changes, 1)
+    assert row.reason.startswith("Left Achilles niggle at 7 of 10: 3 hard session(s) made easy")
+    later = [s for s in niggles.plans.plans[0].sessions if s.on >= niggles.today]
+    assert {s.run_type for s in later} == {RunType.EASY, RunType.LONG}
+    assert max(s.distance_m for s in later) <= easy_m(45, ZONES, MILES)
+
+
+def test_a_raise_rules_more_a_lower_severity_restores_nothing_and_resolve_lifts_the_limits() -> (
+    None
+):
+    niggles = Niggles()
+    planned = {s.id: s.distance_m for s in niggles.plans.plans[0].sessions}
+    saved = niggles.manager.add(Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3)).niggle
+    plan = niggles.plans.plans[0]
+    assert next(s for s in plan.sessions if s.on == day(2, 2)).run_type is RunType.THRESHOLD
+    at_3 = {s.id: s.uncapped_m for s in plan.sessions if s.uncapped_m is not None}
+
+    raised = niggles.manager.update(saved.id or 0, 7)
+
+    assert raised.niggle == replace(saved, severity=7)
+    assert raised.rule_row_id == 2
+    hard = {RunType.THRESHOLD, RunType.INTERVAL}
+    assert not [
+        s for s in niggles.plans.plans[0].sessions if s.on >= day(2, 0) and s.run_type in hard
+    ]
+    # Each capped run keeps its planned distance, a long run capped at 3 and again at 7 too.
+    at_7 = {s.id: s.uncapped_m for s in niggles.plans.plans[0].sessions if s.uncapped_m}
+    assert at_3
+    assert at_3.items() < at_7.items()
+    assert at_7 == {i: planned[i] for i in at_7}
+    # A lower severity changes no session back, and logs no row.
+    before = list(niggles.plans.plans)
+    assert niggles.manager.update(saved.id or 0, 2).rule_row_id is None
+    assert (niggles.plans.plans, len(niggles.log.list())) == (before, 2)
+    # Resolved, the niggle is open no more, and no session changes.
+    resolved = niggles.manager.resolve(saved.id or 0)
+    assert (resolved.resolved_on, niggles.store.open()) == (day(2, 0), ())
+    assert niggles.manager.list() == (resolved,)
+    assert (niggles.plans.plans, len(niggles.log.list())) == (before, 2)
+    with pytest.raises(InvalidNiggleError, match="resolved"):
+        niggles.manager.update(saved.id or 0, 5)
+
+
+def test_a_raise_rules_and_checks_with_every_open_niggle() -> None:
+    # The Achilles niggle is stored alone, so its limits wait for the next change.
+    niggles = Niggles()
+    niggles.store.save(Niggle(day(2, 0), BodyPart.ACHILLES, Side.LEFT, 2), at=AT)
+    knee = niggles.store.save(Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3), at=AT).niggle
+
+    niggles.manager.update(knee.id or 0, 7)
+
+    later = [s for s in niggles.plans.plans[0].lifts if s.on >= niggles.today]
+    assert {e.exercise for s in later for e in s.ruled_out} >= {
+        ExerciseKey.SINGLE_LEG_CALF_RAISE,
+        ExerciseKey.GOBLET_SQUAT,
+    }
+
+
+def test_with_no_active_plan_the_niggle_is_stored_alone() -> None:
+    niggles = Niggles()
+    niggles.plans.plans.clear()
+
+    saved = niggles.manager.add(Niggle(day(2, 0), BodyPart.HIP, Side.BOTH, 8))
+
+    assert (saved.rule_row_id, niggles.store.open(), niggles.log.list()) == (
+        None,
+        (saved.niggle,),
+        (),
+    )
+
+
+def _pending(niggles: Niggles) -> None:
+    niggles.plans.plans.append(replace(_plan(), id=2, state=PlanState.PENDING))
+
+
+def _building(niggles: Niggles) -> None:
+    niggles.builds.start(HALF, AT)
+
+
+def _no_zones(niggles: Niggles) -> None:
+    niggles.results.results.clear()
+
+
+def _heavy(niggles: Niggles) -> None:
+    """A maintenance week 7 mi over its skeleton: its 5.5 mi threshold run is 18% of it. The
+    long run capped at 75 min, the week counts from its skeleton, and the run is 23% of it."""
+    plan = replace(active(maintenance_plan()), event=None, kind=PlanKind.MAINTENANCE)
+    miles = {day(1, 2): 5.5, day(1, 6): 13.5}
+    sessions = tuple(
+        replace(s, distance_m=miles[s.on] * MILE_M) if s.on in miles else s for s in plan.sessions
+    )
+    niggles.plans.plans[0] = replace(plan, sessions=sessions)
+    niggles.today = day(1, 0)
+
+
+@pytest.mark.parametrize(
+    ("change", "sentence"),
+    [
+        (_pending, PENDING),
+        (_building, BUILDING),
+        (_no_zones, NO_ZONES),
+        (_heavy, "The niggle would break light quality in week 1. Nothing changed."),
+    ],
+)
+def test_a_niggle_that_cannot_save_stores_and_changes_nothing(
+    change: Callable[[Niggles], None], sentence: str
+) -> None:
+    niggles = Niggles()
+    change(niggles)
+    before = niggles.state()
+    draft = Niggle(niggles.today, BodyPart.CALF, Side.LEFT, 3)
+
+    for attempt in (niggles.manager.preview, niggles.manager.add):
+        with pytest.raises(NiggleRefusedError) as refused:
+            attempt(draft)
+        assert str(refused.value) == sentence
+
+    assert niggles.state() == before

@@ -1523,3 +1523,15 @@ class SavedNiggle:
 
     niggle: Niggle
     rule_row_id: int | None
+
+
+@dataclass(frozen=True)
+class NigglePreview:
+    """What saving a niggle would do: the limits of the open niggles with it, each change from
+    today on, and the sessions that break them and stay (a race, or a done, linked or marked
+    session). `empty` says that nothing changes and nothing stays."""
+
+    limits: tuple[str, ...]
+    changes: tuple[AdjustedSession, ...]
+    kept: tuple[PlanSession, ...]
+    empty: bool
