@@ -408,7 +408,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         local_now=datetime.now,
         now=now,
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     # After the first link, so that the states are fresh. The first check runs in the background.
     # Each tick checks the triggers, then whether the health signals call for a suggestion.

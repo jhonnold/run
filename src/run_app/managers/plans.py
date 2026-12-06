@@ -219,13 +219,9 @@ class _NoDisruptions:
     def niggles(self) -> tuple[Niggle, ...]:
         return ()
 
-    def open(self) -> tuple[Niggle, ...]:
-        return ()
-
 
 NO_DISRUPTIONS: DisruptionSource = _NoDisruptions()
 """The source of a manager that is given no disruptions and no niggles."""
-_NO_NIGGLES: _OpenNiggles = _NoDisruptions()
 
 
 class HardInputs:
@@ -237,7 +233,7 @@ class HardInputs:
         self,
         source: _DisruptionRows,
         today: Callable[[], date],
-        niggles: _OpenNiggles = _NO_NIGGLES,
+        niggles: _OpenNiggles,
     ) -> None:
         self._source = source
         self._today = today

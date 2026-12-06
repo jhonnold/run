@@ -688,7 +688,9 @@ def _sick_monday(
     plans.plans[0] = replace(
         plan, lifts=(replace(plan.lifts[0], state=SessionState.SKIPPED), *plan.lifts[1:])
     )
-    sick = HardInputs(FakeDisruptions(Disruption(MON, None, DisruptionMode.SICK)), lambda: TODAY)
+    sick = HardInputs(
+        FakeDisruptions(Disruption(MON, None, DisruptionMode.SICK)), lambda: TODAY, FakeNiggles()
+    )
     _, hevy = _hevy_manager(plans, workout_on)
     manager = LinkManager(
         plans,
@@ -1131,7 +1133,7 @@ def test_the_load_rule_raises_no_lift_that_a_disruption_rules_and_keeps_the_ramp
     }
     sick = Disruption(WED, ends_on, DisruptionMode.SICK)
     stored = (*context().disruptions, sick)  # the off day is next week's Monday
-    disruptions = HardInputs(FakeDisruptions(*stored), lambda: TODAY)
+    disruptions = HardInputs(FakeDisruptions(*stored), lambda: TODAY, FakeNiggles())
     manager = LinkManager(
         plans,
         FakeActivityLookup(),
