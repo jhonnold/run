@@ -7,7 +7,13 @@ from typing import Protocol
 from run_app.adjustments import added_failures
 from run_app.disruptions import as_of, rule_reason
 from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
-from run_app.managers.plans import PaceZoneSource, SettingsSource, guardrail_context
+from run_app.managers.plans import (
+    NO_DISRUPTIONS,
+    NiggleSource,
+    PaceZoneSource,
+    SettingsSource,
+    guardrail_context,
+)
 from run_app.models import (
     AdjustedSession,
     Disruption,
@@ -19,6 +25,7 @@ from run_app.models import (
     RunSession,
     SavedDisruption,
 )
+from run_app.niggles import niggled
 from run_app.sick import (
     Ramp,
     check_sick,
@@ -111,6 +118,7 @@ class SickManager:
         settings: SettingsSource,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        niggles: NiggleSource = NO_DISRUPTIONS,
     ) -> None:
         self._store = store
         self._plans = plans
@@ -118,6 +126,7 @@ class SickManager:
         self._settings = settings
         self._today = today
         self._now = now
+        self._niggles = niggles
 
     def current(self) -> Disruption | None:
         """The open sick entry, if any."""
@@ -234,11 +243,19 @@ class SickManager:
         plan, ended = self._plans.active(), replace(entry, ends_on=today)
         if plan is None:
             return None, Ramp((), 0.0, 0.0)
-        if plan.kind is PlanKind.RECOVERY or self._zones.current() is None:
+        zones = self._zones.current()
+        if plan.kind is PlanKind.RECOVERY or zones is None:
             return plan, Ramp((), ramp_level(plan, ended), 0.0)
         others = as_of([d for d in self._store.disruptions() if d.id != entry.id], today)
         unit = self._settings.units().distance
         ramp = ramp_changes(plan, ended, others, unit, today)
+        # Each eased run also holds the limits of the open niggles.
+        niggles = self._niggles.niggles()
+        eased = (
+            replace(c, after=c.after and niggled(c.after, niggles, zones, unit))
+            for c in ramp.changes
+        )
+        ramp = replace(ramp, changes=tuple(eased))
         try:
             self._check(plan, ramp.changes, (*others, ended), RAMP_BREAKS)
         except DisruptionRefusedError as error:
@@ -268,6 +285,7 @@ class SickManager:
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
             disruptions=disruptions,
+            niggles=self._niggles.niggles(),
         )
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         failures = added_failures(before, _written(before, changes), context)

@@ -10,13 +10,14 @@ from run_app.errors import ClaudeUnavailableError
 from run_app.guardrails import check, session_minutes
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.managers.plans import RESTARTED, PlanManager
+from run_app.managers.plans import RESTARTED, HardInputs, PlanManager
 from run_app.managers.recovery import RecoveryManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityType,
     BaselineCorrections,
+    BodyPart,
     BuildState,
     Disruption,
     DisruptionMode,
@@ -26,6 +27,7 @@ from run_app.models import (
     GuardrailFailure,
     HandMark,
     HomeGym,
+    Niggle,
     PaceZoneName,
     Plan,
     PlanKind,
@@ -35,6 +37,7 @@ from run_app.models import (
     Result,
     RunType,
     SessionState,
+    Side,
     Weekday,
     WeeklyTemplate,
 )
@@ -54,6 +57,7 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
     FakeDisruptionStore,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeProposer,
@@ -290,6 +294,7 @@ class Recovery:
         )
         self.proposer = FakeProposer(*answers)
         self.disruptions = FakeDisruptionStore(self.plans, FakeAdjustmentStore(self.plans))
+        self.niggles = FakeNiggles()
         planner = PlanManager(
             self.proposer,
             self.plans,
@@ -310,7 +315,7 @@ class Recovery:
             today=lambda: self.today,
             now=lambda: self.now,
             checker=checker,
-            disruptions=self.disruptions,
+            disruptions=HardInputs(self.disruptions, lambda: self.today, self.niggles),
         )
 
     def upload(self, *activities: Activity) -> None:
@@ -377,6 +382,19 @@ def test_a_block_over_a_reduced_disruption_has_only_short_easy_runs_there() -> N
     assert in_range
     assert all((session_minutes(s, ZONES) or 0) <= 30 for s in in_range)
     assert [s for s in ruled if s.on < week_2] == [s for s in plain if s.on < week_2]
+
+
+def test_a_block_holds_the_limits_of_an_open_niggle() -> None:
+    setup = Recovery()
+    setup.niggles.rows.append(Niggle(AFTER, BodyPart.ACHILLES, Side.LEFT, 7, 1))
+
+    setup.manager.advance()
+
+    plain = recovery_block(AFTER, 2, TEMPLATE, ZONES, PEAK, today=AFTER).sessions
+    ruled = _without_ids(setup.block()).sessions
+    assert any((session_minutes(s, ZONES) or 0) > 46 for s in plain)
+    assert all((session_minutes(s, ZONES) or 0) <= 46 for s in ruled)
+    assert [s.on for s in ruled] == [s.on for s in plain]
 
 
 def test_the_block_is_checked_from_the_peak_week_not_from_the_taper() -> None:

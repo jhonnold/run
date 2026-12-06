@@ -41,6 +41,7 @@ from run_app.models import (
     RunType,
     SessionState,
 )
+from run_app.niggles import niggled
 from run_app.recovery import optional_through
 
 MAX_LIFT_TRIES = 2
@@ -156,7 +157,13 @@ class LiftManager:
             msg = "This lifting session has no hand mark."
             raise LiftNotChangeableError(msg)
         unmarked = replace(lift, mark=None)
-        self._plans.save_lift(replace(unmarked, state=lift_state(unmarked, self._today())))
+        unmarked = replace(unmarked, state=lift_state(unmarked, self._today()))
+        # A lift planned again holds the limits of the open niggles, as any planned lift.
+        zones, unit = self._zones.current(), self._settings.units().distance
+        niggles = self._disruptions.niggles()
+        self._plans.save_lift(
+            unmarked if zones is None else niggled(unmarked, niggles, zones, unit)
+        )
         return self.plans()
 
     def mark_mobility(self, session_id: int) -> Plans:
@@ -227,6 +234,7 @@ class LiftManager:
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions(),
+            niggles=self._disruptions.niggles(),
         )
         before = Counter(check(_proposal(plan, lift), context))
         request = LiftRequest(
@@ -250,6 +258,8 @@ class LiftManager:
                 raise
             else:
                 rebuilt = replace(answer, on=lift.on, id=session_id, profile=profile)
+                # Code removes the exercises that an open niggle rules out.
+                rebuilt = niggled(rebuilt, context.niggles, zones, settings.units().distance)
                 after = Counter(check(_proposal(plan, rebuilt), context))
                 failures = tuple((after - before).elements())
                 if not failures:

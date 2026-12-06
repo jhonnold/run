@@ -20,6 +20,7 @@ from run_app.adapters.db import (
     SqlDisruptionStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
+    SqlNiggleStore,
     SqlPlanBuildStore,
     SqlPlanStore,
     SqlResultStore,
@@ -154,7 +155,7 @@ def _adjustment_manager(
         calls=builds,
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     manager.abandon_running()
     return manager
@@ -183,7 +184,7 @@ def _weekly_review_manager(  # noqa: PLR0913 - a review reads from each of them
         restart=plans,
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
 
 
@@ -229,7 +230,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
@@ -242,7 +243,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         maintenance=plan_manager,
         today=date.today,
         now=now,
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     app.state.recovery_manager = recovery_manager
     app.state.disruption_manager = DisruptionManager(
@@ -253,6 +254,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
+        niggles=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     app.state.sick_manager = sick_manager = SickManager(
         SqlSickStore(engine),
@@ -261,6 +263,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
+        niggles=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     app.state.lift_manager = LiftManager(
         proposer,
@@ -269,7 +272,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         settings=settings_manager,
         today=date.today,
         now=now,
-        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     review_manager = ReviewManager(
         activities,

@@ -26,8 +26,10 @@ from run_app.managers.plans import HardInputs
 from run_app.models import (
     Activity,
     ActivityMove,
+    BodyPart,
     Disruption,
     DisruptionMode,
+    DistanceUnit,
     ExerciseKey,
     HandMark,
     Lap,
@@ -35,6 +37,7 @@ from run_app.models import (
     LiftingSession,
     LinkChoices,
     LinkPreview,
+    Niggle,
     PaceZone,
     PaceZoneName,
     Plan,
@@ -47,7 +50,9 @@ from run_app.models import (
     RunType,
     SessionChange,
     SessionState,
+    Side,
 )
+from run_app.niggles import niggled
 from run_app.plan import ZONE_OF
 from run_app.recovery import recovery_block
 from run_app.workout_links import WorkoutChoices
@@ -1096,6 +1101,56 @@ def test_the_load_rule_raises_no_lift_that_a_disruption_rules_and_keeps_the_ramp
     ctx = replace(context(), disruptions=disruptions.disruptions())
     before = replace(linked, lifts=(*linked.lifts[:-2], replace(today, exercises=lower), off))
     assert check(_proposal(linked), ctx) == check(_proposal(before), ctx)
+
+
+def _done_in_full(*planned: LiftExercise) -> DoneExercise:
+    """`planned` done in full in Hevy, under the template id `t-<exercise>`."""
+    one = planned[0]
+    sets = tuple(DoneSet("normal", one.reps, None, round(one.load_kg, 2)) for _ in range(one.sets))
+    return DoneExercise(f"t-{one.exercise}", str(one.exercise), sets)
+
+
+def _niggled_lift(lift: LiftingSession, part: BodyPart) -> LiftingSession:
+    """The lift as an open niggle of the body part at 3 left it when it was saved."""
+    return niggled(lift, (Niggle(MON, part, Side.LEFT, 3, 1),), ZONES, DistanceUnit.MILES)
+
+
+def _templates(hevy: FakeHevyWorkouts, *keys: ExerciseKey) -> dict[str, ExerciseKey]:
+    hevy.known_templates = {k: HevyTemplate(f"t-{k}", str(k), custom=False) for k in keys}
+    return {f"t-{k}": k for k in keys}
+
+
+def test_the_load_rule_raises_no_exercise_that_an_open_niggle_rules_out() -> None:
+    """Monday's goblet squat and RDL are done in full. Next Monday's copy at half the loads lost
+    its goblet squat to a knee niggle, and a copy with the goblet squat alone is skipped: only
+    the RDL rises, the goblet squat stays out at its lower load, and the skipped lift stays."""
+    plans = _store()
+    plan = plans.get(1)
+    assert plan is not None
+    monday = plan.lifts[0]
+    squat, rdl = monday.exercises[:2]
+    half = tuple(replace(e, load_kg=e.load_kg / 2) for e in monday.exercises)
+    thinned = _niggled_lift(replace(monday, on=day(2, 0), id=160, exercises=half), BodyPart.KNEE)
+    skipped = _niggled_lift(
+        replace(monday, on=day(2, 2), id=161, exercises=half[:1]), BodyPart.KNEE
+    )
+    assert (thinned.ruled_out, skipped.state) == (half[:1], SessionState.SKIPPED)
+    plans.plans[0] = replace(plan, lifts=(*plan.lifts, thinned, skipped))
+    workout = replace(
+        a_workout("w1", datetime.combine(MON, time(18), UTC), 40),
+        exercises=(_done_in_full(squat), _done_in_full(rdl)),
+    )
+    hevy = FakeHevyWorkouts(workout)
+    _templates(hevy, squat.exercise, rdl.exercise)
+    manager = LinkManager(
+        plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
+    )
+
+    manager.link()
+
+    linked = plans.get(1)
+    assert linked is not None
+    assert linked.lifts[-2:] == (replace(thinned, exercises=(rdl, *half[2:])), skipped)
 
 
 def _proposal(plan: Plan) -> Proposal:

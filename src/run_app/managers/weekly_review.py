@@ -7,7 +7,6 @@ from typing import Protocol
 
 from run_app.adjustments import added_failures
 from run_app.baseline import effective_values
-from run_app.disruptions import apply_rules
 from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
@@ -26,6 +25,7 @@ from run_app.managers.plans import (
     Proposer,
     SettingsSource,
     guardrail_context,
+    ruled,
     runner_request,
 )
 from run_app.models import (
@@ -37,6 +37,7 @@ from run_app.models import (
     Disruption,
     Guardrail,
     GuardrailFailure,
+    Niggle,
     PaceZones,
     Plan,
     PlanBuild,
@@ -74,6 +75,10 @@ PLAN_CHANGED = "The plan changed during the weekly review. Nothing changed."
 UNEXPECTED = "Something went wrong during the weekly review. Nothing changed."
 
 logger = logging.getLogger(__name__)
+
+
+_Read = tuple[tuple[Disruption, ...], tuple[Niggle, ...]]
+"""The disruptions and the open niggles, as a review read them."""
 
 
 class WindowProposer(Protocol):
@@ -292,7 +297,7 @@ class WeeklyReviewManager:
             for change in row.changes
             if change.after is not None and change.after.id is not None
         }
-        disruptions = self._disruptions.disruptions()
+        disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         unit = self._settings.units().distance
         roll = (
             rolled(plan, by, template, zones, moved, disruptions=disruptions)
@@ -302,8 +307,8 @@ class WeeklyReviewManager:
         if roll is None:
             self._ran_out(review_id, plan)
             return
-        # Code applies the rules of each disruption to the weeks that it adds.
-        roll = replace(roll, added=apply_rules(roll.added, disruptions, zones, unit))
+        # Code applies the rules of each disruption, then each open niggle, to the weeks it adds.
+        roll = replace(roll, added=ruled(roll.added, disruptions, niggles, zones, unit))
         target = plan.weekly_target_m
         context = guardrail_context(
             self._settings,
@@ -313,9 +318,10 @@ class WeeklyReviewManager:
             zones,
             weekly_target_m=target,
             disruptions=disruptions,
+            niggles=niggles,
         )
         if not roll_failures(roll, context):
-            self._apply_roll(review_id, plan, by, roll, ROLLED, disruptions=disruptions)
+            self._apply_roll(review_id, plan, by, roll, ROLLED, disruptions=(disruptions, niggles))
             return
         values = effective_values(self._baseline.baseline())
         if values is None:
@@ -338,12 +344,17 @@ class WeeklyReviewManager:
                 self._store.finish(review_id, AdjustmentStatus.FAILED, message)
                 return
             else:
-                added = replace(roll, added=apply_rules(answer, disruptions, zones, unit))
+                added = replace(roll, added=ruled(answer, disruptions, niggles, zones, unit))
                 failures = roll_failures(added, context)
                 if not failures:
                     self._store.add_try(review_id, ())
                     self._apply_roll(
-                        review_id, plan, by, added, ROLLED_BY_CLAUDE, disruptions=disruptions
+                        review_id,
+                        plan,
+                        by,
+                        added,
+                        ROLLED_BY_CLAUDE,
+                        disruptions=(disruptions, niggles),
                     )
                     return
                 request = replace(request, previous=answer)
@@ -359,7 +370,7 @@ class WeeklyReviewManager:
         roll: RolledPlan,
         reason: str,
         *,
-        disruptions: Sequence[Disruption],
+        disruptions: _Read,
     ) -> None:
         if self._changed(disruptions):
             self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
@@ -415,7 +426,7 @@ class WeeklyReviewManager:
         runner = runner_request(self._settings, plan.event, plan.starts_on, count, zones, values)
         request = WindowRequest(runner, plan, weeks, score)
         # From the week before the first entering week, so that a failure across it counts.
-        disruptions = self._disruptions.disruptions()
+        disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         unit = self._settings.units().distance
         context = guardrail_context(
             self._settings,
@@ -426,6 +437,7 @@ class WeeklyReviewManager:
             first_week=weeks[0] - 1,
             detail_through=weeks[-1],
             disruptions=disruptions,
+            niggles=niggles,
         )
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         kept, rest = split_at(plan, weeks[0])
@@ -441,17 +453,18 @@ class WeeklyReviewManager:
                 self._store.finish(review_id, AdjustmentStatus.FAILED, message)
                 return
             else:
-                # Code applies the rules of each disruption to the entering weeks.
+                # Code applies the rules of each disruption, then each open niggle, to the
+                # entering weeks.
                 added = Proposal((), answer.sessions, answer.lifts)
-                ruled = apply_rules(added, disruptions, zones, unit)
-                sessions = tuple(sorted((*rest.sessions, *ruled.sessions), key=lambda s: s.on))
-                lifts = (*rest.lifts, *ruled.lifts)
+                done = ruled(added, disruptions, niggles, zones, unit)
+                sessions = tuple(sorted((*rest.sessions, *done.sessions), key=lambda s: s.on))
+                lifts = (*rest.lifts, *done.lifts)
                 after = merged(kept, Proposal(rest.weeks, sessions, lifts))
                 failures = added_failures(before, after, context)
                 if not failures:
                     self._store.add_try(review_id, ())
-                    ruled_answer = replace(answer, sessions=ruled.sessions, lifts=ruled.lifts)
-                    self._apply(review_id, plan, weeks, ruled_answer, disruptions)
+                    ruled_answer = replace(answer, sessions=done.sessions, lifts=done.lifts)
+                    self._apply(review_id, plan, weeks, ruled_answer, (disruptions, niggles))
                     return
                 request = replace(request, previous=answer)
             self._store.add_try(review_id, failures)
@@ -464,7 +477,7 @@ class WeeklyReviewManager:
         plan: Plan,
         weeks: tuple[int, ...],
         answer: WindowProposal,
-        disruptions: Sequence[Disruption],
+        disruptions: _Read,
     ) -> None:
         if self._changed(disruptions):
             self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
@@ -483,11 +496,11 @@ class WeeklyReviewManager:
         except PlanChangedError:
             self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
 
-    def _changed(self, disruptions: Sequence[Disruption]) -> bool:
-        """Whether a disruption was saved, edited or deleted since the review read them, as
-        while Claude answered. Its rules would then be missing from the weeks the review adds.
-        The short window between this read and the store's write is accepted."""
-        return tuple(self._disruptions.disruptions()) != tuple(disruptions)
+    def _changed(self, read: _Read) -> bool:
+        """Whether a disruption or a niggle was saved, edited or deleted since the review read
+        them, as while Claude answered. Its rules would then be missing from the weeks the review
+        adds. The short window between this read and the store's write is accepted."""
+        return (self._disruptions.disruptions(), self._disruptions.niggles()) != read
 
 
 def _reviewable(plan: Plan | None, monday: date) -> bool:

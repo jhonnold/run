@@ -38,6 +38,7 @@ from run_app.models import (
     GuardrailContext,
     GuardrailFailure,
     HomeGym,
+    Niggle,
     PaceZones,
     Plan,
     PlanBuild,
@@ -53,6 +54,7 @@ from run_app.models import (
     Units,
     WeeklyTemplate,
 )
+from run_app.niggles import apply_niggles, from_today
 from run_app.plan import (
     EVENT_DISTANCE,
     MAINTENANCE_WEEKS,
@@ -190,31 +192,62 @@ class SettingsSource(Protocol):
     def save_maintenance_target(self, weekly_m: float) -> float: ...
 
 
-class DisruptionSource(Protocol):
+class NiggleSource(Protocol):
+    def niggles(self) -> tuple[Niggle, ...]:
+        """The open niggles, each from today at the latest (`from_today`)."""
+        ...
+
+
+class DisruptionSource(NiggleSource, Protocol):
     def disruptions(self) -> tuple[Disruption, ...]:
         """Every disruption, by start date."""
         ...
+
+
+class _DisruptionRows(Protocol):
+    def disruptions(self) -> tuple[Disruption, ...]: ...
+
+
+class _OpenNiggles(Protocol):
+    def open(self) -> tuple[Niggle, ...]: ...
 
 
 class _NoDisruptions:
     def disruptions(self) -> tuple[Disruption, ...]:
         return ()
 
+    def niggles(self) -> tuple[Niggle, ...]:
+        return ()
+
+    def open(self) -> tuple[Niggle, ...]:
+        return ()
+
 
 NO_DISRUPTIONS: DisruptionSource = _NoDisruptions()
-"""The source of a manager that is given no disruptions."""
+"""The source of a manager that is given no disruptions and no niggles."""
+_NO_NIGGLES: _OpenNiggles = _NoDisruptions()
 
 
 class HardInputs:
-    """The disruptions as every plan change reads them: an open sick entry ends today
-    (`as_of`), so that its later days stay planned until they come. The store keeps it open."""
+    """The disruptions and niggles as every plan change reads them: an open sick entry ends today
+    (`as_of`), so that its later days stay planned until they come, and an open niggle starts
+    today at the latest (`from_today`). The stores keep them as they are."""
 
-    def __init__(self, source: DisruptionSource, today: Callable[[], date]) -> None:
+    def __init__(
+        self,
+        source: _DisruptionRows,
+        today: Callable[[], date],
+        niggles: _OpenNiggles = _NO_NIGGLES,
+    ) -> None:
         self._source = source
         self._today = today
+        self._niggles = niggles
 
     def disruptions(self) -> tuple[Disruption, ...]:
         return as_of(self._source.disruptions(), self._today())
+
+    def niggles(self) -> tuple[Niggle, ...]:
+        return from_today(self._niggles.open(), self._today())
 
 
 class PlanManager:
@@ -389,7 +422,7 @@ class PlanManager:
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
-        disruptions = self._disruptions.disruptions()
+        disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         context = guardrail_context(
             self._settings,
             request.event,
@@ -400,6 +433,7 @@ class PlanManager:
             first_week=request.first_week,
             detail_through=request.detail_through,
             disruptions=disruptions,
+            niggles=niggles,
         )
         for _ in range(MAX_TRIES):
             try:
@@ -412,11 +446,12 @@ class PlanManager:
                 self._builds.finish(build_id, BuildState.FAILED, self._now(), error=message)
                 return
             else:
-                # Code places the tune-up races and applies the rules of each disruption.
-                # `previous` stays Claude's own proposal.
-                races = apply_rules(
+                # Code places the tune-up races and applies the rules of each disruption, then
+                # the limits of each open niggle. `previous` stays Claude's own proposal.
+                races = ruled(
                     with_tune_ups(proposal, request.event, request.starts_on, request.first_week),
                     disruptions,
+                    niggles,
                     request.zones,
                     request.unit,
                 )
@@ -479,6 +514,7 @@ class PlanManager:
             first_week=first_week,
             detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions(),
+            niggles=self._disruptions.niggles(),
         )
         whole = Proposal(plan.weeks, plan.sessions, plan.lifts)
         rebuild = (
@@ -694,6 +730,7 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
     first_week: int = 1,
     detail_through: int | None = None,
     disruptions: Sequence[Disruption] = (),
+    niggles: Sequence[Niggle] = (),
 ) -> GuardrailContext:
     """The context with the weekly template and the exercises that each equipment profile
     allows now. A stored plan passes its `detail_through`, the end of its detail window."""
@@ -709,7 +746,19 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
         first_week=first_week,
         detail_through=detail_through,
         disruptions=tuple(disruptions),
+        niggles=tuple(niggles),
     )
+
+
+def ruled(
+    proposal: Proposal,
+    disruptions: Sequence[Disruption],
+    niggles: Sequence[Niggle],
+    zones: PaceZones,
+    unit: DistanceUnit,
+) -> Proposal:
+    """The proposal with the rules of each disruption, then the limits of each open niggle."""
+    return apply_niggles(apply_rules(proposal, disruptions, zones, unit), niggles, zones, unit)
 
 
 def home_exercises(settings: SettingsSource) -> tuple[Exercise, ...]:

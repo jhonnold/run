@@ -36,6 +36,7 @@ from run_app.models import (
     Activity,
     BaselineCorrections,
     BaselineValues,
+    BodyPart,
     BuildState,
     BuildTry,
     Disruption,
@@ -50,6 +51,7 @@ from run_app.models import (
     HandMark,
     HomeGym,
     LiftExercise,
+    Niggle,
     Plan,
     PlanKind,
     Plans,
@@ -60,6 +62,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionState,
+    Side,
     TuneUpRace,
     Weekday,
     WeightUnit,
@@ -70,6 +73,7 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
     FakeDisruptionStore,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeProposer,
@@ -141,6 +145,7 @@ class Setup:
         results = [Result(21_097.5, 6300, date(2026, 11, 1), "Half")] if result else []
         self.today = TODAY
         self.disruptions = FakeDisruptionStore(self.plans, FakeAdjustmentStore(self.plans))
+        self.niggles = FakeNiggles()
         self.manager = PlanManager(
             self.proposer,
             self.plans,
@@ -152,7 +157,7 @@ class Setup:
             settings=SettingsManager(settings),
             today=lambda: self.today,
             now=lambda: NOW,
-            disruptions=HardInputs(self.disruptions, lambda: self.today),
+            disruptions=HardInputs(self.disruptions, lambda: self.today, self.niggles),
         )
 
     def build(self, event: Event = HALF) -> int:
@@ -247,6 +252,42 @@ def test_a_build_over_a_disruption_applies_its_rules_and_approve_checks_them() -
     with pytest.raises(GuardrailsFailedError) as refused:
         late.manager.approve(late.plans.plans[-1].id)
     assert Guardrail.DISRUPTIONS in {f.guardrail for f in refused.value.failures}
+
+
+ACHILLES_7 = Niggle(TODAY, BodyPart.ACHILLES, Side.LEFT, 7, 1)
+
+
+def test_a_build_rules_the_open_niggles_approve_checks_them_and_a_resolved_one_limits_nothing() -> (
+    None
+):
+    setup = Setup(design_plan())
+    setup.niggles.rows.append(ACHILLES_7)
+
+    setup.build()
+
+    pending = setup.plans.plans[-1]
+    assert not [s for s in pending.sessions if s.run_type in HARD_RUNS]
+    assert setup.manager.approve(pending.id).state is PlanState.ACTIVE
+    # A plan built before the niggle was saved is refused on approve, by the niggle's rule.
+    late = Setup(design_plan())
+    late.build()
+    late.niggles.rows.append(ACHILLES_7)
+    with pytest.raises(GuardrailsFailedError) as refused:
+        late.manager.approve(late.plans.plans[-1].id)
+    details = " ".join(f.detail for f in refused.value.failures)
+    assert "The run on 2026-12-09 is a hard session, which a niggle at 6 of 10" in details
+    # A resolved niggle limits no build: the plan is Claude's, hard sessions and all.
+    resolved = Setup(design_plan())
+    resolved.niggles.rows.append(replace(ACHILLES_7, resolved_on=TODAY))
+    resolved.build()
+    built = resolved.plans.plans[-1]
+    assert [*built.sessions, *built.lifts] == [*design_plan().sessions, *design_plan().lifts]
+    # Every build reads the open niggles from today at the latest, so a backdated one never
+    # rules a day before today. A build's days all come after today, so read them directly.
+    backdated = replace(ACHILLES_7, starts_on=date(2026, 11, 20))
+    resolved.niggles.rows[:] = [backdated, replace(ACHILLES_7, id=2, resolved_on=TODAY)]
+    inputs = HardInputs(resolved.disruptions, lambda: TODAY, resolved.niggles)
+    assert inputs.niggles() == (replace(backdated, starts_on=TODAY),)
 
 
 def test_a_retry_sends_the_failures_and_only_the_valid_proposal_is_stored() -> None:
