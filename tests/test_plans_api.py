@@ -703,6 +703,102 @@ def test_a_target_change_rebuilds_the_active_maintenance_plan_or_says_why_not(
     assert change(24) == {**_target(24), "rebuild": "build_running", "build": None}
 
 
+TEMPLATE_JSON = {
+    "run_days": ["tuesday", "thursday", "sunday"],
+    "long_run_day": "sunday",
+    "lifting_days": ["monday"],
+    "max_session_min": 45,
+    "max_long_run_min": 120,
+}
+"""Another weekly template than `TEMPLATE`, which the clients start with."""
+
+
+def _template(client: TestClient, body: Mapping[str, object]) -> dict[str, object]:
+    response = client.put("/api/settings/weekly-template", json=body)
+    assert response.status_code == 200
+    saved: dict[str, object] = response.json()
+    return saved
+
+
+def test_the_api_saves_the_weekly_template_from_monday_to_sunday(client: TestClient) -> None:
+    body = {**TEMPLATE_JSON, "run_days": ["sunday", "tuesday", "thursday"]}
+
+    assert _template(client, body) == {
+        "template": TEMPLATE_JSON,
+        "rebuild": "no_plan",
+        "build": None,
+    }
+    assert _template(client, body)["rebuild"] == "unchanged"
+    assert client.get("/api/settings/weekly-template").json() == TEMPLATE_JSON
+
+
+def test_a_weekly_template_with_no_run_day_shows_why_and_saves_nothing(
+    client: TestClient,
+) -> None:
+    body = {**TEMPLATE_JSON, "run_days": [], "long_run_day": "sunday"}
+
+    response = client.put("/api/settings/weekly-template", json=body)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Pick at least one run day."}
+    assert client.get("/api/settings/weekly-template").json()["run_days"] != []
+
+
+@pytest.mark.parametrize("minutes", [0, 301])
+def test_the_api_rejects_a_session_length_out_of_range(client: TestClient, minutes: int) -> None:
+    body = {**TEMPLATE_JSON, "max_session_min": minutes}
+
+    assert client.put("/api/settings/weekly-template", json=body).status_code == 422
+
+
+SATURDAY_LONG_RUN = {
+    "run_days": ["tuesday", "wednesday", "thursday", "saturday", "sunday"],
+    "long_run_day": "saturday",
+    "lifting_days": ["monday", "friday"],
+    "max_session_min": 75,
+    "max_long_run_min": 180,
+}
+"""`TEMPLATE` with the long run on Saturday."""
+
+
+def test_a_new_weekly_template_replans_the_active_plan_and_the_runner_can_start_it_again(
+    generated: TestClient,
+) -> None:
+    assert generated.post("/api/plan-builds/replan").status_code == 409
+    generated.post("/api/plan-builds", json=HALF_BODY)
+    _approve_latest(generated)
+    active = generated.get("/api/plans").json()["active"]
+
+    started = _template(generated, SATURDAY_LONG_RUN)
+
+    assert started["rebuild"] == "started"
+    build = started["build"]
+    assert isinstance(build, dict)
+    assert (build["state"], build["reason"]) == ("running", "template")
+    assert build["replan_from"] == max(TODAY, STARTS_ON).isoformat()
+    plans = generated.get("/api/plans").json()
+    assert (plans["active"]["id"], plans["pending"]["state"]) == (active["id"], "pending")
+    assert _template(generated, {**SATURDAY_LONG_RUN, "max_session_min": 70})["rebuild"] == (
+        "plan_pending"
+    )
+    assert generated.post("/api/plan-builds/replan").status_code == 409
+    generated.post(f"/api/plans/{plans['pending']['id']}/reject")
+
+    again = generated.post("/api/plan-builds/replan")
+
+    assert again.status_code == 202
+    assert (again.json()["reason"], again.json()["replan_from"]) == (
+        "template",
+        build["replan_from"],
+    )
+    latest = generated.get("/api/plan-builds/latest").json()
+    assert (latest["id"], latest["state"]) == (again.json()["id"], "ready")
+    approved = generated.post(f"/api/plans/{latest['plan_id']}/approve").json()["active"]
+    longs = [s["on"] for s in approved["sessions"] if s["run_type"] == "long"]
+    assert longs
+    assert {date.fromisoformat(on).weekday() for on in longs} == {5}
+
+
 def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:
     plan_id = _build(client)
 

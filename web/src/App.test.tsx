@@ -273,6 +273,8 @@ function settingsWith(
   units: Units = { distance: "mi", weight: "lb" },
   template: WeeklyTemplate = TEMPLATE,
   baseline: Baseline = BASELINE,
+  /** What a saved new template does to the plan. */
+  templateOutcome: RebuildOutcome = "no_plan",
 ): SettingsClient {
   let savedBaseline = baseline;
   let savedUnits = units;
@@ -305,8 +307,12 @@ function settingsWith(
       if (next.runDays.length === 0) {
         return Promise.reject(new SettingsError("Pick at least one run day."));
       }
+      const rebuild =
+        JSON.stringify(next) === JSON.stringify(savedTemplate)
+          ? "unchanged"
+          : templateOutcome;
       savedTemplate = next;
-      return Promise.resolve(next);
+      return Promise.resolve({ template: next, rebuild, build: null });
     },
     getHomeGym: () => Promise.resolve(savedHomeGym),
     saveHomeGym: (next) => {
@@ -768,6 +774,8 @@ function buildOf(
     planId: null,
     startedAt: "2026-11-29T16:30:00",
     finishedAt: null,
+    reason: "new_event",
+    replanFrom: null,
     ...changes,
   };
 }
@@ -790,6 +798,7 @@ function buildsWith(
   saved: TuneUpRace[][] = [],
   changed: GoalEvent[] = [],
   removed: number[] = [],
+  replans: PlanBuild[] = [],
 ): BuildsClient {
   return {
     start: (event) => {
@@ -815,6 +824,14 @@ function buildsWith(
     removeEvent: (weeklyTargetM) => {
       removed.push(weeklyTargetM);
       return Promise.resolve(maintenanceBuild({ weeklyTargetM }));
+    },
+    replan: () => {
+      const build = buildOf(EVENT, {
+        reason: "template",
+        replanFrom: "2026-12-02",
+      });
+      replans.push(build);
+      return Promise.resolve(build);
     },
   };
 }
@@ -4538,8 +4555,8 @@ describe("Settings", () => {
     ).toBeChecked();
   });
 
-  it("saves a change, and Activities uses the new units", async () => {
-    const settings = settingsWith();
+  it("saves a change, says the plan is replanned, and Activities uses the new units", async () => {
+    const settings = settingsWith(undefined, undefined, undefined, "started");
     renderAt("/settings", { settings });
 
     fireEvent.click(await screen.findByLabelText("Kilometers"));
@@ -4550,7 +4567,9 @@ describe("Settings", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent("Saved");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Saved. Claude replans your plan from today with the new weekly template. The new plan waits for your approval on the Plan page.",
+    );
     await expect(settings.getUnits()).resolves.toEqual({
       distance: "km",
       weight: "lb",

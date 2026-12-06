@@ -413,6 +413,21 @@ class PlanManager:
             return TemplateChange(template, RebuildOutcome.BUILD_RUNNING)
         return TemplateChange(template, RebuildOutcome.STARTED, build)
 
+    def replan(self) -> PlanBuild:
+        """Start the replan of the active plan from today again, for the reason of the latest
+        replan, for example after one failed or was rejected."""
+        active = self._plans.active()
+        if active is None or active.kind is PlanKind.RECOVERY:
+            msg = "There is no event or maintenance plan to replan."
+            raise MissingPlanInputError(msg)
+        if self._plans.pending() is not None:
+            raise PlanPendingError
+        latest = self._builds.latest()
+        reason = BuildReason.TEMPLATE
+        if latest is not None and latest.reason is BuildReason.PLAN_CHANGE:
+            reason = BuildReason.PLAN_CHANGE
+        return self._replan(active, reason)
+
     def _replan(self, active: Plan, reason: BuildReason) -> PlanBuild:
         """Store a running replan of the active event or maintenance plan from today, or from
         tomorrow when a session of today stays. `run` does the build. A replan that cannot start

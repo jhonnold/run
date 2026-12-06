@@ -44,7 +44,8 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
   const [homeGym, setHomeGym] = useHomeGymDraft();
   const [exercises, setExercises] = useExerciseListDraft();
   const { busy, error, save } = useSave();
-  const [saved, setSaved] = useState(false);
+  /** The status after a save: what the new weekly template did to the plan, or "Saved". */
+  const [saved, setSaved] = useState<string | null>(null);
   const ready =
     template.kind === "ready" &&
     homeGym.kind === "ready" &&
@@ -53,10 +54,11 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
   function saveChanges(): void {
     if (!ready) return;
     const { client } = settings;
-    setSaved(false);
+    setSaved(null);
+    let outcome: RebuildOutcome = "unchanged";
     save(
       async () => {
-        await client.saveWeeklyTemplate(template.value);
+        outcome = (await client.saveWeeklyTemplate(template.value)).rebuild;
         await settings.saveUnits(units);
         setHomeGym(await client.saveHomeGym(homeGym.value));
         const approved = exercises.value
@@ -66,7 +68,7 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
         setExercises(await client.saveApprovedExercises(approved));
       },
       () => {
-        setSaved(true);
+        setSaved(TEMPLATE_OUTCOMES[outcome] ?? "Saved");
       },
     );
   }
@@ -76,9 +78,9 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
       <header className="page-header">
         <h1 className="page-title">Settings</h1>
         <div className="toolbar">
-          {saved && (
+          {saved !== null && (
             <span role="status" className="muted">
-              Saved
+              {saved}
             </span>
           )}
           <button
@@ -112,7 +114,7 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
           value={units}
           onChange={(next) => {
             setUnitsDraft(next);
-            setSaved(false);
+            setSaved(null);
           }}
         />
       </section>
@@ -131,7 +133,7 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
             value={template.value}
             onChange={(next) => {
               setTemplate(next);
-              setSaved(false);
+              setSaved(null);
             }}
           />
         )}
@@ -145,14 +147,14 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
         state={homeGym}
         onChange={(next) => {
           setHomeGym(next);
-          setSaved(false);
+          setSaved(null);
         }}
       />
       <ExerciseListSection
         state={exercises}
         onChange={(next) => {
           setExercises(next);
-          setSaved(false);
+          setSaved(null);
         }}
       />
     </>
@@ -173,6 +175,23 @@ const OUTCOMES: Record<RebuildOutcome, string | null> = {
   build_running:
     "Saved. A plan build runs now, so your maintenance plan keeps its target for now. Follow the build on the Plan page.",
   no_maintenance_plan: "Saved. Your next maintenance plan holds this target.",
+  no_plan: null,
+  recovery: null,
+  unchanged: null,
+};
+
+/** What a saved weekly template did to the active plan. `null` says only "Saved". */
+const TEMPLATE_OUTCOMES: Record<RebuildOutcome, string | null> = {
+  started:
+    "Saved. Claude replans your plan from today with the new weekly template. The new plan waits for your approval on the Plan page.",
+  plan_pending:
+    "Saved. A new plan already waits for your approval, so your plan keeps its old days for now. Approve or reject the new plan on the Plan page.",
+  build_running:
+    "Saved. A plan build runs now, so your plan keeps its old days for now. Follow the build on the Plan page.",
+  recovery:
+    "Saved. Your maintenance plan after the recovery block follows the new weekly template.",
+  no_maintenance_plan: null,
+  no_plan: null,
   unchanged: null,
 };
 

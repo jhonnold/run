@@ -965,11 +965,19 @@ describe("the settings client", () => {
     await expect(settingsClient.getWeeklyTemplate()).resolves.toEqual(template);
   });
 
-  it("saves the weekly template in snake case", async () => {
-    const fetchMock = vi.fn(() => Promise.resolve(Response.json(body)));
+  it("saves the weekly template in snake case and reads what it did to the plan", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        Response.json({ template: body, rebuild: "no_plan", build: null }),
+      ),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
-    await settingsClient.saveWeeklyTemplate(template);
+    await expect(settingsClient.saveWeeklyTemplate(template)).resolves.toEqual({
+      template,
+      rebuild: "no_plan",
+      build: null,
+    });
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/settings/weekly-template",
@@ -2754,6 +2762,8 @@ describe("the plan builds client", () => {
     plan_id: null,
     started_at: "2026-12-04T18:00:00",
     finished_at: null,
+    reason: "new_event",
+    replan_from: null,
   };
 
   it("posts the event in snake case and reads the build", async () => {
@@ -2797,6 +2807,8 @@ describe("the plan builds client", () => {
       planId: null,
       startedAt: "2026-12-04T18:00:00",
       finishedAt: null,
+      reason: "new_event",
+      replanFrom: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds", {
       method: "POST",
@@ -2830,7 +2842,7 @@ describe("the plan builds client", () => {
     });
   });
 
-  it("posts a change to the event and a removal of the event, and gives the reason when one cannot start", async () => {
+  it("posts a change to the event, a removal of the event and a replan, and gives the reason when one cannot start", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(
         Response.json(
@@ -2849,6 +2861,7 @@ describe("the plan builds client", () => {
 
     const changed = await buildsClient.changeEvent(goal);
     await buildsClient.removeEvent(32_186.88);
+    await buildsClient.replan();
 
     expect(changed.event).toEqual({ ...goal, tuneUps: [] });
     const post = {
@@ -2864,6 +2877,7 @@ describe("the plan builds client", () => {
         "/api/plan-builds/event-removal",
         { ...post, body: JSON.stringify({ weekly_target_m: 32_186.88 }) },
       ],
+      ["/api/plan-builds/replan", { ...post, body: "{}" }],
     ]);
     const detail = "The event and the goal did not change.";
     stubFetch(() =>
@@ -2871,6 +2885,7 @@ describe("the plan builds client", () => {
     );
     await expect(buildsClient.changeEvent(goal)).rejects.toThrow(detail);
     await expect(buildsClient.removeEvent(1)).rejects.toThrow(detail);
+    await expect(buildsClient.replan()).rejects.toThrow(detail);
   });
 
   it("gives the reason when a build cannot start", async () => {
@@ -2907,6 +2922,7 @@ describe("the plan builds client", () => {
       tries: [{ number: 1, failures: [failure] }],
       error: "No valid plan after 3 tries.",
       finished_at: "2026-12-04T18:01:00",
+      reason: "maintenance",
     };
     const fetchMock = vi.fn(() =>
       Promise.resolve(Response.json(failed, { status: 202 })),
@@ -2924,6 +2940,8 @@ describe("the plan builds client", () => {
       planId: null,
       startedAt: "2026-12-04T18:00:00",
       finishedAt: "2026-12-04T18:01:00",
+      reason: "maintenance",
+      replanFrom: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds/maintenance", {
       method: "POST",

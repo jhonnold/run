@@ -7,12 +7,14 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from pydantic import BaseModel, Field
 
 from run_app import guardrail_limits, lifting
+from run_app.api.settings import WeeklyTemplateBody, template_body, weekly_template
 from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
     GuardrailsFailedError,
     InvalidEventError,
     InvalidTargetError,
+    InvalidWeeklyTemplateError,
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
@@ -21,6 +23,7 @@ from run_app.errors import (
 from run_app.managers.plans import MAX_EVENT_NAME, PlanManager
 from run_app.models import (
     Activity,
+    BuildReason,
     BuildState,
     EquipmentProfile,
     Event,
@@ -109,6 +112,8 @@ class PlanBuildBody(BaseModel):
     plan_id: int | None
     started_at: datetime
     finished_at: datetime | None
+    reason: BuildReason | None
+    replan_from: date | None
 
 
 class SkeletonWeekBody(BaseModel):
@@ -286,6 +291,14 @@ class TargetChangeBody(BaseModel):
     build: PlanBuildBody | None
 
 
+class TemplateChangeBody(BaseModel):
+    """The saved weekly template, and whether a replan of the active plan from today began."""
+
+    template: WeeklyTemplateBody
+    rebuild: RebuildOutcome
+    build: PlanBuildBody | None
+
+
 class FitnessBody(BaseModel):
     """Current fitness: the weekly volume and longest run in meters, from the last 4 full weeks
     of runs or from the baseline, and the threshold pace of the pace zones in seconds per km."""
@@ -442,6 +455,8 @@ def _build_body(build: PlanBuild) -> PlanBuildBody:
         plan_id=build.plan_id,
         started_at=build.started_at,
         finished_at=build.finished_at,
+        reason=build.reason,
+        replan_from=build.replan_from,
     )
 
 
@@ -536,6 +551,38 @@ def put_maintenance_target(
         rebuild=change.outcome,
         build=None if change.build is None else _build_body(change.build),
     )
+
+
+@router.put("/settings/weekly-template")
+def put_weekly_template(
+    body: WeeklyTemplateBody, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> TemplateChangeBody:
+    """Save the weekly template. With an active event or maintenance plan, replan it from today;
+    the new plan waits for approval. `rebuild` says whether a replan started."""
+    try:
+        with _http_errors():
+            change = manager.change_template(weekly_template(body))
+    except InvalidWeeklyTemplateError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
+    if change.build is not None:
+        tasks.add_task(manager.run, change.build.id)
+    return TemplateChangeBody(
+        template=template_body(change.template),
+        rebuild=change.outcome,
+        build=None if change.build is None else _build_body(change.build),
+    )
+
+
+@router.post("/plan-builds/replan", status_code=status.HTTP_202_ACCEPTED)
+def post_replan(manager: PlanManagerDep, tasks: BackgroundTasks) -> PlanBuildBody:
+    """Start the replan of the active plan from today again, for example after a failed one.
+    409 with no plan to replan, a pending plan or a running build."""
+    with _http_errors():
+        build = manager.replan()
+    tasks.add_task(manager.run, build.id)
+    return _build_body(build)
 
 
 @router.get("/fitness")
