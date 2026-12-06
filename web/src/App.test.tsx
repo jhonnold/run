@@ -12142,10 +12142,11 @@ describe("Health page suggestions", () => {
   });
 
   it("shows the backend's sentence when it refuses, and no card with no suggestion", async () => {
-    const sentence = "The plan changed since the proposal. Nothing changed.";
+    const sentence =
+      "The suggestion was not accepted before its day. Nothing changed.";
     const waiting = {
       ...waitingWith([SUGGESTION]),
-      approve: () => Promise.reject(new Error(sentence)),
+      approve: () => Promise.reject(new DecisionError(sentence)),
     };
     renderAt("/health", { healthSignals: healthSignalsWith(), waiting });
 
@@ -12157,8 +12158,16 @@ describe("Health page suggestions", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     cleanup();
-    renderAt("/health", { healthSignals: healthSignalsWith() });
-    expect(await screen.findAllByRole("img")).not.toHaveLength(0);
+    // A waiting proposal is no suggestion: once it shows in the badge, no card shows.
+    renderAt("/health", {
+      healthSignals: healthSignalsWith(),
+      waiting: waitingWith([WAITING]),
+    });
+    expect(
+      await within(nav("Main")).findByRole("link", {
+        name: "Adjustments, 1 waiting for approval",
+      }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Suggestion" })).toBeNull();
   });
 });
