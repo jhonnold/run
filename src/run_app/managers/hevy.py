@@ -13,8 +13,10 @@ from run_app.errors import (
     HevyNotFoundError,
     HevyRateLimitedError,
     HevyRequestRejectedError,
+    HevySendRefusedError,
     HevyUnavailableError,
     HevyUnreachableError,
+    SessionNotFoundError,
 )
 from run_app.hevy import (
     FOLDER_TITLE,
@@ -58,6 +60,8 @@ UPDATE_BUDGET = 15
 """Routine updates in BUDGET_WINDOW. Hevy allows 20."""
 BUDGET_WINDOW = timedelta(minutes=5)
 RATE_LIMITED = "Hevy's rate limit was reached (429)."
+NOT_CONNECTED = "Connect Hevy first."
+NOT_PLANNED = "Only a planned lifting session is sent to Hevy."
 WAIT_S = 10.0
 """The most seconds that connecting Hevy or sending again waits for a send run to end."""
 _RUN_ERRORS = (
@@ -394,16 +398,22 @@ class HevyManager:
                 )
 
     def send_again(self, session_id: int) -> None:
-        """Send the routine of the lifting session on the next run, even when Hevy has it."""
+        """Send the routine of the lifting session on the next run, even when Hevy has it or
+        it waits to retry. Raise SessionNotFoundError when the session is not a lift of the active
+        plan from today on, and HevySendRefusedError with no key or a lift that is not planned."""
         with self._held():
-            records = self._store.routines()
-            for slot, lift in self._slots().items():
-                record = records.get(slot)
-                if lift.id == session_id and record is not None:
-                    state = RoutineState.SENDING if record.routine_id is not None else record.state
-                    self._store.save_routine(
-                        replace(record, state=state, error=None, retry_at=None)
-                    )
+            if self._store.load_key() is None:
+                raise HevySendRefusedError(NOT_CONNECTED)
+            found = [(s, lift) for s, lift in self._slots().items() if lift.id == session_id]
+            if not found:
+                raise SessionNotFoundError
+            slot, lift = found[0]
+            if lift.state is not SessionState.PLANNED:
+                raise HevySendRefusedError(NOT_PLANNED)
+            record = self._store.routines().get(slot)
+            if record is not None:  # with no record, the next run makes the routine
+                state = RoutineState.SENDING if record.routine_id is not None else record.state
+                self._store.save_routine(replace(record, state=state, error=None, retry_at=None))
 
     def _send_all(
         self,

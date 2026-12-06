@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 from collections.abc import Generator
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from run_app.adapters.db import SqlPlanStore
+from run_app.adapters.hevy import parse_workout
 from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.api.hevy import hevy_manager
 from run_app.app import build_app
@@ -20,15 +22,17 @@ from run_app.errors import (
     HevyUnavailableError,
 )
 from run_app.hevy import (
+    HevyFolder,
     HevyTemplate,
     RoutineRecord,
     RoutineSlot,
     RoutineState,
     StoredHevyKey,
+    WorkoutRead,
     routine_draft,
 )
 from run_app.managers.hevy import HevyManager
-from run_app.models import HandMark, SessionState
+from run_app.models import ExerciseKey, HandMark, SessionState
 from tests.fakes import FakeHevyClient
 from tests.test_hevy_send import LIFTS, approved
 
@@ -61,7 +65,12 @@ def test_with_no_key_the_app_is_not_connected() -> None:
         response = client.get("/api/hevy/connection")
 
     assert response.status_code == 200
-    assert response.json() == {"connected": False, "connected_at": None}
+    assert response.json() == {
+        "connected": False,
+        "connected_at": None,
+        "workouts_read_at": None,
+        "workouts_error": None,
+    }
 
 
 def test_a_key_that_hevy_accepts_is_stored_and_never_sent_back(migrated_engine: Engine) -> None:
@@ -71,7 +80,12 @@ def test_a_key_that_hevy_accepts_is_stored_and_never_sent_back(migrated_engine: 
         again = client.get("/api/hevy/connection")
 
     assert response.status_code == 200
-    assert response.json() == {"connected": True, "connected_at": "2026-12-04T18:00:00Z"}
+    assert response.json() == {
+        "connected": True,
+        "connected_at": "2026-12-04T18:00:00Z",
+        "workouts_read_at": None,
+        "workouts_error": None,
+    }
     assert again.json() == response.json()
     assert KEY not in response.text
     assert hevy.calls == [("user", (KEY,))]
@@ -237,4 +251,127 @@ def test_the_routines_show_which_lifts_are_in_hevy_as_they_are(migrated_engine: 
         ],
     }
     assert KEY not in response.text
+    assert hevy.calls == []
+
+
+def _workout_body(workout_id: str, start: str, reps: list[int]) -> str:
+    """A Hevy workout of goblet squats, as the adapter keeps it (ASSUMED names)."""
+    sets = [{"type": "warmup", "reps": 10, "weight_kg": 9}] + [
+        {"type": "normal", "reps": n, "weight_kg": 11.34} for n in reps
+    ]
+    exercise = {"exercise_template_id": "h-goblet", "title": "Goblet Squat", "sets": sets}
+    return json.dumps(
+        {
+            "id": workout_id,
+            "title": "RUN · Legs + core",
+            "start_time": start,
+            "end_time": start.replace("18:00", "18:40"),
+            "updated_at": start,
+            "exercises": [exercise],
+        }
+    )
+
+
+def test_a_lifting_session_shows_its_planned_and_done_sets_and_the_unlinked_workouts(
+    migrated_engine: Engine,
+) -> None:
+    store = SqlHevyStore(migrated_engine)
+    store.save_key(StoredHevyKey(KEY, "u1"), NOW)
+    store.save_template(ExerciseKey.GOBLET_SQUAT, HevyTemplate("h-goblet", "Goblet", custom=False))
+    store.save_workouts(
+        [
+            parse_workout(_workout_body("w1", "2026-12-07T18:00:00Z", [8, 8, 8])),
+            parse_workout(_workout_body("w2", "2026-12-09T18:00:00Z", [8])),
+            parse_workout(_workout_body("w3", "2026-12-15T18:00:00Z", [8])),
+        ],
+        NOW,
+    )
+    store.save_read(WorkoutRead(NOW, NOW, "Hevy is not reachable."))
+    plan = approved(migrated_engine)
+    lift = replace(plan.lifts[0], state=SessionState.COMPLETED, hevy_workout_id="w1")
+    SqlPlanStore(migrated_engine).save_links(plan.id, [], [lift])
+    with _client(migrated_engine, FakeHevyClient()) as client:
+        response = client.get(f"/api/hevy/lifts/{lift.id}")
+        unknown = client.get("/api/hevy/lifts/9999")
+        connection = client.get("/api/hevy/connection")
+
+    assert response.status_code == 200
+    unlinked = {
+        "id": "w2",
+        "title": "RUN · Legs + core",
+        "started_at": "2026-12-09T18:00:00Z",
+        "ended_at": "2026-12-09T18:40:00Z",
+    }
+    assert response.json() == {
+        "session_id": lift.id,
+        "on": "2026-12-07",
+        "description": "Legs + core",
+        "state": "completed",
+        "profile": "home",
+        "workout": unlinked
+        | {"id": "w1", "started_at": "2026-12-07T18:00:00Z", "ended_at": "2026-12-07T18:40:00Z"},
+        "garmin_id": None,
+        "garmin_duration_s": None,
+        "marked_at": None,
+        "exercises": [
+            {
+                "title": "Goblet squat",
+                "exercise": "goblet_squat",
+                "timed": False,
+                "planned": {"sets": 3, "reps": 8, "load_kg": lift.exercises[0].load_kg},
+                "done": [{"kind": "normal", "reps": 8, "duration_s": None, "weight_kg": 11.34}] * 3,
+                "outcome": "in_full",
+            }
+        ],
+        "unlinked": [unlinked],
+    }
+    assert (unknown.status_code, unknown.json()["detail"]) == (
+        404,
+        "This lifting session is not in the plan any more.",
+    )
+    assert connection.json()["workouts_error"] == "Hevy is not reachable."
+    assert connection.json()["workouts_read_at"] == "2026-12-04T18:00:00Z"
+
+
+def test_send_again_sends_the_routine_of_a_planned_lift_now(migrated_engine: Engine) -> None:
+    """AC5: the second send is an update of the same routine, with the send job off."""
+    SqlHevyStore(migrated_engine).save_key(StoredHevyKey(KEY, "u1"), NOW)
+    plan = approved(migrated_engine)
+    hevy = FakeHevyClient()
+    hevy.known_folders = [HevyFolder(9, "RUN")]
+    with _client(migrated_engine, hevy) as client:
+        first = client.post(f"/api/hevy/routines/{plan.lifts[1].id}/send")
+        created = [args[1] for name, args in hevy.calls if name == "create_routine"]
+        hevy.calls.clear()
+        again = client.post(f"/api/hevy/routines/{plan.lifts[1].id}/send")
+
+    assert (first.status_code, again.status_code) == (202, 202)
+    assert len(created) == len(plan.lifts)
+    assert [(name, args[1]) for name, args in hevy.calls] == [("update_routine", "r2")]
+    assert KEY not in again.text
+
+
+def test_send_again_is_refused_for_an_unknown_or_done_lift_with_no_key_or_while_busy(
+    migrated_engine: Engine,
+) -> None:
+    plan = approved(migrated_engine)
+    done = replace(plan.lifts[1], state=SessionState.COMPLETED, mark=HandMark(40, NOW))
+    SqlPlanStore(migrated_engine).save_lift(done)
+    lock = threading.Lock()
+    hevy = FakeHevyClient()
+    with _client(migrated_engine, hevy, lock) as client:
+        no_key = client.post(f"/api/hevy/routines/{plan.lifts[2].id}/send")
+        SqlHevyStore(migrated_engine).save_key(StoredHevyKey(KEY, "u1"), NOW)
+        unknown = client.post("/api/hevy/routines/9999/send")
+        not_planned = client.post(f"/api/hevy/routines/{done.id}/send")
+        lock.acquire()
+        busy = client.post(f"/api/hevy/routines/{plan.lifts[2].id}/send")
+        lock.release()
+
+    assert [(r.status_code, r.json()["detail"]) for r in (no_key, unknown, not_planned, busy)] == [
+        (409, "Connect Hevy first."),
+        (404, "This lifting session is not in the plan from today on."),
+        (409, "Only a planned lifting session is sent to Hevy."),
+        (503, "Hevy is busy sending. Try again in a minute."),
+    ]
     assert hevy.calls == []

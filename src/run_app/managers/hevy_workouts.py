@@ -2,7 +2,7 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Protocol
 
 from run_app.errors import (
@@ -12,9 +12,21 @@ from run_app.errors import (
     HevyRequestRejectedError,
     HevyUnavailableError,
     HevyUnknownEventError,
+    SessionNotFoundError,
 )
-from run_app.hevy import DeletedWorkout, HevyWorkout, StoredHevyKey, WorkoutRead, event_at
+from run_app.hevy import (
+    DeletedWorkout,
+    HevyTemplate,
+    HevyWorkout,
+    StoredHevyKey,
+    WorkoutRead,
+    event_at,
+)
 from run_app.managers.hevy import RATE_LIMITED, RETRY, UNREACHABLE, ActivePlans
+from run_app.models import ExerciseKey
+from run_app.plan import week_of
+from run_app.workout_links import local_date
+from run_app.workouts import LiftReview, compare
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +66,12 @@ class WorkoutStore(Protocol):
 
     def save_workouts(self, items: Sequence[WorkoutEvent], at: datetime) -> None: ...
 
+    def workouts(self, since: date) -> list[HevyWorkout]:
+        """The workouts not deleted that started from `since` on, UTC, by start."""
+        ...
+
+    def templates(self) -> dict[ExerciseKey, HevyTemplate]: ...
+
 
 class Linker(Protocol):
     def link(self) -> None: ...
@@ -88,7 +106,10 @@ class HevyWorkoutManager:
         lock: threading.Lock,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        tz: tzinfo | None = None,
     ) -> None:
+        """`tz` gives the local date of a workout; None is the server's time zone."""
+        self._tz = tz
         self._client = client
         self._store = store
         self._plans = plans
@@ -102,6 +123,27 @@ class HevyWorkoutManager:
 
     def status(self) -> WorkoutRead:
         return self._store.read_state()
+
+    def review(self, session_id: int) -> LiftReview:
+        """The lifting session of the active plan with its Hevy workout and the planned against
+        done of each exercise. Hevy is not called. Raise SessionNotFoundError when the active plan
+        has no lift with the id."""
+        plan = self._plans.active()
+        lift = None if plan is None else next((s for s in plan.lifts if s.id == session_id), None)
+        if plan is None or lift is None:
+            raise SessionNotFoundError
+        workouts = self._store.workouts(plan.starts_on - timedelta(days=1))
+        workout = next((w for w in workouts if w.id == lift.hevy_workout_id), None)
+        keys = {template.id: key for key, template in self._store.templates().items()}
+        linked = {s.hevy_workout_id for s in plan.lifts}
+        week = week_of(plan.starts_on, lift.on)
+        unlinked = tuple(
+            w
+            for w in workouts
+            if w.id not in linked and week_of(plan.starts_on, local_date(w, self._tz)) == week
+        )
+        results = () if workout is None else compare(lift, workout, keys)
+        return LiftReview(lift, workout, results, unlinked)
 
     def read(self) -> None:
         """Read every workout event since the cursor, store them, and link.
@@ -150,10 +192,11 @@ class HevyWorkoutManager:
         return found, complete
 
     def _first_since(self) -> datetime:
-        """00:00 local of the start of the active plan, else of BACKFILL days ago, in UTC."""
+        """00:00 local (`tz`, else the server's zone) of the start of the active plan, else of
+        BACKFILL days ago, in UTC."""
         plan = self._plans.active()
         start = self._today() - BACKFILL if plan is None else plan.starts_on
-        return datetime.combine(start, time()).astimezone(UTC)
+        return datetime.combine(start, time(), tzinfo=self._tz).astimezone(UTC)
 
     def _save(
         self,

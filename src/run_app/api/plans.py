@@ -178,6 +178,8 @@ class LiftingSessionBody(BaseModel):
     exercises: list[LiftExerciseBody]
     activity: SessionActivityBody | None
     """The activity linked to the session. None: no link."""
+    hevy_workout_id: str | None
+    """The Hevy workout linked to the session, by its Hevy id. None: no link."""
 
 
 class MobilitySessionBody(BaseModel):
@@ -352,6 +354,7 @@ def _lift_body(lift: LiftingSession) -> LiftingSessionBody:
         marked_min=None if lift.mark is None else lift.mark.minutes,
         exercises=[_lift_exercise_body(e) for e in lift.exercises],
         activity=_activity_body(lift.activity),
+        hevy_workout_id=lift.hevy_workout_id,
     )
 
 
