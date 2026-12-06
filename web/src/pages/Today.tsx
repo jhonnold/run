@@ -32,6 +32,7 @@ import { NiggleCards, useNiggles } from "./NiggleCard";
 import { SickCard } from "./SickCard";
 import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
+import { SuggestionCards } from "./SuggestionCard";
 import { WaitingCards } from "./WaitingCard";
 import { WeekStrip } from "./WeekStrip";
 import type { ActivitiesState } from "./WeekStrip";
@@ -181,6 +182,7 @@ export function Today({
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {/* The proposal that expires first, beside today's session on a desk. */}
+      {plan !== null && <SuggestionCards />}
       {plan !== null && <WaitingCards titleOf={waitingTitle} max={1} />}
       {plan !== null && (
         <TodaySession plan={plan} zones={zones} unit={units.distance} />

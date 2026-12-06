@@ -955,6 +955,33 @@ const WEEK_2: Adjustment = {
 const WEEK_2_TEXT =
   " Week 2 has a proposal: 28 to 24 miles, long run 9.0 to 8.0.";
 
+const INTERVAL_RUN: ActivitySession = {
+  ...LONG_RUN,
+  id: 12,
+  on: "2026-12-10",
+  runType: "interval",
+  distanceM: 8_000,
+};
+
+/** A suggestion from poor HRV: Thursday's interval run as an easy run. */
+const SUGGESTION: Adjustment = {
+  ...WAITING,
+  id: 21,
+  trigger: "health",
+  triggerOn: "2026-12-10",
+  triggerRunType: "interval",
+  facts: null,
+  reason:
+    "HRV was 40, 39 and 38 ms on Dec 7, Dec 8 and Dec 9, under its normal range of 55 to 58 ms. Suggested: an easy run in place of the interval run.",
+  tries: 0,
+  changes: [
+    { before: INTERVAL_RUN, after: { ...INTERVAL_RUN, runType: "easy" } },
+  ],
+  weeks: [],
+  rules: ["goal"],
+  expiresOn: "2026-12-10",
+};
+
 /** A waiting client whose list answers each list in turn, then the last again. */
 function waitingWith(...lists: Adjustment[][]): WaitingClient & {
   approved: number[];
@@ -1588,6 +1615,52 @@ describe("Today", () => {
       }),
     ).toHaveAttribute("href", "/adjustments");
     vi.useRealTimers();
+  });
+
+  it("shows a suggestion on Today apart from the proposals, and the badge counts none", async () => {
+    await sessionOn(5, { waiting: waitingWith([SUGGESTION]) });
+
+    const card = await screen.findByRole("region", { name: "Suggestion" });
+    expect(card).toHaveTextContent(SUGGESTION.reason);
+    expect(
+      screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
+    ).toBeNull();
+    expect(document.querySelector(".nav-badge, .menu-dot")).toBeNull();
+    cleanup();
+
+    // Beside a waiting proposal: both show, and the badge counts the proposal only.
+    let accepted = (): void => undefined;
+    const both = {
+      ...waitingWith([SUGGESTION, WAITING]),
+      approve: (id: number) =>
+        new Promise<Adjustment>((resolve) => {
+          accepted = () => {
+            resolve({ ...SUGGESTION, id, status: "approved" });
+          };
+        }),
+    };
+    await sessionOn(5, { waiting: both });
+    const beside = await screen.findByRole("region", { name: "Suggestion" });
+    expect(
+      screen.getByRole("region", { name: "Adjustment waiting for approval" }),
+    ).toBeInTheDocument();
+    expect(
+      await within(nav("Main")).findByRole("link", {
+        name: "Adjustments, 1 waiting for approval",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(beside).getByRole("button", { name: "Accept" }));
+    for (const name of ["Accept", "Dismiss"]) {
+      expect(within(beside).getByRole("button", { name })).toBeDisabled();
+    }
+    accepted();
+    expect(
+      await screen.findByText("Accepted: the session is easier."),
+    ).toBeInTheDocument();
+    cleanup();
+
+    await sessionOn(5);
+    expect(screen.queryByRole("region", { name: "Suggestion" })).toBeNull();
   });
 
   it("shows no waiting card when nothing waits, and a waiting one on a maintenance plan", async () => {
@@ -12055,6 +12128,81 @@ describe("Health page", () => {
   });
 });
 
+describe("Health page suggestions", () => {
+  it("shows a suggestion with its values and change, and Accept approves it", async () => {
+    // The list still holds the suggestion after the accept, as while it loads again.
+    const waiting = waitingWith([SUGGESTION]);
+    renderAt("/health", { healthSignals: healthSignalsWith(), waiting });
+
+    const card = await screen.findByRole("region", { name: "Suggestion" });
+    expect(card).toHaveTextContent("Suggestion · from your health signals");
+    expect(
+      within(card).getByRole("heading", {
+        name: "Health signals · Thu Dec 10",
+      }),
+    ).toBeInTheDocument();
+    expect(card).toHaveTextContent(SUGGESTION.reason);
+    expect(
+      within(card).getByRole("list", { name: "Changed sessions" }),
+    ).toHaveTextContent(/^Thu Dec 10 .+ → Easy run 5\.0 mi$/);
+    expect(card).toHaveTextContent(
+      "Decide before Thu Dec 10: on that day the suggestion expires and nothing changes.",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Accepted: the session is easier.",
+    );
+    expect(waiting.approved).toEqual([21]);
+    expect(screen.queryByRole("region", { name: "Suggestion" })).toBeNull();
+  });
+
+  it("dismisses a suggestion with no note, and it does not come back", async () => {
+    const waiting = waitingWith([SUGGESTION], []);
+    renderAt("/health", { healthSignals: healthSignalsWith(), waiting });
+
+    const card = await screen.findByRole("region", { name: "Suggestion" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Dismissed: the plan stays as it was.",
+    );
+    expect(waiting.rejected).toEqual([[21, null]]);
+    expect(screen.queryByRole("region", { name: "Suggestion" })).toBeNull();
+  });
+
+  it("shows the backend's sentence when it refuses, and no card with no suggestion", async () => {
+    const sentence =
+      "The suggestion was not accepted before its day. Nothing changed.";
+    const waiting = {
+      ...waitingWith([SUGGESTION]),
+      approve: () => Promise.reject(new DecisionError(sentence)),
+    };
+    renderAt("/health", { healthSignals: healthSignalsWith(), waiting });
+
+    fireEvent.click(
+      within(
+        await screen.findByRole("region", { name: "Suggestion" }),
+      ).getByRole("button", { name: "Accept" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    cleanup();
+    // A waiting proposal is no suggestion: once it shows in the badge, no card shows.
+    renderAt("/health", {
+      healthSignals: healthSignalsWith(),
+      waiting: waitingWith([WAITING]),
+    });
+    expect(
+      await within(nav("Main")).findByRole("link", {
+        name: "Adjustments, 1 waiting for approval",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Suggestion" })).toBeNull();
+  });
+});
+
 describe("Health strip", () => {
   it.each([
     ["no plan", NO_PLANS, "Today"],
@@ -12297,8 +12445,12 @@ describe("Sick entry dialog", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(onSaved).not.toHaveBeenCalled();
-    // The preview reads again: Save waits for it, and the alert stays.
-    expect([reads, save.hasAttribute("disabled")]).toEqual([2, true]);
+    // The preview reads again, in an effect after the alert shows: Save waits for it, and the
+    // alert stays.
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+    expect(save).toBeDisabled();
     arrive();
     await waitFor(() => {
       expect(save).toBeEnabled();

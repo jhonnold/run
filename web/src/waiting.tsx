@@ -20,6 +20,9 @@ import { useSync } from "./sync";
 interface WaitingContextValue {
   /** The proposals that wait for approval, oldest first. Empty while they load or fail. */
   waiting: Adjustment[];
+  /** The suggestions from the health signals that wait for the runner, oldest first. They are
+   * not proposals: no badge counts them. */
+  suggestions: Adjustment[];
   /** Counts the runner's decisions, so that a page can read its data again after one. */
   revision: number;
   /** Approve a proposal. It throws the backend's sentence when the backend refuses. */
@@ -58,7 +61,15 @@ export function WaitingProvider({
   children,
 }: WaitingProviderProps): ReactElement {
   const sync = useSync();
-  const [waiting, setWaiting] = useState<Adjustment[]>([]);
+  const [rows, setRows] = useState<Adjustment[]>([]);
+  // One list from the backend: the suggestions apart from the proposals.
+  const [waiting, suggestions] = useMemo(
+    () => [
+      rows.filter((a) => a.trigger !== "health"),
+      rows.filter((a) => a.trigger === "health"),
+    ],
+    [rows],
+  );
   const [revision, setRevision] = useState(0);
   // Only the answer of the last load counts.
   const latest = useRef(0);
@@ -69,10 +80,10 @@ export function WaitingProvider({
     const call = latest.current;
     client.list().then(
       (list) => {
-        if (call === latest.current) setWaiting(list);
+        if (call === latest.current) setRows(list);
       },
       () => {
-        if (call === latest.current) setWaiting([]);
+        if (call === latest.current) setRows([]);
       },
     );
   }, [client]);
@@ -136,6 +147,7 @@ export function WaitingProvider({
   const value = useMemo(
     () => ({
       waiting,
+      suggestions,
       revision,
       approve,
       reject,
@@ -148,6 +160,7 @@ export function WaitingProvider({
     }),
     [
       waiting,
+      suggestions,
       revision,
       approve,
       reject,
