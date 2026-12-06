@@ -1192,6 +1192,10 @@ def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> 
     # them out.
     resolved = check(ruled, replace(limited, niggles=()))
     assert any("sets of the lifting sessions of week 2" in f.detail for f in resolved)
+    # A second niggle takes more out: the lift keeps what each took, and the week still passes.
+    calf = Niggle(day(2, 0), BodyPart.CALF, Side.LEFT, 3)
+    both, more = _niggled(ruled, limited, knee, calf)
+    assert check(both, more) == []
     # A lift with every exercise ruled out is skipped, and the week may then hold one lift less.
     out = tuple(LiftExercise(k, 5, 8, 0) for k in (ExerciseKey.GOBLET_SQUAT, ExerciseKey.STEP_UP))
     emptied = _niggled(_lifts(maintenance_plan(), day(2, 3), exercises=out), limited, knee)[0]
