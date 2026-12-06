@@ -14,6 +14,7 @@ from run_app.adapters.db import (
     SqlActivityStore,
     SqlAdjustmentStore,
     SqlDisruptionStore,
+    SqlNiggleStore,
     SqlPlanBuildStore,
     SqlPlanStore,
     SqlSickStore,
@@ -42,6 +43,8 @@ from run_app.errors import (
     DatabaseUnavailableError,
     DisruptionNotFoundError,
     InvalidDisruptionError,
+    InvalidNiggleError,
+    NiggleNotFoundError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -61,6 +64,7 @@ from run_app.models import (
     AdjustmentKind,
     AdjustmentProposal,
     AdjustmentStatus,
+    BodyPart,
     BuildState,
     BuildTry,
     Disruption,
@@ -73,6 +77,7 @@ from run_app.models import (
     HandMark,
     HeartRateCheck,
     MajorRule,
+    Niggle,
     PaceCheck,
     PaceZoneName,
     Plan,
@@ -87,6 +92,7 @@ from run_app.models import (
     SessionEdit,
     SessionMove,
     SessionState,
+    Side,
     Trigger,
     TriggerFacts,
     TriggerKind,
@@ -104,6 +110,7 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
     FakeDisruptionStore,
+    FakeNiggleStore,
     FakePlanBuildStore,
     FakePlanStore,
     FakeResultStore,
@@ -2337,14 +2344,22 @@ def _disrupted(
     return stores, _disruptions(engine, plans, adjustments), plan
 
 
-TABLES = ("plan", "plan_week", "plan_session", "plan_exercise", "adjustment", "disruption")
+TABLES = (
+    "plan",
+    "plan_week",
+    "plan_session",
+    "plan_exercise",
+    "adjustment",
+    "disruption",
+    "niggle",
+)
 
 
 def _all_rows(engine: Engine, stores: Stores, store: object) -> object:
     """Every stored row of the plans, the log and the disruptions, or those of the fakes."""
     _, plans, adjustments = stores
     if isinstance(plans, FakePlanStore) and isinstance(adjustments, FakeAdjustmentStore):
-        assert isinstance(store, FakeDisruptionStore)
+        assert isinstance(store, FakeDisruptionStore | FakeNiggleStore)
         return list(plans.plans), dict(adjustments.rows), dict(store.rows)
     with engine.connect() as connection:
         return [
@@ -2847,3 +2862,42 @@ def test_a_refused_sick_entry_writes_nothing(
         store.start_sick(SICK, plan.id, skips, "Sick.", today=TODAY, at=AT)
 
     assert _all_rows(migrated_engine, stores, store) == before
+
+
+def _niggles(engine: Engine, *, sql: bool) -> tuple[Stores, SqlNiggleStore | FakeNiggleStore]:
+    stores = _stores(engine, sql=sql)
+    return stores, SqlNiggleStore(engine) if sql else FakeNiggleStore()
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_one_niggle_is_open_for_each_body_part_and_side_and_a_resolved_one_stays(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store = _niggles(migrated_engine, sql=sql)
+    achilles = Niggle(day(1, 0), BodyPart.ACHILLES, Side.LEFT, 3)
+
+    saved = store.save(achilles, at=AT)
+    right = store.save(replace(achilles, side=Side.RIGHT, starts_on=day(1, 1)), at=AT)
+
+    assert saved == replace(achilles, id=1)
+    assert store.open() == store.niggles() == (right, saved)
+    # A second open left Achilles is refused, and writes nothing.
+    before = _all_rows(migrated_engine, stores, store)
+    with pytest.raises(InvalidNiggleError, match="left Achilles niggle is open since Dec 7"):
+        store.save(replace(achilles, severity=5), at=AT)
+    assert _all_rows(migrated_engine, stores, store) == before
+
+    assert store.save(replace(saved, severity=7), at=AT) == replace(saved, severity=7)
+    resolved = store.resolve(1, day(1, 2), AT)
+    assert resolved == replace(saved, severity=7, resolved_on=day(1, 2))
+    assert (store.open(), store.get(1)) == ((right,), resolved)
+    # A resolved niggle can no longer change; a new one of its body part and side can start.
+    before = _all_rows(migrated_engine, stores, store)
+    with pytest.raises(InvalidNiggleError, match="resolved"):
+        store.save(replace(resolved, severity=2), at=AT)
+    with pytest.raises(InvalidNiggleError, match="resolved"):
+        store.resolve(1, day(1, 3), AT)
+    with pytest.raises(NiggleNotFoundError):
+        store.resolve(9, day(1, 3), AT)
+    assert _all_rows(migrated_engine, stores, store) == before
+    assert store.save(achilles, at=AT).id == 3

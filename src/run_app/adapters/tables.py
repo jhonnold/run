@@ -312,6 +312,12 @@ class PlanSessionRow(Base):
     """The Hevy workout linked to a lift, if one. Within a plan, a Hevy workout links once."""
     hevy_manual_link: Mapped[bool] = mapped_column(server_default=false())
     """The runner set the Hevy link by hand. True only with a `hevy_workout_id`."""
+    ruled_out: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON, server_default="[]")
+    """The exercises that a niggle took out of a lift, as `_ExerciseJson`."""
+    uncapped_m: Mapped[float | None]
+    """The distance of a run before a niggle capped it."""
+    uncapped_zone: Mapped[str | None] = mapped_column(Text)
+    """The pace zone of a run before a niggle capped it."""
 
 
 class PlanExerciseRow(Base):
@@ -404,6 +410,8 @@ class AdjustmentRow(Base):
     disruption_id: Mapped[int | None]
     """The disruption whose rule changes or proposal the row holds. Not a foreign key: the row
     stays after a delete of the disruption."""
+    niggle_id: Mapped[int | None]
+    """The niggle whose rule changes the row holds. Not a foreign key, as `disruption_id`."""
 
 
 class DisruptionRow(Base):
@@ -421,6 +429,31 @@ class DisruptionRow(Base):
     mode: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
     revision: Mapped[int]
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+
+
+class NiggleRow(Base):
+    """A niggle that the runner logged, open until `resolved_on`. Times are UTC with no
+    offset."""
+
+    __tablename__ = "niggle"
+    __table_args__ = (
+        CheckConstraint(
+            "body_part IN ('foot', 'ankle', 'achilles', 'calf', 'shin', 'knee', 'hamstring', "
+            "'quad', 'hip', 'back')",
+            name="ck_niggle_body_part",
+        ),
+        CheckConstraint("side IN ('left', 'right', 'both')", name="ck_niggle_side"),
+        CheckConstraint("severity BETWEEN 1 AND 10", name="ck_niggle_severity"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    body_part: Mapped[str] = mapped_column(Text)
+    side: Mapped[str] = mapped_column(Text)
+    severity: Mapped[int]
+    starts_on: Mapped[date]
+    resolved_on: Mapped[date | None]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 

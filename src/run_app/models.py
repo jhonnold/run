@@ -1293,6 +1293,8 @@ class Adjustment:
     """The adjustment that this undo puts back. An undo itself cannot be undone."""
     disruption_id: int | None = None
     """The disruption whose rule changes or proposal this row holds."""
+    niggle_id: int | None = None
+    """The niggle whose rule changes this row holds."""
 
 
 @dataclass(frozen=True)

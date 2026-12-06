@@ -41,6 +41,7 @@ from run_app.adapters.tables import (
     HomeGymRow,
     LiftRebuildRow,
     MaintenanceTargetRow,
+    NiggleRow,
     PlanBuildRow,
     PlanExerciseRow,
     PlanRow,
@@ -73,6 +74,8 @@ from run_app.errors import (
     DatabaseUnavailableError,
     DisruptionNotFoundError,
     DisruptionOverlapError,
+    InvalidNiggleError,
+    NiggleNotFoundError,
     PlanChangedError,
     RequestRunningError,
     SessionNotFoundError,
@@ -87,6 +90,7 @@ from run_app.models import (
     AdjustmentKind,
     AdjustmentStatus,
     BaselineCorrections,
+    BodyPart,
     BuildState,
     BuildTry,
     Disruption,
@@ -108,6 +112,7 @@ from run_app.models import (
     LiftingSession,
     MajorRule,
     MobilitySession,
+    Niggle,
     PaceZoneName,
     Phase,
     Plan,
@@ -122,6 +127,7 @@ from run_app.models import (
     RunType,
     SavedDisruption,
     SessionState,
+    Side,
     SkeletonWeek,
     StoredGarminKey,
     SyncAttempt,
@@ -137,6 +143,7 @@ from run_app.models import (
     WeeklyTemplate,
     WeightUnit,
 )
+from run_app.niggles import RESOLVED, open_clash
 from run_app.plan import DETAIL_WEEKS, week_of
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
@@ -2036,6 +2043,103 @@ def _write_rules(  # noqa: PLR0913 - the plan, the entry, its writes, the ranges
     return _rule_row(session, plan_id, d, writes, reason=reason, at=at)
 
 
+class SqlNiggleStore:
+    """Keep the niggles. A write takes the write lock first and checks again that one niggle is
+    open for each body part and side, and that a niggle that changes is still open."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def niggles(self) -> tuple[Niggle, ...]:
+        """Every niggle, newest first."""
+        query = select(NiggleRow).order_by(NiggleRow.starts_on.desc(), NiggleRow.id.desc())
+        try:
+            with Session(self._engine) as session:
+                return tuple(_niggle(row) for row in session.scalars(query))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def open(self) -> tuple[Niggle, ...]:
+        """The open niggles, newest first."""
+        return tuple(n for n in self.niggles() if n.resolved_on is None)
+
+    def get(self, niggle_id: int) -> Niggle | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(NiggleRow, niggle_id)
+                return None if row is None else _niggle(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save(self, niggle: Niggle, *, at: datetime) -> Niggle:
+        """Add the niggle, or change the severity of the one with its id, and give it as stored.
+        Raise `InvalidNiggleError`, and write nothing, when another niggle of its body part and
+        side is open, or the one with its id is resolved; `NiggleNotFoundError` with none."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                return _niggle(_save_niggle(session, niggle, at))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def resolve(self, niggle_id: int, on: date, at: datetime) -> Niggle:
+        """Mark the open niggle resolved on `on`. Raise as `save`, and write nothing."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = _open_niggle(session, niggle_id)
+                row.resolved_on = on
+                row.updated_at = _to_db(at)
+                return _niggle(row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+def _open_niggle(session: Session, niggle_id: int) -> NiggleRow:
+    """The open niggle with the id, after the write lock. Raise `NiggleNotFoundError`, or
+    `InvalidNiggleError` when it is resolved."""
+    session.execute(update(NiggleRow).values(id=NiggleRow.id))
+    row = session.get(NiggleRow, niggle_id)
+    if row is None:
+        raise NiggleNotFoundError
+    if row.resolved_on is not None:
+        raise InvalidNiggleError(RESOLVED)
+    return row
+
+
+def _save_niggle(session: Session, niggle: Niggle, at: datetime) -> NiggleRow:
+    if niggle.id is not None:
+        row = _open_niggle(session, niggle.id)
+        row.severity = niggle.severity
+        row.updated_at = _to_db(at)
+        return row
+    session.execute(update(NiggleRow).values(id=NiggleRow.id))
+    others = [_niggle(r) for r in session.scalars(select(NiggleRow))]
+    if (problem := open_clash(niggle, others)) is not None:
+        raise InvalidNiggleError(problem)
+    row = NiggleRow(
+        body_part=niggle.body_part.value,
+        side=niggle.side.value,
+        severity=niggle.severity,
+        starts_on=niggle.starts_on,
+        resolved_on=None,
+        created_at=_to_db(at),
+        updated_at=_to_db(at),
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _niggle(row: NiggleRow) -> Niggle:
+    return Niggle(
+        row.starts_on,
+        BodyPart(row.body_part),
+        Side(row.side),
+        row.severity,
+        row.id,
+        row.resolved_on,
+    )
+
+
 class SqlAdjustmentStore:
     """Keep the log of adjustments. A cause starts one adjustment at most: its key is unique.
 
@@ -3030,6 +3134,7 @@ def _adjustment(row: AdjustmentRow) -> Adjustment:
         reject_note=row.reject_note,
         undoes_id=row.undoes_id,
         disruption_id=row.disruption_id,
+        niggle_id=row.niggle_id,
     )
 
 
