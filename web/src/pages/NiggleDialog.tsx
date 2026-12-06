@@ -6,6 +6,7 @@ import type {
   BodyPart,
   Niggle,
   NiggleDraft,
+  NiggleLimits,
   NigglePreview,
   NigglesClient,
   Side,
@@ -21,9 +22,6 @@ export interface NiggleView {
   resolve?: boolean;
 }
 
-const SEVERITY_MAX = 10;
-const HARD_SEVERITY = 6;
-const BACKDATE_DAYS = 28;
 const DEBOUNCE_MS = 300;
 const RESOLVE_TEXT =
   "New plan changes have no limit from this niggle. Sessions it changed stay as they are.";
@@ -55,8 +53,10 @@ export function NiggleDialog({
   const id = useId();
   const today = isoDate(useSync().now);
   const editing = view.niggle;
+  // The limit values come from the backend: the severity waits for them.
+  const [values, setValues] = useState<NiggleLimits | null>(null);
   const first = fromIsoDate(today);
-  first.setDate(first.getDate() - BACKDATE_DAYS);
+  first.setDate(first.getDate() - (values?.backdateDays ?? 0));
   const [bodyPart, setBodyPart] = useState<BodyPart>(
     editing?.bodyPart ?? "achilles",
   );
@@ -82,6 +82,20 @@ export function NiggleDialog({
   };
   const key = `${JSON.stringify(draft)}:${String(reads)}`;
   const resolving = view.resolve === true && editing !== null;
+  useEffect(() => {
+    let active = true;
+    client.list().then(
+      (list) => {
+        if (active) setValues(list.limits);
+      },
+      (failure: unknown) => {
+        if (active) setError(messageOf(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
   useEffect(() => {
     if (resolving) return;
     let active = true;
@@ -155,6 +169,7 @@ export function NiggleDialog({
               onChange={(event) => {
                 const part = BODY_PARTS.find((p) => p === event.target.value);
                 if (part !== undefined) setBodyPart(part);
+                setError(null);
               }}
             >
               {BODY_PARTS.map((part) => (
@@ -174,6 +189,7 @@ export function NiggleDialog({
                   checked={side === s}
                   onChange={() => {
                     setSide(s);
+                    setError(null);
                   }}
                 />{" "}
                 {capital(s)}
@@ -183,21 +199,26 @@ export function NiggleDialog({
         </>
       )}
       <div className="field">
-        <label htmlFor={`${id}-severity`}>Severity: {severity} of 10</label>
+        <label htmlFor={`${id}-severity`}>
+          Severity: {severity} of {values?.severityMax ?? "…"}
+        </label>
         <input
           id={`${id}-severity`}
           type="range"
           min={1}
-          max={SEVERITY_MAX}
+          max={values?.severityMax}
+          disabled={values === null}
           value={severity}
           onChange={(event) => {
             setSeverity(Number(event.target.value));
             setError(null);
           }}
         />
-        <span className="hint">
-          Severe from {HARD_SEVERITY}: no hard session.
-        </span>
+        {values !== null && (
+          <span className="hint">
+            Severe from {values.hardSeverity}: no hard session.
+          </span>
+        )}
       </div>
       {editing === null && (
         <div className="field">
