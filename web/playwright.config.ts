@@ -129,6 +129,9 @@ function handServer() {
 
 // The health spec has its own server and database, seeded with 120 days of health signals.
 const HEALTH_PORT = 8138;
+// The niggle spec has its own server and database, with every background job off: only the
+// runner's niggle, its off day and a move by hand change its plan.
+const NIGGLE_PORT = 8137;
 
 // The workouts spec has its own server and database. Its fake Hevy gives today's first routine
 // as a finished Hevy workout, and only the Hevy workout read runs, every second. The spec adds a
@@ -179,6 +182,7 @@ export default defineConfig({
         "health.spec.ts",
         "sick.spec.ts",
         "workouts.spec.ts",
+        "niggle.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -257,6 +261,11 @@ export default defineConfig({
       testMatch: "workouts.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(WORKOUTS_PORT)}` },
     },
+    {
+      name: "niggle",
+      testMatch: "niggle.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(NIGGLE_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -292,5 +301,10 @@ export default defineConfig({
       RUN_HEVY_SEND: "off",
     }),
     workoutsServer(),
+    server(NIGGLE_PORT, "fake", "seed_niggle.py", {
+      ...NO_ADJUST,
+      RUN_LINK_JOB: "0",
+      RUN_HEVY_SEND: "off",
+    }),
   ],
 });
