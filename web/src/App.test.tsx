@@ -6454,6 +6454,64 @@ describe("Adjustments", () => {
       expect(screen.queryByText(/Your change/)).toBeNull();
     }
   });
+
+  it("shows a suggestion as Health signals, with its values, Accepted or Dismissed, under its own trigger", async () => {
+    const interval = {
+      ...easy,
+      id: 7,
+      on: "2026-12-10",
+      runType: "interval" as const,
+    };
+    const reason =
+      "HRV was 40, 39 and 38 ms on Dec 7, Dec 8 and Dec 9, under its normal range of 55 to 58 ms. Suggested: an easy run in place of the interval run.";
+    const ACCEPTED: Adjustment = {
+      ...APPLIED,
+      id: 11,
+      at: "2026-12-09T08:00:00Z",
+      kind: "major",
+      trigger: "health",
+      triggerOn: "2026-12-10",
+      triggerRunType: "interval",
+      facts: null,
+      status: "approved",
+      reason,
+      tries: 0,
+      changes: [{ before: interval, after: { ...interval, runType: "easy" } }],
+      undoable: true,
+    };
+    const DISMISSED: Adjustment = {
+      ...ACCEPTED,
+      id: 10,
+      at: "2026-12-08T08:00:00Z",
+      status: "rejected",
+      undoable: false,
+    };
+    renderAt("/adjustments", {
+      adjustments: logWith(ACCEPTED, DISMISSED, APPLIED),
+    });
+
+    const accepted = row(await table(), /Accepted/);
+    expect(
+      within(accepted)
+        .getAllByRole("cell")
+        .slice(2, 3)
+        .map((cell) => cell.textContent),
+    ).toEqual(["Health signals · Thu Dec 10"]);
+    expect(accepted).toHaveTextContent(reason);
+    expect(row(await table(), /Dismissed/)).toHaveTextContent(
+      "Health signals · Thu Dec 10",
+    );
+    fireEvent.change(screen.getByLabelText("Trigger"), {
+      target: { value: "health" },
+    });
+    const rows = within(await table())
+      .getAllByRole("row")
+      .slice(1);
+    expect(
+      rows.map((r) => within(r).getAllByRole("cell")[2]?.textContent),
+    ).toEqual(["Health signals · Thu Dec 10", "Health signals · Thu Dec 10"]);
+    expect(screen.queryByText(/Missed threshold run/)).toBeNull();
+  });
 });
 
 const STEP_7 = "What are you training for?";

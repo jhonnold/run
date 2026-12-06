@@ -1567,6 +1567,19 @@ describe("the adjustments client", () => {
     ]);
   });
 
+  it("reads a suggestion from the health signals, with no facts and no call to Claude", async () => {
+    serve({
+      adjustments: [{ ...applied, trigger: "health", facts: null, tries: 0 }],
+      calls_7_days: 0,
+      limits,
+      job_on: true,
+    });
+
+    const [row] = (await fetchAdjustments()).adjustments;
+
+    expect([row?.trigger, row?.facts]).toEqual(["health", null]);
+  });
+
   it("reads an undo row and the undone adjustment that it puts back", async () => {
     serve({
       adjustments: [
