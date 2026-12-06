@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 
 import { formatClock, formatDateClock } from "../format";
 import { useHevy } from "../hevy";
@@ -23,8 +24,8 @@ function lineText(routine: RoutineStatus): string {
 }
 
 /**
- * Whether the routine of a lifting session is in Hevy, as plain text. Nothing with no Hevy key
- * or for a session the app does not send.
+ * Whether the routine of a lifting session is in Hevy. Once sent, the line links to the
+ * session's page. Nothing with no Hevy key or for a session the app does not send.
  */
 export function HevyRoutineLine({
   sessionId,
@@ -37,7 +38,11 @@ export function HevyRoutineLine({
   const warn = routine.state === "failed";
   return (
     <p className={warn ? "muted hevy-line hevy-line--warn" : "muted hevy-line"}>
-      {lineText(routine)}
+      {routine.state === "sent" ? (
+        <Link to={`/lifts/${String(sessionId)}`}>{lineText(routine)}</Link>
+      ) : (
+        lineText(routine)
+      )}
     </p>
   );
 }

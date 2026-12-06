@@ -56,6 +56,7 @@ import { Adjustments } from "./pages/Adjustments";
 import { Disruptions } from "./pages/Disruptions";
 import { Health } from "./pages/Health";
 import { SickDialog } from "./pages/EntryDialog";
+import { LiftPage } from "./pages/LiftPage";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
@@ -192,6 +193,10 @@ export function App({
                     getCheck={adjustmentCheck}
                   />
                 }
+              />
+              <Route
+                path="/lifts/:sessionId"
+                element={<LiftPage plans={plans} hevy={hevy} />}
               />
               <Route
                 path="/plan"
