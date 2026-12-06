@@ -1,7 +1,7 @@
-"""Niggles: the niggle table, and the niggle of an adjustment.
+"""Niggles: the niggle table, the niggle of an adjustment, and the exercises a niggle took out.
 
 Revision ID: 0029
-Revises: 0027
+Revises: 0028
 Create Date: 2026-12-05
 """
 
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0029"
-down_revision: str | None = "0027"
+down_revision: str | None = "0028"
 branch_labels: str | tuple[str, ...] | None = None
 depends_on: str | tuple[str, ...] | None = None
 
@@ -34,9 +34,15 @@ def upgrade() -> None:
         sa.CheckConstraint("severity BETWEEN 1 AND 10", name="ck_niggle_severity"),
     )
     op.add_column("adjustment", sa.Column("niggle_id", sa.Integer, nullable=True))
+    op.add_column(
+        "plan_session",
+        sa.Column("ruled_out", sa.JSON, nullable=False, server_default=sa.text("'[]'")),
+    )
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("plan_session") as batch:
+        batch.drop_column("ruled_out")
     with op.batch_alter_table("adjustment") as batch:
         batch.drop_column("niggle_id")
     op.drop_table("niggle")

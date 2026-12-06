@@ -312,6 +312,8 @@ class PlanSessionRow(Base):
     """The Hevy workout linked to a lift, if one. Within a plan, a Hevy workout links once."""
     hevy_manual_link: Mapped[bool] = mapped_column(server_default=false())
     """The runner set the Hevy link by hand. True only with a `hevy_workout_id`."""
+    ruled_out: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON, server_default="[]")
+    """The exercises that a niggle took out of a lift, as `_ExerciseJson`."""
 
 
 class PlanExerciseRow(Base):

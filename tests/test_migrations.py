@@ -615,6 +615,8 @@ def test_a_downgrade_to_0028_drops_the_niggles_and_keeps_the_rows(database_path:
         INSERT INTO adjustment (at, plan_id, trigger, status, reason, tries, failures, changes,
             niggle_id)
             VALUES ('2026-12-07 18:00:00', 1, 'niggle', 'applied', 'By rule.', 0, '[]', '[]', 1);
+        UPDATE plan_session SET ruled_out = '[{"exercise": "step_up", "sets": 3, "reps": 8,
+            "load_kg": 0}]';
         """,
     )
     config = migration_config()
@@ -628,4 +630,11 @@ def test_a_downgrade_to_0028_drops_the_niggles_and_keeps_the_rows(database_path:
     tables = inspect(engine)
     assert "niggle" not in tables.get_table_names()
     assert "niggle_id" not in {c["name"] for c in tables.get_columns("adjustment")}
+    assert "ruled_out" not in {c["name"] for c in tables.get_columns("plan_session")}
+    assert {i["name"] for i in tables.get_indexes("plan_session")} == {
+        "ix_plan_session_plan_id_on_date",
+        "uq_plan_session_plan_id_garmin_id",
+        "uq_plan_session_plan_id_hevy_workout_id",
+    }
+    assert _foreign_keys(engine, "plan_session") == {("plan_id", "plan"), ("week_id", "plan_week")}
     engine.dispose()
