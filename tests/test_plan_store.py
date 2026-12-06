@@ -622,6 +622,30 @@ def test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold(
     assert [s.hevy_workout_id for s in _active(plans).lifts] == [None] * len(active.lifts)
 
 
+def test_save_links_raises_only_the_loads_of_planned_lifts_of_the_active_plan_never_lower(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    base = plans.approve(pending.id, AT)
+    a, b = base.lifts[:2]
+    squat, rdl = a.exercises[:2]
+    heavier = replace(squat, load_kg=squat.load_kg + 5)
+    raised = replace(a, exercises=(heavier, replace(rdl, load_kg=1), *a.exercises[2:]))
+    plans.save_links(base.id, [], [replace(b, state=SessionState.COMPLETED)])
+    done = _active(plans)
+
+    plans.save_links(base.id, [], [], loads=[raised, replace(b, exercises=())])
+    lunge = replace(b.exercises[0], load_kg=10)
+    plans.save_links(base.id, [], [], loads=[replace(done.lifts[1], exercises=(lunge,))])
+    # A load read for another exercise at the same position (a profile switch) is not raised.
+    plans.save_links(base.id, [], [], loads=[replace(a, exercises=(replace(rdl, load_kg=99),))])
+
+    assert _active(plans) == replace(
+        done, lifts=(replace(a, exercises=(heavier, *a.exercises[1:])), *done.lifts[1:])
+    )
+
+
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
 def test_save_change_records_an_activity_unplanned_by_hand(
     migrated_engine: Engine, *, sql: bool

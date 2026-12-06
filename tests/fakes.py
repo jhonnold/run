@@ -70,6 +70,7 @@ from run_app.models import (
     HeartRateZoneFetch,
     HeartRateZones,
     HomeGym,
+    LiftExercise,
     LiftingSession,
     LiftRequest,
     MajorRule,
@@ -592,6 +593,12 @@ class FakePlanBuildStore:
                 self.finish(build.id, BuildState.FAILED, at, error=error)
 
 
+def _raised(old: LiftExercise, new: LiftExercise) -> LiftExercise:
+    if old.exercise is not new.exercise:
+        return old
+    return replace(old, load_kg=max(old.load_kg, new.load_kg))
+
+
 class FakePlanStore:
     """Keep plans in a list. A new plan takes the kind, event and target of its build from
     `builds`.
@@ -701,6 +708,8 @@ class FakePlanStore:
         runs: Sequence[RunSession],
         lifts: Sequence[LiftingSession],
         mobility: Sequence[MobilitySession] = (),
+        *,
+        loads: Sequence[LiftingSession] = (),
     ) -> None:
         """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
 
@@ -729,10 +738,22 @@ class FakePlanStore:
                 )
             return old
 
+        raised = {lift.id: lift.exercises for lift in loads}
+
+        def loaded(old: LiftingSession) -> LiftingSession:
+            """Like the database: each load at its position, same exercise only, never lower."""
+            new = raised.get(old.id) or ()
+            if old.state is not SessionState.PLANNED:
+                return old
+            return replace(
+                old,
+                exercises=tuple(map(_raised, old.exercises, (*new, *old.exercises[len(new) :]))),
+            )
+
         self.plans[self.plans.index(plan)] = replace(
             plan,
             sessions=tuple(linked(s) for s in plan.sessions),
-            lifts=tuple(linked(lift) for lift in plan.lifts),
+            lifts=tuple(loaded(linked(lift)) for lift in plan.lifts),
             mobility=tuple(_mobility_state(m, mobility) for m in plan.mobility),
         )
 
@@ -1942,8 +1963,11 @@ class FakeHevyWorkouts:
         self.known = list(workouts)
         self.slots: dict[str, RoutineSlot] = {}
         self.unplanned: set[str] = set()
+        self.known_templates: dict[ExerciseKey, HevyTemplate] = {}
+        self.reads = 0
 
     def workouts(self, since: date) -> list[HevyWorkout]:
+        self.reads += 1
         return [w for w in self.known if w.started_at.date() >= since]
 
     def routine_slots(self) -> dict[str, RoutineSlot]:
@@ -1951,6 +1975,9 @@ class FakeHevyWorkouts:
 
     def unplanned_workouts(self) -> frozenset[str]:
         return frozenset(self.unplanned)
+
+    def templates(self) -> dict[ExerciseKey, HevyTemplate]:
+        return dict(self.known_templates)
 
 
 class FakeStoredActivities:

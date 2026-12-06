@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import get_args
 
 import pytest
@@ -26,8 +26,8 @@ from run_app.hevy import (
     slots,
 )
 from run_app.lifting import exercise_name
-from run_app.models import ExerciseKey, LiftExercise, LiftingSession
-from run_app.workouts import ExerciseResult, compare, done_at_load
+from run_app.models import EquipmentProfile, ExerciseKey, LiftExercise, LiftingSession, SessionState
+from run_app.workouts import ExerciseResult, compare, done_at_load, load_floors
 
 TUESDAY = date(2026, 12, 8)
 _X = ExerciseKey
@@ -243,3 +243,42 @@ def test_a_load_in_pounds_sent_in_kilograms_counts_at_the_planned_load() -> None
     assert done_at_load(sent, forty_lb, timed=False)
     assert not done_at_load(DoneSet("normal", 8, None, 17.8), forty_lb, timed=False)
     assert not done_at_load(DoneSet("normal", None, None, 18.14), forty_lb, timed=False)
+
+
+def _rdl(session_id: int, on: date, load_kg: float, **kwargs: object) -> LiftingSession:
+    lift = LiftingSession(on, (LiftExercise(_X.ROMANIAN_DEADLIFT, 3, 8, load_kg),), id=session_id)
+    return replace(lift, **kwargs)
+
+
+def _rdl_done(lift: LiftingSession, *reps: int) -> tuple[ExerciseResult, ...]:
+    workout = _done((_X.ROMANIAN_DEADLIFT, _sets(*((n, 18.14) for n in reps))))
+    return compare(lift, workout, KEYS)
+
+
+NEXT = date(2026, 12, 15)
+
+
+def test_an_exercise_done_in_full_raises_the_later_planned_loads_to_its_planned_load() -> None:
+    done = _rdl(1, TUESDAY, 18.1437, state=SessionState.COMPLETED)
+    later, heavier = _rdl(2, NEXT, 13.6078), _rdl(3, NEXT + timedelta(days=7), 20)
+    gym = _rdl(4, NEXT, 10, profile=EquipmentProfile.GYM)
+
+    raised = load_floors([done, later, heavier, gym], {1: _rdl_done(done, 8, 8, 8)}, TUESDAY)
+
+    assert raised == [_rdl(2, NEXT, 18.1437)]
+    assert load_floors([done, *raised], {1: _rdl_done(done, 8, 8, 8)}, TUESDAY) == []
+
+
+def test_a_partial_exercise_body_weight_or_a_lift_not_planned_or_past_keeps_its_load() -> None:
+    full = _rdl(1, TUESDAY, 18.1437, state=SessionState.COMPLETED)
+    partial = _rdl(2, TUESDAY + timedelta(days=2), 18.1437, state=SessionState.COMPLETED)
+    results = {1: _rdl_done(full, 8, 8, 8), 2: _rdl_done(partial, 8, 8, 6)}
+    others = [
+        _rdl(3, NEXT, 0),
+        _rdl(4, NEXT, 10, state=SessionState.SKIPPED),
+        _rdl(5, NEXT, 10, state=SessionState.COMPLETED),
+        _rdl(6, TUESDAY + timedelta(days=1), 10),
+    ]
+
+    assert load_floors([full, partial, _rdl(7, NEXT, 10)], results, TUESDAY) == []
+    assert load_floors([full, *others], {1: results[1]}, NEXT) == []

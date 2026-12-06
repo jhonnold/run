@@ -214,7 +214,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - A Hevy workout links to the lifting session of its routine when it falls in the same plan week. Otherwise it links as a strength activity does: same date, nearest duration. Its date is the server's local date of its start. A deleted workout loses its link.
   - When a Hevy workout and a Garmin strength activity of the same time both record a lifting session, both link to it, and the session counts one time.
   - The lifting session page shows the planned and the done sets of each exercise.
-  - When every planned set of an exercise was done at its planned load, the later planned lifting sessions with the same exercise and equipment profile never hold a lower load for it. Code raises the load of an exercise, with no adjustment and no Claude call, as it updates the pace zones. It never lowers one.
+  - When every planned set of an exercise was done at its planned load, the later planned lifting sessions with the same exercise and equipment profile never hold a lower load for it. Code raises the load of an exercise, with no adjustment and no Claude call, as it updates the pace zones. It never lowers one. The link job applies the rule every minute, so a rebuild that writes a lower load is raised again.
   - Send again now sends the routine of a lifting session at once.
 
 ## Testing decisions
