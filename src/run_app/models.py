@@ -836,6 +836,9 @@ class LiftingSession:
     """The Hevy workout linked to the session, by its Hevy id."""
     hevy_manual_link: bool = False
     """The runner set the Hevy link by hand; later links keep it."""
+    ruled_out: tuple[LiftExercise, ...] = ()
+    """The exercises that a niggle took out of the session, as they were planned. Only code
+    fills it: the guardrails read it again against the open niggles."""
 
 
 PlanSession = RunSession | LiftingSession
@@ -1061,6 +1064,8 @@ class GuardrailContext:
     """A recovery block of this many weeks. It has no event, and takes the rules of its kind."""
     detail_through: int | None = None
     """The last week of the plan's detail window, as `Plan.detail_through`."""
+    niggles: tuple["Niggle", ...] = ()
+    """The open niggles, each from today at the latest (`niggles.from_today`)."""
 
 
 @dataclass(frozen=True)
