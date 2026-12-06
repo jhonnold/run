@@ -68,7 +68,13 @@ from run_app.errors import (
 )
 from run_app.guardrail_limits import NIGGLE_HARD_SEVERITY
 from run_app.guardrails import check
-from run_app.health_signals import HealthSignal, HealthValue, NormalRange
+from run_app.health_signals import (
+    HealthSignal,
+    HealthSyncAttempt,
+    HealthSyncHistory,
+    HealthValue,
+    NormalRange,
+)
 from run_app.managers.adjustments import (
     BUILDING,
     BUSY,
@@ -5064,3 +5070,34 @@ def test_a_suggestion_waits_is_approved_and_undone_in_the_database(migrated_engi
     back = plans.active()
     assert back is not None
     assert [s.run_type for s in back.sessions if s.on == INTERVAL_DAY] == [RunType.INTERVAL]
+
+
+def test_the_job_suggests_at_its_first_tick_after_each_new_health_read_and_each_day() -> None:
+    week_1 = SUGGEST_NOW - timedelta(days=7)  # tomorrow holds week 1's threshold run
+    suggest = Suggest(health=_health(week_1.date(), (57.0, 58.0, 56.0)), local_now=week_1)
+    read = HealthSyncAttempt(AT, AT)
+
+    suggest.suggestions.suggest_if_due()
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 1
+    suggest.health.last = HealthSyncHistory(read, read)
+    suggest.suggestions.suggest_if_due()
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 2
+    suggest.local_now = SUGGEST_NOW  # a new day, whose tomorrow holds the interval run
+    suggest.health.rows = _health(suggest.local_now.date(), (57.0, 58.0, 56.0)).rows
+    suggest.suggestions.suggest_if_due()
+    assert suggest.health.reads == 3
+
+
+def test_a_dismissed_suggestion_does_not_come_back_when_the_job_runs_again() -> None:
+    suggest = Suggest()
+    suggest.suggestions.suggest_if_due()
+    [row] = suggest.store.rows.values()
+    suggest.manager.reject(row.id, None)
+
+    later = HealthSyncAttempt(AT + timedelta(hours=6), AT + timedelta(hours=6))
+    suggest.health.last = HealthSyncHistory(later, later)
+    suggest.suggestions.suggest_if_due()
+
+    assert [r.status for r in suggest.store.rows.values()] == [AdjustmentStatus.REJECTED]

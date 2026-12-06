@@ -134,6 +134,17 @@ async def adjust_plan(
         await sleep(ADJUST_SECONDS)
 
 
+def adjust_each(*checks: Callable[[], None]) -> Callable[[], None]:
+    """One tick of the adjustment job: each of `checks` in turn, the trigger check first. An
+    error in one is logged, so that the others still run."""
+
+    def tick() -> None:
+        for check in checks:
+            adjust_once(check)
+
+    return tick
+
+
 def adjust_once(check: Callable[[], None]) -> None:
     """Call `check` and log any error, so that a bug never ends the job or the app."""
     try:

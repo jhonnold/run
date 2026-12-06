@@ -82,6 +82,7 @@ from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs, PlanManager
 from run_app.managers.poller import (
     TickLinker,
+    adjust_each,
     adjust_plan,
     advance_plans,
     link_once,
@@ -97,6 +98,7 @@ from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sick import SickManager
+from run_app.managers.suggestions import SuggestionManager
 from run_app.managers.sync import SyncManager
 from run_app.managers.weekly_review import WeeklyReviewManager
 
@@ -397,8 +399,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         if config.hevy_read()
         else None
     )
+    suggestion_manager = SuggestionManager(
+        SqlAdjustmentStore(engine),
+        SqlHealthSignalStore(engine),
+        SqlPlanStore(engine),
+        builds=builds,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        local_now=datetime.now,
+        now=now,
+        disruptions=HardInputs(SqlDisruptionStore(engine), date.today),
+    )
     # After the first link, so that the states are fresh. The first check runs in the background.
-    check = adjustment_manager.check_if_due
+    # Each tick checks the triggers, then whether the health signals call for a suggestion.
+    check = adjust_each(adjustment_manager.check_if_due, suggestion_manager.suggest_if_due)
     app.state.adjust_job_on = job_on = config.adjust_job()
     adjuster = asyncio.create_task(adjust_plan(check)) if job_on else None
     # The recovery job moves the plans on after a goal event.
