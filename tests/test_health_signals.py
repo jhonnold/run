@@ -14,6 +14,7 @@ from run_app.health_signals import (
     points_needed,
     series,
 )
+from run_app.suggestions import causes
 
 TODAY = date(2026, 12, 4)
 
@@ -92,3 +93,67 @@ def test_a_series_has_one_point_per_day_ending_today_and_a_gap_for_a_missing_day
 def test_the_points_needed_cover_the_first_average_and_the_normal_range() -> None:
     assert points_needed(TODAY, 90) == ago(95)
     assert points_needed(TODAY, 14) == ago(59)
+
+
+NORMAL = (57.0, 58.0, 56.0)
+"""HRV on the last 3 days, oldest first, in its normal range of 55 to 60 ms."""
+
+
+def _signals(
+    hrv: tuple[float, ...] = NORMAL,
+    hr: tuple[float, ...] = (49.0, 49.0, 49.0),
+    *,
+    days: int = 60,
+    gap: date | None = None,
+) -> list[HealthValue]:
+    """`days` days that end today: HRV at 55 and 60 ms and resting heart rate at 48 and 50 bpm,
+    in turn, then the given last 3 days. HRV has no value on `gap`."""
+    values: list[HealthValue] = []
+    for n in range(days):
+        if ago(n) != gap:
+            values.append(
+                HealthValue(ago(n), HealthSignal.HRV, hrv[2 - n] if n < 3 else 55.0 + 5 * (n % 2))
+            )
+        values.append(
+            HealthValue(ago(n), HealthSignal.RESTING_HR, hr[2 - n] if n < 3 else 48.0 + 2 * (n % 2))
+        )
+    return values
+
+
+LOW, HIGH = (40.0, 39.0, 38.0), (60.0, 61.0, 62.0)
+
+
+@pytest.mark.parametrize(
+    ("values", "signals"),
+    [
+        (_signals(LOW), [HealthSignal.HRV]),
+        (_signals((40.0, 57.0, 38.0)), []),
+        (_signals(LOW, gap=ago(1)), []),
+        (_signals(LOW, days=13), []),
+        (_signals((55.0, 55.0, 55.0)), []),
+        (_signals(hr=HIGH), [HealthSignal.RESTING_HR]),
+        (_signals(LOW, HIGH), [HealthSignal.HRV, HealthSignal.RESTING_HR]),
+        (_signals(), []),
+    ],
+    ids=[
+        "HRV low 3 days",
+        "2 low and 1 normal",
+        "a missing day",
+        "13 values, no normal range",
+        "on the low bound",
+        "resting heart rate high",
+        "both",
+        "normal",
+    ],
+)
+def test_a_signal_causes_a_suggestion_only_when_off_its_normal_range_each_of_3_days(
+    values: list[HealthValue], signals: list[HealthSignal]
+) -> None:
+    found = causes(values, TODAY)
+
+    assert [cause.signal for cause in found] == signals
+    for cause in found:
+        assert [v.day for v in cause.values] == [ago(2), ago(1), ago(0)]
+        assert cause.normal_range == (
+            NormalRange(55.0, 60.0) if cause.signal is HealthSignal.HRV else NormalRange(48.0, 50.0)
+        )

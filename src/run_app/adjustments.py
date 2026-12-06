@@ -478,6 +478,24 @@ def _logged[S: RunSession | LiftingSession](session: S) -> S:
 UNDOABLE = frozenset({AdjustmentStatus.APPLIED, AdjustmentStatus.APPROVED})
 
 
+def first_changed_day(adjustment: Adjustment) -> date:
+    """The first day that the adjustment changes: the earliest date of its sessions after."""
+    return min((c.after.on for c in adjustment.changes if c.after is not None), default=date.max)
+
+
+def held_ids(waiting: Sequence[Adjustment], plan_id: int) -> frozenset[int]:
+    """The ids of the sessions that a waiting row of the plan changes: no other change touches
+    them."""
+    return frozenset(
+        s.id
+        for row in waiting
+        if row.plan_id == plan_id
+        for change in row.changes
+        for s in (change.before, change.after)
+        if s is not None and s.id is not None
+    )
+
+
 def rule_row(row: Adjustment) -> bool:
     """Whether the row holds the rule changes of a disruption or a niggle. Its proposals only
     ever wait and are approved, so an applied row of a disruption that is not an undo is its rule

@@ -13,8 +13,10 @@ from run_app.adjustments import (
     changed_sessions,
     changed_weeks,
     classify,
+    first_changed_day,
     hand_context,
     hand_move,
+    held_ids,
     major_rules,
     movable_sessions,
     moved_plan,
@@ -789,14 +791,7 @@ class AdjustmentManager:
 
     def _held(self, plan: Plan) -> frozenset[int]:
         """The ids of the sessions that a waiting proposal of the plan changes."""
-        return frozenset(
-            s.id
-            for row in self._store.waiting()
-            if row.plan_id == plan.id
-            for change in row.changes
-            for s in (change.before, change.after)
-            if s is not None and s.id is not None
-        )
+        return held_ids(self._store.waiting(), plan.id)
 
     def activity_check(self, garmin_id: int) -> ActivityCheck:
         """Whether a trigger fires for the activity, and why or why not, with the job's code and
@@ -1018,11 +1013,6 @@ def _allowed(
     the weeks near it."""
     outside = tuple(s for s in movable if not disrupted_day(s.on, disruptions))
     return outside if disruption is None else nearby(outside, disruption, disruptions)
-
-
-def first_changed_day(adjustment: Adjustment) -> date:
-    """The first day that the adjustment changes: the earliest date of its sessions after."""
-    return min((c.after.on for c in adjustment.changes if c.after is not None), default=date.max)
 
 
 def _breaks(failure: GuardrailFailure) -> str:
