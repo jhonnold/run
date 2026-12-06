@@ -623,7 +623,9 @@ def test_the_health_source_reads_each_signal_and_keeps_each_response(tmp_path: P
                 '{"calendarDate": "2026-12-02", "stress": {"avgLevel": -1}, '
                 '"movement": {"steps": {"value": 0}}}]}',
                 "hrv_summaries": '{"hrvSummaries": [{"calendarDate": "2026-12-01"}]}',
-                "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}]',
+                # The second night has no sleep record: Garmin sends every value null.
+                "sleep_summaries": '[{"calendarDate": "2026-12-01", "sleepTimeSeconds": null}, '
+                '{"calendarDate": null, "sleepTimeSeconds": null}]',
                 "vo2_max": '[{"cycling": null}]',
                 "weight": '{"dailyWeightSummaries": [{"summaryDate": "2026-12-01", '
                 '"latestWeight": null}, {"summaryDate": "2026-12-02"}]}',
