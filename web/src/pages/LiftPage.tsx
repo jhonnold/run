@@ -13,6 +13,7 @@ import type { HevyClient, LiftReview } from "../hevyApi";
 import { useSettings } from "../settings";
 import { liftSummary } from "./LiftingCard";
 import { ResultTable, plannedText } from "./LiftResults";
+import { LiftRoutine } from "./LiftRoutine";
 import { SessionChip } from "./SessionChip";
 
 type PageState =
@@ -160,6 +161,7 @@ export function LiftPage({ plans, hevy }: LiftPageProps): ReactElement {
         <SessionChip state={lift.state} labels="activity" />
       </header>
       <RecordedBy review={review} />
+      <LiftRoutine lift={lift} />
       <section aria-label="Planned against done" className="card card--flush">
         <div className="section-head">
           <h2 className="label">

@@ -5,7 +5,8 @@ import { formatClock, formatDateClock } from "../format";
 import { useHevy } from "../hevy";
 import type { RoutineStatus } from "../hevyApi";
 
-function lineText(routine: RoutineStatus): string {
+/** "In Hevy as a routine · sent Nov 30, 8:02 PM", or why the routine is not in Hevy. */
+export function lineText(routine: RoutineStatus): string {
   switch (routine.state) {
     case "sent":
       return routine.sentAt === null

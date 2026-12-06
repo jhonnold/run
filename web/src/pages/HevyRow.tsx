@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import type { ReactElement, SubmitEvent } from "react";
 
-import { formatDate } from "../format";
+import { formatDate, formatDateClock } from "../format";
 import type { HevyState } from "../hevy";
 import { useHevy } from "../hevy";
 import { isoDate } from "../weeks";
@@ -71,11 +71,24 @@ function HevySummary({ state }: { state: HevyState }): ReactElement {
           </span>
         );
       }
+      const { workoutsReadAt, workoutsError } = state.connection;
       return (
-        <span className="muted">
-          Connected {formatDate(isoDate(new Date(connectedAt)))} · sends each
-          planned lifting session as a routine
-        </span>
+        <>
+          <span className="muted">
+            Connected {formatDate(isoDate(new Date(connectedAt)))} · sends each
+            planned lifting session as a routine
+          </span>
+          {workoutsReadAt !== null && (
+            <span className="muted">
+              Hevy workouts read {formatDateClock(workoutsReadAt)}
+            </span>
+          )}
+          {workoutsError !== null && (
+            <span className="hevy-line--warn">
+              Hevy workouts could not be read: {workoutsError}
+            </span>
+          )}
+        </>
       );
     }
   }
