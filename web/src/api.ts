@@ -1592,6 +1592,7 @@ export const TRIGGER_KINDS = [
   "hand_move",
   "disruption",
   "niggle",
+  "health",
 ] as const;
 export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 

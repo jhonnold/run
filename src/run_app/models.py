@@ -600,6 +600,9 @@ class TriggerKind(StrEnum):
     NIGGLE = "niggle"
     """The runner logged a niggle or changed its severity: code applies its limits by rule. It
     has no session and never calls Claude."""
+    HEALTH = "health"
+    """Your health signals: a suggestion. It is a trigger in the log only and never calls
+    Claude."""
 
 
 @dataclass(frozen=True)

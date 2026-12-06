@@ -33,7 +33,7 @@ import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
 
 type Filter = "all" | "major" | "minor" | "failed";
 type TriggerFilter =
-  "any" | "session" | "target" | "review" | "request" | "disruption";
+  "any" | "session" | "target" | "review" | "request" | "disruption" | "health";
 
 const FILTERS: readonly [Filter, string][] = [
   ["all", "All"],
@@ -71,6 +71,7 @@ const TRIGGER_FILTERS: Record<
   review: ["weekly_review"],
   request: ["request"],
   disruption: ["disruption", "niggle"],
+  health: ["health"],
 };
 
 /** "Thu Dec 10". */
@@ -117,6 +118,7 @@ function firedText(adjustment: Adjustment): string {
     hand_move: "Your change",
     disruption: adjustment.disruption?.mode === "sick" ? "Sick" : "Disruption",
     niggle: "Niggle",
+    health: "Health signals",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }
@@ -156,6 +158,7 @@ export function factsText(
     case "hand_move":
     case "disruption":
     case "niggle":
+    case "health":
       return null;
   }
 }
@@ -191,13 +194,25 @@ function changeText(adjustment: Adjustment, unit: DistanceUnit): string {
   return adjustment.changes.map((c) => changeLine(c, unit)).join("; ");
 }
 
-/** The status of an adjustment as a chip, for example "Applied". */
+/** The words of a suggestion's statuses: it is code's, not a proposal. */
+const SUGGESTION_STATUSES: Partial<Record<AdjustmentStatus, string>> = {
+  waiting: "Suggested",
+  approved: "Accepted",
+  rejected: "Dismissed",
+};
+
+/** The status of an adjustment as a chip, for example "Applied", or "Accepted" for a
+ * suggestion. */
 export function StatusChip({
   status,
+  trigger,
 }: {
   status: AdjustmentStatus;
+  trigger?: TriggerKind;
 }): ReactElement {
-  const label = status.charAt(0).toUpperCase() + status.slice(1);
+  const label =
+    (trigger === "health" ? SUGGESTION_STATUSES[status] : undefined) ??
+    status.charAt(0).toUpperCase() + status.slice(1);
   return (
     <span className={`chip adjustment-chip adjustment-chip--${status}`}>
       {label}
@@ -277,7 +292,7 @@ function Row({ adjustment, onUndo }: RowProps): ReactElement {
       </td>
       <td className="num">{adjustment.sessionsChanged}</td>
       <td>
-        <StatusChip status={adjustment.status} />
+        <StatusChip status={adjustment.status} trigger={adjustment.trigger} />
         <UndoButton adjustment={adjustment} onUndo={onUndo} />
       </td>
     </tr>
@@ -304,7 +319,7 @@ function Card({ adjustment, onUndo }: RowProps): ReactElement {
         {adjustment.status === "failed" && <Details adjustment={adjustment} />}
       </div>
       <div className="adjustment-card__status">
-        <StatusChip status={adjustment.status} />
+        <StatusChip status={adjustment.status} trigger={adjustment.trigger} />
         <UndoButton adjustment={adjustment} onUndo={onUndo} />
       </div>
     </article>
@@ -608,7 +623,8 @@ export function Adjustments({
                     value === "target" ||
                     value === "review" ||
                     value === "request" ||
-                    value === "disruption"
+                    value === "disruption" ||
+                    value === "health"
                     ? value
                     : "any",
                 );
@@ -620,6 +636,7 @@ export function Adjustments({
               <option value="review">Weekly review</option>
               <option value="request">Your request</option>
               <option value="disruption">Disruption, sick or niggle</option>
+              <option value="health">Health signals</option>
             </select>
           </div>
         </div>
