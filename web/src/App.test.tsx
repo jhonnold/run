@@ -77,6 +77,9 @@ import type {
   SessionActivity,
   RunReviewClient,
   SettingsClient,
+  Niggle,
+  NiggleLimits,
+  NigglesClient,
   SickClient,
   SickEntry,
   SickLimits,
@@ -586,6 +589,9 @@ const LIMITS: GuardrailLimits = {
   startVolumeMin: 0.75,
   sickRampDays: 7,
   sickRampShare: 0.7,
+  niggleHardSeverity: 6,
+  niggleLongRunMaxMin: 75,
+  niggleSevereRunMaxMin: 45,
 };
 
 /** 25 miles a week with a long run of 9 miles, and a threshold pace of 7:08 a mile. */
@@ -832,6 +838,7 @@ interface Clients {
   disruptions?: DisruptionsClient;
   healthSignals?: HealthSignalsClient;
   sick?: SickClient;
+  niggles?: NigglesClient;
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -1086,6 +1093,30 @@ function sickWith(
   };
 }
 
+const NIGGLE_LIMITS: NiggleLimits = {
+  severityMax: 10,
+  hardSeverity: 6,
+  longRunMaxMin: 75,
+  severeRunMaxMin: 45,
+  backdateDays: 28,
+};
+
+/** A niggles client with the given niggles, and a preview that lists the limits only. */
+function nigglesWith(
+  niggles: Niggle[] = [],
+  calls: Partial<NigglesClient> = {},
+): NigglesClient {
+  return {
+    list: () => Promise.resolve({ niggles, limits: NIGGLE_LIMITS }),
+    preview: () =>
+      Promise.resolve({ limits: [], changes: [], kept: [], empty: true }),
+    add: () => Promise.reject(new Error("Not in this test.")),
+    update: () => Promise.reject(new Error("Not in this test.")),
+    resolve: () => Promise.reject(new Error("Not in this test.")),
+    ...calls,
+  };
+}
+
 function renderAt(
   path: string,
   {
@@ -1113,6 +1144,7 @@ function renderAt(
     disruptions = disruptionsWith(),
     healthSignals = () => new Promise<HealthSignals>(() => undefined),
     sick = sickWith(),
+    niggles = nigglesWith(),
   }: Clients = {},
 ): void {
   render(
@@ -1140,6 +1172,7 @@ function renderAt(
         disruptions={disruptions}
         healthSignals={healthSignals}
         sick={sick}
+        niggles={niggles}
       />
     </MemoryRouter>,
   );
@@ -2725,7 +2758,7 @@ describe("Plan", () => {
     renderAt("/plan", { plans: plansWith({ active: PLAN, pending: null }) });
     const card = screen.getByRole("region", { name: "Guardrails" });
 
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(13);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(14);
     expect(card).toHaveTextContent(
       "Weekly increase limitmax +10% over the highest earlier week",
     );
@@ -2752,6 +2785,9 @@ describe("Plan", () => {
     );
     expect(card).toHaveTextContent(
       "After sick7 days of easy runs, ≤ 70% of the week before",
+    );
+    expect(card).toHaveTextContent(
+      "Niggleno hills or strides, long run ≤ 75 min; from 6 of 10 no hard session, runs ≤ 45 min",
     );
     expect(card).toHaveTextContent(
       "Lifting session length2.5 min a set, within the maximum session length",
@@ -4094,7 +4130,7 @@ describe("Maintenance plan", () => {
     }
 
     const card = screen.getByRole("region", { name: "Guardrails" });
-    expect(await within(card).findAllByRole("listitem")).toHaveLength(13);
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(14);
     expect(card).toHaveTextContent(
       "Weekly volume target90% of each week's aim to 110% of the target",
     );

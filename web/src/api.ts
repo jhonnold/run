@@ -2456,6 +2456,10 @@ export interface GuardrailLimits {
   /** After sick, the ramp days hold easy runs only, at most this share of the week before. */
   sickRampDays: number;
   sickRampShare: number;
+  /** From this niggle severity, no hard session and each run at most `niggleSevereRunMaxMin`. */
+  niggleHardSeverity: number;
+  niggleLongRunMaxMin: number;
+  niggleSevereRunMaxMin: number;
 }
 
 const FITNESS_SOURCES = ["runs", "baseline"] as const;
@@ -2852,7 +2856,13 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     "sick_ramp_days" in body &&
     typeof body.sick_ramp_days === "number" &&
     "sick_ramp_share" in body &&
-    typeof body.sick_ramp_share === "number"
+    typeof body.sick_ramp_share === "number" &&
+    "niggle_hard_severity" in body &&
+    typeof body.niggle_hard_severity === "number" &&
+    "niggle_long_run_max_min" in body &&
+    typeof body.niggle_long_run_max_min === "number" &&
+    "niggle_severe_run_max_min" in body &&
+    typeof body.niggle_severe_run_max_min === "number"
   ) {
     return {
       weeklyIncreaseMax: body.weekly_increase_max,
@@ -2871,6 +2881,9 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
       startVolumeMin: body.start_volume_min,
       sickRampDays: body.sick_ramp_days,
       sickRampShare: body.sick_ramp_share,
+      niggleHardSeverity: body.niggle_hard_severity,
+      niggleLongRunMaxMin: body.niggle_long_run_max_min,
+      niggleSevereRunMaxMin: body.niggle_severe_run_max_min,
     };
   }
   throw new PlansError(INVALID);
@@ -3852,5 +3865,273 @@ export const sickClient: SickClient = {
   well: async () =>
     parseWellAgain(
       await requestJson(`${SICK}/well`, SickError, { method: "POST" }),
+    ),
+};
+
+export const BODY_PARTS = [
+  "foot",
+  "ankle",
+  "achilles",
+  "calf",
+  "shin",
+  "knee",
+  "hamstring",
+  "quad",
+  "hip",
+  "back",
+] as const;
+export type BodyPart = (typeof BODY_PARTS)[number];
+export const SIDES = ["left", "right", "both"] as const;
+export type Side = (typeof SIDES)[number];
+
+/** A niggle: `resolvedOn` is null while it is open, `days` count from its start to its resolve
+ * or to today, and `limits` are its own limit lines. */
+export interface Niggle {
+  id: number;
+  name: string;
+  bodyPart: BodyPart;
+  side: Side;
+  severity: number;
+  /** ISO dates. */
+  startsOn: string;
+  resolvedOn: string | null;
+  days: number;
+  limits: string[];
+}
+
+/** The limit values of a niggle, from the backend. */
+export interface NiggleLimits {
+  severityMax: number;
+  /** From this severity, no hard session, and each run at most `severeRunMaxMin`. */
+  hardSeverity: number;
+  longRunMaxMin: number;
+  severeRunMaxMin: number;
+  /** A niggle starts today or up to this many days back. */
+  backdateDays: number;
+}
+
+/** Every niggle, open and resolved, newest first, and the limits. */
+export interface NiggleList {
+  niggles: Niggle[];
+  limits: NiggleLimits;
+}
+
+/** What a niggle would do before it is saved: the limit lines of the open niggles with it, each
+ * session change, and the sessions that break them and stay. */
+export interface NigglePreview {
+  limits: string[];
+  changes: AdjustmentChange[];
+  kept: ActivitySession[];
+  empty: boolean;
+}
+
+/** A new niggle, or the severity of the niggle `editingId`. */
+export interface NiggleDraft {
+  bodyPart: BodyPart;
+  side: Side;
+  severity: number;
+  startsOn: string;
+  editingId?: number;
+}
+
+/** The saved niggle and the log row of its rule changes, null with no change. */
+export interface SavedNiggle {
+  niggle: Niggle;
+  ruleRowId: number | null;
+}
+
+export interface NigglesClient {
+  list: () => Promise<NiggleList>;
+  /** What saving the draft would change. It writes nothing. */
+  preview: (draft: NiggleDraft) => Promise<NigglePreview>;
+  add: (draft: NiggleDraft) => Promise<SavedNiggle>;
+  update: (id: number, severity: number) => Promise<SavedNiggle>;
+  resolve: (id: number) => Promise<Niggle>;
+}
+
+/** A refused or failed niggle request. The message is the backend's sentence. */
+export class NiggleError extends Error {
+  override name = "NiggleError";
+}
+
+/** A niggle. A bad body throws `NiggleError`. */
+export function parseNiggle(item: unknown): Niggle {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    typeof item.id === "number" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "body_part" in item &&
+    isOneOf(BODY_PARTS, item.body_part) &&
+    "side" in item &&
+    isOneOf(SIDES, item.side) &&
+    "severity" in item &&
+    typeof item.severity === "number" &&
+    "starts_on" in item &&
+    typeof item.starts_on === "string" &&
+    "resolved_on" in item &&
+    isNullableString(item.resolved_on) &&
+    "days" in item &&
+    typeof item.days === "number" &&
+    "limits" in item &&
+    isStrings(item.limits)
+  ) {
+    return {
+      id: item.id,
+      name: item.name,
+      bodyPart: item.body_part,
+      side: item.side,
+      severity: item.severity,
+      startsOn: item.starts_on,
+      resolvedOn: item.resolved_on,
+      days: item.days,
+      limits: item.limits,
+    };
+  }
+  throw new NiggleError(INVALID);
+}
+
+/** Every niggle and the limits. A bad body throws `NiggleError`. */
+export function parseNiggleList(body: unknown): NiggleList {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "niggles" in body &&
+    Array.isArray(body.niggles) &&
+    "limits" in body &&
+    typeof body.limits === "object" &&
+    body.limits !== null
+  ) {
+    const l = body.limits;
+    if (
+      "severity_max" in l &&
+      typeof l.severity_max === "number" &&
+      "hard_severity" in l &&
+      typeof l.hard_severity === "number" &&
+      "long_run_max_min" in l &&
+      typeof l.long_run_max_min === "number" &&
+      "severe_run_max_min" in l &&
+      typeof l.severe_run_max_min === "number" &&
+      "backdate_days" in l &&
+      typeof l.backdate_days === "number"
+    ) {
+      return {
+        niggles: body.niggles.map(parseNiggle),
+        limits: {
+          severityMax: l.severity_max,
+          hardSeverity: l.hard_severity,
+          longRunMaxMin: l.long_run_max_min,
+          severeRunMaxMin: l.severe_run_max_min,
+          backdateDays: l.backdate_days,
+        },
+      };
+    }
+  }
+  throw new NiggleError(INVALID);
+}
+
+function parseNiggleSession(item: unknown): ActivitySession {
+  const session = parseActivitySession(item, NiggleError);
+  if (session === null) throw new NiggleError(INVALID);
+  return session;
+}
+
+/** A preview. A bad body throws `NiggleError`. */
+export function parseNigglePreview(body: unknown): NigglePreview {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "limits" in body &&
+    isStrings(body.limits) &&
+    "changes" in body &&
+    Array.isArray(body.changes) &&
+    "kept" in body &&
+    Array.isArray(body.kept) &&
+    "empty" in body &&
+    typeof body.empty === "boolean"
+  ) {
+    const changes = body.changes.map((change: unknown) => {
+      if (
+        typeof change === "object" &&
+        change !== null &&
+        "before" in change &&
+        "after" in change
+      ) {
+        return {
+          before: parseNiggleSession(change.before),
+          after: parseNiggleSession(change.after),
+        };
+      }
+      throw new NiggleError(INVALID);
+    });
+    return {
+      limits: body.limits,
+      changes,
+      kept: body.kept.map(parseNiggleSession),
+      empty: body.empty,
+    };
+  }
+  throw new NiggleError(INVALID);
+}
+
+/** A saved niggle. A bad body throws `NiggleError`. */
+export function parseSavedNiggle(body: unknown): SavedNiggle {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "niggle" in body &&
+    "rule_row_id" in body &&
+    (body.rule_row_id === null || typeof body.rule_row_id === "number")
+  ) {
+    return { niggle: parseNiggle(body.niggle), ruleRowId: body.rule_row_id };
+  }
+  throw new NiggleError(INVALID);
+}
+
+const NIGGLES = "/api/niggles";
+
+function niggleBody(draft: NiggleDraft): object {
+  return {
+    body_part: draft.bodyPart,
+    side: draft.side,
+    severity: draft.severity,
+    starts_on: draft.startsOn,
+    ...(draft.editingId === undefined ? {} : { editing_id: draft.editingId }),
+  };
+}
+
+export const nigglesClient: NigglesClient = {
+  list: async () => parseNiggleList(await requestJson(NIGGLES, NiggleError)),
+  preview: async (draft) =>
+    parseNigglePreview(
+      await requestJson(
+        `${NIGGLES}/preview`,
+        NiggleError,
+        sendJson("POST", niggleBody(draft)),
+      ),
+    ),
+  add: async (draft) =>
+    parseSavedNiggle(
+      await requestJson(
+        NIGGLES,
+        NiggleError,
+        sendJson("POST", niggleBody(draft)),
+      ),
+    ),
+  update: async (id, severity) =>
+    parseSavedNiggle(
+      await requestJson(
+        `${NIGGLES}/${String(id)}`,
+        NiggleError,
+        sendJson("PUT", { severity }),
+      ),
+    ),
+  resolve: async (id) =>
+    parseNiggle(
+      await requestJson(`${NIGGLES}/${String(id)}/resolve`, NiggleError, {
+        method: "POST",
+      }),
     ),
 };

@@ -97,6 +97,10 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       "After sick",
       `${String(limits.sickRampDays)} days of easy runs, ≤ ${percent(limits.sickRampShare)} of the week before`,
     ],
+    [
+      "Niggle",
+      `no hills or strides, long run ≤ ${String(limits.niggleLongRunMaxMin)} min; from ${String(limits.niggleHardSeverity)} of 10 no hard session, runs ≤ ${String(limits.niggleSevereRunMaxMin)} min`,
+    ],
     ["Lifting exercises", "the session's equipment profile allows them"],
     ["Lifting sessions on lifting days", "at most 1 a day"],
     [

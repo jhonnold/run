@@ -28,6 +28,8 @@ import {
   settingsClient,
   SickError,
   sickClient,
+  nigglesClient,
+  NiggleError,
   syncNow,
   waitingClient,
   WeeklyReviewError,
@@ -2440,6 +2442,9 @@ describe("the plans client", () => {
           start_volume_min: 0.75,
           sick_ramp_days: 7,
           sick_ramp_share: 0.7,
+          niggle_hard_severity: 6,
+          niggle_long_run_max_min: 75,
+          niggle_severe_run_max_min: 45,
         }),
       ),
     );
@@ -2461,6 +2466,9 @@ describe("the plans client", () => {
       startVolumeMin: 0.75,
       sickRampDays: 7,
       sickRampShare: 0.7,
+      niggleHardSeverity: 6,
+      niggleLongRunMaxMin: 75,
+      niggleSevereRunMaxMin: 45,
     });
   });
 
@@ -3636,5 +3644,123 @@ describe("sickClient", () => {
 
     await expect(sickClient.start("2026-12-08")).rejects.toThrow(detail);
     await expect(sickClient.well()).rejects.toThrow(SickError);
+  });
+});
+
+describe("nigglesClient", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const niggle = {
+    id: 1,
+    name: "Left Achilles",
+    body_part: "achilles",
+    side: "left",
+    severity: 3,
+    starts_on: "2026-12-07",
+    resolved_on: null,
+    days: 3,
+    limits: ["No hills and no strides", "Long run at most 75 min"],
+  };
+  const limits = {
+    severity_max: 10,
+    hard_severity: 6,
+    long_run_max_min: 75,
+    severe_run_max_min: 45,
+    backdate_days: 28,
+  };
+  const lift = {
+    id: 4,
+    on: "2026-12-10",
+    kind: "lift",
+    run_type: null,
+    description: "Legs",
+    distance_m: null,
+    state: "planned",
+    manual_link: false,
+  };
+  const draft = {
+    bodyPart: "achilles",
+    side: "left",
+    severity: 3,
+    startsOn: "2026-12-07",
+  } as const;
+
+  function serve(body: unknown, status = 200): void {
+    stubFetch(() => Promise.resolve(Response.json(body, { status })));
+  }
+
+  it("lists, previews, adds, updates and resolves niggles", async () => {
+    serve({ niggles: [niggle], limits });
+    const list = await nigglesClient.list();
+    expect(list.niggles[0]).toEqual({
+      id: 1,
+      name: "Left Achilles",
+      bodyPart: "achilles",
+      side: "left",
+      severity: 3,
+      startsOn: "2026-12-07",
+      resolvedOn: null,
+      days: 3,
+      limits: ["No hills and no strides", "Long run at most 75 min"],
+    });
+    expect(list.limits.hardSeverity).toBe(6);
+    expect(fetch).toHaveBeenCalledWith("/api/niggles", undefined);
+
+    serve({
+      limits: niggle.limits,
+      changes: [
+        { before: lift, after: { ...lift, description: "3 sets fewer" } },
+      ],
+      kept: [],
+      empty: false,
+    });
+    const preview = await nigglesClient.preview({ ...draft, editingId: 1 });
+    expect([preview.limits, preview.changes[0]?.after?.description]).toEqual([
+      niggle.limits,
+      "3 sets fewer",
+    ]);
+    const sent = vi.mocked(fetch).mock.calls[0]?.[1]?.body;
+    expect(typeof sent === "string" ? JSON.parse(sent) : null).toEqual({
+      body_part: "achilles",
+      side: "left",
+      severity: 3,
+      starts_on: "2026-12-07",
+      editing_id: 1,
+    });
+
+    serve({ niggle, rule_row_id: 9 }, 201);
+    expect((await nigglesClient.add(draft)).ruleRowId).toBe(9);
+    serve({ niggle: { ...niggle, severity: 7 }, rule_row_id: null });
+    expect((await nigglesClient.update(1, 7)).niggle.severity).toBe(7);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/niggles/1",
+      expect.objectContaining({ method: "PUT", body: '{"severity":7}' }),
+    );
+    serve({ ...niggle, resolved_on: "2026-12-09" });
+    expect((await nigglesClient.resolve(1)).resolvedOn).toBe("2026-12-09");
+    expect(fetch).toHaveBeenCalledWith("/api/niggles/1/resolve", {
+      method: "POST",
+    });
+  });
+
+  it.each([
+    ["an unknown body part", { ...niggle, body_part: "elbow" }],
+    ["an unknown side", { ...niggle, side: "up" }],
+    ["limits that are not strings", { ...niggle, limits: [1] }],
+    ["no day count", { ...niggle, days: null }],
+  ])("fails on a niggle with %s", async (_, body) => {
+    serve({ niggles: [body], limits });
+
+    await expect(nigglesClient.list()).rejects.toThrow(NiggleError);
+  });
+
+  it("carries the backend's sentence of a refusal", async () => {
+    serve({ detail: "Pick a severity from 1 to 10." }, 422);
+
+    await expect(nigglesClient.add(draft)).rejects.toThrow(
+      "Pick a severity from 1 to 10.",
+    );
   });
 });
