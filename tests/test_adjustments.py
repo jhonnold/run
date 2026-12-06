@@ -66,7 +66,9 @@ from run_app.errors import (
     SessionNotFoundError,
     UndoRefusedError,
 )
+from run_app.guardrail_limits import NIGGLE_HARD_SEVERITY
 from run_app.guardrails import check
+from run_app.health_signals import HealthSignal, HealthValue, NormalRange
 from run_app.managers.adjustments import (
     BUILDING,
     BUSY,
@@ -161,7 +163,15 @@ from run_app.models import (
     WeekChange,
     Weekday,
 )
+from run_app.niggles import NIGGLE_RUN
 from run_app.plan import ZONE_OF, maintenance_weeks, week_of
+from run_app.suggestions import (
+    HealthCause,
+    candidates,
+    suggestion_key,
+    suggestion_reason,
+    target,
+)
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
@@ -191,6 +201,7 @@ from tests.plans import (
     day,
     design_plan,
     maintenance_context,
+    maintenance_plan,
     run,
     tune_up_context,
     tune_up_plan,
@@ -385,6 +396,165 @@ def test_a_session_that_a_waiting_proposal_changes_is_held() -> None:
     movable = movable_sessions(plan, TODAY, _pace(plan), held={thursday.id or 0})
 
     assert movable == tuple(s for s in movable_sessions(plan, TODAY, _pace(plan)) if s != thursday)
+
+
+INTERVAL_DAY = day(2, 2)
+"""Wednesday of week 2: the design plan's 6 mi interval run."""
+
+
+def _interval(plan: Plan) -> RunSession:
+    return next(s for s in plan.sessions if s.on == INTERVAL_DAY)
+
+
+def _maintenance() -> Plan:
+    plan = active(maintenance_plan())
+    return replace(plan, kind=PlanKind.MAINTENANCE, event=None, weekly_target_m=24 * MILE_M)
+
+
+SICK = DisruptionMode.SICK
+
+
+def _linked_interval() -> Plan:
+    plan = _plan()
+    done = Activity(5, ActivityType.RUN, "Run", AT, AT, 3600, 12_000)
+    linked = replace(_interval(plan), state=SessionState.COMPLETED, activity=done)
+    return replace(
+        plan, sessions=tuple(linked if s.on == INTERVAL_DAY else s for s in plan.sessions)
+    )
+
+
+@pytest.mark.parametrize(
+    ("today", "plan", "found"),
+    [
+        (day(2, 1), _plan(), True),
+        (day(2, 2), _plan(), False),
+        (day(2, 0), _plan(), False),
+        (day(2, 5), _plan(), False),
+        (day(1, 5), active(tune_up_plan()), False),
+        (day(2, 1), replace(_plan(), event=replace(HALF, run_on=day(2, 6))), False),
+        (day(2, 1), _linked_interval(), False),
+    ],
+    ids=[
+        "tomorrow's interval run",
+        "today",
+        "an easy run",
+        "a long run",
+        "a race",
+        "event week",
+        "linked",
+    ],
+)
+def test_a_suggestion_targets_only_tomorrows_planned_hard_session(
+    today: date, plan: Plan, *, found: bool
+) -> None:
+    assert target(plan, today, (), ()) == (_interval(plan) if found else None)
+
+
+def _niggle(severity: int) -> Niggle:
+    return Niggle(day(2, 1), BodyPart.ACHILLES, Side.LEFT, severity, 1)
+
+
+@pytest.mark.parametrize(
+    ("ruling", "description", "found"),
+    [
+        (Disruption(INTERVAL_DAY, INTERVAL_DAY, DisruptionMode.OFF), None, False),
+        (Disruption(day(2, 0), None, SICK), None, False),
+        (Disruption(day(2, 0), day(2, 1), SICK, still_open=True), None, False),
+        (Disruption(day(1, 3), day(1, 6), SICK), None, False),
+        (Disruption(day(1, 0), day(1, 1), SICK), None, True),
+        (Disruption(day(2, 3), day(2, 4), DisruptionMode.REDUCED), None, True),
+        (_niggle(NIGGLE_HARD_SEVERITY), None, False),
+        (_niggle(NIGGLE_HARD_SEVERITY - 1), NIGGLE_RUN, False),
+        (_niggle(NIGGLE_HARD_SEVERITY - 1), None, True),
+    ],
+    ids=[
+        "a disruption tomorrow",
+        "an open sick entry",
+        "sick until today",
+        "a ramp day",
+        "after the ramp",
+        "a disruption later",
+        "a niggle rules out hard sessions",
+        "a niggle flattened it",
+        "a milder niggle",
+    ],
+)
+def test_no_suggestion_targets_a_day_that_a_hard_input_rules_or_eases(
+    ruling: Disruption | Niggle, description: str | None, *, found: bool
+) -> None:
+    plan = _plan()
+    if description is not None:
+        plan = _session(plan, plan.sessions.index(_interval(plan)), description=description)
+    hard = ((ruling,), ()) if isinstance(ruling, Disruption) else ((), (ruling,))
+
+    assert (target(plan, day(2, 1), (), *hard) is not None) is found
+
+
+def test_a_suggestion_does_not_target_a_session_that_a_waiting_row_holds() -> None:
+    plan = _plan()
+
+    assert target(plan, day(2, 1), {_interval(plan).id or 0}, ()) is None
+
+
+@pytest.mark.parametrize(
+    ("plan", "rules", "valid"),
+    [
+        (_plan(), [{MajorRule.GOAL}], [True]),
+        (_maintenance(), [{MajorRule.GOAL}, {MajorRule.VOLUME, MajorRule.GOAL}], [False, True]),
+    ],
+    ids=["event plan", "maintenance plan"],
+)
+def test_a_suggestion_tries_an_easy_run_then_a_shorter_one_and_both_are_major(
+    plan: Plan, rules: list[set[MajorRule]], valid: list[bool]
+) -> None:
+    today = day(2, 1)
+    session = target(plan, today, (), ())
+    assert session is not None
+    checks = context() if plan.kind is PlanKind.EVENT else maintenance_context()
+    edits = candidates(session, MILES)
+
+    assert [e.easy for e in edits] == [True, False]
+    assert edits[1].distance_m == pytest.approx(
+        round(session.distance_m / MILE_M * 0.7, 1) * MILE_M
+    )
+    for edit, rule, ok in zip(edits, rules, valid, strict=False):
+        after = apply_proposal(plan, (session,), AdjustmentProposal((), "-", (edit,)), today, MILES)
+        assert added_failures(_proposal(plan), after, checks) is not ok
+        assert classify(plan, after) is AdjustmentKind.MAJOR
+        assert major_rules(plan, after) == rule
+
+
+def test_a_run_too_short_to_be_shorter_is_only_suggested_easy() -> None:
+    session = replace(_interval(_plan()), distance_m=1.4 * MILE_M)
+
+    assert [e.easy for e in candidates(session, MILES)] == [True]
+
+
+def test_a_suggestion_names_each_signal_its_values_days_and_range_and_the_change() -> None:
+    session = _interval(_plan())
+    hrv = HealthCause(
+        HealthSignal.HRV,
+        tuple(
+            HealthValue(date(2026, 12, d), HealthSignal.HRV, v)
+            for d, v in ((3, 40.4), (4, 39), (5, 38))
+        ),
+        NormalRange(54.25, 57.0),
+    )
+    hr = HealthCause(
+        HealthSignal.RESTING_HR,
+        tuple(HealthValue(date(2026, 12, d), HealthSignal.RESTING_HR, 55) for d in (3, 4, 5)),
+        NormalRange(48, 50.25),
+    )
+
+    assert suggestion_reason((hrv,), session, easy=True) == (
+        "HRV was 40, 39 and 38 ms on Dec 3, Dec 4 and Dec 5, under its normal range of 54 to 57 "
+        "ms. Suggested: an easy run in place of the interval run."
+    )
+    assert suggestion_reason((hrv, hr), session, easy=False).endswith(
+        "Resting heart rate was 55, 55 and 55 bpm on Dec 3, Dec 4 and Dec 5, over its normal "
+        "range of 48 to 50 bpm. Suggested: the interval run 30% shorter."
+    )
+    assert suggestion_key(session) == f"health:session:{session.id}"
 
 
 def _by_hand(

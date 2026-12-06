@@ -656,7 +656,9 @@ class SessionCheck:
 @dataclass(frozen=True)
 class Trigger:
     """A trigger that fired for one cause. `key` names the cause, never by a database id, so that
-    each cause starts one adjustment at most. A missed session has no check."""
+    each cause starts one adjustment at most. A missed session has no check. A suggestion is the
+    one exception: its key names its session by id, so that a session moved by hand keeps its
+    one suggestion, and a rebuilt plan's new sessions may each get their own."""
 
     kind: TriggerKind
     key: str

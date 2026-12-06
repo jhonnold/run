@@ -180,6 +180,12 @@ A daily measurement from Garmin: sleep, HRV, resting heart rate, body battery, s
 
 The middle half of the daily values of one health signal over the last 60 days. The Health page shades it. It is not the baseline.
 
+## Suggestion
+
+An easier session in place of a hard session, which code offers when your health signals are poor. It waits for you: accept applies it as a major adjustment, and dismiss removes it. Claude does not make it, so it is not a proposal.
+
+_Avoid:_ recommendation, proposal (for a suggestion).
+
 ## Hard input
 
 A statement from you that the plan must obey. A disruption, a sick entry and a niggle entry are hard inputs.
