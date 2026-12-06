@@ -192,8 +192,11 @@ def test_at_7_no_hard_session_stays_and_each_run_is_at_most_45_min() -> None:
     assert {s.run_type for s in later if s.on.weekday() == 6} == {RunType.LONG}
     # A capped run keeps its distance before the cap, and a second cap keeps the first one's.
     planned = {s.id: s.distance_m for s in plan.sessions}
+    zones = {s.id: s.pace_zone for s in plan.sessions}
     for s in later:
-        assert s.uncapped_m == (None if s.distance_m == planned[s.id] else planned[s.id])
+        capped = s.distance_m != planned[s.id]
+        assert s.uncapped_m == (planned[s.id] if capped else None)
+        assert s.uncapped_zone == (zones[s.id] if capped else None)
     sunday = next(s for s in plan.sessions if s.on == day(2, 6))
     at_3 = niggled(sunday, [replace(niggle, severity=3)], ZONES, MILES)
     at_7 = niggled(at_3, [niggle], ZONES, MILES)
