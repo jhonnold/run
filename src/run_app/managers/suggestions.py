@@ -193,11 +193,11 @@ class SuggestionManager:
         try:
             self._store.wait(adjustment_id, changes, weeks, major_rules(plan, after), reason)
         except Exception as error:  # noqa: BLE001 - it logs the type only: no value or reason
-            logger.error(  # noqa: TRY400 - a traceback could hold the reason's values
-                "The suggestion %s stopped on an unexpected error: %s",
-                adjustment_id,
-                type(error).__name__,
-            )
-            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
-            return None
-        return adjustment_id
+            failed = type(error).__name__
+        else:
+            return adjustment_id
+        # Outside the except: an error of `finish` must not chain the error of `wait`, whose
+        # database text can hold the reason's values.
+        logger.error("The suggestion %s stopped on an unexpected error: %s", adjustment_id, failed)
+        self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
+        return None

@@ -111,6 +111,8 @@ NO_VALID = f"No valid adjustment after {MAX_TRIES} tries. The plan did not chang
 PLAN_CHANGED = "The plan changed while Claude answered. Nothing changed."
 REPLACED = "Another plan became active. Nothing changed."
 EXPIRED = "The proposal waited past its first changed day. Nothing changed."
+SUGGESTION_EXPIRED = "The suggestion was not accepted before its day. Nothing changed."
+SUGGESTION_NOTE = "A suggestion takes no note. Dismiss it, or accept it."
 STALE = "The plan changed since the proposal. Nothing changed."
 NO_ZONES = "No pace zones. Nothing changed."
 NOTE_MAX = 300
@@ -390,7 +392,7 @@ class AdjustmentManager:
         if plan is None or plan.id != row.plan_id:
             self._refuse(row, REPLACED)
         if first_changed_day(row) <= self._local_now().date():
-            self._refuse(row, EXPIRED)
+            self._refuse(row, _expired(row))
         if zones is None:
             # The runner can set the zones and approve again.
             raise ProposalNotAppliedError(NO_ZONES)
@@ -419,18 +421,22 @@ class AdjustmentManager:
         Raise `AdjustmentNotFoundError`, `AdjustmentNotWaitingError`, `InvalidNoteError` for
         a note over `NOTE_MAX` characters, or `ProposalNotAppliedError`, as `approve`, when
         another plan is active or the first changed day has come: then the proposal ends as
-        failed and no new one starts."""
+        failed and no new one starts. A suggestion is dismissed with no note: a note gives
+        `RequestRefusedError`, and it keeps waiting."""
         cleaned = clean_note(note)
         row = self._store.get(adjustment_id)
         if row is None:
             raise AdjustmentNotFoundError
         if row.status is not AdjustmentStatus.WAITING:
             raise AdjustmentNotWaitingError
+        if row.trigger is TriggerKind.HEALTH and cleaned is not None:
+            # A note would ask Claude for a new proposal: a suggestion never calls Claude.
+            raise RequestRefusedError(SUGGESTION_NOTE)
         plan = self._plans.active()
         if plan is None or plan.id != row.plan_id:
             self._refuse(row, REPLACED)
         if first_changed_day(row) <= self._local_now().date():
-            self._refuse(row, EXPIRED)
+            self._refuse(row, _expired(row))
         follow_up_id = self._store.reject(adjustment_id, cleaned, self._now(), BUSY)
         rejected = self._store.get(adjustment_id)
         if rejected is None:
@@ -787,7 +793,7 @@ class AdjustmentManager:
             if plan is None or row.plan_id != plan.id:
                 self._store.end_waiting(row.id, AdjustmentStatus.FAILED, REPLACED)
             elif first_changed_day(row) <= today:
-                self._store.end_waiting(row.id, AdjustmentStatus.FAILED, EXPIRED)
+                self._store.end_waiting(row.id, AdjustmentStatus.FAILED, _expired(row))
 
     def _held(self, plan: Plan) -> frozenset[int]:
         """The ids of the sessions that a waiting proposal of the plan changes."""
@@ -1003,6 +1009,11 @@ def _allowed(
     the weeks near it."""
     outside = tuple(s for s in movable if not disrupted_day(s.on, disruptions))
     return outside if disruption is None else nearby(outside, disruption, disruptions)
+
+
+def _expired(row: Adjustment) -> str:
+    """The reason of a waiting row whose first changed day has come."""
+    return SUGGESTION_EXPIRED if row.trigger is TriggerKind.HEALTH else EXPIRED
 
 
 def _breaks(failure: GuardrailFailure) -> str:

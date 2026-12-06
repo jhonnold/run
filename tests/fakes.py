@@ -2213,6 +2213,21 @@ class FakeHealthValues:
         return self.last
 
 
+class FakeFailingWaitStore(FakeAdjustmentStore):
+    """An adjustment store whose `wait` fails, as a database that goes down."""
+
+    def wait(
+        self,
+        adjustment_id: int,
+        changes: Sequence[AdjustedSession],
+        weeks: Sequence[WeekChange],
+        rules: Collection[MajorRule],
+        reason: str,
+    ) -> None:
+        del adjustment_id, changes, weeks, rules, reason
+        raise DatabaseUnavailableError
+
+
 class UnavailableResponseLog:
     """A response log whose database is down."""
 
