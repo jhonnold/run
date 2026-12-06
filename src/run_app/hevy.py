@@ -330,6 +330,13 @@ def set_weight_kg(load_kg: float) -> float | None:
     return None if load_kg == 0 else round(load_kg, 2)
 
 
+def set_load_kg(weight_kg: float | None) -> float:
+    """The load per implement of a set that Hevy holds: the reverse of `set_weight_kg`, and the
+    one place to change if Hevy's weight turns out to be the total of both implements. No weight
+    is body weight."""
+    return 0.0 if weight_kg is None else weight_kg
+
+
 def routine_draft(
     lift: LiftingSession,
     slot: int,
