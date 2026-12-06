@@ -1251,6 +1251,7 @@ def _add_sessions(
         row = session_row("run", run)
         row.run_type = run.run_type.value
         row.distance_m = run.distance_m
+        row.uncapped_m = run.uncapped_m
         row.pace_zone = run.pace_zone.value
         session.add(row)
     lifts = [(session_row("lift", lift), lift) for lift in proposal.lifts]
@@ -1368,6 +1369,7 @@ def _run(row: PlanSessionRow, linked: dict[int, Activity]) -> RunSession:
         state=SessionState(row.state),
         activity=_activity_of(row, linked),
         manual_link=row.manual_link,
+        uncapped_m=row.uncapped_m,
     )
 
 
@@ -1814,6 +1816,7 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
     if isinstance(after, RunSession):
         row.run_type = after.run_type.value
         row.distance_m = after.distance_m
+        row.uncapped_m = after.uncapped_m
         row.pace_zone = after.pace_zone.value
         row.description = after.description
     elif isinstance(before, LiftingSession) and after.exercises != before.exercises:
@@ -2798,6 +2801,7 @@ def _write_change(
     if isinstance(after, RunSession):
         row.run_type = after.run_type.value
         row.distance_m = after.distance_m
+        row.uncapped_m = after.uncapped_m
         row.pace_zone = after.pace_zone.value
         row.description = after.description
 
@@ -3048,6 +3052,7 @@ def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
                 manual_link=s.manual_link,
                 minutes=s.minutes,
                 ruled_out=s.ruled_out,
+                uncapped_m=s.uncapped_m,
             )
             session.add(new)
             session.flush()
@@ -3088,6 +3093,7 @@ class _RunJson(BaseModel):
     distance_m: float
     pace_zone: PaceZoneName
     description: str
+    uncapped_m: float | None = None
 
 
 class _LiftJson(BaseModel):
@@ -3119,6 +3125,7 @@ def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
             distance_m=s.distance_m,
             pace_zone=s.pace_zone,
             description=s.description,
+            uncapped_m=s.uncapped_m,
         )
     if s is None:
         return None
@@ -3161,6 +3168,7 @@ def _session(snap: _RunJson | _LiftJson | None) -> PlanSession | None:
             snap.description,
             snap.id,
             snap.state,
+            uncapped_m=snap.uncapped_m,
         )
     if snap is None:
         return None

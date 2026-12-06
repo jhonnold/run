@@ -865,12 +865,18 @@ def _shorter_long_run(
 
 def _linked_and_marked(engine: Engine, stores: Stores) -> tuple[Plan, Plan]:
     """The active design plan with Tuesday's easy run linked by hand and Monday's lift marked,
-    and a pending copy of it."""
+    and a pending copy of it. Sunday's long run keeps a distance from before a niggle's cap: an
+    undo puts it back with the run."""
     builds, plans, _ = stores
     run = _ran(1, day(1, 1), 8000)
     SqlActivityStore(engine).upsert([run])
-    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
-    plan = plans.approve(pending.id, AT, design_plan())
+    proposal = design_plan()
+    sessions = [
+        replace(s, uncapped_m=10 * MILE_M) if s.on == day(1, 6) else s for s in proposal.sessions
+    ]
+    proposal = replace(proposal, sessions=tuple(sessions))
+    pending = plans.add_pending(_built(builds), proposal, STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, proposal)
     tuesday = replace(plan.sessions[0], state=SessionState.COMPLETED, activity=run)
     plans.save_links(plan.id, [replace(tuesday, manual_link=True)], [])
     plans.save_lift(replace(plan.lifts[0], state=SessionState.COMPLETED, mark=MARK))
@@ -2134,6 +2140,11 @@ def _rolling(engine: Engine, stores: ReviewStores) -> tuple[Plan, int]:
     week 2."""
     builds, plans, reviews = stores
     proposal = maintenance_plan()
+    # A run of week 3 that a niggle capped: the copy keeps its distance from before the cap.
+    sessions = [
+        replace(s, uncapped_m=6 * MILE_M) if s.on == day(3, 1) else s for s in proposal.sessions
+    ]
+    proposal = replace(proposal, sessions=tuple(sessions))
     pending = plans.add_pending(
         _built(builds, PlanKind.MAINTENANCE), proposal, STARTS_ON, BASELINE_M, AT
     )
@@ -2209,6 +2220,7 @@ def test_a_roll_replaces_the_maintenance_plan_with_its_next_4_weeks(
         merged(kept, roll.added)
     )
     assert new.sessions[5].activity == late
+    assert [s.uncapped_m for s in new.sessions if s.on == day(3, 1)] == [6 * MILE_M]
     assert [(s.state, s.manual_link) for s in new.sessions[:3]] == [
         (SessionState.COMPLETED, False),
         (SessionState.COMPLETED, True),
