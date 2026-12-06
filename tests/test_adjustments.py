@@ -4821,7 +4821,8 @@ def test_after_the_weekly_review_rolls_the_plan_only_a_suggestion_the_roll_ended
         local_now=lambda: suggest.local_now,
         now=lambda: AT,
     )
-    first = suggestions.suggest() or 0
+    suggestions.suggest_if_due()
+    [first] = [r.id for r in store.list() if r.trigger is TriggerKind.HEALTH]
     if dismissed:
         store.reject(first, None, AT, BUSY)
 
@@ -4836,15 +4837,16 @@ def test_after_the_weekly_review_rolls_the_plan_only_a_suggestion_the_roll_ended
 
     assert new != old
     if dismissed:
-        assert suggestions.suggest() is None
+        suggestions.suggest_if_due()
         assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
         return
     # The sweep of the next check ends the waiting one, with no decision of the runner.
     store.end_waiting(first, AdjustmentStatus.FAILED, REPLACED)
-    again = suggestions.suggest()
+    # The new active plan makes the job's check due, on the same day and with no new read.
+    suggestions.suggest_if_due()
     row = store.by_key(f"health:session:{new}")
     assert row is not None
-    assert (row.id, row.status) == (again, AdjustmentStatus.WAITING)
+    assert row.status is AdjustmentStatus.WAITING
     assert suggestions.suggest() is None
     assert [r.trigger for r in store.list()].count(TriggerKind.HEALTH) == 2
 
