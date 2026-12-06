@@ -99,7 +99,7 @@ import type {
   HealthSignalsClient,
   HealthSyncStatus,
 } from "./healthSignalsApi";
-import { HevyProvider, SEND_POLL_MS, useHevy } from "./hevy";
+import { HevyProvider, SEND_POLL_MS, SEND_POLLS, useHevy } from "./hevy";
 import { HevyError } from "./hevyApi";
 import type {
   DoneSet,
@@ -9522,6 +9522,38 @@ describe("lifting session page", () => {
     expect(
       within(routine).getByRole("button", { name: "Send again now" }),
     ).toBeEnabled();
+  });
+
+  it("is still Sending… when the runner leaves the page and comes back within the wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hevy = hevyWith(HEVY_CONNECTED, {
+      review: () =>
+        Promise.resolve({ ...REVIEW, state: "planned", workout: null }),
+    });
+    renderAt("/lifts/11", { plans: plansWith(activeWith()), hevy });
+    const before = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+    fireEvent.click(
+      within(before).getByRole("button", { name: "Send again now" }),
+    );
+
+    fireEvent.click(within(nav("Main")).getByRole("link", { name: "Plan" }));
+    fireEvent.click(
+      await screen.findByRole("link", { name: "Open the session page" }),
+    );
+    const routine = await screen.findByRole("region", {
+      name: "Routine in Hevy",
+    });
+
+    expect(
+      within(routine).getByRole("button", { name: "Sending…" }),
+    ).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(SEND_POLLS * SEND_POLL_MS));
+    expect(
+      within(routine).getByRole("button", { name: "Send again now" }),
+    ).toBeEnabled();
+    expect(hevy.sent).toEqual([11]);
   });
 
   it("shows only the failed routine line after a send that failed in the background", async () => {
