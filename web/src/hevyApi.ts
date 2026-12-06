@@ -3,9 +3,18 @@ import {
   INVALID,
   SESSION_STATES,
   isOneOf,
+  parseActivitySession,
+  parseLinkChoices,
+  parseLinkPreview,
   requestJson,
 } from "./api";
-import type { EquipmentProfile, SessionState } from "./api";
+import type {
+  ActivitySession,
+  EquipmentProfile,
+  LinkChoices,
+  LinkPreview,
+  SessionState,
+} from "./api";
 
 /** Whether a Hevy key is stored. The key itself never comes back from the backend. */
 export interface HevyConnection {
@@ -82,6 +91,18 @@ export interface LiftReview {
   unlinked: HevyWorkoutSummary[];
 }
 
+/** A Hevy workout whose lifting session a change of link changes. No session: unplanned. */
+export interface WorkoutMove {
+  id: string;
+  title: string;
+  session: ActivitySession | null;
+}
+
+/** What a change of the link of a Hevy workout does: the Hevy workouts first. */
+export interface WorkoutLinkPreview extends LinkPreview {
+  workouts: WorkoutMove[];
+}
+
 export interface HevyClient {
   get: () => Promise<HevyConnection>;
   /** Check the key with Hevy. The backend stores it only when Hevy accepts it. */
@@ -91,6 +112,18 @@ export interface HevyClient {
   review: (sessionId: number) => Promise<LiftReview>;
   /** Send the routine of a planned lifting session now. Gives the routines before the send. */
   sendAgain: (sessionId: number) => Promise<HevyRoutines>;
+  /** The lifting sessions of the Hevy workout's week, as an activity's choices. */
+  linkChoices: (workoutId: string) => Promise<LinkChoices>;
+  /** What a manual link to the session, or a removal with null, would change. */
+  linkPreview: (
+    workoutId: string,
+    sessionId: number | null,
+  ) => Promise<WorkoutLinkPreview>;
+  /** Link the Hevy workout by hand to the session, or remove its link with null. */
+  saveLink: (
+    workoutId: string,
+    sessionId: number | null,
+  ) => Promise<WorkoutLinkPreview>;
 }
 
 export class HevyError extends Error {
@@ -315,6 +348,45 @@ export function parseLiftReview(body: unknown): LiftReview {
   throw new HevyError(INVALID);
 }
 
+function parseWorkoutMove(item: unknown): WorkoutMove {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "id" in item &&
+    typeof item.id === "string" &&
+    "title" in item &&
+    typeof item.title === "string" &&
+    "session" in item
+  ) {
+    return {
+      id: item.id,
+      title: item.title,
+      session: parseActivitySession(item.session, HevyError),
+    };
+  }
+  throw new HevyError(INVALID);
+}
+
+export function parseWorkoutLinkPreview(body: unknown): WorkoutLinkPreview {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "workouts" in body &&
+    Array.isArray(body.workouts)
+  ) {
+    const workouts: unknown[] = body.workouts;
+    return {
+      ...parseLinkPreview(body),
+      workouts: workouts.map(parseWorkoutMove),
+    };
+  }
+  throw new HevyError(INVALID);
+}
+
+function workoutLinkPath(workoutId: string): string {
+  return `/api/hevy/workouts/${encodeURIComponent(workoutId)}/link`;
+}
+
 export const hevyClient: HevyClient = {
   get: async () =>
     parseHevyConnection(await requestJson("/api/hevy/connection", HevyError)),
@@ -339,5 +411,24 @@ export const hevyClient: HevyClient = {
         HevyError,
         { method: "POST" },
       ),
+    ),
+  linkChoices: async (workoutId) =>
+    parseLinkChoices(await requestJson(workoutLinkPath(workoutId), HevyError)),
+  linkPreview: async (workoutId, sessionId) => {
+    const query = sessionId === null ? "" : `?session_id=${String(sessionId)}`;
+    return parseWorkoutLinkPreview(
+      await requestJson(
+        `${workoutLinkPath(workoutId)}/preview${query}`,
+        HevyError,
+      ),
+    );
+  },
+  saveLink: async (workoutId, sessionId) =>
+    parseWorkoutLinkPreview(
+      await requestJson(workoutLinkPath(workoutId), HevyError, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      }),
     ),
 };
