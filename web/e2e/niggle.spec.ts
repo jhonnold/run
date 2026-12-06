@@ -54,11 +54,18 @@ function planned(plan: Active): Run[] {
   return plan.sessions.filter((s) => s.state === "planned" && s.on >= day(0));
 }
 
-async function calls(request: APIRequestContext): Promise<number> {
+interface LogRow {
+  id: number;
+  trigger: string;
+  status: string;
+  tries: number;
+}
+
+async function logRows(request: APIRequestContext): Promise<LogRow[]> {
   const body = (await (await request.get("/api/adjustments")).json()) as {
-    calls_7_days: number;
+    adjustments: LogRow[];
   };
-  return body.calls_7_days;
+  return body.adjustments;
 }
 
 /** Open a page once its data and fonts are in, so that a click lands where it aims. */
@@ -83,9 +90,7 @@ test("logging a niggle shows its limits and each change first, then rules the pl
   request,
 }) => {
   const before = await activePlan(request);
-  // Calls to Claude are counted from the tries that builds and adjustments store. The fake
-  // proposer stores them too, so a niggle that went through a build or a proposal would count.
-  const callsBefore = await calls(request);
+  const logged = new Set((await logRows(request)).map((r) => r.id));
 
   await open(page, "/disruptions", "Log a niggle");
   await page.getByRole("button", { name: "Log a niggle" }).click();
@@ -124,7 +129,11 @@ test("logging a niggle shows its limits and each change first, then rules the pl
   expect(kept.filter((e) => BANNED.includes(e))).toEqual([]);
   expect(kept).toContain("dead_bug");
   expect(after).not.toEqual(before);
-  expect(await calls(request)).toBe(callsBefore);
+  // One rule row, applied with no Claude call, and nothing waits for approval.
+  const rows = (await logRows(request)).filter((r) => !logged.has(r.id));
+  expect(rows.map((r) => [r.trigger, r.status, r.tries])).toEqual([
+    ["niggle", "applied", 0],
+  ]);
 });
 
 test("raising the severity to 7 leaves no hard session and caps every run", async ({
@@ -206,8 +215,8 @@ test("resolving lifts the limits: nothing comes back, and a hard session may go 
   expect(await activePlan(request)).toEqual(afterRaise);
 
   // The off day goes: its threshold run comes back as it was, on a day that the niggle ruled,
-  // and the runner moves it by hand to Thursday. While the niggle was open at 7, the threshold
-  // run would have come back an easy run, and the move would have been refused.
+  // and the runner moves it by hand to Thursday. While the niggle was open (at 2, after the
+  // lower), the run would have come back flat, without its hill reps.
   const list = (await (await request.get("/api/disruptions")).json()) as {
     disruptions: { id: number }[];
   };
