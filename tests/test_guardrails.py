@@ -1224,6 +1224,38 @@ def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> 
     assert check(emptied, limited) == []
 
 
+@pytest.mark.parametrize("severity", [6, 7, 10])
+@pytest.mark.parametrize(
+    ("hard", "miles", "easy", "minutes"),
+    [
+        (RunType.THRESHOLD, 9, 6.5, 75),
+        (RunType.INTERVAL, 8, 5.5, 60),
+        (RunType.INTERVAL, 8, 5.5, 75),
+    ],
+)
+def test_a_hard_run_made_easy_and_capped_gives_back_its_distance_at_its_own_zone(
+    hard: RunType, miles: float, easy: float, minutes: int, severity: int
+) -> None:
+    # A week that passes with no niggle: its hard run is longer than the maximum session length
+    # at an easy pace, but not at its own zone, where the week before the cap is timed.
+    plan, long = design_plan(), 12 + (easy == 6.5)
+    week = [run(day(2, d), RunType.EASY, easy) for d in (1, 3, 5)]
+    week += [run(day(2, 2), hard, miles), run(day(2, 6), RunType.LONG, long)]
+    others = tuple(s for s in plan.sessions if s.on not in {w.on for w in week})
+    plan = with_week(
+        replace(plan, sessions=(*others, *week)),
+        2,
+        volume_mi=3 * easy + miles + long,
+        long_run_mi=long,
+    )
+    plain = replace(context(), disruptions=(), baseline_weekly_m=40 * MILE_M)
+    plain = replace(plain, template=replace(plain.template, max_session_min=minutes))
+    assert [f for f in check(plan, plain) if f.week == 2] == []
+    knee = Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, severity)
+    ruled, limited = _niggled(plan, plain, knee)
+    assert [f for f in check(ruled, limited) if f.week == 2] == []
+
+
 @pytest.mark.parametrize("minutes", [60, 120])
 def test_a_capped_run_gives_back_only_what_its_cap_took(minutes: int) -> None:
     # At 7 the threshold run becomes easy and the week may hold no hard session.
