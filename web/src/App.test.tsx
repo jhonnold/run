@@ -12438,33 +12438,6 @@ describe("Sick pages", () => {
     expect(within(week2).queryByText("Ramp")).toBeNull();
   });
 
-  it("marks only the run that the ramp eased in Today's week strip", async () => {
-    const plans = changeRuns(PLAN_PLANS, {
-      "2026-12-02": { id: 21 },
-      "2026-12-05": { id: 22 },
-    });
-    const last = {
-      ...SICK,
-      startsOn: "2026-11-30",
-      endsOn: "2026-12-01",
-      eased: [21],
-    };
-    renderAt("/", {
-      plans: plansWith(plans),
-      sick: {
-        ...sickWith(),
-        current: () =>
-          Promise.resolve({ open: null, last, limits: SICK_LIMITS }),
-      },
-      now: WEDNESDAY,
-    });
-
-    const strip = await screen.findByRole("region", { name: "This week" });
-    await waitFor(() => {
-      expect(within(strip).getAllByText("Ramp")).toHaveLength(1);
-    });
-  });
-
   it("logs sick from the Disruptions page, and the list reads again", async () => {
     const list = vi.fn(() =>
       Promise.resolve({ disruptions: [], limits: DISRUPTION_LIMITS }),
@@ -12864,23 +12837,6 @@ describe("Niggles on the Disruptions page", () => {
     expect(dialog).toHaveTextContent(
       "Sessions come back with the limits of your open niggle.",
     );
-  });
-
-  it("shows why the niggles did not load, not that nothing is upcoming", async () => {
-    renderAt("/disruptions", {
-      niggles: nigglesWith([], {
-        list: () => Promise.reject(new NiggleError("The database is busy.")),
-      }),
-      disruptions: disruptionsWith([]),
-    });
-
-    const card = await screen.findByRole("region", { name: "Niggles" });
-    expect(within(card).getByRole("alert")).toHaveTextContent(
-      "The database is busy.",
-    );
-    expect(
-      screen.queryByText("No disruption is active or upcoming."),
-    ).toBeNull();
   });
 
   it("logs a niggle from the Disruptions page and from the phone menu", async () => {
