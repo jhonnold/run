@@ -872,6 +872,8 @@ const TRIGGER_LIMITS: TriggerLimits = {
   hrLimitBpm: 5,
   disruptionProposalMinDays: 4,
   disruptionNearbyWeeks: 1,
+  suggestionDays: 3,
+  suggestionShorterShare: 0.7,
 };
 
 function logWith(...adjustments: Adjustment[]): AdjustmentsClient {
@@ -5807,6 +5809,8 @@ describe("Adjustments", () => {
       "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 2",
       "Sessions that countthe last 7 days",
       "Disruption of 4 days or moreClaude proposes the weeks near it (1 week each side)",
+      "Health suggestionHRV under, or resting heart rate over, its normal range 3 days in a row, before a hard session tomorrow",
+      "Suggested changean easy run, or 30% shorter when an easy run breaks a guardrail",
     ]);
   });
 

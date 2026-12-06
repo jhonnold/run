@@ -192,6 +192,8 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
         "hr_limit_bpm": 5,
         "disruption_proposal_min_days": 4,
         "disruption_nearby_weeks": 1,
+        "suggestion_days": 3,
+        "suggestion_shorter_share": 0.7,
     }
     # A row of a disruption names it, for its card and the log.
     assert second["disruption"] == {

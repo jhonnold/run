@@ -403,6 +403,14 @@ function TriggerLimitsCard({
       `Disruption of ${String(limits.disruptionProposalMinDays)} days or more`,
       `Claude proposes the weeks near it (${String(limits.disruptionNearbyWeeks)} week${limits.disruptionNearbyWeeks === 1 ? "" : "s"} each side)`,
     ],
+    [
+      "Health suggestion",
+      `HRV under, or resting heart rate over, its normal range ${String(limits.suggestionDays)} days in a row, before a hard session tomorrow`,
+    ],
+    [
+      "Suggested change",
+      `an easy run, or ${String(Math.round((1 - limits.suggestionShorterShare) * 100))}% shorter when an easy run breaks a guardrail`,
+    ],
   ];
   return (
     <section className="card zones" aria-label="Trigger limits">
