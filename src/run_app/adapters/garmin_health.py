@@ -77,9 +77,10 @@ class _HrvSummaries(BaseModel):
 
 class _SleepSummary(BaseModel):
     """The calendar date is the day of waking. The sleep time is deep, light and REM sleep: no
-    awake time and no naps."""
+    awake time and no naps. A night with no sleep record comes with every value null, the date
+    too, and gives no reading; the key itself must still be there."""
 
-    calendar_date: date = Field(alias="calendarDate")
+    calendar_date: date | None = Field(alias="calendarDate")
     sleep_time_seconds: float | None = Field(None, alias="sleepTimeSeconds")
 
 
@@ -131,7 +132,8 @@ def _hrv_summaries(body: object) -> Iterator[_Reading]:
 
 def _sleep_summaries(body: object) -> Iterator[_Reading]:
     for entry in _SLEEP.validate_python(body):
-        yield entry.calendar_date, HealthSignal.SLEEP, entry.sleep_time_seconds
+        if entry.calendar_date is not None:
+            yield entry.calendar_date, HealthSignal.SLEEP, entry.sleep_time_seconds
 
 
 def _vo2_max(body: object) -> Iterator[_Reading]:
@@ -275,7 +277,15 @@ class GarminHealthSignalSource:
                 try:
                     readings = list(parse(body))
                 except ValidationError as error:
-                    _LOG.warning("Garmin sent health data of another shape: %s", call.endpoint)
+                    # Where and what, never the values: no input in the errors.
+                    _LOG.warning(
+                        "Garmin sent health data of another shape: %s %s",
+                        call.endpoint,
+                        [
+                            (e["loc"], e["type"])
+                            for e in error.errors(include_input=False, include_url=False)[:5]
+                        ],
+                    )
                     raise GarminUnavailableError from error
                 for _, signal, _ in readings:
                     read.setdefault(signal, call.endpoint)
