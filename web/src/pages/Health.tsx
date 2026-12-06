@@ -24,6 +24,7 @@ import type {
 import { useSettings } from "../settings";
 import { isoDate } from "../weeks";
 import { HealthTile } from "./HealthTile";
+import { SuggestionCards } from "./SuggestionCard";
 
 const RANGE_LABELS: Record<RangeDays, string> = {
   14: "14 d",
@@ -158,6 +159,7 @@ export function Health({
           ))}
         </div>
       </header>
+      <SuggestionCards />
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "error" && (
         <p role="alert" className="banner banner--warn">
