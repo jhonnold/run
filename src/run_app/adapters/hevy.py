@@ -32,6 +32,7 @@ from run_app.errors import (
     HevyRequestRejectedError,
     HevyUnavailableError,
     HevyUnknownEventError,
+    HevyUnreachableError,
 )
 from run_app.hevy import (
     CustomTemplate,
@@ -305,6 +306,8 @@ class HevyApi:
             )
         except (requests.exceptions.InvalidHeader, UnicodeError):
             raise HevyUnavailableError from None  # their message holds the key
+        except (requests.Timeout, requests.ConnectionError) as error:
+            raise HevyUnreachableError from error
         except requests.RequestException as error:
             raise HevyUnavailableError from error
         if response.status_code >= _REDIRECT:

@@ -21,6 +21,7 @@ from run_app.errors import (
     HevyRequestRejectedError,
     HevyUnavailableError,
     HevyUnknownEventError,
+    HevyUnreachableError,
 )
 from run_app.hevy import (
     CustomTemplate,
@@ -113,8 +114,8 @@ def test_the_key_check_sends_the_key_in_the_header_and_reads_the_user() -> None:
         ((400, '{"error": "Bad request"}'), HevyKeyRejectedError),
         ((429, ""), HevyRateLimitedError),
         ((503, "Service unavailable"), HevyUnavailableError),
-        (requests.ConnectionError("no route"), HevyUnavailableError),
-        (requests.Timeout("too slow"), HevyUnavailableError),
+        (requests.ConnectionError("no route"), HevyUnreachableError),
+        (requests.Timeout("too slow"), HevyUnreachableError),
         ((200, '{"user": "other shape"}'), HevyUnavailableError),
         ((200, '{"data": {"id": "u1", "is_pro": false}}'), HevyNotProError),
     ],
@@ -127,6 +128,7 @@ def test_a_key_check_that_fails_raises_a_domain_error(
     with caplog.at_level(logging.DEBUG), pytest.raises(error) as raised:
         api_with(transport).user(KEY)
 
+    assert type(raised.value) is error  # only a timeout or no connection ends a send run
     assert KEY not in str(raised.value)
     assert KEY not in caplog.text
 

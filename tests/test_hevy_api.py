@@ -1,4 +1,5 @@
 import logging
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -37,9 +38,17 @@ KEY = "secret-hevy-key"
 
 
 @contextmanager
-def _client(engine: Engine, hevy: FakeHevyClient) -> Generator[TestClient]:
+def _client(
+    engine: Engine, hevy: FakeHevyClient, lock: threading.Lock | None = None
+) -> Generator[TestClient]:
     manager = HevyManager(
-        hevy, SqlHevyStore(engine), SqlPlanStore(engine), today=lambda: TODAY, now=lambda: NOW
+        hevy,
+        SqlHevyStore(engine),
+        SqlPlanStore(engine),
+        today=lambda: TODAY,
+        now=lambda: NOW,
+        lock=lock,
+        wait_s=0.05,
     )
     app = build_app()
     app.dependency_overrides[hevy_manager] = lambda: manager
@@ -125,6 +134,22 @@ def test_a_blank_or_malformed_key_is_not_sent_to_hevy(
     assert "secret" not in response.text
     assert "secret" not in caplog.text
     assert hevy.calls == []
+
+
+def test_a_key_sent_while_hevy_is_busy_sending_is_refused_and_not_stored(
+    migrated_engine: Engine,
+) -> None:
+    lock = threading.Lock()
+    lock.acquire()
+    with _client(migrated_engine, FakeHevyClient(), lock) as client:
+        response = client.put("/api/hevy/connection", json={"api_key": KEY})
+    lock.release()
+
+    assert (response.status_code, response.json()["detail"]) == (
+        503,
+        "Hevy is busy sending. Try again in a minute.",
+    )
+    assert SqlHevyStore(migrated_engine).load_key() is None
 
 
 def test_a_database_failure_is_unavailable(migrated_engine: Engine) -> None:

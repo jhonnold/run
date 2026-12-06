@@ -6,6 +6,7 @@ from pydantic import BaseModel, SecretStr
 
 from run_app.errors import (
     DatabaseUnavailableError,
+    HevyBusyError,
     HevyKeyRejectedError,
     HevyNotProError,
     HevyRateLimitedError,
@@ -64,6 +65,13 @@ def _unprocessable(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
 
 
+def _busy() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Hevy is busy sending. Try again in a minute.",
+    )
+
+
 def _database_unavailable() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -101,6 +109,8 @@ def put_connection(body: HevyKeyRequest, manager: Manager) -> HevyConnectionResp
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Hevy is not reachable. Try again later.",
         ) from error
+    except HevyBusyError as error:
+        raise _busy() from error
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
 
