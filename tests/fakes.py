@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 
+from run_app.adapters.db import NIGGLE_ENDED
 from run_app.adapters.hevy import parse_workout
 from run_app.adjustments import run_clash, undo_blocker, undoable
 from run_app.disruptions import (
@@ -91,6 +92,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SavedDisruption,
+    SavedNiggle,
     SessionState,
     StoredGarminKey,
     SyncAttempt,
@@ -1109,6 +1111,8 @@ class FakeAdjustmentStore:
                     distance_m=new.distance_m,
                     pace_zone=new.pace_zone,
                     description=new.description,
+                    uncapped_m=new.uncapped_m,
+                    uncapped_zone=new.uncapped_zone,
                 )
             return replace(s, on=new.on, state=SessionState.PLANNED)
 
@@ -1207,6 +1211,8 @@ class FakeAdjustmentStore:
                     distance_m=new.distance_m,
                     pace_zone=new.pace_zone,
                     description=new.description,
+                    uncapped_m=new.uncapped_m,
+                    uncapped_zone=new.uncapped_zone,
                 )
             return s if new is None else replace(s, on=new.on, state=new.state)
 
@@ -1247,14 +1253,17 @@ class FakeAdjustmentStore:
         reason: str,
         changes: tuple[AdjustedSession, ...],
         key: str | None,
+        niggle_id: int | None = None,
     ) -> int:
+        """The row of a disruption, or with `niggle_id` the rule row of that niggle."""
         adjustment_id = len(self.rows) + 1
         kind = AdjustmentKind.MAJOR if status is AdjustmentStatus.APPLIED else None
+        niggled = niggle_id is not None
         self.rows[adjustment_id] = Adjustment(
             adjustment_id,
             at,
             plan_id,
-            TriggerKind.DISRUPTION,
+            TriggerKind.NIGGLE if niggled else TriggerKind.DISRUPTION,
             disruption.starts_on,
             None,
             kind,
@@ -1263,7 +1272,8 @@ class FakeAdjustmentStore:
             0,
             (),
             changes,
-            disruption_id=disruption.id,
+            disruption_id=None if niggled else disruption.id,
+            niggle_id=niggle_id,
         )
         self._keys[adjustment_id] = key
         return adjustment_id
@@ -1460,11 +1470,11 @@ class FakeDisruptionStore:
         if disruption_id not in self.rows:
             raise DisruptionNotFoundError
         if plan_id is not None:
-            self._write(plan_id, writes)
+            self.write(plan_id, writes)
         self._end(disruption_id, REMOVED)
         del self.rows[disruption_id]
 
-    def _write(self, plan_id: int, writes: Sequence[AdjustedSession]) -> None:
+    def write(self, plan_id: int, writes: Sequence[AdjustedSession]) -> None:
         """Check every write against the plan, then write them all."""
         plan = self._plans.get(plan_id)
         if plan is None or plan.state is not PlanState.ACTIVE:
@@ -1489,6 +1499,16 @@ class FakeDisruptionStore:
                     distance_m=new.distance_m,
                     pace_zone=new.pace_zone,
                     description=new.description,
+                    uncapped_m=new.uncapped_m,
+                    uncapped_zone=new.uncapped_zone,
+                )
+            if isinstance(s, LiftingSession) and isinstance(new, LiftingSession):
+                return replace(
+                    s,
+                    state=new.state,
+                    exercises=new.exercises,
+                    description=new.description,
+                    ruled_out=new.ruled_out,
                 )
             return s if new is None else replace(s, state=new.state)
 
@@ -1516,7 +1536,7 @@ class FakeDisruptionStore:
         old = None if disruption.id is None else self.rows.get(disruption.id)
         if disruption.id is not None and old is None:
             raise DisruptionNotFoundError
-        self._write(plan_id, writes)
+        self.write(plan_id, writes)
         saved = self.save_row(disruption, at)
         log = self._adjustments
         for row in log.waiting():
@@ -1587,7 +1607,7 @@ class FakeSickStore(FakeDisruptionStore):
         if problem is not None:
             raise DisruptionOverlapError(problem)
         if plan_id is not None:
-            self._write(plan_id, writes)
+            self.write(plan_id, writes)
         saved = self.save_row(entry, at)
         if plan_id is None:
             return SavedDisruption(saved, None, None)
@@ -1607,7 +1627,7 @@ class FakeSickStore(FakeDisruptionStore):
         at: datetime,
     ) -> int | None:
         entry = self._open(disruption_id)
-        self._write(plan_id, writes)
+        self.write(plan_id, writes)
         return self._log(
             entry, plan_id, writes, ends=replace(entry, ends_on=today), reason=reason, at=at
         )
@@ -1624,7 +1644,7 @@ class FakeSickStore(FakeDisruptionStore):
     ) -> SavedDisruption:
         entry = self._open(disruption_id)
         if plan_id is not None:
-            self._write(plan_id, writes)
+            self.write(plan_id, writes)
         ended = self.save_row(replace(entry, ends_on=today), at)
         if plan_id is None:
             return SavedDisruption(ended, None, None)
@@ -1667,13 +1687,17 @@ class FakeSickStore(FakeDisruptionStore):
 
 
 class FakeNiggleStore:
-    """Keep the niggles in a dict, as the database does: every check first, then the row."""
+    """Keep the niggles in a dict, as the database does: every check first, then the row, the
+    sessions of `plans` and the log of `adjustments`."""
 
-    def __init__(self) -> None:
+    def __init__(self, plans: FakePlanStore, adjustments: FakeAdjustmentStore) -> None:
+        self._sessions = FakeDisruptionStore(plans, adjustments)
+        self._adjustments = adjustments
         self.rows: dict[int, Niggle] = {}
 
     def niggles(self) -> tuple[Niggle, ...]:
-        return tuple(sorted(self.rows.values(), key=lambda n: (n.starts_on, n.id or 0))[::-1])
+        rows = self.rows.values()
+        return tuple(sorted(rows, key=lambda n: (n.starts_on, n.id or 0), reverse=True))
 
     def open(self) -> tuple[Niggle, ...]:
         return tuple(n for n in self.niggles() if n.resolved_on is None)
@@ -1681,16 +1705,47 @@ class FakeNiggleStore:
     def get(self, niggle_id: int) -> Niggle | None:
         return self.rows.get(niggle_id)
 
-    def save(self, niggle: Niggle, *, at: datetime) -> Niggle:
-        del at
+    def save(
+        self,
+        niggle: Niggle,
+        plan_id: int | None = None,
+        writes: Sequence[AdjustedSession] = (),
+        reason: str = "",
+        *,
+        at: datetime,
+    ) -> SavedNiggle:
         if niggle.id is not None:
             saved = replace(self._open(niggle.id), severity=niggle.severity)
         elif (problem := open_clash(niggle, list(self.rows.values()))) is not None:
             raise InvalidNiggleError(problem)
         else:
             saved = replace(niggle, id=max(self.rows, default=0) + 1, resolved_on=None)
+        if plan_id is not None:
+            self._sessions.write(plan_id, writes)
         self.rows[saved.id or 0] = saved
-        return saved
+        if plan_id is None:
+            return SavedNiggle(saved, None)
+        log = self._adjustments
+        days = {s.on for c in writes for s in (c.before, c.after) if s}
+        for row in log.waiting():
+            held = {s.on for c in row.changes for s in (c.before, c.after) if s}
+            if row.plan_id == plan_id and held & days:
+                log.rows[row.id] = replace(row, status=AdjustmentStatus.FAILED, reason=NIGGLE_ENDED)
+        if not writes:
+            return SavedNiggle(saved, None)
+        content = tuple(AdjustedSession(_content(c.before), _content(c.after)) for c in writes)
+        first = min(days)
+        rule_id = log.add(
+            Disruption(first, first),
+            plan_id,
+            at=at,
+            status=AdjustmentStatus.APPLIED,
+            reason=reason,
+            changes=content,
+            key=None,
+            niggle_id=saved.id,
+        )
+        return SavedNiggle(saved, rule_id)
 
     def resolve(self, niggle_id: int, on: date, at: datetime) -> Niggle:
         del at
