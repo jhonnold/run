@@ -203,7 +203,8 @@ def niggled[S: RunSession | LiftingSession](
     A lifting session loses the exercises that they rule out, and is skipped with its exercises
     when none is left. From `NIGGLE_HARD_SEVERITY` a hard session becomes an easy run. A run with
     hills or strides gets the flat description `NIGGLE_RUN`. A run longer than its cap becomes
-    the cap, at the slow end of the easy zone: a long run stays a long run."""
+    the cap, at the slow end of the easy zone, and keeps its distance before the first cap in
+    `uncapped_m`: a long run stays a long run."""
     if breaks(session, niggles, zones) is None:
         return session
     limits = _on(niggles, session.on)
@@ -223,7 +224,9 @@ def niggled[S: RunSession | LiftingSession](
         after = replace(after, description=NIGGLE_RUN)
     cap = _cap_min(after, limits)
     if cap is not None and not within(_easy_min(after.distance_m, zones), cap):
-        after = replace(after, distance_m=min(after.distance_m, easy_m(cap, zones, unit)))
+        kept = session.distance_m if session.uncapped_m is None else session.uncapped_m
+        shorter = min(after.distance_m, easy_m(cap, zones, unit))
+        after = replace(after, distance_m=shorter, uncapped_m=kept)
     return after
 
 

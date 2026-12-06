@@ -190,6 +190,15 @@ def test_at_7_no_hard_session_stays_and_each_run_is_at_most_45_min() -> None:
     assert not [s for s in later if s.run_type in {RunType.THRESHOLD, RunType.INTERVAL}]
     assert max(s.distance_m for s in later) <= easy_m(45, ZONES, MILES)
     assert {s.run_type for s in later if s.on.weekday() == 6} == {RunType.LONG}
+    # A capped run keeps its distance before the cap, and a second cap keeps the first one's.
+    planned = {s.id: s.distance_m for s in plan.sessions}
+    for s in later:
+        assert s.uncapped_m == (None if s.distance_m == planned[s.id] else planned[s.id])
+    sunday = next(s for s in plan.sessions if s.on == day(2, 6))
+    at_3 = niggled(sunday, [replace(niggle, severity=3)], ZONES, MILES)
+    at_7 = niggled(at_3, [niggle], ZONES, MILES)
+    assert at_7.distance_m < at_3.distance_m < sunday.distance_m
+    assert (sunday.uncapped_m, at_3.uncapped_m, at_7.uncapped_m) == (None, *[sunday.distance_m] * 2)
     eased = next(s for s in ruled.sessions if s.on == day(2, 2))
     assert (eased.pace_zone, eased.description) == (PaceZoneName.EASY, NIGGLE_RUN)
     # Week 1 had its threshold run before today, and keeps it.
