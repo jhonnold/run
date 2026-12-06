@@ -722,17 +722,19 @@ def _weekly_target(proposal: Proposal, context: GuardrailContext) -> list[Guardr
 def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """Each week has one hard session: a threshold run of at most its share of the week. A week
     with a day in a disruption may have none, and its share counts from its skeleton volume at
-    least, which the rules of the disruption never lower."""
+    least, which the rules of the disruption never lower. In a week of an open niggle the share
+    counts from its runs and what the niggle's caps can have taken (`_cut_m`) at most."""
     failures: list[GuardrailFailure] = []
     weeks = _sessions_by_week(proposal, context)
-    skeleton = {week.number: week.volume_m for week in proposal.weeks}
+    skeleton = {week.number: week for week in proposal.weeks}
     for number in _window(context):
         sessions = weeks[number]
         hard = [s for s in sessions if s.run_type in HARD_RUNS]
         volume = sum(s.distance_m for s in sessions)
         disrupted = _disrupted(context, number)
-        if disrupted or _capped(sessions, context):
-            volume = max(volume, skeleton.get(number, 0))
+        if (week := skeleton.get(number)) is not None:
+            cut = week.volume_m if disrupted else volume + _cut_m(sessions, week, context)
+            volume = max(volume, min(cut, week.volume_m))
         if not hard and (disrupted or _severe(context, number)):
             continue
         if [s.run_type for s in hard] != [RunType.THRESHOLD]:
@@ -877,28 +879,28 @@ def _disrupted(context: GuardrailContext, number: int) -> bool:
     return disrupted_week(context.starts_on, context.disruptions, number)
 
 
-def _capped(sessions: list[RunSession], context: GuardrailContext) -> bool:
-    """Whether an open niggle capped a run of the week: the week may hold less volume then. Each
-    waiver of a niggle holds only what its rule does; every upper bound still applies."""
-    return any(capped(s, context.niggles, context.zones) for s in sessions)
-
-
 def _cut_m(sessions: list[RunSession], week: SkeletonWeek, context: GuardrailContext) -> float:
-    """The most that the caps of open niggles took from the runs of the week: a capped long run
-    from its skeleton long run at most, and, at `NIGGLE_HARD_SEVERITY` or more, any other capped
-    run from the longest run that `_session_length` allows: `max_session_min` at the slow end of
-    the fastest pace zone. A run that is missing takes nothing away."""
-    fastest = min(z.slow_s_per_km for z in context.zones.zones)
-    longest = context.template.max_session_min * 60 / fastest * 1000
-    return sum(
-        max(
-            0.0,
-            (week.long_run_m * (1 + LONG_RUN_MATCH) if s.run_type is RunType.LONG else longest)
-            - s.distance_m,
-        )
+    """What the caps of open niggles took from the runs of the week: each run that an open niggle
+    caps, from the distance that the rule kept with it (`uncapped_m`). A missing run, or one with
+    no kept distance, takes nothing away. The week before the caps must pass too: a kept distance
+    counts only while an open niggle caps the run, and only when it passes `_session_length` in
+    the run's zone (a long run: its skeleton long run), and none counts when the runs with them
+    add up to more than the week's volume allows."""
+
+    def kept(s: RunSession) -> bool:
+        if s.run_type is RunType.LONG:
+            return within(s.uncapped_m or 0, week.long_run_m * (1 + LONG_RUN_MATCH))
+        minutes = _minutes(s.uncapped_m or 0, s.pace_zone, context.zones)
+        return minutes is not None and within(minutes, context.template.max_session_min)
+
+    cut = sum(
+        s.uncapped_m - s.distance_m
         for s in sessions
+        if s.uncapped_m is not None and s.distance_m < s.uncapped_m and kept(s)
         if capped(s, context.niggles, context.zones)
     )
+    total = sum(s.distance_m for s in sessions) + cut
+    return 0.0 if total > week.volume_m and _off_by(total, week.volume_m, VOLUME_MATCH) else cut
 
 
 def _long_capped(run: RunSession, week: SkeletonWeek, context: GuardrailContext) -> bool:
