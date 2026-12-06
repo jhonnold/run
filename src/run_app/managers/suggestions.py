@@ -122,9 +122,8 @@ class SuggestionManager:
         """Store a suggestion for tomorrow's hard session, by the local clock, and give its id.
         None, with nothing written, when none is due: no active plan, a recovery block, a pending
         plan, a running build or no pace zones; no session to change, as when a hard input rules
-        or eases it (`target`); a waiting suggestion of
-        the plan; a suggestion of the session already; normal signals; or no change that passes
-        the guardrails."""
+        or eases it (`target`); a waiting suggestion of the plan; a suggestion of the session
+        already; normal signals; or no change that passes the guardrails."""
         ready = self._ready()
         if ready is None:
             return None
