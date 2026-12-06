@@ -383,9 +383,11 @@ def test_a_raise_rules_more_a_lower_severity_restores_nothing_and_resolve_lifts_
     None
 ):
     niggles = Niggles()
+    planned = {s.id: s.distance_m for s in niggles.plans.plans[0].sessions}
     saved = niggles.manager.add(Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3)).niggle
     plan = niggles.plans.plans[0]
     assert next(s for s in plan.sessions if s.on == day(2, 2)).run_type is RunType.THRESHOLD
+    at_3 = {s.id: s.uncapped_m for s in plan.sessions if s.uncapped_m is not None}
 
     raised = niggles.manager.update(saved.id or 0, 7)
 
@@ -395,6 +397,11 @@ def test_a_raise_rules_more_a_lower_severity_restores_nothing_and_resolve_lifts_
     assert not [
         s for s in niggles.plans.plans[0].sessions if s.on >= day(2, 0) and s.run_type in hard
     ]
+    # Each capped run keeps its planned distance, a long run capped at 3 and again at 7 too.
+    at_7 = {s.id: s.uncapped_m for s in niggles.plans.plans[0].sessions if s.uncapped_m}
+    assert at_3
+    assert at_3.items() < at_7.items()
+    assert at_7 == {i: planned[i] for i in at_7}
     # A lower severity changes no session back, and logs no row.
     before = list(niggles.plans.plans)
     assert niggles.manager.update(saved.id or 0, 2).rule_row_id is None
