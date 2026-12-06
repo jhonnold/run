@@ -39,12 +39,14 @@ def upgrade() -> None:
         sa.Column("ruled_out", sa.JSON, nullable=False, server_default=sa.text("'[]'")),
     )
     op.add_column("plan_session", sa.Column("uncapped_m", sa.Double, nullable=True))
+    op.add_column("plan_session", sa.Column("uncapped_zone", sa.Text, nullable=True))
 
 
 def downgrade() -> None:
     with op.batch_alter_table("plan_session") as batch:
         batch.drop_column("ruled_out")
         batch.drop_column("uncapped_m")
+        batch.drop_column("uncapped_zone")
     with op.batch_alter_table("adjustment") as batch:
         batch.drop_column("niggle_id")
     op.drop_table("niggle")

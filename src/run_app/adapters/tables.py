@@ -316,6 +316,8 @@ class PlanSessionRow(Base):
     """The exercises that a niggle took out of a lift, as `_ExerciseJson`."""
     uncapped_m: Mapped[float | None]
     """The distance of a run before a niggle capped it."""
+    uncapped_zone: Mapped[str | None] = mapped_column(Text)
+    """The pace zone of a run before a niggle capped it."""
 
 
 class PlanExerciseRow(Base):
