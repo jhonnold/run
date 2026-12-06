@@ -14,9 +14,11 @@ import { fromIsoDate, isoDate } from "../weeks";
 import { Frame, useEscape } from "./DecisionDialogs";
 import { inUnit } from "./DetailWindow";
 import { ChangeList } from "./DisruptionDialog";
+import { NiggleDialog } from "./NiggleDialog";
+import type { NiggleView } from "./NiggleDialog";
 
-/** The views of the entry dialog: log sick, or be well again. */
-export type EntryView = "sick" | "well";
+/** The views of the entry dialog: log sick, be well again, or a niggle. */
+export type EntryView = "sick" | "well" | NiggleView;
 
 /** The local checks of the start date (S1 and S2 on the server), shown before any request. */
 export const FUTURE_START = "Pick a start date up to today.";
@@ -42,13 +44,23 @@ interface EntryDialogProps {
 export function EntryDialog({
   view,
   ...props
-}: EntryDialogProps): ReactElement {
+}: EntryDialogProps & { view: "sick" | "well" }): ReactElement {
   return view === "sick" ? <SickView {...props} /> : <WellView {...props} />;
 }
 
 /** The dialog that a page or the phone menu opened, with the limits of the sick entry. */
 export function SickDialog(): ReactElement | null {
-  const { client, sick, view, close, saved } = useSick();
+  const { client, niggles, sick, view, close, saved } = useSick();
+  if (typeof view === "object" && view !== null) {
+    return (
+      <NiggleDialog
+        view={view}
+        client={niggles}
+        onClose={close}
+        onSaved={saved}
+      />
+    );
+  }
   if (view === null || sick === null) return null;
   return (
     <EntryDialog

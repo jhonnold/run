@@ -23,6 +23,7 @@ import {
   PaceZonesError,
   PlansError,
   SettingsError,
+  NiggleError,
   SickError,
   WeeklyReviewError,
 } from "./api";
@@ -78,6 +79,7 @@ import type {
   RunReviewClient,
   SettingsClient,
   Niggle,
+  NiggleDraft,
   NiggleLimits,
   NigglesClient,
   SickClient,
@@ -118,7 +120,8 @@ import { SyncProvider, useSync } from "./sync";
 import { WaitingProvider, useWaiting } from "./waiting";
 import { useEscape } from "./pages/DecisionDialogs";
 import { EntryDialog } from "./pages/EntryDialog";
-import type { EntryView } from "./pages/EntryDialog";
+import { NiggleDialog } from "./pages/NiggleDialog";
+import type { NiggleView } from "./pages/NiggleDialog";
 import {
   DeleteDisruptionDialog,
   DisruptionDialog,
@@ -12131,7 +12134,7 @@ describe("Sick entry dialog", () => {
   };
 
   function renderEntry(
-    view: EntryView,
+    view: "sick" | "well",
     client: SickClient,
   ): { onClose: () => void; onSaved: () => void } {
     const onClose = vi.fn();
@@ -12488,5 +12491,180 @@ describe("Sick pages", () => {
     expect(
       await within(log).findByRole("row", { name: /Sick · Fri Nov 27/ }),
     ).toBeVisible();
+  });
+});
+
+describe("Niggle entry", () => {
+  const easy: ActivitySession = {
+    id: 3,
+    on: "2026-12-09",
+    kind: "run",
+    runType: "easy",
+    description: "Easy with 6 strides",
+    distanceM: 8047,
+    state: "planned",
+    manualLink: false,
+  };
+  const flat = { ...easy, description: "Flat and even, for the niggle" };
+  const LEFT_ACHILLES: Niggle = {
+    id: 4,
+    name: "Left Achilles",
+    bodyPart: "achilles",
+    side: "left",
+    severity: 3,
+    startsOn: "2026-11-25",
+    resolvedOn: null,
+    days: 3,
+    limits: ["No hills and no strides"],
+  };
+
+  function renderNiggle(
+    view: NiggleView,
+    client: NigglesClient,
+  ): { onClose: () => void; onSaved: () => void } {
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    render(
+      <SettingsProvider client={settingsWith()}>
+        <SyncProvider client={syncWith(NEVER_SYNCED)} clock={() => NOW}>
+          <NiggleDialog
+            view={view}
+            client={client}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
+        </SyncProvider>
+      </SettingsProvider>,
+    );
+    return { onClose, onSaved };
+  }
+
+  const linesOf = (draft: NiggleDraft): string[] =>
+    draft.severity >= 6
+      ? [
+          "No hills and no strides",
+          "No hard session",
+          "Each run at most 45 min",
+        ]
+      : ["No hills and no strides", "Long run at most 75 min"];
+
+  it("shows the limits and each change before Save, and the limits follow the severity", async () => {
+    const drafts: NiggleDraft[] = [];
+    const add = vi.fn((draft: NiggleDraft) => {
+      drafts.push(draft);
+      return Promise.resolve({ niggle: LEFT_ACHILLES, ruleRowId: 7 });
+    });
+    const { onSaved } = renderNiggle(
+      { niggle: null },
+      nigglesWith([], {
+        preview: (draft) =>
+          Promise.resolve({
+            limits: linesOf(draft),
+            changes: [{ before: easy, after: flat }],
+            kept: [],
+            empty: false,
+          }),
+        add,
+      }),
+    );
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+
+    const limits = await screen.findByRole("list", { name: "Limits" });
+    expect(limits).toHaveTextContent("Long run at most 75 min");
+    expect(
+      screen.getByRole("list", { name: "Session changes" }),
+    ).toHaveTextContent(
+      "Wed Dec 9 Easy with 6 strides 5.0 mi → Flat and even, for the niggle 5.0 mi",
+    );
+    const severity = screen.getByLabelText("Severity: 3 of 10");
+    fireEvent.change(severity, { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("Severity: 5 of 10"), {
+      target: { value: "6" },
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("list", { name: "Limits" })).toHaveTextContent(
+        "No hard session",
+      );
+    });
+    fireEvent.change(screen.getByLabelText("Body part"), {
+      target: { value: "knee" },
+    });
+    fireEvent.click(screen.getByLabelText("Right"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    expect(drafts).toEqual([
+      {
+        bodyPart: "knee",
+        side: "right",
+        severity: 6,
+        startsOn: isoDate(NOW),
+      },
+    ]);
+  });
+
+  it("keeps a refused update in the alert and reads the preview again", async () => {
+    const sentence =
+      "The niggle would break volume match in week 3. Nothing changed.";
+    let reads = 0;
+    const { onSaved } = renderNiggle(
+      { niggle: LEFT_ACHILLES },
+      nigglesWith([], {
+        preview: (draft) => {
+          reads += 1;
+          expect(draft.editingId).toBe(4);
+          return Promise.resolve({
+            limits: linesOf(draft),
+            changes: [],
+            kept: [],
+            empty: true,
+          });
+        },
+        update: () => Promise.reject(new NiggleError(sentence)),
+      }),
+    );
+    expect(screen.queryByLabelText("Body part")).not.toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+
+    fireEvent.click(save);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("marks a niggle resolved after saying what that means", async () => {
+    const resolve = vi.fn(() =>
+      Promise.resolve({ ...LEFT_ACHILLES, resolvedOn: isoDate(NOW) }),
+    );
+    const { onSaved } = renderNiggle(
+      { niggle: LEFT_ACHILLES, resolve: true },
+      nigglesWith([], { resolve }),
+    );
+
+    expect(
+      screen.getByText(/New plan changes have no limit from this niggle/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mark resolved" }));
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    expect(resolve).toHaveBeenCalledWith(4);
   });
 });

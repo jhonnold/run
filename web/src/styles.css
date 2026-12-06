@@ -3390,3 +3390,16 @@ a.activity-name:hover {
   align-self: flex-start;
   margin-top: 4px;
 }
+
+/* Niggle entry: the sides in a row, and the limits as a plain list. */
+.niggle-sides {
+  display: flex;
+  gap: 16px;
+  border: 0;
+  padding: 0;
+}
+
+.niggle-limits {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
