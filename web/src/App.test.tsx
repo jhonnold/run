@@ -12445,8 +12445,12 @@ describe("Sick entry dialog", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(onSaved).not.toHaveBeenCalled();
-    // The preview reads again: Save waits for it, and the alert stays.
-    expect([reads, save.hasAttribute("disabled")]).toEqual([2, true]);
+    // The preview reads again, in an effect after the alert shows: Save waits for it, and the
+    // alert stays.
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+    expect(save).toBeDisabled();
     arrive();
     await waitFor(() => {
       expect(save).toBeEnabled();
