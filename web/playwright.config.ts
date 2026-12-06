@@ -130,6 +130,32 @@ function handServer() {
 // The health spec has its own server and database, seeded with 120 days of health signals.
 const HEALTH_PORT = 8138;
 
+// The workouts spec has its own server and database. Its fake Hevy gives today's first routine
+// as a finished Hevy workout, and only the Hevy workout read runs, every second. The spec adds a
+// Garmin strength activity to the database during the run, so its path is in the environment.
+const WORKOUTS_PORT = 8139;
+const WORKOUTS_HEVY_FILE = (process.env["RUN_E2E_WORKOUTS_HEVY_FILE"] ??= join(
+  mkdtempSync(join(tmpdir(), "run-e2e-workouts-")),
+  "hevy.json",
+));
+const WORKOUTS_DB = (process.env["RUN_E2E_WORKOUTS_DB"] ??= `sqlite:///${join(
+  mkdtempSync(join(tmpdir(), "run-e2e-workouts-")),
+  "run.db",
+)}`);
+
+function workoutsServer() {
+  return server(WORKOUTS_PORT, "fake", "seed_workouts.py", {
+    ...NO_ADJUST,
+    RUN_LINK_JOB: "0",
+    RUN_HEVY_SEND: "off",
+    RUN_HEVY_READ: "on",
+    RUN_HEVY_READ_SECONDS: "1",
+    RUN_HEVY_FAKE_WORKOUTS: "today",
+    RUN_HEVY_FAKE_FILE: WORKOUTS_HEVY_FILE,
+    RUN_DATABASE_URL: WORKOUTS_DB,
+  });
+}
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -152,6 +178,7 @@ export default defineConfig({
         "disrupt.spec.ts",
         "health.spec.ts",
         "sick.spec.ts",
+        "workouts.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -225,6 +252,11 @@ export default defineConfig({
       testMatch: "sick.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(SICK_PORT)}` },
     },
+    {
+      name: "workouts",
+      testMatch: "workouts.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(WORKOUTS_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -259,5 +291,6 @@ export default defineConfig({
       ...NO_ADJUST,
       RUN_HEVY_SEND: "off",
     }),
+    workoutsServer(),
   ],
 });

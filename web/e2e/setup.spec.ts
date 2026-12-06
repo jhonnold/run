@@ -122,6 +122,12 @@ test("the baseline chart agrees with the Activities page, and a correction stays
 }) => {
   const chart = page.getByRole("region", { name: "Weekly miles" });
   await page.goto("/activities");
+  // The page reads the activities again once the sync status loads, and names the chart once
+  // the units load. Read the chart only when the data and the fonts are in, so that no late
+  // render replaces it, and a failed read shows as its alert rather than as a timeout.
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(chart).toContainText("18");
   const weeks = (await chart.textContent()) ?? "";
 
