@@ -622,6 +622,45 @@ def test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold(
     assert [s.hevy_workout_id for s in _active(plans).lifts] == [None] * len(active.lifts)
 
 
+def test_a_hevy_link_by_hand_stores_its_links_and_removal_together_or_nothing(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    hevy = SqlHevyStore(migrated_engine)
+    hevy.save_key(StoredHevyKey("key-1", "u1"), AT)
+    start = datetime.combine(day(1, 0), time(18), tzinfo=UTC)
+    hevy.save_workouts([a_workout("w1", start, 40)], AT)
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT)
+    a, b = plan.lifts[:2]
+    done = SessionState.COMPLETED
+    linked = replace(a, state=done, hevy_workout_id="w1", hevy_manual_link=True)
+    assert plans.save_workout_change(plan.id, "w1", [], [linked], removed_at=None)
+    assert _active(plans).lifts[0] == linked
+
+    # The runner removes the link: the lift lets it go, and the workout is unplanned by hand.
+    assert plans.save_workout_change(plan.id, "w1", [], [a], removed_at=AT)
+    removed = _active(plans)
+    assert (removed.lifts[0], hevy.unplanned_workouts()) == (a, {"w1"})
+    # A refused change writes nothing: an unknown workout, or a plan that is not active.
+    relink = [replace(b, state=done, hevy_workout_id="w1", hevy_manual_link=True)]
+    assert not plans.save_workout_change(plan.id, "w9", [], relink, removed_at=None)
+    assert not plans.save_workout_change(plan.id + 99, "w1", [], relink, removed_at=None)
+    assert (_active(plans), hevy.unplanned_workouts()) == (removed, {"w1"})
+    # A read again of the workout keeps the removal, and a manual link through the next reads.
+    hevy.save_workouts([a_workout("w1", start, 40, updated_at=start + timedelta(hours=2))], AT)
+    assert hevy.unplanned_workouts() == {"w1"}
+    assert plans.save_workout_change(plan.id, "w1", [], relink, removed_at=None)
+    hevy.save_workouts([a_workout("w1", start, 45, updated_at=start + timedelta(hours=3))], AT)
+    assert hevy.unplanned_workouts() == frozenset()
+    assert _active(plans).lifts[1] == relink[0]
+    # A deleted workout takes no link by hand, and a removal read before its delete writes nothing.
+    hevy.save_workouts([DeletedWorkout("w1", None)], AT)
+    assert not plans.save_workout_change(plan.id, "w1", [], [linked], removed_at=None)
+    assert not plans.save_workout_change(plan.id, "w1", [], [b], removed_at=AT)
+    assert (_active(plans).lifts[:2], hevy.unplanned_workouts()) == ((a, relink[0]), frozenset())
+
+
 def test_save_links_raises_only_the_loads_of_planned_lifts_of_the_active_plan_never_lower(
     migrated_engine: Engine,
 ) -> None:

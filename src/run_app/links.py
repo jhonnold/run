@@ -17,7 +17,7 @@ A session with no activity and no hand mark is missed after its day, unless a da
 become skipped. A mobility session links to no activity: only a hand mark completes it.
 """
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import date
 from math import inf
@@ -41,7 +41,7 @@ from run_app.models import (
     SessionState,
 )
 from run_app.plan import week_of
-from run_app.workout_links import overlaps
+from run_app.workout_links import WorkoutMove, WorkoutPreview, overlaps
 
 PARTIAL_SHARE = 0.8
 """A run session is partial when its activity covers less than this share of the planned
@@ -237,12 +237,12 @@ def link_preview(
     before_lifts: Sequence[LiftingSession],
     after_runs: Sequence[RunSession],
     after_lifts: Sequence[LiftingSession],
-    activity: Activity,
+    activity: Activity | None,
 ) -> LinkPreview:
     """What a change of link does, from the sessions before and after it, in the same order.
 
     The sessions whose link, state or manual flag changes, by date. The activities whose session
-    changes: `activity` first, then the others by Garmin id.
+    changes: `activity` first, then the others by Garmin id. With None, all by Garmin id.
     """
     before: list[PlanSession] = [*before_runs, *before_lifts]
     after: list[PlanSession] = [*after_runs, *after_lifts]
@@ -256,17 +256,42 @@ def link_preview(
     )
     activities = {
         s.activity.garmin_id: s.activity for s in (*before, *after) if s.activity is not None
-    } | {activity.garmin_id: activity}
+    }
+    first = None if activity is None else activity.garmin_id
+    if activity is not None:
+        activities[activity.garmin_id] = activity
     was = _positions(before)
     now = _positions(after)
     moves = [
         ActivityMove(a, None if now.get(i) is None else after[now[i]])
-        for i, a in sorted(
-            activities.items(), key=lambda item: (item[0] != activity.garmin_id, item[0])
-        )
+        for i, a in sorted(activities.items(), key=lambda item: (item[0] != first, item[0]))
         if was.get(i) != now.get(i)
     ]
     return LinkPreview(tuple(moves), tuple(changes))
+
+
+def workout_preview(  # noqa: PLR0913 - the sessions before and after, as `link_preview`
+    before_runs: Sequence[RunSession],
+    before_lifts: Sequence[LiftingSession],
+    after_runs: Sequence[RunSession],
+    after_lifts: Sequence[LiftingSession],
+    workout: HevyWorkout,
+    *,
+    workouts: Mapping[str, HevyWorkout],
+) -> WorkoutPreview:
+    """What a change of the link of `workout` does, as `link_preview`. The Hevy workouts whose
+    lift changes: `workout` first, then the others by Hevy id. `workouts` are the known ones."""
+    garmin = link_preview(before_runs, before_lifts, after_runs, after_lifts, None)
+    was = {s.hevy_workout_id: i for i, s in enumerate(before_lifts) if s.hevy_workout_id}
+    now = {s.hevy_workout_id: i for i, s in enumerate(after_lifts) if s.hevy_workout_id}
+    known = {**workouts, workout.id: workout}
+    ids = sorted({*was, *now, workout.id}, key=lambda i: (i != workout.id, i))
+    moves = tuple(
+        WorkoutMove(known[i], None if (at := now.get(i)) is None else after_lifts[at])
+        for i in ids
+        if i in known and was.get(i) != now.get(i)
+    )
+    return WorkoutPreview(moves, garmin.activities, garmin.sessions)
 
 
 def link_key(s: PlanSession) -> tuple[int | None, SessionState, bool, str | None, bool]:

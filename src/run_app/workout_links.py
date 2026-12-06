@@ -22,13 +22,44 @@ zone, or `tz` when given.
 """
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
 
 from run_app.hevy import HevyWorkout, RoutineSlot, slots
 from run_app.lifting import minutes
-from run_app.models import Activity, ActivityType, LiftingSession
+from run_app.models import Activity, ActivityMove, ActivityType, LiftingSession, SessionChange
 from run_app.plan import week_of
+
+
+@dataclass(frozen=True)
+class WorkoutChoices:
+    """The lifting sessions that a Hevy workout may link to: those of its plan week, by date.
+    `current` is the lift that it links to now, and `titles` the title of each Hevy workout by
+    its id."""
+
+    week_starts_on: date
+    lifts: tuple[LiftingSession, ...]
+    current: LiftingSession | None
+    titles: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class WorkoutMove:
+    """A Hevy workout whose lifting session a change of link changes. None: it becomes
+    unplanned."""
+
+    workout: HevyWorkout
+    session: LiftingSession | None
+
+
+@dataclass(frozen=True)
+class WorkoutPreview:
+    """What a change of the link of a Hevy workout does: the Hevy workouts and the Garmin
+    activities whose session changes, then the sessions whose link or state changes."""
+
+    workouts: tuple[WorkoutMove, ...]
+    activities: tuple[ActivityMove, ...]
+    sessions: tuple[SessionChange, ...]
 
 
 def local_date(workout: HevyWorkout, tz: tzinfo | None = None) -> date:
@@ -130,3 +161,30 @@ def overlaps(
             found[i] = activity
             used.add(activity.garmin_id)
     return found
+
+
+def choose_workout(
+    lifts: Sequence[LiftingSession],
+    workout_id: str,
+    session_id: int | None,
+    unplanned: Collection[str],
+) -> tuple[tuple[LiftingSession, ...], frozenset[str]]:
+    """Apply the runner's choice for the Hevy workout: a manual link to the lift with the id, or
+    with None no lift. The lift that held the workout lets it go. A workout that the chosen lift
+    held goes back to the automatic link.
+
+    Give the lifts, and the unplanned workouts, that `link_workouts` then links again.
+    """
+
+    def chosen(lift: LiftingSession) -> LiftingSession:
+        if session_id is not None and lift.id == session_id:
+            return replace(lift, hevy_workout_id=workout_id, hevy_manual_link=True)
+        if lift.hevy_workout_id == workout_id:
+            return replace(lift, hevy_workout_id=None, hevy_manual_link=False)
+        return lift
+
+    ids = frozenset(unplanned)
+    return (
+        tuple(chosen(lift) for lift in lifts),
+        ids | {workout_id} if session_id is None else ids - {workout_id},
+    )

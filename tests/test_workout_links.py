@@ -5,7 +5,7 @@ from itertools import permutations
 from zoneinfo import ZoneInfo
 
 from run_app.hevy import HevyWorkout, RoutineSlot
-from run_app.links import link_key, link_sessions
+from run_app.links import link_key, link_sessions, workout_preview
 from run_app.models import (
     Activity,
     ExerciseKey,
@@ -14,7 +14,7 @@ from run_app.models import (
     LiftingSession,
     SessionState,
 )
-from run_app.workout_links import link_workouts, local_date
+from run_app.workout_links import choose_workout, link_workouts, local_date
 from tests.fakes import a_strength, a_workout
 from tests.plans import STARTS_ON, day
 
@@ -259,3 +259,35 @@ def test_a_hevy_workout_follows_a_manual_garmin_link_of_its_time_and_a_removed_o
         "short": ("w1", None),
         "long": (None, None),
     }
+
+
+def test_a_choice_by_hand_links_the_workout_manually_and_a_removal_unplans_it() -> None:
+    """The chosen lift lets its own workout go back to the automatic link."""
+    tue = replace(lifting(TUE, 4, session_id=1), hevy_workout_id="w1")
+    fri = replace(lifting(FRI, 4, session_id=2), hevy_workout_id="w2")
+
+    moved, unplanned = choose_workout((tue, fri), "w1", 2, {"w1", "w9"})
+    removed, gone = choose_workout(moved, "w1", None, unplanned)
+
+    assert [(s.hevy_workout_id, s.hevy_manual_link) for s in moved] == [
+        (None, False),
+        ("w1", True),
+    ]
+    assert unplanned == {"w9"}
+    assert [(s.hevy_workout_id, s.hevy_manual_link) for s in removed] == [(None, False)] * 2
+    assert gone == {"w1", "w9"}
+
+
+def test_the_preview_of_a_hevy_link_lists_the_chosen_workout_first_then_the_lifts() -> None:
+    w1, w2 = done("w1", TUE, 40), done("w2", FRI, 40)
+    done_state = SessionState.COMPLETED
+    tue = replace(lifting(TUE, 4, session_id=1), hevy_workout_id="w1", state=done_state)
+    fri = replace(lifting(FRI, 4, session_id=2), hevy_workout_id="w2", state=done_state)
+    after = (replace(tue, hevy_workout_id="w2"), replace(fri, hevy_workout_id="w1"))
+
+    preview = workout_preview((), (tue, fri), (), after, w2, workouts={"w1": w1})
+    same = workout_preview((), (tue, fri), (), (tue, fri), w1, workouts={"w2": w2})
+
+    assert [(m.workout, m.session) for m in preview.workouts] == [(w2, after[0]), (w1, after[1])]
+    assert [(c.before, c.after) for c in preview.sessions] == [(tue, after[0]), (fri, after[1])]
+    assert (same.workouts, same.activities, same.sessions) == ((), (), ())

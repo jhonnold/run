@@ -614,6 +614,8 @@ class FakePlanStore:
         self.rebuilds: list[tuple[int, int, datetime]] = []
         self.saved_links: list[tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]] = []
         self.unplanned: dict[int, datetime] = {}
+        self.unplanned_workouts: dict[str, datetime] = {}
+        """The Hevy workouts whose link the runner removed, with the time."""
         self.events: dict[int, Event] = {}
         """The goal event of each recovery block, by its plan id."""
         self.event_activities: dict[int, int] = {}
@@ -778,6 +780,27 @@ class FakePlanStore:
             self.unplanned.pop(garmin_id, None)
         else:
             self.unplanned.setdefault(garmin_id, removed_at)
+        return True
+
+    def save_workout_change(
+        self,
+        plan_id: int,
+        workout_id: str,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        *,
+        removed_at: datetime | None,
+    ) -> bool:
+        """Like the database, apart from the check of the stored workout: nothing changes, and
+        False, unless the plan is active. `unplanned_workouts` holds the removals."""
+        plan = self.get(plan_id)
+        if plan is None or plan.state is not PlanState.ACTIVE:
+            return False
+        self.save_links(plan_id, runs, lifts)
+        if removed_at is None:
+            self.unplanned_workouts.pop(workout_id, None)
+        else:
+            self.unplanned_workouts.setdefault(workout_id, removed_at)
         return True
 
     def sessions_of(self, garmin_ids: Sequence[int]) -> dict[int, RunSession | LiftingSession]:
