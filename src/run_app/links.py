@@ -22,6 +22,7 @@ from dataclasses import replace
 from datetime import date
 from math import inf
 
+from run_app.hevy import HevyWorkout
 from run_app.lifting import minutes
 from run_app.models import (
     Activity,
@@ -40,6 +41,7 @@ from run_app.models import (
     SessionState,
 )
 from run_app.plan import week_of
+from run_app.workout_links import overlaps
 
 PARTIAL_SHARE = 0.8
 """A run session is partial when its activity covers less than this share of the planned
@@ -95,13 +97,16 @@ def link_sessions(  # noqa: PLR0913 - the excuse is a keyword of the recovery bl
     removed: Collection[int] = frozenset(),
     *,
     excused_through: date | None = None,
+    workouts: Sequence[HevyWorkout] = (),
 ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...]]:
     """Every session in its input order, with its linked activity, or None, and its state.
 
     The links come again from the start: a link or state that a session holds already does not
     count, apart from a manual link, a skipped state and a hand mark. A manual link keeps its
     activity, taken again from `activities` when it is there. The activities in `removed` take
-    no automatic link. A session up to `excused_through` is skipped, not missed.
+    no automatic link. A session up to `excused_through` is skipped, not missed. A strength
+    activity that overlaps the Hevy workout of a lift, among `workouts`, links to that lift
+    before the pairing by cost.
     """
     run_links = _links(
         runs,
@@ -116,6 +121,7 @@ def link_sessions(  # noqa: PLR0913 - the excuse is a keyword of the recovery bl
         removed,
         lambda a, s: abs(a.duration_s - minutes(s) * 60),
         lambda s: (-minutes(s), "", s.description),
+        first=lambda free, left: overlaps(free, left, workouts),
     )
     linked_runs = (_linked(s, run_links.get(i)) for i, s in enumerate(runs))
     linked_lifts = (_linked(s, lift_links.get(i)) for i, s in enumerate(lifts))
@@ -131,14 +137,17 @@ def _linked[S: RunSession | LiftingSession](s: S, link: tuple[Activity, bool] | 
     return replace(s, activity=link[0], manual_link=link[1])
 
 
-def _links[S: RunSession | LiftingSession](
+def _links[S: RunSession | LiftingSession](  # noqa: PLR0913 - `first` is the Hevy overlap
     sessions: Sequence[S],
     activities: Sequence[Activity],
     removed: Collection[int],
     cost: Callable[[Activity, S], float],
     content: Callable[[S], tuple[float, str, str]],
+    *,
+    first: Callable[[list[S], list[Activity]], dict[int, Activity]] | None = None,
 ) -> dict[int, tuple[Activity, bool]]:
-    """The activity of each linked session, and whether the link is manual, by its position."""
+    """The activity of each linked session, and whether the link is manual, by its position.
+    `first` pairs some of the free sessions and activities before the pairing by cost."""
     by_id = {a.garmin_id: a for a in activities}
     manual = {
         i: by_id.get(s.activity.garmin_id, s.activity)
@@ -146,16 +155,23 @@ def _links[S: RunSession | LiftingSession](
         if s.manual_link and s.activity is not None
     }
     taken = {a.garmin_id for a in manual.values()}
-    free = [i for i in range(len(sessions)) if i not in manual]
+    left = [a for a in activities if a.garmin_id not in taken and a.garmin_id not in removed]
+    others = [i for i in range(len(sessions)) if i not in manual]
+    paired = {} if first is None else first([sessions[i] for i in others], left)
+    early = {others[j]: a for j, a in paired.items()}
+    used = {a.garmin_id for a in early.values()}
+    free = [i for i in others if i not in early]
     automatic = _assign(
         [sessions[i] for i in free],
-        [a for a in activities if a.garmin_id not in taken and a.garmin_id not in removed],
+        [a for a in left if a.garmin_id not in used],
         cost,
         content,
     )
-    return {i: (a, True) for i, a in manual.items()} | {
-        free[j]: (a, False) for j, a in automatic.items()
-    }
+    return (
+        {i: (a, True) for i, a in manual.items()}
+        | {i: (a, False) for i, a in early.items()}
+        | {free[j]: (a, False) for j, a in automatic.items()}
+    )
 
 
 def _assign[S: RunSession | LiftingSession](
