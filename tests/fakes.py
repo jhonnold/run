@@ -1,4 +1,5 @@
 import json
+import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -41,6 +42,7 @@ from run_app.hevy import (
     HevyWorkout,
     RoutineDraft,
     RoutineSlot,
+    event_at,
 )
 from run_app.models import (
     Activity,
@@ -299,17 +301,25 @@ class FakeRouteRecorder:
 
 class FakeLinker:
     """Count the calls, add "link" to the `order` list, if given, and raise the error on each
-    one, if given."""
+    one, if given. With a lock, note at each call whether the lock is held."""
 
-    def __init__(self, error: Exception | None = None, order: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        error: Exception | None = None,
+        order: list[str] | None = None,
+        lock: threading.Lock | None = None,
+    ) -> None:
         self.calls = 0
         self.error = error
         self.order = order
+        self.lock = lock
+        self.held: list[bool] = []
 
     def link(self) -> None:
         self.calls += 1
         if self.order is not None:
             self.order.append("link")
+        self.held.append(self.lock is not None and self.lock.locked())
         if self.error is not None:
             raise self.error
 
@@ -1919,9 +1929,10 @@ class FakeHevyClient:
         self, api_key: str, since: datetime, page: int
     ) -> tuple[list[HevyWorkout | DeletedWorkout], int]:
         self._call("workout_events", api_key, since, page)
-        size = self.events_per_page or max(len(self.known_events), 1)
-        pages = max(-(-len(self.known_events) // size), 1)
-        return self.known_events[(page - 1) * size : page * size], pages
+        known = [e for e in self.known_events if (at := event_at(e)) is None or at >= since]
+        size = self.events_per_page or max(len(known), 1)
+        pages = max(-(-len(known) // size), 1)
+        return known[(page - 1) * size : page * size], pages
 
 
 class FakeHevyWorkouts:
