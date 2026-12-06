@@ -12,7 +12,7 @@ from run_app.errors import (
     SessionNotFoundError,
 )
 from run_app.guardrails import check
-from run_app.hevy import DoneExercise, DoneSet, HevyTemplate, RoutineSlot
+from run_app.hevy import DoneExercise, DoneSet, HevyTemplate, HevyWorkout, RoutineSlot
 from run_app.links import (
     choose_link,
     link_preview,
@@ -22,7 +22,9 @@ from run_app.links import (
     unplanned,
 )
 from run_app.managers.links import LinkManager
+from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityMove,
@@ -56,13 +58,17 @@ from run_app.niggles import niggled
 from run_app.plan import ZONE_OF
 from run_app.recovery import recovery_block
 from run_app.workout_links import WorkoutChoices
+from run_app.workouts import compare
 from tests.fakes import (
     FakeActivityLookup,
     FakeDisruptions,
     FakeHevyWorkouts,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeReplacedMeanwhilePlanStore,
+    FakeResultStore,
+    FakeSettingsStore,
     a_run,
     a_strength,
     a_workout,
@@ -78,6 +84,7 @@ from tests.plans import (
     design_plan,
     run,
 )
+from tests.test_disruptions import HALF_RESULT
 
 TODAY = day(1, 3)
 """Thursday of week 1."""
@@ -622,6 +629,54 @@ def test_a_removed_hevy_link_stays_removed_until_the_runner_links_it_again() -> 
     assert (plans.unplanned_workouts, _hevy_lifts(plans)[0]) == ({}, ("w0", DONE, True))
 
 
+@pytest.mark.parametrize("by", ["hand", "job"])
+def test_a_lift_planned_again_inside_an_open_niggle_comes_back_without_its_banned_exercises(
+    by: str,
+) -> None:
+    """Friday's routine, done on Monday, completes Friday's lift. When the workout's link is
+    removed by hand, or the workout is deleted in Hevy, the lift is planned again without the
+    exercises that the open Achilles niggle bans."""
+    plans = _store()
+    hevy = FakeHevyWorkouts(a_workout("w1", datetime.combine(MON, time(18), UTC), 40, "r1"))
+    hevy.slots = {"r1": RoutineSlot(day(1, 4), 0)}
+    hevy.unplanned = plans.unplanned_workouts.keys()
+    achilles = Niggle(MON, BodyPart.ACHILLES, Side.LEFT, 3, 1)
+    manager = LinkManager(
+        plans,
+        FakeActivityLookup(),
+        today=lambda: TODAY,
+        now=lambda: MARK.at,
+        workouts=hevy,
+        tz=UTC,
+        niggles=HardInputs(FakeDisruptions(), lambda: TODAY, FakeNiggles(achilles)),
+        zones=PaceZoneManager(
+            FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: TODAY, lambda: MARK.at
+        ),
+        settings=SettingsManager(FakeSettingsStore()),
+    )
+    manager.link()
+    assert _hevy_lifts(plans)[1] == ("w1", DONE, False)
+
+    if by == "hand":
+        manager.change_workout("w1", None)
+    else:
+        hevy.known = []
+        manager.link()
+
+    plan = plans.get(1)
+    assert plan is not None
+    friday = plan.lifts[1]
+    assert (friday.state, friday.hevy_workout_id) == (PLANNED, None)
+    assert [e.exercise for e in friday.exercises] == [
+        ExerciseKey.SIDE_PLANK,
+        ExerciseKey.DUMBBELL_ROW,
+    ]
+    assert {e.exercise for e in friday.ruled_out} == {
+        ExerciseKey.REVERSE_LUNGE,
+        ExerciseKey.SINGLE_LEG_CALF_RAISE,
+    }
+
+
 def _sick_monday(
     plans: FakePlanStore, workout_on: date, *activities: Activity
 ) -> tuple[LinkManager, FakeHevyWorkouts]:
@@ -1151,6 +1206,49 @@ def test_the_load_rule_raises_no_exercise_that_an_open_niggle_rules_out() -> Non
     linked = plans.get(1)
     assert linked is not None
     assert linked.lifts[-2:] == (replace(thinned, exercises=(rdl, *half[2:])), skipped)
+
+
+def _friday_with_a_lunge(plans: FakePlanStore) -> tuple[LiftingSession, HevyWorkout]:
+    """Friday's lift as an open Achilles niggle left it, and its routine's workout, done on
+    Monday with the reverse lunge that the niggle bans."""
+    plan = plans.get(1)
+    assert plan is not None
+    friday = _niggled_lift(plan.lifts[1], BodyPart.ACHILLES)
+    plans.plans[0] = replace(plan, lifts=(plan.lifts[0], friday, *plan.lifts[2:]))
+    lunge = plan.lifts[1].exercises[0]
+    assert friday.ruled_out[0] == lunge
+    start = datetime.combine(MON, time(18), UTC)
+    return friday, replace(a_workout("w1", start, 40, "r1"), exercises=(_done_in_full(lunge),))
+
+
+def test_a_hevy_workout_with_an_exercise_that_an_open_niggle_bans_still_completes_its_lift() -> (
+    None
+):
+    """The runner did the reverse lunge anyway: the link pass checks no guardrail."""
+    plans = _store()
+    _, workout = _friday_with_a_lunge(plans)
+    hevy = FakeHevyWorkouts(workout)
+    hevy.slots = {"r1": RoutineSlot(day(1, 4), 0)}
+
+    LinkManager(
+        plans, FakeActivityLookup(), today=lambda: TODAY, now=lambda: MARK.at, workouts=hevy, tz=UTC
+    ).link()
+
+    assert _hevy_lifts(plans)[1] == ("w1", DONE, False)
+
+
+def test_a_lift_thinned_by_a_niggle_compares_with_its_thinned_plan() -> None:
+    """The exercises that the niggle took out are not missing, and a banned exercise done
+    anyway is not in the plan."""
+    friday, workout = _friday_with_a_lunge(_store())
+    lunge = friday.ruled_out[0].exercise
+
+    results = compare(friday, workout, _templates(FakeHevyWorkouts(), lunge))
+
+    assert [(r.exercise, r.outcome) for r in results] == [
+        *((e.exercise, "not_done") for e in friday.exercises),
+        (lunge, "not_planned"),
+    ]
 
 
 def _proposal(plan: Plan) -> Proposal:

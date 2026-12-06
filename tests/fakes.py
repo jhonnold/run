@@ -710,7 +710,7 @@ class FakePlanStore:
         self.plans[self.plans.index(plan)] = replace(plan, lifts=lifts)
         return saved
 
-    def save_links(
+    def save_links(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         runs: Sequence[RunSession],
@@ -718,6 +718,7 @@ class FakePlanStore:
         mobility: Sequence[MobilitySession] = (),
         *,
         loads: Sequence[LiftingSession] = (),
+        ruled: Sequence[AdjustedSession] = (),
     ) -> None:
         """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
 
@@ -725,10 +726,22 @@ class FakePlanStore:
         the weeks that it copied. It does not re-check the Hevy workouts that the lifts link to,
         as the database's `_workouts_hold` does: that check is tested on SQL only, in
         `test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold`."""
+        self._save_links(plan_id, runs, lifts, mobility, loads=loads, ruled=ruled)
+
+    def _save_links(  # noqa: PLR0913 - as save_links
+        self,
+        plan_id: int,
+        runs: Sequence[RunSession],
+        lifts: Sequence[LiftingSession],
+        mobility: Sequence[MobilitySession] = (),
+        *,
+        loads: Sequence[LiftingSession] = (),
+        ruled: Sequence[AdjustedSession] = (),
+    ) -> bool:
+        """`save_links`; False, and nothing written, when a rule change's session changed."""
         plan = self.get(plan_id)
         if plan is None or plan.state is not PlanState.ACTIVE:
-            return
-        self.saved_links.append((tuple(runs), tuple(lifts)))
+            return False
         new = {s.id: s for s in (*runs, *lifts) if s.id is not None}
 
         def linked[S: RunSession | LiftingSession](old: S) -> S:
@@ -758,17 +771,29 @@ class FakePlanStore:
                 exercises=tuple(map(_raised, old.exercises, (*new, *old.exercises[len(new) :]))),
             )
 
+        after = {c.after.id: c for c in ruled if c.after is not None}
+
+        def rule[S: RunSession | LiftingSession](old: S) -> S:
+            return _rule_write(old, after.get(old.id))
+
+        try:
+            sessions = tuple(rule(linked(s)) for s in plan.sessions)
+            new_lifts = tuple(loaded(rule(linked(lift))) for lift in plan.lifts)
+        except PlanChangedError:
+            return False
+        self.saved_links.append((tuple(runs), tuple(lifts)))
         self.plans[self.plans.index(plan)] = replace(
             plan,
-            sessions=tuple(linked(s) for s in plan.sessions),
-            lifts=tuple(loaded(linked(lift)) for lift in plan.lifts),
+            sessions=sessions,
+            lifts=new_lifts,
             mobility=tuple(_mobility_state(m, mobility) for m in plan.mobility),
         )
+        return True
 
     def unplanned_by_hand(self) -> frozenset[int]:
         return frozenset(self.unplanned)
 
-    def save_change(
+    def save_change(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         garmin_id: int,
@@ -776,19 +801,19 @@ class FakePlanStore:
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
-        """Like the database: nothing changes, and False, unless the plan is active."""
-        plan = self.get(plan_id)
-        if plan is None or plan.state is not PlanState.ACTIVE:
+        """Like the database: nothing changes, and False, unless the plan is active and each
+        ruled session is as it was."""
+        if not self._save_links(plan_id, runs, lifts, ruled=ruled):
             return False
-        self.save_links(plan_id, runs, lifts)
         if removed_at is None:
             self.unplanned.pop(garmin_id, None)
         else:
             self.unplanned.setdefault(garmin_id, removed_at)
         return True
 
-    def save_workout_change(
+    def save_workout_change(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
         workout_id: str,
@@ -796,13 +821,13 @@ class FakePlanStore:
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
         """Like the database, apart from the check of the stored workout: nothing changes, and
-        False, unless the plan is active. `unplanned_workouts` holds the removals."""
-        plan = self.get(plan_id)
-        if plan is None or plan.state is not PlanState.ACTIVE:
+        False, unless the plan is active and each ruled session is as it was.
+        `unplanned_workouts` holds the removals."""
+        if not self._save_links(plan_id, runs, lifts, ruled=ruled):
             return False
-        self.save_links(plan_id, runs, lifts)
         if removed_at is None:
             self.unplanned_workouts.pop(workout_id, None)
         else:
@@ -1760,6 +1785,17 @@ class FakeNiggleStore:
         if stored.resolved_on is not None:
             raise InvalidNiggleError(RESOLVED)
         return stored
+
+
+def _rule_write[S: RunSession | LiftingSession](old: S, change: AdjustedSession | None) -> S:
+    """Like the database's `_write_ruled`: the session just linked must be the rule change's
+    before, with its state, else `PlanChangedError`."""
+    if change is None or change.before is None or not isinstance(change.after, type(old)):
+        return old
+    before = replace(change.before, state=change.after.state, manual_link=False)
+    if replace(old, manual_link=False) != before:
+        raise PlanChangedError
+    return change.after
 
 
 class FakeNiggles:

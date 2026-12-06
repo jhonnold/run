@@ -103,7 +103,7 @@ from run_app.models import (
     Weekday,
     WeightUnit,
 )
-from run_app.niggles import niggle_changes
+from run_app.niggles import niggle_changes, niggled
 from run_app.plan import ZONE_OF, merged, week_of
 from run_app.recovery import block_start, recovery_block
 from run_app.sick import ramp_changes, sick_changes
@@ -111,7 +111,9 @@ from run_app.weekly_review import RolledPlan, review_key, rolled
 from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentStore,
+    FakeDisruptions,
     FakeDisruptionStore,
+    FakeNiggles,
     FakeNiggleStore,
     FakePlanBuildStore,
     FakePlanStore,
@@ -2731,6 +2733,58 @@ def test_while_sick_the_link_skips_up_to_today_and_a_run_on_a_sick_day_completes
     # When the run loses its link, the sick day still excuses it: skipped, never missed.
     links.change(1, None)
     assert _active(plans).sessions[0].state is skipped
+
+
+@pytest.mark.parametrize("by", ["hand", "job"])
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_hard_run_planned_again_inside_an_open_niggle_comes_back_ruled(
+    migrated_engine: Engine, *, sql: bool, by: str
+) -> None:
+    """Today's threshold run, done, loses its link by hand or because the job no longer finds
+    the activity. In the same write, the open knee niggle at 7 makes it easy, as a build would.
+    A rule change whose session changed meanwhile writes nothing."""
+    fakes = FakePlanBuildStore()
+    builds = SqlPlanBuildStore(migrated_engine) if sql else fakes
+    plans = SqlPlanStore(migrated_engine) if sql else FakePlanStore(fakes)
+    today, activities = day(1, 2), SqlActivityStore(migrated_engine)
+    activities.upsert([_ran(1, today, 8000)])
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    plan = plans.approve(pending.id, AT, design_plan())
+    knee = Niggle(STARTS_ON, BodyPart.KNEE, Side.LEFT, 7, 1)
+    zones = PaceZoneManager(
+        FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: today, lambda: AT
+    )
+    settings = SettingsManager(FakeSettingsStore())
+
+    def links(found: SqlActivityStore | FakeActivityLookup) -> LinkManager:
+        niggles = HardInputs(FakeDisruptions(), lambda: today, FakeNiggles(knee))
+        return LinkManager(
+            plans,
+            found,
+            today=lambda: today,
+            now=lambda: AT,
+            niggles=niggles,
+            zones=zones,
+            settings=settings,
+        )
+
+    links(activities).link()
+    linked, threshold = _active(plans).sessions[1], plan.sessions[1]
+    assert (threshold.run_type, linked.activity is not None) == (RunType.THRESHOLD, True)
+    current = zones.current()
+    assert current is not None
+    ruled = niggled(threshold, (knee,), current, settings.units().distance)
+    assert ruled.run_type is RunType.EASY
+    stale = AdjustedSession(replace(threshold, distance_m=1.0), ruled)
+    assert not plans.save_change(plan.id, 1, [threshold], [], removed_at=AT, ruled=[stale])
+    assert _active(plans).sessions[1] == linked
+
+    if by == "hand":
+        links(activities).change(1, None)
+    else:
+        links(FakeActivityLookup()).link()
+
+    assert _active(plans).sessions[1] == ruled
 
 
 def test_an_edit_of_a_started_disruption_never_writes_its_past_days(

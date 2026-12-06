@@ -119,6 +119,7 @@ from run_app.models import (
     AdjustmentProposal,
     AdjustmentRequest,
     AdjustmentStatus,
+    BodyPart,
     BuildState,
     Disruption,
     DisruptionMode,
@@ -132,6 +133,7 @@ from run_app.models import (
     MajorRule,
     MobilitySession,
     MoveProblem,
+    Niggle,
     NoCheck,
     PaceZone,
     PaceZoneName,
@@ -151,6 +153,7 @@ from run_app.models import (
     SessionEdit,
     SessionMove,
     SessionState,
+    Side,
     SyncAttempt,
     Trigger,
     TriggerKind,
@@ -164,6 +167,7 @@ from tests.fakes import (
     FakeAdjustmentProposer,
     FakeAdjustmentStore,
     FakeHeartRateZoneStore,
+    FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
     FakeRacingAdjustmentStore,
@@ -1031,6 +1035,7 @@ class Adjust:
         self.before = list(self.plans.plans)
         self.store = store(self.plans)
         self.disruptions = FakeSickStore(self.plans, self.store)
+        self.niggles = FakeNiggles()
         self.reps = FakeRepSource(reps)
         self.builds, self.syncs = FakePlanBuildStore(), FakeSyncHistory()
         self.local_now = local_now
@@ -1056,7 +1061,7 @@ class Adjust:
             calls=self.store,
             local_now=lambda: self.local_now,
             now=lambda: now,
-            disruptions=HardInputs(self.disruptions, self._today),
+            disruptions=HardInputs(self.disruptions, self._today, self.niggles),
         )
 
     def _today(self) -> date:
@@ -4019,6 +4024,108 @@ def test_a_request_cannot_move_a_session_into_a_disruption() -> None:
 def test_a_disruption_saved_while_claude_answers_fails_the_adjustment() -> None:
     def saved_meanwhile() -> AdjustmentProposal:
         _with_range(adjust, replace(OFF_FRIDAY, starts_on=day(4, 0), ends_on=day(4, 0)))
+        return VALID
+
+    adjust = Adjust(saved_meanwhile)
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+    assert adjust.plans.plans == adjust.before
+
+
+ACHILLES_7 = Niggle(SEED_TODAY, BodyPart.ACHILLES, Side.LEFT, 7, 1)
+HARD_NIGGLE = (
+    "The run on 2026-12-25 is a hard session, which a niggle at 6 of 10 or more rules out."
+)
+"""Week 3's threshold run on Friday, a day that an open niggle at 7 rules."""
+THRESHOLD_AND_HOLD = AdjustmentProposal((SessionMove(2, FRI),), "-", (SessionEdit(3, 14_400),))
+
+
+def _niggled(adjust: Adjust) -> Adjust:
+    adjust.niggles.rows.append(ACHILLES_7)
+    return adjust
+
+
+def _niggle_details(row: Adjustment) -> set[str]:
+    return {f.detail for t in row.failures for f in t.failures if "niggle" in f.detail}
+
+
+def test_a_trigger_cannot_put_a_hard_session_on_a_day_that_an_open_niggle_rules() -> None:
+    free = Adjust(*[THRESHOLD_TO_FRIDAY] * 3)
+    free.manager.check()
+    adjust = _niggled(Adjust(*[THRESHOLD_TO_FRIDAY] * 3))
+
+    adjust.manager.check()
+
+    row = adjust.row()
+    assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, NO_VALID, 3)
+    assert _failed(row) - _failed(free.row()) == {Guardrail.DISRUPTIONS}
+    assert HARD_NIGGLE in _niggle_details(row)
+    assert adjust.plans.plans == adjust.before
+
+
+def test_approve_refuses_a_proposal_that_now_puts_a_hard_session_on_a_niggle_day() -> None:
+    adjust, row = _waiting(THRESHOLD_AND_HOLD)
+    _niggled(adjust)
+
+    with pytest.raises(ProposalNotAppliedError, match="breaks disruptions in week 3"):
+        adjust.manager.approve(row.id)
+
+    assert adjust.plans.plans == adjust.before
+
+
+def test_the_follow_up_of_a_reject_cannot_put_a_hard_session_on_a_niggle_day() -> None:
+    adjust, row = _waiting(HOLD, *[THRESHOLD_TO_FRIDAY] * 3)
+    _niggled(adjust)
+
+    follow_up = adjust.manager.reject(row.id, "Move the threshold run").follow_up_id
+    assert follow_up is not None
+    adjust.manager.propose_again(follow_up)
+
+    new = adjust.store.get(follow_up)
+    assert new is not None
+    assert (new.status, new.reason) == (AdjustmentStatus.FAILED, NO_VALID)
+    assert HARD_NIGGLE in _niggle_details(new)
+    assert adjust.plans.plans == adjust.before
+
+
+def test_an_undo_cannot_put_a_hard_session_back_on_a_niggle_day() -> None:
+    adjust, row = _approved(THRESHOLD_AND_HOLD)
+    _niggled(adjust)
+    approved = list(adjust.plans.plans)
+
+    with pytest.raises(UndoRefusedError, match="The undo would break disruptions in week 3"):
+        adjust.manager.undo(row.id)
+
+    assert adjust.plans.plans == approved
+
+
+def test_a_request_cannot_put_a_hard_session_on_a_niggle_day() -> None:
+    adjust = _niggled(Adjust(*[THRESHOLD_TO_FRIDAY] * 3))
+
+    row = _asked(adjust, SWAP)
+
+    assert (row.status, row.reason) == (AdjustmentStatus.FAILED, NO_VALID)
+    assert HARD_NIGGLE in _niggle_details(row)
+    assert adjust.plans.plans == adjust.before
+
+
+def test_a_move_by_hand_cannot_put_a_hard_session_on_a_niggle_day() -> None:
+    adjust = _niggled(Adjust())
+    plans, log = list(adjust.plans.plans), adjust.store.list()
+
+    with pytest.raises(HandMoveRefusedError) as refused:
+        adjust.manager.move(WEDNESDAY_3, day(3, 2), day(3, 4))
+
+    assert str(refused.value) == _breaks_disruptions(HARD_NIGGLE)
+    assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+
+
+def test_a_niggle_saved_while_claude_answers_fails_the_adjustment() -> None:
+    def saved_meanwhile() -> AdjustmentProposal:
+        _niggled(adjust)
         return VALID
 
     adjust = Adjust(saved_meanwhile)

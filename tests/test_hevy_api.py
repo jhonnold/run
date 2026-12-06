@@ -34,7 +34,14 @@ from run_app.hevy import (
 )
 from run_app.managers.hevy import HevyManager
 from run_app.managers.links import LinkManager
-from run_app.models import ExerciseKey, HandMark, LiftingSession, RunSession, SessionState
+from run_app.models import (
+    AdjustedSession,
+    ExerciseKey,
+    HandMark,
+    LiftingSession,
+    RunSession,
+    SessionState,
+)
 from tests.fakes import FakeHevyClient
 from tests.test_hevy_send import LIFTS, approved
 
@@ -391,7 +398,7 @@ def test_a_hevy_workout_is_linked_by_hand_to_a_lift_of_its_week_and_its_link_rem
 class _Refusing(SqlPlanStore):
     """A plan store whose save of a Hevy link change is refused, as after a change meanwhile."""
 
-    def save_workout_change(
+    def save_workout_change(  # noqa: PLR0913 - as the store's
         self,
         plan_id: int,
         workout_id: str,
@@ -399,8 +406,9 @@ class _Refusing(SqlPlanStore):
         lifts: Sequence[LiftingSession],
         *,
         removed_at: datetime | None,
+        ruled: Sequence[AdjustedSession] = (),
     ) -> bool:
-        del plan_id, workout_id, runs, lifts, removed_at
+        del plan_id, workout_id, runs, lifts, removed_at, ruled
         return False
 
 

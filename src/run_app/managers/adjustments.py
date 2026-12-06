@@ -73,6 +73,7 @@ from run_app.models import (
     GuardrailFailure,
     MajorRule,
     MoveProblem,
+    Niggle,
     NoCheck,
     PaceZones,
     Plan,
@@ -878,7 +879,7 @@ class AdjustmentManager:
         answer with no change is valid, and skips the adjustment after one call. A session in a
         disruption never moves or changes. The disruptions stay as at the start: a save during
         the calls fails the adjustment."""
-        disruptions = self._disruptions.disruptions()
+        disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         held = self._held(plan)
         movable = _allowed(movable_sessions(plan, today, trigger, held), disruptions, disruption)
         if not change_possible(movable, today):
@@ -929,7 +930,13 @@ class AdjustmentManager:
                         self._store.add_try(adjustment_id, ())
                         wait = disruption is not None
                         self._apply(
-                            adjustment_id, plan, after, answer.reason, disruptions, wait=wait
+                            adjustment_id,
+                            plan,
+                            after,
+                            answer.reason,
+                            disruptions,
+                            wait=wait,
+                            niggles=niggles,
                         )
                         return True
                 request = replace(request, previous=answer)
@@ -963,6 +970,7 @@ class AdjustmentManager:
             weekly_target_m=plan.weekly_target_m,
             detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions() if disruptions is None else disruptions,
+            niggles=self._disruptions.niggles(),
         )
 
     def _apply(  # noqa: PLR0913 - the result, the disruptions it saw, and whether it waits
@@ -974,12 +982,17 @@ class AdjustmentManager:
         disruptions: Sequence[Disruption],
         *,
         wait: bool = False,
+        niggles: Sequence[Niggle],
     ) -> None:
         """Apply a minor result at once. A major one waits for approval, and the plan stays, and
         so does any result with `wait`: a proposal near a disruption. A request cancelled during
         the call keeps its cancel: the answer is discarded. A disruption saved during the calls
-        fails the adjustment: the result did not see it."""
-        if self._disruptions.disruptions() != tuple(disruptions):
+        fails the adjustment: the result did not see it, and so does a niggle saved, updated or
+        resolved."""
+        if (self._disruptions.disruptions(), self._disruptions.niggles()) != (
+            tuple(disruptions),
+            tuple(niggles),
+        ):
             self._store.end_running(adjustment_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
             return
         kind = classify(plan, after)
