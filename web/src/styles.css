@@ -3364,6 +3364,24 @@ a.activity-name:hover {
   text-align: left;
 }
 
+.lift-result {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.lift-result--in_full {
+  color: var(--accent);
+}
+
+.lift-result--partial,
+.lift-result--not_done {
+  color: var(--warn);
+}
+
+.lift-result--not_planned {
+  color: #34d0e8;
+}
+
 .hevy-line a {
   color: inherit;
 }

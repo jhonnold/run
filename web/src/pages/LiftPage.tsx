@@ -8,10 +8,11 @@ import type {
   PlansClient,
   WeightUnit,
 } from "../api";
-import { formatDateClock, formatDay, formatLoad } from "../format";
+import { formatDateClock, formatDay } from "../format";
 import type { HevyClient, LiftReview } from "../hevyApi";
 import { useSettings } from "../settings";
 import { liftSummary } from "./LiftingCard";
+import { ResultTable, plannedText } from "./LiftResults";
 import { SessionChip } from "./SessionChip";
 
 type PageState =
@@ -23,18 +24,6 @@ const GONE = "This lifting session is not in the plan any more.";
 
 function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : "Unknown error.";
-}
-
-/** "3 × 10 @ 50 lb", "2 × 12" for body weight, "3 × 20 s" for a timed exercise. */
-function plannedText(
-  planned: { sets: number; reps: number; loadKg: number },
-  timed: boolean,
-  unit: WeightUnit,
-): string {
-  const reps = timed ? `${String(planned.reps)} s` : String(planned.reps);
-  const load =
-    planned.loadKg > 0 ? ` @ ${formatLoad(planned.loadKg, unit)}` : "";
-  return `${String(planned.sets)} × ${reps}${load}`;
 }
 
 function PlanTable({
@@ -115,7 +104,8 @@ interface LiftPageProps {
   hevy: HevyClient;
 }
 
-/** A lifting session of the active plan: what recorded it, and its planned exercises. */
+/** A lifting session of the active plan: what recorded it, and planned against done for each
+ * exercise. With no Hevy workout, the plan only. */
 export function LiftPage({ plans, hevy }: LiftPageProps): ReactElement {
   const { sessionId: param } = useParams();
   const sessionId = Number(param);
@@ -172,10 +162,16 @@ export function LiftPage({ plans, hevy }: LiftPageProps): ReactElement {
       <RecordedBy review={review} />
       <section aria-label="Planned against done" className="card card--flush">
         <div className="section-head">
-          <h2 className="label">Planned</h2>
+          <h2 className="label">
+            {review.workout === null ? "Planned" : "Planned → done in Hevy"}
+          </h2>
         </div>
         <div className="lift-page__scroll">
-          <PlanTable exercises={lift.exercises} unit={unit} />
+          {review.workout === null ? (
+            <PlanTable exercises={lift.exercises} unit={unit} />
+          ) : (
+            <ResultTable results={review.exercises} unit={unit} />
+          )}
         </div>
       </section>
     </>
