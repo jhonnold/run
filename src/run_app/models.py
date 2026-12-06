@@ -55,7 +55,9 @@ class WeeklyTemplate:
     """Your normal week: the run days, the long run day, the lifting days and the longest sessions.
 
     The long run may last up to `max_long_run_min`. Every other session may last up to
-    `max_session_min`.
+    `max_session_min`. The long run limits are the runner's overrides, for every plan: the most
+    share of its week that the long run may be, in place of the default, and the longest long run
+    in meters. None keeps the default share and sets no longest long run.
     """
 
     run_days: frozenset[Weekday]
@@ -63,6 +65,8 @@ class WeeklyTemplate:
     lifting_days: frozenset[Weekday]
     max_session_min: int
     max_long_run_min: int
+    long_run_share_max: float | None = None
+    long_run_max_m: float | None = None
 
 
 class GearKey(StrEnum):
@@ -992,6 +996,7 @@ class Guardrail(StrEnum):
     WEEKLY_INCREASE = "weekly_increase"
     START_VOLUME = "start_volume"
     LONG_RUN_SHARE = "long_run_share"
+    LONG_RUN_MAX = "long_run_max"
     HARD_DAYS = "hard_days"
     TUNE_UP = "tune_up"
     HEAVY_LEGS = "heavy_legs"

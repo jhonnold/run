@@ -493,8 +493,11 @@ Give one lifting session on each lifting day of those weeks, {_EXERCISE_LIST}
 The plan must pass every one of these rules:
 {_WEEKLY_INCREASE}
 - Start volume: week 1 is at least {_percent(START_VOLUME_MIN)} of the baseline weekly volume.
-- Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume. \
-The event week is exempt.
+- Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume, \
+or the runner's long run share when the weekly template gives one. The event week is exempt.
+- Longest long run: when the weekly template gives the runner's longest long run, no long run is \
+longer, and the long runs of the peak weeks build to it as the other rules allow. The event week \
+is exempt.
 {_HARD_DAYS}
 - Tune-up race: code places each one as a fixed session; give no session of your own on its day \
 and no hard run in the {TUNE_UP_EASY_DAYS} day before; count its distance in the week's volume.
@@ -542,7 +545,10 @@ The plan must pass every one of these rules:
 of the target. A week above its aim raises the aims after it, by at most \
 +{_percent(WEEKLY_INCREASE_MAX)} of that week, up to the target.
 {_WEEKLY_INCREASE}
-- Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume.
+- Long run share: the long run is at most {_percent(LONG_RUN_SHARE_MAX)} of its week's volume, \
+or the runner's long run share when the weekly template gives one.
+- Longest long run: when the weekly template gives the runner's longest long run, no long run is \
+longer.
 - Light quality: each week has exactly one hard session, a threshold run of at most \
 {_percent(LIGHT_QUALITY_SHARE_MAX)} of its week's volume.
 {_HARD_DAYS}
@@ -581,6 +587,15 @@ def _exercises(request: ProposalRequest) -> str:
     )
 
 
+def _limits(request: ProposalRequest) -> str:
+    """The runner's long run limits, after the weekly template's other values, or nothing."""
+    template = request.template
+    share, most = template.long_run_share_max, template.long_run_max_m
+    return ("" if share is None else f"; long run share at most {_percent(share)}") + (
+        "" if most is None else f"; longest long run {distance_text(most, request.unit)}"
+    )
+
+
 def _runner(request: ProposalRequest) -> str:
     """The runner's baseline, pace zones, weekly template, exercise list, gear and units."""
     unit, baseline, template = request.unit, request.baseline, request.template
@@ -595,7 +610,8 @@ easy pace {pace_text(baseline.easy_pace_s_per_km, unit)}.
 Pace zones: VDOT {request.zones.vdot:.1f}; {zones}. Code sets the paces.
 Weekly template: run days {_days(template.run_days)}; long run on \
 {template.long_run_day.capitalize()}; lifting days {_days(template.lifting_days)}; maximum \
-session {template.max_session_min} min; maximum long run {template.max_long_run_min} min.
+session {template.max_session_min} min; maximum long run {template.max_long_run_min} \
+min{_limits(request)}.
 Exercise list: {_exercises(request) or "none"}.
 Home gym gear: {", ".join(request.gear) or "none"}.
 Distances are in {"miles" if unit == DistanceUnit.MILES else "kilometers"}. Loads are in \

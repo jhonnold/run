@@ -316,7 +316,7 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
     assert "legs and core first, a small amount of upper body" in prompt
 
 
-def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
+def test_the_user_prompt_holds_the_event_baseline_template_and_long_run_limits() -> None:
     prompt = user_prompt(_request())
     with_races = user_prompt(replace(_request(), event=tune_up_context().event))
 
@@ -340,6 +340,11 @@ def test_the_user_prompt_holds_the_event_baseline_and_template() -> None:
         "own on the day of a tune-up race and no hard run in the 1 day before it."
     ) in with_races
     assert "Give the skeleton for weeks 1 to 16 and sessions for weeks 1 to 2 only." in prompt
+    assert "maximum long run 180 min." in prompt
+    limits = replace(_request().template, long_run_share_max=0.45, long_run_max_m=20 * MILE_M)
+    assert (
+        "maximum long run 180 min; long run share at most 45%; longest long run 20.0 mi."
+    ) in user_prompt(replace(_request(), template=limits))
 
 
 def test_a_replan_prompt_lists_the_kept_days_of_its_week() -> None:

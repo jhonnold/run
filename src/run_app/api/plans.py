@@ -7,7 +7,12 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from pydantic import BaseModel, Field
 
 from run_app import guardrail_limits, lifting
-from run_app.api.settings import WeeklyTemplateBody, template_body, weekly_template
+from run_app.api.settings import (
+    WeeklyTemplateBody,
+    settings_manager,
+    template_body,
+    weekly_template,
+)
 from run_app.errors import (
     BuildInProgressError,
     DatabaseUnavailableError,
@@ -21,6 +26,7 @@ from run_app.errors import (
     PlanPendingError,
 )
 from run_app.managers.plans import MAX_EVENT_NAME, PlanManager
+from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     BuildReason,
@@ -244,6 +250,9 @@ class GuardrailLimitsBody(BaseModel):
     start_volume_min: float
     """Week 1 of an event plan is at least this share of the baseline weekly volume."""
     long_run_share_max: float
+    """The runner's long run share, or the default."""
+    long_run_max_m: float | None
+    """The runner's longest long run in meters, or null for none."""
     max_hard_days_in_a_row: int
     tune_up_easy_days: int
     """No hard session falls on this many days before a tune-up race."""
@@ -634,12 +643,18 @@ def reject_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
 
 
 @router.get("/guardrails")
-def get_guardrails() -> GuardrailLimitsBody:
-    """The values of the guardrails, as the validator uses them."""
+def get_guardrails(
+    settings: Annotated[SettingsManager, Depends(settings_manager)],
+) -> GuardrailLimitsBody:
+    """The values of the guardrails, as the validator uses them, with the runner's long run
+    limits."""
+    with _http_errors():
+        template = settings.weekly_template()
     return GuardrailLimitsBody(
         weekly_increase_max=guardrail_limits.WEEKLY_INCREASE_MAX,
         start_volume_min=guardrail_limits.START_VOLUME_MIN,
-        long_run_share_max=guardrail_limits.LONG_RUN_SHARE_MAX,
+        long_run_share_max=guardrail_limits.long_run_share_max(template),
+        long_run_max_m=template.long_run_max_m,
         max_hard_days_in_a_row=guardrail_limits.MAX_HARD_DAYS_IN_A_ROW,
         tune_up_easy_days=guardrail_limits.TUNE_UP_EASY_DAYS,
         taper_weeks=[

@@ -2,7 +2,9 @@ import { useId } from "react";
 import type { ReactElement } from "react";
 
 import { WEEKDAYS } from "../api";
-import type { Weekday, WeeklyTemplate } from "../api";
+import type { DistanceUnit, Weekday, WeeklyTemplate } from "../api";
+import { metersPer } from "../format";
+import { useSettings } from "../settings";
 
 const DAY_NAMES: Record<Weekday, string> = {
   monday: "Monday",
@@ -15,7 +17,14 @@ const DAY_NAMES: Record<Weekday, string> = {
 };
 
 const SESSION_MINUTES = [30, 45, 60, 75, 90];
-const LONG_RUN_MINUTES = [90, 120, 150, 180, 210];
+const LONG_RUN_MINUTES = [90, 120, 150, 180, 210, 240];
+/** The long run shares the runner may pick in place of the default, from 25% to 50%. */
+const LONG_RUN_SHARES = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5];
+/** The longest long runs the runner may pick, in the distance unit. */
+const LONGEST_LONG_RUNS: Record<DistanceUnit, number[]> = {
+  mi: [10, 12, 14, 16, 18, 20, 22, 24],
+  km: [16, 20, 24, 28, 32, 35, 38],
+};
 
 /** Minutes as "45 min", "90 min", "2 h" or "2 h 30". */
 function formatMinutes(minutes: number): string {
@@ -37,12 +46,17 @@ interface WeeklyTemplateFieldsProps {
   onChange: (template: WeeklyTemplate) => void;
 }
 
-/** A card for each day with Run and Lift, then the long run day and the longest sessions. */
+/**
+ * A card for each day with Run and Lift, then the long run day, the longest sessions and the
+ * runner's long run limits.
+ */
 export function WeeklyTemplateFields({
   value,
   onChange,
 }: WeeklyTemplateFieldsProps): ReactElement {
   const id = useId();
+  const unit = useSettings().units.distance;
+  const per = metersPer(unit);
   return (
     <>
       <div className="week-days">
@@ -126,8 +140,83 @@ export function WeeklyTemplateFields({
             onChange({ ...value, maxLongRunMin });
           }}
         />
+        <ChoiceField
+          label="Long run share"
+          empty="Default (33%)"
+          choices={LONG_RUN_SHARES.map((share) => ({
+            value: share,
+            label: `up to ${String(Math.round(share * 100))}% of the week`,
+          }))}
+          value={value.longRunShareMax}
+          onChange={(longRunShareMax) => {
+            onChange({ ...value, longRunShareMax });
+          }}
+        />
+        <ChoiceField
+          label="Longest long run"
+          empty="No limit"
+          choices={LONGEST_LONG_RUNS[unit].map((distance) => ({
+            value: distance * per,
+            label: `${String(distance)} ${unit}`,
+          }))}
+          value={value.longRunMaxM}
+          onChange={(longRunMaxM) => {
+            onChange({ ...value, longRunMaxM });
+          }}
+        />
       </div>
     </>
+  );
+}
+
+interface ChoiceFieldProps {
+  label: string;
+  /** The text of the empty choice, null. */
+  empty: string;
+  choices: readonly { value: number; label: string }[];
+  value: number | null;
+  onChange: (value: number | null) => void;
+}
+
+/** A select of numbers, or none. A saved value that is not a choice shows as the nearest one. */
+function ChoiceField({
+  label,
+  empty,
+  choices,
+  value,
+  onChange,
+}: ChoiceFieldProps): ReactElement {
+  const id = useId();
+  const index =
+    value === null
+      ? -1
+      : choices.reduce(
+          (best, choice, at) =>
+            Math.abs(choice.value - value) <
+            Math.abs((choices[best]?.value ?? Infinity) - value)
+              ? at
+              : best,
+          0,
+        );
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <select
+        id={id}
+        className="input"
+        value={String(index)}
+        onChange={(event) => {
+          onChange(choices[Number(event.target.value)]?.value ?? null);
+        }}
+      >
+        <option value="-1">{empty}</option>
+        {choices.map((choice, at) => (
+          <option key={choice.label} value={String(at)}>
+            {choice.label}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 

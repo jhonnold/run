@@ -114,7 +114,11 @@ The relation between one activity and the session that it completes. An activity
 
 ## Weekly template
 
-Your normal week: the days that you run, the long run day, the lifting days, the maximum session length and the maximum long run length. The long run may last up to the maximum long run length. Every other session may last up to the maximum session length. A new weekly template replans the active plan.
+Your normal week: the days that you run, the long run day, the lifting days, the maximum session length, the maximum long run length and your long run limits. The long run may last up to the maximum long run length. Every other session may last up to the maximum session length. A new weekly template replans the active plan.
+
+## Long run limits
+
+Your own limits on the long run, in the weekly template, for every plan: the long run share, the most share of its week that the long run may be (one third unless you set 25% to 50%), and the longest long run, which plans build to and never pass. With none set, no longest long run applies. The event week is exempt from both.
 
 ## Disruption
 

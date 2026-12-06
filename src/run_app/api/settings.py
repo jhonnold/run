@@ -52,6 +52,10 @@ class WeeklyTemplateBody(BaseModel):
     lifting_days: list[Weekday]
     max_session_min: int = Field(ge=MIN_SESSION_MIN, le=MAX_SESSION_MIN)
     max_long_run_min: int = Field(ge=MIN_SESSION_MIN, le=MAX_SESSION_MIN)
+    long_run_share_max: float | None = None
+    """The runner's limit on the long run's share of its week; null keeps the default."""
+    long_run_max_m: float | None = None
+    """The runner's longest long run in meters; null sets none."""
 
 
 class GearBody(BaseModel):
@@ -172,6 +176,8 @@ def weekly_template(body: WeeklyTemplateBody) -> WeeklyTemplate:
         lifting_days=frozenset(body.lifting_days),
         max_session_min=body.max_session_min,
         max_long_run_min=body.max_long_run_min,
+        long_run_share_max=body.long_run_share_max,
+        long_run_max_m=body.long_run_max_m,
     )
 
 
@@ -182,6 +188,8 @@ def template_body(template: WeeklyTemplate) -> WeeklyTemplateBody:
         lifting_days=_days(template.lifting_days),
         max_session_min=template.max_session_min,
         max_long_run_min=template.max_long_run_min,
+        long_run_share_max=template.long_run_share_max,
+        long_run_max_m=template.long_run_max_m,
     )
 
 

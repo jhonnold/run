@@ -1,7 +1,7 @@
 """The values of the guardrails, and the limits of a disruption. The Plan page shows them and the
 prompt quotes them."""
 
-from run_app.models import BodyPart, ExerciseKey
+from run_app.models import BodyPart, ExerciseKey, WeeklyTemplate
 
 TOLERANCE = 0.005
 """Every limit allows this share more, so that the rounding of meters cannot tip a plan over."""
@@ -14,6 +14,12 @@ START_VOLUME_MIN = 0.75
 
 LONG_RUN_SHARE_MAX = 1 / 3
 """The long run may be at most this share of its week's volume. The event week is exempt."""
+
+LONG_RUN_SHARE_LIMITS = (0.25, 0.5)
+"""The lowest and highest long run share that the runner may set in place of the default."""
+
+LONG_RUN_MAX_LIMITS_M = (8_000.0, 42_195.0)
+"""The shortest and longest longest long run that the runner may set, in meters."""
 
 MAX_HARD_DAYS_IN_A_ROW = 1
 """Hard sessions may fall on this many consecutive days at most."""
@@ -179,6 +185,12 @@ def taper_weeks(distance_m: float) -> int:
         if distance_m <= most_m:
             return weeks
     return TAPER_WEEKS[-1][1]
+
+
+def long_run_share_max(template: WeeklyTemplate) -> float:
+    """The most share of its week that the long run may be: the runner's, or the default."""
+    share = template.long_run_share_max
+    return LONG_RUN_SHARE_MAX if share is None else share
 
 
 def within(value: float, limit: float) -> bool:

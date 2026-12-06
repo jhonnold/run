@@ -914,6 +914,10 @@ export interface WeeklyTemplate {
   liftingDays: Weekday[];
   maxSessionMin: number;
   maxLongRunMin: number;
+  /** The runner's long run share, in place of the default; null keeps the default. */
+  longRunShareMax: number | null;
+  /** The runner's longest long run in meters; null sets none. */
+  longRunMaxM: number | null;
 }
 
 /** An item of gear that the runner can select for the home gym. */
@@ -1040,7 +1044,11 @@ function parseWeeklyTemplate(body: unknown): WeeklyTemplate {
     "max_session_min" in body &&
     typeof body.max_session_min === "number" &&
     "max_long_run_min" in body &&
-    typeof body.max_long_run_min === "number"
+    typeof body.max_long_run_min === "number" &&
+    "long_run_share_max" in body &&
+    isNumberOrNull(body.long_run_share_max) &&
+    "long_run_max_m" in body &&
+    isNumberOrNull(body.long_run_max_m)
   ) {
     return {
       runDays: body.run_days,
@@ -1048,6 +1056,8 @@ function parseWeeklyTemplate(body: unknown): WeeklyTemplate {
       liftingDays: body.lifting_days,
       maxSessionMin: body.max_session_min,
       maxLongRunMin: body.max_long_run_min,
+      longRunShareMax: body.long_run_share_max,
+      longRunMaxM: body.long_run_max_m,
     };
   }
   throw new SettingsError(INVALID);
@@ -1253,6 +1263,8 @@ export const settingsClient: SettingsClient = {
           lifting_days: template.liftingDays,
           max_session_min: template.maxSessionMin,
           max_long_run_min: template.maxLongRunMin,
+          long_run_share_max: template.longRunShareMax,
+          long_run_max_m: template.longRunMaxM,
         }),
       ),
     ),
@@ -2444,7 +2456,10 @@ export interface TaperWeeks {
 /** The values of the guardrails. Shares are fractions: 0.1 is 10%. */
 export interface GuardrailLimits {
   weeklyIncreaseMax: number;
+  /** The runner's long run share, or the default. */
   longRunShareMax: number;
+  /** The runner's longest long run in meters, or null for none. */
+  longRunMaxM: number | null;
   maxHardDaysInARow: number;
   /** The days before a tune-up race with no hard session. */
   tuneUpEasyDays: number;
@@ -2873,6 +2888,8 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     typeof body.weekly_increase_max === "number" &&
     "long_run_share_max" in body &&
     typeof body.long_run_share_max === "number" &&
+    "long_run_max_m" in body &&
+    isNumberOrNull(body.long_run_max_m) &&
     "max_hard_days_in_a_row" in body &&
     typeof body.max_hard_days_in_a_row === "number" &&
     "tune_up_easy_days" in body &&
@@ -2911,6 +2928,7 @@ function parseGuardrailLimits(body: unknown): GuardrailLimits {
     return {
       weeklyIncreaseMax: body.weekly_increase_max,
       longRunShareMax: body.long_run_share_max,
+      longRunMaxM: body.long_run_max_m,
       maxHardDaysInARow: body.max_hard_days_in_a_row,
       tuneUpEasyDays: body.tune_up_easy_days,
       taperWeeks: body.taper_weeks.map(parseTaperWeeks),

@@ -64,9 +64,10 @@ def test_the_store_keeps_the_last_weekly_template(migrated_engine: Engine) -> No
             max_long_run_min=150,
         ),
     )
-    store.save_weekly_template(TEMPLATE)
+    limits = replace(TEMPLATE, long_run_share_max=0.45, long_run_max_m=32_000)
+    store.save_weekly_template(limits)
 
-    assert store.load_weekly_template() == TEMPLATE
+    assert store.load_weekly_template() == limits
 
 
 def test_the_store_keeps_the_last_home_gym(migrated_engine: Engine) -> None:
@@ -192,6 +193,11 @@ def test_an_approved_exercise_that_the_gear_no_longer_allows_stays_approved() ->
             replace(TEMPLATE, long_run_day=Weekday.MONDAY),
             "The long run day must be a run day.",
         ),
+        (replace(TEMPLATE, long_run_share_max=0.6), "Pick a long run share from 25% to 50%."),
+        (
+            replace(TEMPLATE, long_run_max_m=50_000),
+            "Pick a longest long run from 5 to 26.2 mi.",
+        ),
     ],
 )
 def test_a_weekly_template_that_breaks_a_rule_is_not_saved(
@@ -222,6 +228,8 @@ def test_the_api_gives_the_defaults_before_the_first_save(client: TestClient) ->
         "lifting_days": ["tuesday", "thursday"],
         "max_session_min": 60,
         "max_long_run_min": 150,
+        "long_run_share_max": None,
+        "long_run_max_m": None,
     }
     assert client.get("/api/settings/recovery-length").json() == {"length": "by_distance"}
 

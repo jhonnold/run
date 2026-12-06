@@ -623,6 +623,31 @@ def test_a_downgrade_to_0029_drops_the_build_reason_and_keeps_the_builds(
     engine.dispose()
 
 
+def test_a_downgrade_to_0030_drops_the_long_run_limits_and_keeps_the_template(
+    database_path: Path,
+) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(
+        engine,
+        "0031",
+        """
+        INSERT INTO weekly_template VALUES (1, '["sunday"]', 'sunday', '[]', 60, 240, 0.5,
+            32186.88);
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0030")
+        minutes = connection.execute(text("SELECT max_long_run_min FROM weekly_template")).all()
+
+    assert minutes == [(240,)]
+    columns = {c["name"] for c in inspect(engine).get_columns("weekly_template")}
+    assert {"long_run_share_max", "long_run_max_m"}.isdisjoint(columns)
+    engine.dispose()
+
+
 def test_a_downgrade_to_0028_drops_the_niggles_and_keeps_the_rows(database_path: Path) -> None:
     engine = create_db_engine(f"sqlite:///{database_path}")
     _upgrade(engine, "0011", _PLAN_0011)

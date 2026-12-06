@@ -914,6 +914,8 @@ describe("the settings client", () => {
     lifting_days: [],
     max_session_min: 45,
     max_long_run_min: 120,
+    long_run_share_max: 0.45,
+    long_run_max_m: 32_186.88,
   };
   const template: WeeklyTemplate = {
     runDays: ["tuesday", "sunday"],
@@ -921,6 +923,8 @@ describe("the settings client", () => {
     liftingDays: [],
     maxSessionMin: 45,
     maxLongRunMin: 120,
+    longRunShareMax: 0.45,
+    longRunMaxM: 32_186.88,
   };
 
   it("reads the units", async () => {
@@ -2452,7 +2456,8 @@ describe("the plans client", () => {
       Promise.resolve(
         Response.json({
           weekly_increase_max: 0.1,
-          long_run_share_max: 1 / 3,
+          long_run_share_max: 0.45,
+          long_run_max_m: 32_186.88,
           max_hard_days_in_a_row: 1,
           tune_up_easy_days: 1,
           taper_weeks: [{ max_distance_m: 10_000, weeks: 2 }],
@@ -2476,7 +2481,8 @@ describe("the plans client", () => {
 
     await expect(plansClient.guardrails()).resolves.toEqual({
       weeklyIncreaseMax: 0.1,
-      longRunShareMax: 1 / 3,
+      longRunShareMax: 0.45,
+      longRunMaxM: 32_186.88,
       maxHardDaysInARow: 1,
       tuneUpEasyDays: 1,
       taperWeeks: [{ maxDistanceM: 10_000, weeks: 2 }],

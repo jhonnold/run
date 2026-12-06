@@ -13,7 +13,6 @@ from run_app.guardrail_limits import (
     LIFTING_DROP_MAX,
     LIGHT_QUALITY_SHARE_MAX,
     LONG_RUN_MATCH,
-    LONG_RUN_SHARE_MAX,
     MAINTENANCE_LIFTS,
     MAX_HARD_DAYS_IN_A_ROW,
     MINUTES_PER_SET,
@@ -25,6 +24,7 @@ from run_app.guardrail_limits import (
     VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
+    long_run_share_max,
     taper_weeks,
     weekly_aims,
     within,
@@ -124,18 +124,51 @@ def _event_week(context: GuardrailContext) -> int | None:
 
 def _long_run_share(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     event_week = _event_week(context)
+    share = long_run_share_max(context.template)
     return [
         GuardrailFailure(
             Guardrail.LONG_RUN_SHARE,
             f"The long run of week {week.number} is {_percent(week.long_run_m / week.volume_m)} "
-            f"of the week (max {_percent(LONG_RUN_SHARE_MAX)}).",
+            f"of the week (max {_percent(share)}).",
             week.number,
         )
         for week in proposal.weeks
         if week.number != event_week
         and week.volume_m > 0
-        and not within(week.long_run_m, week.volume_m * LONG_RUN_SHARE_MAX)
+        and not within(week.long_run_m, week.volume_m * share)
     ]
+
+
+def _long_run_max(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """No long run is longer than the runner's longest long run, when the runner set one. The
+    event week is exempt: its long run is the event."""
+    most = context.template.long_run_max_m
+    if most is None:
+        return []
+    event_week = _event_week(context)
+    failures = [
+        GuardrailFailure(
+            Guardrail.LONG_RUN_MAX,
+            f"The long run of week {week.number} is {_percent(week.long_run_m / most)} of your "
+            "longest long run.",
+            week.number,
+        )
+        for week in proposal.weeks
+        if week.number != event_week and not within(week.long_run_m, most)
+    ]
+    failures.extend(
+        GuardrailFailure(
+            Guardrail.LONG_RUN_MAX,
+            f"The long run on {session.on} is {_percent(session.distance_m / most)} of your "
+            "longest long run.",
+            week_of(context.starts_on, session.on),
+        )
+        for session in proposal.sessions
+        if session.run_type is RunType.LONG
+        and _open(session.on, context)
+        and not within(session.distance_m, most)
+    )
+    return failures
 
 
 def _hard_days(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -856,6 +889,7 @@ def _no_failures(_: Proposal, __: GuardrailContext) -> list[GuardrailFailure]:
 GUARDRAILS: dict[Guardrail, Rule] = {
     Guardrail.WEEKLY_INCREASE: _weekly_increase,
     Guardrail.LONG_RUN_SHARE: _long_run_share,
+    Guardrail.LONG_RUN_MAX: _long_run_max,
     Guardrail.HARD_DAYS: _hard_days,
     Guardrail.HEAVY_LEGS: _heavy_legs,
     Guardrail.DISRUPTIONS: _disruptions,
