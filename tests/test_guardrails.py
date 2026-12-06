@@ -1259,6 +1259,20 @@ def test_a_capped_run_gives_back_only_what_its_cap_took(minutes: int) -> None:
     assert Guardrail.VOLUME_MATCH in {f.guardrail for f in check(capped, lower)}
 
 
+def test_a_lift_that_a_disruption_skipped_is_never_one_that_the_niggle_emptied() -> None:
+    # The knee niggle rules out each exercise of Tuesday's lift, but the day off skipped it: the
+    # week still needs its Thursday lift.
+    off = Disruption(day(2, 1), day(2, 1), DisruptionMode.OFF)
+    knee = Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3)
+    out = tuple(LiftExercise(k, 5, 8, 0) for k in (ExerciseKey.GOBLET_SQUAT, ExerciseKey.STEP_UP))
+    plan = _lifts(maintenance_plan(), day(2, 1), exercises=out)
+    ruled, limited = _niggled(plan, replace(maintenance_context(), disruptions=(off,)), knee)
+    assert check(ruled, limited) == []
+
+    no_thursday = _lifts(ruled, day(2, 3), state=SessionState.SKIPPED)
+    assert {f.guardrail for f in check(no_thursday, limited)} == {Guardrail.LIFTING_SESSIONS}
+
+
 @pytest.mark.parametrize(
     ("proposal", "guardrail_context", "change", "guardrails"),
     [
