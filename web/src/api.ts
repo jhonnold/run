@@ -1685,6 +1685,10 @@ export interface TriggerLimits {
   disruptionProposalMinDays: number;
   /** this many weeks each side of it. */
   disruptionNearbyWeeks: number;
+  /** A health signal off its normal range this many days in a row causes a suggestion. */
+  suggestionDays: number;
+  /** The share of its distance that a suggested hard session keeps, when it is not easy. */
+  suggestionShorterShare: number;
 }
 
 /** The last 100 adjustments, newest first, the calls to Claude in the last 7 days, the limits,
@@ -1910,7 +1914,11 @@ function parseTriggerLimits(item: unknown): TriggerLimits {
     "disruption_proposal_min_days" in item &&
     typeof item.disruption_proposal_min_days === "number" &&
     "disruption_nearby_weeks" in item &&
-    typeof item.disruption_nearby_weeks === "number"
+    typeof item.disruption_nearby_weeks === "number" &&
+    "suggestion_days" in item &&
+    typeof item.suggestion_days === "number" &&
+    "suggestion_shorter_share" in item &&
+    typeof item.suggestion_shorter_share === "number"
   ) {
     return {
       lateUploadHour: item.late_upload_hour,
@@ -1921,6 +1929,8 @@ function parseTriggerLimits(item: unknown): TriggerLimits {
       hrLimitBpm: item.hr_limit_bpm,
       disruptionProposalMinDays: item.disruption_proposal_min_days,
       disruptionNearbyWeeks: item.disruption_nearby_weeks,
+      suggestionDays: item.suggestion_days,
+      suggestionShorterShare: item.suggestion_shorter_share,
     };
   }
   throw new AdjustmentsError(INVALID);

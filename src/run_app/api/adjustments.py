@@ -154,6 +154,10 @@ class TriggerLimitsBody(BaseModel):
     hr_limit_bpm: int
     disruption_proposal_min_days: int
     disruption_nearby_weeks: int
+    suggestion_days: int
+    """A health signal off its normal range this many days in a row causes a suggestion."""
+    suggestion_shorter_share: float
+    """The share of its distance that a suggested hard session keeps, when it is not easy."""
 
 
 class AdjustmentsResponse(BaseModel):
@@ -198,6 +202,8 @@ LIMITS = TriggerLimitsBody(
     rep_limit_s_per_km=trigger_limits.REP_LIMIT_S_PER_KM,
     hr_limit_bpm=trigger_limits.HR_LIMIT_BPM,
     disruption_proposal_min_days=guardrail_limits.DISRUPTION_PROPOSAL_MIN_DAYS,
+    suggestion_days=trigger_limits.SUGGESTION_DAYS,
+    suggestion_shorter_share=trigger_limits.SUGGESTION_SHORTER_SHARE,
     disruption_nearby_weeks=guardrail_limits.DISRUPTION_NEARBY_WEEKS,
 )
 

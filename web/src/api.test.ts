@@ -1436,6 +1436,8 @@ describe("the adjustments client", () => {
     hr_limit_bpm: 5,
     disruption_proposal_min_days: 4,
     disruption_nearby_weeks: 1,
+    suggestion_days: 3,
+    suggestion_shorter_share: 0.7,
   };
 
   function serve(body: unknown): void {
@@ -1511,6 +1513,8 @@ describe("the adjustments client", () => {
       hrLimitBpm: 5,
       disruptionProposalMinDays: 4,
       disruptionNearbyWeeks: 1,
+      suggestionDays: 3,
+      suggestionShorterShare: 0.7,
     });
   });
 
