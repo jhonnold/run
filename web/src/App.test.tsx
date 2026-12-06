@@ -12737,6 +12737,34 @@ describe("Niggle entry", () => {
     );
   });
 
+  it("keeps a failed read of the limits in the alert, and Save waits for them", async () => {
+    const sentence = "The niggles did not load.";
+    renderNiggle(
+      { niggle: null },
+      nigglesWith([], {
+        list: () => Promise.reject(new NiggleError(sentence)),
+        preview: (draft) =>
+          Promise.resolve({
+            limits: linesOf(draft),
+            changes: [],
+            kept: [],
+            empty: true,
+          }),
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    await screen.findByRole("list", { name: "Limits" });
+
+    fireEvent.change(screen.getByLabelText("Body part"), {
+      target: { value: "knee" },
+    });
+
+    await screen.findByRole("list", { name: "Limits" });
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
+    expect(screen.getByLabelText("Severity: 3 of …")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("marks a niggle resolved after saying what that means", async () => {
     const resolve = vi.fn(() =>
       Promise.resolve({ ...LEFT_ACHILLES, resolvedOn: isoDate(NOW) }),

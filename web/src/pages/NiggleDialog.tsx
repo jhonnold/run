@@ -65,6 +65,8 @@ export function NiggleDialog({
   const [startsOn, setStartsOn] = useState(editing?.startsOn ?? today);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A failed read of the limits stays until the dialog closes: no change clears it.
+  const [listError, setListError] = useState<string | null>(null);
   // A refused save reads the preview again: the plan may have changed since it was shown.
   const [reads, setReads] = useState(0);
   const [shown, setShown] = useState<{
@@ -89,7 +91,7 @@ export function NiggleDialog({
         if (active) setValues(list.limits);
       },
       (failure: unknown) => {
-        if (active) setError(messageOf(failure));
+        if (active) setListError(messageOf(failure));
       },
     );
     return () => {
@@ -265,6 +267,11 @@ export function NiggleDialog({
           A lower severity or a resolve changes no session back.
         </p>
       </section>
+      {listError !== null && (
+        <p role="alert" className="form-error">
+          {listError}
+        </p>
+      )}
       {error !== null && (
         <p role="alert" className="form-error">
           {error}
@@ -277,7 +284,7 @@ export function NiggleDialog({
         <button
           type="button"
           className="button button--primary"
-          disabled={preview === null || saving}
+          disabled={values === null || preview === null || saving}
           onClick={() => {
             done(
               editing === null
