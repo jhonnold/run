@@ -234,9 +234,14 @@ def _clash(draft: Disruption, event: Event | None) -> str | None:
 def _reduced_m(zones: PaceZones, unit: DistanceUnit) -> float:
     """The distance of `REDUCED_RUN_MAX_MIN` minutes at the slow end of the easy zone, floored to
     0.1 of the runner's unit."""
+    return easy_m(REDUCED_RUN_MAX_MIN, zones, unit)
+
+
+def easy_m(minutes: float, zones: PaceZones, unit: DistanceUnit) -> float:
+    """The distance of `minutes` at the slow end of the easy zone, floored to 0.1 of the unit."""
     easy = next(z for z in zones.zones if z.name is PaceZoneName.EASY)
     per = meters_per(unit)
-    tenths = floor(REDUCED_RUN_MAX_MIN * 60 / easy.slow_s_per_km * 1000 / per * 10 + 1e-9)
+    tenths = floor(minutes * 60 / easy.slow_s_per_km * 1000 / per * 10 + 1e-9)
     return tenths / 10 * per
 
 
@@ -268,7 +273,7 @@ def ruled[S: RunSession | LiftingSession](
     )
 
 
-def _rulable(session: PlanSession) -> bool:
+def rulable(session: PlanSession) -> bool:
     """A planned session with no link and no hand mark, and not a race."""
     if isinstance(session, RunSession) and session.run_type is RunType.RACE:
         return False
@@ -285,7 +290,7 @@ def rule_changes(
     pairs = [
         AdjustedSession(s, after)
         for s in (*plan.sessions, *plan.lifts)
-        if inside(disruption, s.on) and s.on >= today and _rulable(s)
+        if inside(disruption, s.on) and s.on >= today and rulable(s)
         if (after := ruled(s, disruption, zones, unit)) != s
     ]
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max))
@@ -298,7 +303,7 @@ def kept_in_range(plan: Plan, disruption: Disruption, today: date) -> tuple[Plan
         s
         for s in (*plan.sessions, *plan.lifts)
         if inside(disruption, s.on) and s.state is not SessionState.SKIPPED
-        if not (s.on >= today and _rulable(s))
+        if not (s.on >= today and rulable(s))
     ]
     return tuple(sorted(kept, key=lambda s: s.on))
 
@@ -334,7 +339,7 @@ def apply_rules(
 
     def at[S: RunSession | LiftingSession](s: S) -> S:
         d = next((d for d in ordered if inside(d, s.on)), None)
-        return s if d is None or not _rulable(s) else ruled(s, d, zones, unit)
+        return s if d is None or not rulable(s) else ruled(s, d, zones, unit)
 
     return replace(
         proposal,

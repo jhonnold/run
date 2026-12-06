@@ -776,6 +776,11 @@ class RunSession:
     """The activity linked to the session."""
     manual_link: bool = False
     """The runner set the link by hand; later syncs keep it."""
+    uncapped_m: float | None = None
+    """The distance of the run before a niggle capped it, None when no niggle capped it. Only
+    code fills it: the guardrails read it again against the open niggles."""
+    uncapped_zone: PaceZoneName | None = None
+    """The pace zone of the run before a niggle capped it, with `uncapped_m`."""
 
 
 @dataclass(frozen=True)
