@@ -107,6 +107,7 @@ import type {
   HevyConnection,
   LiftReview,
   RoutineStatus,
+  WorkoutLinkPreview,
 } from "./hevyApi";
 import type { MapViewComponent, MapViewProps } from "./map/MapView";
 import { SettingsProvider } from "./settings";
@@ -9670,6 +9671,8 @@ describe("lifting session page", () => {
     const saved: (number | null)[] = [];
     const previews: (number | null)[] = [];
     let reviews = 0;
+    let held = false; // the preview after the refusal answers once `release` is called
+    let release: () => void = () => undefined;
     const lifted = { id: "w-1", title: "RUN · Lift A · Dec 3" };
     renderAt("/lifts/12", {
       plans: plansWith(activeWith({ state: "completed" })),
@@ -9682,7 +9685,7 @@ describe("lifting session page", () => {
           linkChoices: () => Promise.resolve(CHOICES),
           linkPreview: (_, sessionId) => {
             previews.push(sessionId);
-            return Promise.resolve({
+            const value: WorkoutLinkPreview = {
               workouts: [
                 { ...lifted, session: sessionId === null ? null : LIFT_B },
               ],
@@ -9694,6 +9697,12 @@ describe("lifting session page", () => {
                   activityName: null,
                 },
               ],
+            };
+            if (!held) return Promise.resolve(value);
+            return new Promise((resolve) => {
+              release = () => {
+                resolve(value);
+              };
             });
           },
           saveLink: (_, sessionId) => {
@@ -9746,6 +9755,7 @@ describe("lifting session page", () => {
       ),
     ).toBeInTheDocument();
     const read = previews.length;
+    held = true;
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Remove link" }),
     );
@@ -9753,13 +9763,18 @@ describe("lifting session page", () => {
       "The plan changed. Open the link again.",
     );
     expect(saved).toEqual([11, null]);
-    // The refusal reads the preview of the pick again; the alert stays.
+    // The refusal reads the preview of the pick again: Remove waits for it; the alert stays.
     await waitFor(() => {
       expect(previews.slice(read)).toEqual([null]);
     });
-    expect(
-      await within(dialog).findByRole("button", { name: "Remove link" }),
-    ).toBeEnabled();
+    const remove = within(dialog).getByRole("button", { name: "Remove link" });
+    expect(remove).toBeDisabled();
+    act(() => {
+      release();
+    });
+    await waitFor(() => {
+      expect(remove).toBeEnabled();
+    });
     expect(within(dialog).getByRole("alert")).toBeInTheDocument();
   });
 
