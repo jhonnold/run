@@ -94,6 +94,7 @@ from run_app.managers.adjustments import (
     STALE,
     UNDO_DISRUPTION,
     UNDO_HELD,
+    UNDO_NIGGLE,
     UNDO_PROBLEMS,
     UNDO_REPLACED,
     UNDO_SICK,
@@ -1716,6 +1717,12 @@ _STATUSES = (
             for s in (*_STATUSES, AdjustmentStatus.CANCELLED)
         ),
         pytest.param(replace(UNDO_ROW, undoes_id=7), False, id="an undo"),
+        # The rule changes of a niggle: the runner updates or resolves the niggle instead.
+        pytest.param(
+            replace(UNDO_ROW, trigger=TriggerKind.NIGGLE, status=AdjustmentStatus.APPLIED),
+            False,
+            id="niggle",
+        ),
         pytest.param(replace(UNDO_ROW, changes=(ADDED,)), False, id="added session"),
         pytest.param(
             replace(
@@ -2145,6 +2152,12 @@ def _ruled_since(adjust: Adjust) -> None:
     )
 
 
+def _niggle_since(adjust: Adjust) -> None:
+    _ruled_since(adjust)
+    row = adjust.store.rows[max(adjust.store.rows)]
+    adjust.store.rows[row.id] = replace(row, trigger=TriggerKind.NIGGLE, disruption_id=None)
+
+
 def _sick_since(adjust: Adjust) -> None:
     _ruled_since(adjust)
     saturday = adjust.plans.plans[0].sessions[6]
@@ -2343,6 +2356,7 @@ def _on(when: date) -> Callable[[Adjust], None]:
         pytest.param(_waiting_on_it, UNDO_HELD, id="waiting proposal"),
         pytest.param(_ruled_since, UNDO_DISRUPTION, id="disruption"),
         pytest.param(_sick_since, UNDO_SICK, id="sick days"),
+        pytest.param(_niggle_since, UNDO_NIGGLE, id="niggle"),
         pytest.param(_moved_meanwhile, UNDO_STALE, id="moved since"),
         pytest.param(_stale_in_the_store, UNDO_STALE, id="changed before the write"),
         pytest.param(_on(day(3, 1)), UNDO_PROBLEMS[UndoProblem.PAST_DAY], id="past day"),

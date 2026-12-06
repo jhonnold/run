@@ -4889,6 +4889,12 @@ describe("Adjustments", () => {
     triggerOn: "2026-12-07",
     note: null,
   };
+  const NIGGLE: Adjustment = {
+    ...DISRUPTION,
+    id: 9,
+    trigger: "niggle",
+    triggerOn: "2026-12-08",
+  };
   const CANCELLED: Adjustment = {
     ...REQUEST,
     id: 7,
@@ -5033,7 +5039,14 @@ describe("Adjustments", () => {
 
   it("filters requests and disruptions, and keeps a cancelled request with the failed", async () => {
     renderAt("/adjustments", {
-      adjustments: logWith(REQUEST, CANCELLED, RUNNING, APPLIED, DISRUPTION),
+      adjustments: logWith(
+        REQUEST,
+        CANCELLED,
+        RUNNING,
+        APPLIED,
+        DISRUPTION,
+        NIGGLE,
+      ),
     });
     const ids = async (): Promise<(string | undefined)[]> =>
       within(await table())
@@ -5049,10 +5062,12 @@ describe("Adjustments", () => {
     fireEvent.change(screen.getByLabelText("Trigger"), {
       target: { value: "disruption" },
     });
-    expect(await ids()).toEqual(["Disruption"]);
+    // The filter keeps the rule changes of a niggle too.
+    expect(await ids()).toEqual(["Disruption", "Niggle"]);
     expect(
       within(await table()).getByText("Disruption · Mon Dec 7"),
     ).toBeTruthy();
+    expect(within(await table()).getByText("Niggle · Tue Dec 8")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Trigger"), {
       target: { value: "target" },
     });

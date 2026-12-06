@@ -70,7 +70,7 @@ const TRIGGER_FILTERS: Record<
   target: ["pace", "heart_rate"],
   review: ["weekly_review"],
   request: ["request"],
-  disruption: ["disruption"],
+  disruption: ["disruption", "niggle"],
 };
 
 /** "Thu Dec 10". */
@@ -116,6 +116,7 @@ function firedText(adjustment: Adjustment): string {
     request: "Your request",
     hand_move: "Your change",
     disruption: adjustment.disruption?.mode === "sick" ? "Sick" : "Disruption",
+    niggle: "Niggle",
   }[trigger];
   return triggerOn === null ? name : `${name} · ${day(triggerOn)}`;
 }
@@ -154,6 +155,7 @@ export function factsText(
     case "request":
     case "hand_move":
     case "disruption":
+    case "niggle":
       return null;
   }
 }

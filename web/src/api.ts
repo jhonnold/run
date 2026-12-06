@@ -1591,6 +1591,7 @@ export const TRIGGER_KINDS = [
   "request",
   "hand_move",
   "disruption",
+  "niggle",
 ] as const;
 export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 

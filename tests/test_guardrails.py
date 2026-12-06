@@ -1224,6 +1224,38 @@ def test_a_niggle_week_holds_less_where_the_rule_capped_removed_or_skipped() -> 
     assert check(emptied, limited) == []
 
 
+@pytest.mark.parametrize("severity", [6, 7, 10])
+@pytest.mark.parametrize(
+    ("hard", "miles", "easy", "minutes"),
+    [
+        (RunType.THRESHOLD, 9, 6.5, 75),
+        (RunType.INTERVAL, 8, 5.5, 60),
+        (RunType.INTERVAL, 8, 5.5, 75),
+    ],
+)
+def test_a_hard_run_made_easy_and_capped_gives_back_its_distance_at_its_own_zone(
+    hard: RunType, miles: float, easy: float, minutes: int, severity: int
+) -> None:
+    # A week that passes with no niggle: its hard run is longer than the maximum session length
+    # at an easy pace, but not at its own zone, where the week before the cap is timed.
+    plan, long = design_plan(), 12 + (easy == 6.5)
+    week = [run(day(2, d), RunType.EASY, easy) for d in (1, 3, 5)]
+    week += [run(day(2, 2), hard, miles), run(day(2, 6), RunType.LONG, long)]
+    others = tuple(s for s in plan.sessions if s.on not in {w.on for w in week})
+    plan = with_week(
+        replace(plan, sessions=(*others, *week)),
+        2,
+        volume_mi=3 * easy + miles + long,
+        long_run_mi=long,
+    )
+    plain = replace(context(), disruptions=(), baseline_weekly_m=40 * MILE_M)
+    plain = replace(plain, template=replace(plain.template, max_session_min=minutes))
+    assert [f for f in check(plan, plain) if f.week == 2] == []
+    knee = Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, severity)
+    ruled, limited = _niggled(plan, plain, knee)
+    assert [f for f in check(ruled, limited) if f.week == 2] == []
+
+
 @pytest.mark.parametrize("minutes", [60, 120])
 def test_a_capped_run_gives_back_only_what_its_cap_took(minutes: int) -> None:
     # At 7 the threshold run becomes easy and the week may hold no hard session.
@@ -1257,6 +1289,20 @@ def test_a_capped_run_gives_back_only_what_its_cap_took(minutes: int) -> None:
     # At 3 the easy runs are capped no more: what the rule kept with them counts no more.
     lower = replace(limited, niggles=(replace(knee, severity=3),))
     assert Guardrail.VOLUME_MATCH in {f.guardrail for f in check(capped, lower)}
+
+
+def test_a_lift_that_a_disruption_skipped_is_never_one_that_the_niggle_emptied() -> None:
+    # The knee niggle rules out each exercise of Tuesday's lift, but the day off skipped it: the
+    # week still needs its Thursday lift.
+    off = Disruption(day(2, 1), day(2, 1), DisruptionMode.OFF)
+    knee = Niggle(day(2, 0), BodyPart.KNEE, Side.RIGHT, 3)
+    out = tuple(LiftExercise(k, 5, 8, 0) for k in (ExerciseKey.GOBLET_SQUAT, ExerciseKey.STEP_UP))
+    plan = _lifts(maintenance_plan(), day(2, 1), exercises=out)
+    ruled, limited = _niggled(plan, replace(maintenance_context(), disruptions=(off,)), knee)
+    assert check(ruled, limited) == []
+
+    no_thursday = _lifts(ruled, day(2, 3), state=SessionState.SKIPPED)
+    assert {f.guardrail for f in check(no_thursday, limited)} == {Guardrail.LIFTING_SESSIONS}
 
 
 @pytest.mark.parametrize(

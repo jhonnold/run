@@ -1927,6 +1927,8 @@ describe("the adjustments client", () => {
     // The rule changes of a disruption log with their own trigger.
     serve({ ...applied, id: 13, trigger: "disruption", facts: null });
     expect((await waitingClient.get(13)).trigger).toBe("disruption");
+    serve({ ...applied, id: 14, trigger: "niggle", facts: null });
+    expect((await waitingClient.get(14)).trigger).toBe("niggle");
 
     serve({ ...request, status: "cancelled", kind: null });
     const cancelled = await waitingClient.cancel(12);
