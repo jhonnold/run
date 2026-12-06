@@ -34,6 +34,7 @@ from run_app.models import (
     PlanBuild,
     PlanKind,
     Proposal,
+    RunSession,
     Trigger,
     TriggerKind,
     WeekChange,
@@ -80,6 +81,8 @@ class PlanSource(Protocol):
     def active(self) -> Plan | None: ...
 
     def pending(self) -> Plan | None: ...
+
+    def get(self, plan_id: int) -> Plan | None: ...
 
 
 class BuildSource(Protocol):
@@ -137,7 +140,7 @@ class SuggestionManager:
         ):
             return None
         key = suggestion_key(session)
-        if self._store.taken([key]):
+        if self._store.taken([key, *self._rolled_keys(plan, session)]):
             return None
         start = today - timedelta(days=NORMAL_RANGE_DAYS - 1)
         found = causes(self._health.values(start, today), today)
@@ -157,6 +160,16 @@ class SuggestionManager:
                 return self._wait(plan, after, Trigger(TriggerKind.HEALTH, key, session), reason)
         logger.info("No easier session passes the guardrails for %s", session.on)
         return None
+
+    def _rolled_keys(self, plan: Plan, session: RunSession) -> list[str]:
+        """The keys of the same run on the plan that a weekly roll copied the plan from: the
+        roll gives each session a new id, and a dismissed suggestion must not come again."""
+        older = None if plan.rolled_from_id is None else self._plans.get(plan.rolled_from_id)
+        return [
+            suggestion_key(s)
+            for s in (() if older is None else older.sessions)
+            if (s.on, s.run_type) == (session.on, session.run_type)
+        ]
 
     def _ready(self) -> tuple[Plan, PaceZones] | None:
         """The active plan and the pace zones, while a change of the plan may wait for the

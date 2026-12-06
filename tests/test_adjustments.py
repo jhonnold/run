@@ -4767,6 +4767,42 @@ def test_an_expired_waiting_suggestion_does_not_block_todays() -> None:
     assert suggest.suggestions.suggest() is not None
 
 
+def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls_the_plan(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start_maintenance(24 * MILE_M, None, AT)
+    builds.add_try(build.id, ())
+    builds.finish(build.id, BuildState.READY, AT)
+    plan = plans.approve(plans.add_pending(build.id, maintenance_plan(), STARTS_ON, 0, AT).id, AT)
+    suggest = Suggest(_maintenance(), template=MAINTENANCE_TEMPLATE)
+    store = SqlAdjustmentStore(migrated_engine)
+    suggestions = SuggestionManager(
+        store,
+        suggest.health,
+        plans,
+        builds=builds,
+        zones=PaceZoneManager(suggest.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
+        settings=suggest.settings,
+        local_now=lambda: suggest.local_now,
+        now=lambda: AT,
+    )
+    store.reject(suggestions.suggest() or 0, None, AT, BUSY)
+
+    # The weekly review rolls the plan: tomorrow's threshold run takes a new id.
+    reviews = SqlWeeklyReviewStore(migrated_engine)
+    review = reviews.open(TriggerKind.WEEKLY_REVIEW, "review:week-1", plan.id, AT) or 0
+    rolled = reviews.roll(
+        review, plan.id, 1, added=Proposal((), ()), baseline_m=0, reason="-", at=AT
+    )
+    [old] = [s.id for s in plan.sessions if s.on == day(2, 2)]
+    [new] = [s.id for s in rolled.sessions if s.on == day(2, 2)]
+
+    assert new != old
+    assert suggestions.suggest() is None
+    assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
+
+
 def test_a_session_gets_one_suggestion_after_a_second_run_a_dismiss_or_a_move_by_hand() -> None:
     suggest = Suggest()
     first = suggest.suggestions.suggest() or 0
