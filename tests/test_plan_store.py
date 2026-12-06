@@ -19,6 +19,7 @@ from run_app.adapters.db import (
     SqlSickStore,
     SqlWeeklyReviewStore,
 )
+from run_app.adapters.hevy_db import SqlHevyStore
 from run_app.adapters.tables import AdjustmentRow, PlanExerciseRow, PlanSessionRow, PlanWeekRow
 from run_app.adjustments import (
     apply_moves,
@@ -45,6 +46,7 @@ from run_app.errors import (
     RequestRunningError,
     SessionNotFoundError,
 )
+from run_app.hevy import DeletedWorkout, StoredHevyKey
 from run_app.managers.adjustments import BUSY
 from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.links import LinkManager
@@ -110,6 +112,7 @@ from tests.fakes import (
     FakeWeeklyReviewStore,
     a_run,
     a_strength,
+    a_workout,
 )
 from tests.plans import (
     HALF,
@@ -564,6 +567,59 @@ def test_save_links_moves_a_link_and_skips_a_plan_that_is_not_active(
     plans.save_links(new.id, [replace(a, state=SessionState.MISSED)], [])
     assert plans.get(plan.id) == replace(moved, state=PlanState.REPLACED)
     assert plans.get(new.id) == new
+
+
+def test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    hevy = SqlHevyStore(migrated_engine)
+    hevy.save_key(StoredHevyKey("key-1", "u1"), AT)
+    start = datetime.combine(day(1, 0), time(18), tzinfo=UTC)
+    hevy.save_workouts([a_workout("w1", start, 40), a_workout("w2", start, 30)], AT)
+    pending = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
+    base = plans.approve(pending.id, AT)
+    a, b = base.lifts[:2]
+    done = SessionState.COMPLETED
+    manual = replace(a, state=done, hevy_workout_id="w1", hevy_manual_link=True)
+    plans.save_links(base.id, [], [manual, replace(b, state=done, hevy_workout_id="w2")])
+    assert _active(plans).lifts[0] == manual
+    assert _active(plans).lifts[1].hevy_workout_id == "w2"
+    # The workouts swap lifts in one call: every Hevy link goes to NULL first.
+    plans.save_links(
+        base.id,
+        [],
+        [
+            replace(a, state=done, hevy_workout_id="w2"),
+            replace(b, state=done, hevy_workout_id="w1"),
+        ],
+    )
+
+    linked = _active(plans)
+    hevy_links = [(s.hevy_workout_id, s.hevy_manual_link, s.state) for s in linked.lifts[:2]]
+    assert hevy_links == [("w2", False, done), ("w1", False, done)]
+    kept = Proposal(linked.weeks, linked.sessions, linked.lifts)
+    rebuild = plans.add_pending(_built(builds), kept, STARTS_ON, BASELINE_M, AT)
+    active = plans.approve(rebuild.id, AT, kept)
+    assert [(s.hevy_workout_id, s.hevy_manual_link) for s in active.lifts[:2]] == [
+        ("w2", False),
+        ("w1", False),
+    ]
+    # A link that read the workouts before a delete, or before the key of another Hevy user,
+    # writes nothing.
+    first, second = active.lifts[:2]
+    stale = [replace(first, hevy_workout_id="w1"), replace(second, hevy_workout_id="w2")]
+    hevy.save_workouts([DeletedWorkout("w1", None)], AT)
+    plans.save_links(active.id, [], stale)
+    assert _active(plans) == active
+    # Nor does an automatic link to a workout that the runner unplanned meanwhile.
+    with migrated_engine.begin() as connection:
+        connection.execute(text("UPDATE hevy_workout SET unplanned_at = '2026-12-08 19:00:00'"))
+    plans.save_links(active.id, [], stale[1:])
+    assert _active(plans) == active
+    hevy.save_key(StoredHevyKey("key-2", "u2"), AT)
+    plans.save_links(active.id, [], stale[1:])
+    assert [s.hevy_workout_id for s in _active(plans).lifts] == [None] * len(active.lifts)
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])

@@ -40,6 +40,7 @@ from run_app.hevy import (
     HevyUser,
     HevyWorkout,
     RoutineDraft,
+    RoutineSlot,
 )
 from run_app.models import (
     Activity,
@@ -694,7 +695,9 @@ class FakePlanStore:
         """Like the database: only an active plan, unknown ids skipped, a marked lift completed.
 
         The plan is found by its id, not by session ids: a pending plan here keeps the ids of
-        the weeks that it copied."""
+        the weeks that it copied. It does not re-check the Hevy workouts that the lifts link to,
+        as the database's `_workouts_hold` does: that check is tested on SQL only, in
+        `test_hevy_links_round_trip_and_survive_an_approve_while_their_workouts_hold`."""
         plan = self.get(plan_id)
         if plan is None or plan.state is not PlanState.ACTIVE:
             return
@@ -709,7 +712,12 @@ class FakePlanStore:
             # A stale snapshot does not plan a skipped session again; a link completes it.
             keep = keep or (old.state is SessionState.SKIPPED and s.activity is None)
             state = old.state if keep and s.state is not SessionState.COMPLETED else s.state
-            return replace(old, activity=s.activity, state=state, manual_link=s.manual_link)
+            old = replace(old, activity=s.activity, state=state, manual_link=s.manual_link)
+            if isinstance(old, LiftingSession) and isinstance(s, LiftingSession):
+                old = replace(
+                    old, hevy_workout_id=s.hevy_workout_id, hevy_manual_link=s.hevy_manual_link
+                )
+            return old
 
         self.plans[self.plans.index(plan)] = replace(
             plan,
@@ -1914,6 +1922,24 @@ class FakeHevyClient:
         size = self.events_per_page or max(len(self.known_events), 1)
         pages = max(-(-len(self.known_events) // size), 1)
         return self.known_events[(page - 1) * size : page * size], pages
+
+
+class FakeHevyWorkouts:
+    """The Hevy workouts, the slot of each routine and the unplanned workouts, as given."""
+
+    def __init__(self, *workouts: HevyWorkout) -> None:
+        self.known = list(workouts)
+        self.slots: dict[str, RoutineSlot] = {}
+        self.unplanned: set[str] = set()
+
+    def workouts(self, since: date) -> list[HevyWorkout]:
+        return [w for w in self.known if w.started_at.date() >= since]
+
+    def routine_slots(self) -> dict[str, RoutineSlot]:
+        return dict(self.slots)
+
+    def unplanned_workouts(self) -> frozenset[str]:
+        return frozenset(self.unplanned)
 
 
 class FakeStoredActivities:
