@@ -314,6 +314,8 @@ class PlanSessionRow(Base):
     """The runner set the Hevy link by hand. True only with a `hevy_workout_id`."""
     ruled_out: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON, server_default="[]")
     """The exercises that a niggle took out of a lift, as `_ExerciseJson`."""
+    uncapped_m: Mapped[float | None]
+    """The distance of a run before a niggle capped it."""
 
 
 class PlanExerciseRow(Base):
