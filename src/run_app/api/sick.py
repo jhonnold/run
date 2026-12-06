@@ -26,6 +26,8 @@ class SickBody(BaseModel):
     starts_on: date
     ends_on: date | None
     days: int
+    eased: list[int]
+    """The ids of the runs that its ramp eased: none while it is open."""
 
 
 class SickLimitsBody(BaseModel):
@@ -115,6 +117,7 @@ def _body(manager: SickManager, entry: Disruption) -> SickBody:
         starts_on=entry.starts_on,
         ends_on=entry.ends_on,
         days=manager.days(entry),
+        eased=sorted(manager.eased(entry)) if entry.ends_on else [],
     )
 
 

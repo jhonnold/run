@@ -405,7 +405,7 @@ export function DetailWindow({
                           state={session.state}
                           labels="plan"
                           on={session.on}
-                          run={session.runType !== "race"}
+                          id={session.id}
                         />
                         {moveButton(movable(session, runName(session)))}
                       </div>

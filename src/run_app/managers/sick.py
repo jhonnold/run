@@ -16,6 +16,7 @@ from run_app.managers.plans import (
 )
 from run_app.models import (
     AdjustedSession,
+    Adjustment,
     Disruption,
     DisruptionMode,
     LiftingSession,
@@ -24,6 +25,7 @@ from run_app.models import (
     Proposal,
     RunSession,
     SavedDisruption,
+    SessionState,
 )
 from run_app.niggles import niggled
 from run_app.sick import (
@@ -39,6 +41,8 @@ from run_app.sick import (
 SICK_BREAKS = "Logging sick would break {rule}{week}. Nothing changed."
 RAMP_BREAKS = "The ramp would break {rule}{week}, so well again eases no run."
 SICK_CHANGED = "The plan changed meanwhile. Nothing changed. Try again."
+RAMP_RECOVERY = "A recovery block is a ramp already, so well again eases no run."
+RAMP_NO_ZONES = "Log a race or time trial first: with no pace zones, well again eases no run."
 SICK = DisruptionMode.SICK
 
 logger = logging.getLogger(__name__)
@@ -91,6 +95,10 @@ class SickStore(Protocol):
         when the entry has ended or the plan changed."""
         ...
 
+    def rule_rows(self, disruption_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of its rule changes: its skips and its ramp."""
+        ...
+
 
 class PlanSource(Protocol):
     def active(self) -> Plan | None: ...
@@ -137,6 +145,16 @@ class SickManager:
         entries never overlap, so the one that started last ended last."""
         ended = [d for d in self._store.disruptions() if d.mode is SICK and d.ends_on]
         return max(ended, key=lambda d: d.starts_on, default=None)
+
+    def eased(self, entry: Disruption) -> frozenset[int]:
+        """The ids of the runs that the ramp after the entry eased and left planned."""
+        return frozenset(
+            c.after.id
+            for row in self._store.rule_rows(entry.id or 0)
+            for c in row.changes
+            if c.before is not None and c.after is not None and c.after.id is not None
+            if c.before.state is SessionState.PLANNED and c.after.state is SessionState.PLANNED
+        )
 
     def days(self, entry: Disruption) -> int:
         """The days of the sick entry, to its end or to today while it is open."""
@@ -245,7 +263,8 @@ class SickManager:
             return None, Ramp((), 0.0, 0.0)
         zones = self._zones.current()
         if plan.kind is PlanKind.RECOVERY or zones is None:
-            return plan, Ramp((), ramp_level(plan, ended), 0.0)
+            refused = RAMP_RECOVERY if plan.kind is PlanKind.RECOVERY else RAMP_NO_ZONES
+            return plan, Ramp((), ramp_level(plan, ended), 0.0, refused=refused)
         others = as_of([d for d in self._store.disruptions() if d.id != entry.id], today)
         unit = self._settings.units().distance
         ramp = ramp_changes(plan, ended, others, unit, today)

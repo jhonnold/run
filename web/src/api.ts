@@ -3670,6 +3670,8 @@ export interface SickEntry {
   startsOn: string;
   endsOn: string | null;
   days: number;
+  /** The ids of the runs that its ramp eased: none while it is open. */
+  eased: number[];
 }
 
 /** The limits of a sick entry, from the backend. */
@@ -3732,13 +3734,17 @@ function parseSickEntry(item: unknown): SickEntry {
     "ends_on" in item &&
     isNullableString(item.ends_on) &&
     "days" in item &&
-    typeof item.days === "number"
+    typeof item.days === "number" &&
+    "eased" in item &&
+    Array.isArray(item.eased) &&
+    item.eased.every((id: unknown) => typeof id === "number")
   ) {
     return {
       id: item.id,
       startsOn: item.starts_on,
       endsOn: item.ends_on,
       days: item.days,
+      eased: item.eased,
     };
   }
   throw new SickError(INVALID);

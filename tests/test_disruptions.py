@@ -46,7 +46,7 @@ from run_app.managers.disruptions import (
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs
 from run_app.managers.settings import SettingsManager
-from run_app.managers.sick import SickManager
+from run_app.managers.sick import RAMP_NO_ZONES, RAMP_RECOVERY, SickManager
 from run_app.models import (
     AdjustedSession,
     Adjustment,
@@ -1129,9 +1129,8 @@ class Sick:
         self.settings = FakeSettingsStore()
         self.settings.template = TEMPLATE
         self.settings.units = Units(DistanceUnit.MILES, WeightUnit.POUNDS)
-        zones = PaceZoneManager(
-            FakeResultStore(HALF_RESULT), FakeActivityLookup(), lambda: TODAY, lambda: AT
-        )
+        self.results = FakeResultStore(HALF_RESULT)
+        zones = PaceZoneManager(self.results, FakeActivityLookup(), lambda: TODAY, lambda: AT)
         self.niggles = FakeNiggles()
         self.manager = SickManager(
             self.store,
@@ -1294,6 +1293,14 @@ def test_a_recovery_block_or_no_plan_has_no_ramp(plans: tuple[Plan, ...]) -> Non
     # A recovery block's sick days are skipped too; with no plan only the entry is stored.
     assert (well.ramp.changes, well.entry.ends_on) == ((), SICK_DAY)
     assert len(sick.log.list()) == len(plans)
+    # The dialog says why a recovery block has no ramp; with no plan there is nothing to ease.
+    assert well.ramp.refused == (RAMP_RECOVERY if plans else "")
+    # With no pace zones there is no ramp either, and the dialog says why.
+    if plans:
+        no_zones = Sick(_plan())
+        no_zones.results.results.clear()
+        no_zones.manager.start(day(1, 0))
+        assert no_zones.manager.well().ramp.refused == RAMP_NO_ZONES
 
 
 def test_a_disruption_added_while_sick_reads_the_sick_entry_up_to_today() -> None:
