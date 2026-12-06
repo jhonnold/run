@@ -59,6 +59,7 @@ from run_app.models import (
     PlanKind,
     Plans,
     PlanState,
+    PlanType,
     Proposal,
     RebuildOutcome,
     Result,
@@ -72,6 +73,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import MAX_TARGET_M, maintenance_weeks, split_on, week_of, with_tune_ups
+from run_app.plan_types import plan_limits
 from run_app.sick import RAMP_RUN, ramp_changes
 from tests.fakes import (
     FakeActivityLookup,
@@ -992,7 +994,9 @@ def _rest(base: Plan, first_day: date) -> Proposal:
 
 
 def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
+    hansons = PlanType.HANSONS_HALF_ADVANCED
     setup = _event_plan_setup(_rest(_plan(1, PlanState.ACTIVE), day(1, 3)))
+    setup.plans.plans[0] = replace(setup.plans.plans[0], plan_type=hansons)
     base = setup.plans.active()
     assert base is not None
     setup.today = day(1, 3)
@@ -1005,9 +1009,12 @@ def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
     assert setup.settings.template == longer
     assert change.build is not None
     assert (change.build.reason, change.build.replan_from) == (BuildReason.TEMPLATE, day(1, 3))
+    # The replan follows the plan type of the active plan, with its limits.
+    assert change.build.plan_type is hansons
     setup.manager.run(change.build.id)
     [request] = setup.proposer.requests
     assert (request.first_week, request.first_day, request.template) == (1, day(1, 3), longer)
+    assert request.limits == plan_limits(hansons)
     assert request.kept is not None
     assert {s.on for s in request.kept.sessions} == {day(1, 1), day(1, 2)}
     assert setup.manager.change_template(TEMPLATE).outcome is RebuildOutcome.PLAN_PENDING
@@ -1020,7 +1027,7 @@ def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
     )
     setup.plans.plans[0] = replace(base, sessions=sessions)
     active = setup.manager.approve(pending.id)
-    assert active.state is PlanState.ACTIVE
+    assert (active.state, active.plan_type) == (PlanState.ACTIVE, hansons)
     assert next(s for s in active.sessions if s.on == day(1, 3)).activity is not None
     assert len(active.sessions) == len(base.sessions)
 

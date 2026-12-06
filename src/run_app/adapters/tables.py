@@ -259,6 +259,7 @@ class PlanRow(Base):
     detail_through: Mapped[int | None]
     rolled_from_id: Mapped[int | None]
     """The last plan week with full sessions. None: the default window of the plan's kind."""
+    plan_type: Mapped[str | None] = mapped_column(Text)
 
 
 class PlanWeekRow(Base):
@@ -373,6 +374,7 @@ class PlanBuildRow(Base):
     base_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
     reason: Mapped[str | None] = mapped_column(Text)
     replan_from: Mapped[date | None]
+    plan_type: Mapped[str | None] = mapped_column(Text)
 
 
 class AdjustmentRow(Base):

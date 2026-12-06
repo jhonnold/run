@@ -979,6 +979,8 @@ class Plan:
     """The last week of the detail window. None: the default of the kind, from `window_end`."""
     rolled_from_id: int | None = None
     """The plan that a weekly review rolled this one from, copying its sessions to new ids."""
+    plan_type: PlanType | None = None
+    """The published plan that an event plan follows. None: the default limits."""
 
 
 @dataclass(frozen=True)
@@ -1229,6 +1231,8 @@ class PlanBuild:
     """Why the build started. None for a build before reasons were kept."""
     replan_from: date | None = None
     """The first day of a replan: its plan keeps the base plan's sessions before it."""
+    plan_type: PlanType | None = None
+    """The plan type of an event build, which its plan takes."""
 
 
 class RebuildOutcome(StrEnum):

@@ -48,6 +48,7 @@ from run_app.models import (
     PlanLimits,
     Plans,
     PlanState,
+    PlanType,
     Proposal,
     ProposalRequest,
     RebuildOutcome,
@@ -81,6 +82,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
+from run_app.plan_types import plan_limits
 from run_app.sick import ramp_changes, ramp_runs, week_before
 
 MAX_EVENT_NAME = 60
@@ -133,7 +135,7 @@ class PlanStore(Protocol):
 
 
 class PlanBuildStore(Protocol):
-    def start(
+    def start(  # noqa: PLR0913 - the build's values by keyword
         self,
         event: Event,
         at: datetime,
@@ -141,10 +143,11 @@ class PlanBuildStore(Protocol):
         *,
         reason: BuildReason | None = None,
         replan_from: date | None = None,
+        plan_type: PlanType | None = None,
     ) -> PlanBuild:
-        """Store a running build with the event and its tune-up races, why it started, and the
-        first day of a replan. `base_plan_id` is the event plan that it rebuilds, if one. Raise
-        `BuildInProgressError` when one is running."""
+        """Store a running build with the event and its tune-up races, why it started, the first
+        day of a replan, and the plan type. `base_plan_id` is the event plan that it rebuilds, if
+        one. Raise `BuildInProgressError` when one is running."""
         ...
 
     def start_maintenance(
@@ -304,11 +307,14 @@ class PlanManager:
         self._now = now
         self._disruptions = disruptions
 
-    def start(self, event: Event) -> PlanBuild:
-        """Store the event and a running build. `run` does the build."""
+    def start(self, event: Event, plan_type: PlanType | None = None) -> PlanBuild:
+        """Store the event and a running build of a plan of the plan type. `run` does the
+        build."""
         event = replace(event, name=event.name.strip())
         self._request(event)
-        return self._builds.start(event, self._now(), reason=BuildReason.NEW_EVENT)
+        return self._builds.start(
+            event, self._now(), reason=BuildReason.NEW_EVENT, plan_type=plan_type
+        )
 
     def start_maintenance(
         self, weekly_target_m: float, *, reason: BuildReason = BuildReason.MAINTENANCE
@@ -446,6 +452,7 @@ class PlanManager:
                 base_plan_id=active.id,
                 reason=reason,
                 replan_from=first_day,
+                plan_type=active.plan_type,
             )
         target = active.weekly_target_m or self._settings.maintenance_target() or 0
         self._maintenance_request(target, active, first_day=first_day)
@@ -471,7 +478,11 @@ class PlanManager:
         event = replace(active.event, tune_ups=tuple(new))
         self._event_rebuild_request(event, active)
         return self._builds.start(
-            event, self._now(), base_plan_id=active.id, reason=BuildReason.TUNE_UPS
+            event,
+            self._now(),
+            base_plan_id=active.id,
+            reason=BuildReason.TUNE_UPS,
+            plan_type=active.plan_type,
         )
 
     def change_event(self, event: Event) -> PlanBuild:
@@ -488,10 +499,16 @@ class PlanManager:
         if self._plans.pending() is not None:
             raise PlanPendingError
         event = replace(event, tune_ups=active.event.tune_ups)
-        _check_event_change(event, active, active.event, self._today(), PlanLimits())
+        _check_event_change(
+            event, active, active.event, self._today(), plan_limits(active.plan_type)
+        )
         self._event_rebuild_request(event, active)
         return self._builds.start(
-            event, self._now(), base_plan_id=active.id, reason=BuildReason.EVENT_CHANGE
+            event,
+            self._now(),
+            base_plan_id=active.id,
+            reason=BuildReason.EVENT_CHANGE,
+            plan_type=active.plan_type,
         )
 
     def remove_event(self, weekly_target_m: float) -> PlanBuild:
@@ -520,7 +537,7 @@ class PlanManager:
         if build is None:
             return
         try:
-            request = self._build_request(build)
+            request = replace(self._build_request(build), limits=plan_limits(build.plan_type))
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
@@ -536,6 +553,7 @@ class PlanManager:
             detail_through=request.detail_through,
             disruptions=disruptions,
             niggles=niggles,
+            limits=request.limits,
         )
         context = replace(context, first_day=request.first_day)
         for _ in range(MAX_TRIES):
@@ -629,6 +647,7 @@ class PlanManager:
             detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions(),
             niggles=self._disruptions.niggles(),
+            limits=plan_limits(plan.plan_type),
         )
         whole = Proposal(plan.weeks, plan.sessions, plan.lifts)
         rebuild = (
@@ -648,7 +667,7 @@ class PlanManager:
             and plan.event is not None
             and active.event is not None
             and _moved(plan.event, active.event)
-            and not _open_taper(plan.event, plan.starts_on, first_week, PlanLimits())
+            and not _open_taper(plan.event, plan.starts_on, first_week, plan_limits(plan.plan_type))
         ):
             msg = (
                 "This plan is out of date: its taper starts in a week that has started. Change "
@@ -704,6 +723,7 @@ class PlanManager:
             detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions(),
             niggles=self._disruptions.niggles(),
+            limits=plan_limits(plan.plan_type),
         )
         context = replace(context, first_day=first_day)
         candidate = _with_rows(
@@ -930,9 +950,11 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
     detail_through: int | None = None,
     disruptions: Sequence[Disruption] = (),
     niggles: Sequence[Niggle] = (),
+    limits: PlanLimits | None = None,
 ) -> GuardrailContext:
     """The context with the weekly template and the exercises that each equipment profile
-    allows now. A stored plan passes its `detail_through`, the end of its detail window."""
+    allows now. A stored plan passes its `detail_through`, the end of its detail window, and the
+    limits of its plan type."""
     return GuardrailContext(
         event,
         starts_on,
@@ -946,6 +968,7 @@ def guardrail_context(  # noqa: PLR0913 - the plan's values that the guardrails 
         detail_through=detail_through,
         disruptions=tuple(disruptions),
         niggles=tuple(niggles),
+        limits=PlanLimits() if limits is None else limits,
     )
 
 
@@ -1001,6 +1024,7 @@ def stored_context(
         detail_through=plan.detail_through,
         disruptions=disruptions,
         niggles=niggles,
+        limits=plan_limits(plan.plan_type),
     )
 
 

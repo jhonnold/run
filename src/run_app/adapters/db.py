@@ -121,6 +121,7 @@ from run_app.models import (
     PlanKind,
     PlanSession,
     PlanState,
+    PlanType,
     Proposal,
     RecoveryLength,
     Result,
@@ -751,6 +752,7 @@ class SqlPlanStore:
                     created_at=_to_db(at),
                     weekly_target_m=build.weekly_target_m,
                     detail_through=detail_through,
+                    plan_type=build.plan_type,
                 )
                 session.add(row)
                 session.flush()
@@ -1455,6 +1457,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         mobility=tuple(_mobility(s) for s in sessions if s.kind == "mobility"),
         detail_through=row.detail_through,
         rolled_from_id=row.rolled_from_id,
+        plan_type=None if row.plan_type is None else PlanType(row.plan_type),
     )
 
 
@@ -1475,7 +1478,7 @@ class SqlPlanBuildStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def start(
+    def start(  # noqa: PLR0913 - the build's values by keyword
         self,
         event: Event,
         at: datetime,
@@ -1483,6 +1486,7 @@ class SqlPlanBuildStore:
         *,
         reason: BuildReason | None = None,
         replan_from: date | None = None,
+        plan_type: PlanType | None = None,
     ) -> PlanBuild:
         """Store the event with its tune-up races, and a running build for it, unless a build is
         running. `base_plan_id` is the event plan that the build rebuilds, if one."""
@@ -1507,7 +1511,10 @@ class SqlPlanBuildStore:
                 for race in event.tune_ups
             )
             return PlanBuildRow(
-                kind=PlanKind.EVENT.value, event_id=event_row.id, base_plan_id=base_plan_id
+                kind=PlanKind.EVENT.value,
+                event_id=event_row.id,
+                base_plan_id=base_plan_id,
+                plan_type=None if plan_type is None else plan_type.value,
             )
 
         return self._start(new_row, at, reason, replan_from)
@@ -3301,6 +3308,7 @@ def _build(session: Session, row: PlanBuildRow) -> PlanBuild:
         base_plan_id=row.base_plan_id,
         reason=None if row.reason is None else BuildReason(row.reason),
         replan_from=row.replan_from,
+        plan_type=None if row.plan_type is None else PlanType(row.plan_type),
     )
 
 

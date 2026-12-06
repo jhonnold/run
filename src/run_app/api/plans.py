@@ -44,7 +44,6 @@ from run_app.models import (
     Plan,
     PlanBuild,
     PlanKind,
-    PlanLimits,
     Plans,
     PlanState,
     RebuildOutcome,
@@ -53,6 +52,7 @@ from run_app.models import (
     TuneUpRace,
 )
 from run_app.plan import window_end
+from run_app.plan_types import plan_limits
 
 router = APIRouter()
 
@@ -646,12 +646,14 @@ def reject_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
 @router.get("/guardrails")
 def get_guardrails(
     settings: Annotated[SettingsManager, Depends(settings_manager)],
+    manager: PlanManagerDep,
 ) -> GuardrailLimitsBody:
-    """The values of the guardrails, as the validator uses them, with the runner's long run
-    limits."""
+    """The values of the guardrails, as the validator uses them, with the long run limits of the
+    runner and of the active plan's plan type."""
     with _http_errors():
         template = settings.weekly_template()
-    limits = PlanLimits()
+        active = manager.plans().active
+    limits = plan_limits(None if active is None else active.plan_type)
     return GuardrailLimitsBody(
         weekly_increase_max=guardrail_limits.WEEKLY_INCREASE_MAX,
         start_volume_min=guardrail_limits.START_VOLUME_MIN,
