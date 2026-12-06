@@ -94,6 +94,8 @@ from run_app.managers.adjustments import (
     REQUEST_MAX,
     RESTARTED,
     STALE,
+    SUGGESTION_EXPIRED,
+    SUGGESTION_NOTE,
     UNDO_DISRUPTION,
     UNDO_HELD,
     UNDO_NIGGLE,
@@ -140,6 +142,7 @@ from run_app.models import (
     NoCheck,
     PaceZone,
     PaceZoneName,
+    PaceZones,
     Phase,
     Plan,
     PlanKind,
@@ -165,7 +168,7 @@ from run_app.models import (
     Weekday,
     WeeklyTemplate,
 )
-from run_app.niggles import NIGGLE_RUN
+from run_app.niggles import NIGGLE_RUN, apply_niggles, breaks, from_today
 from run_app.plan import ZONE_OF, maintenance_weeks, week_of
 from run_app.suggestions import (
     HealthCause,
@@ -178,6 +181,7 @@ from tests.fakes import (
     FakeActivityLookup,
     FakeAdjustmentProposer,
     FakeAdjustmentStore,
+    FakeFailingWaitStore,
     FakeHealthValues,
     FakeHeartRateZoneStore,
     FakeNiggles,
@@ -4739,6 +4743,9 @@ def _flattened(suggest: Suggest) -> None:
 RULED_OUT: dict[str, Callable[[Suggest], object]] = {
     "no plan": _no_plan,
     "recovery block": _recovery_block,
+    "pending plan": _pending,
+    "build running": _building,
+    "no pace zones": _no_zones,
     "disruption tomorrow": lambda s: s.disruptions.rows.update(
         {1: Disruption(INTERVAL_DAY, INTERVAL_DAY, DisruptionMode.OFF, 1, "Trip")}
     ),
@@ -4786,8 +4793,9 @@ def test_an_expired_suggestion_or_a_proposal_of_another_day_does_not_block_today
     assert suggest.suggestions.suggest() is not None
 
 
-def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls_the_plan(
-    migrated_engine: Engine,
+@pytest.mark.parametrize("dismissed", [True, False], ids=["dismissed", "waiting at the roll"])
+def test_after_the_weekly_review_rolls_the_plan_only_a_suggestion_the_roll_ended_comes_back(
+    migrated_engine: Engine, *, dismissed: bool
 ) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     build = builds.start_maintenance(24 * MILE_M, None, AT)
@@ -4806,7 +4814,9 @@ def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls
         local_now=lambda: suggest.local_now,
         now=lambda: AT,
     )
-    store.reject(suggestions.suggest() or 0, None, AT, BUSY)
+    first = suggestions.suggest() or 0
+    if dismissed:
+        store.reject(first, None, AT, BUSY)
 
     # The weekly review rolls the plan: tomorrow's threshold run takes a new id.
     reviews = SqlWeeklyReviewStore(migrated_engine)
@@ -4818,8 +4828,18 @@ def test_a_dismissed_suggestion_does_not_come_back_after_the_weekly_review_rolls
     [new] = [s.id for s in rolled.sessions if s.on == day(2, 2)]
 
     assert new != old
+    if dismissed:
+        assert suggestions.suggest() is None
+        assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
+        return
+    # The sweep of the next check ends the waiting one, with no decision of the runner.
+    store.end_waiting(first, AdjustmentStatus.FAILED, REPLACED)
+    again = suggestions.suggest()
+    row = store.by_key(f"health:session:{new}")
+    assert row is not None
+    assert (row.id, row.status) == (again, AdjustmentStatus.WAITING)
     assert suggestions.suggest() is None
-    assert [r.trigger for r in store.list()] == [TriggerKind.WEEKLY_REVIEW, TriggerKind.HEALTH]
+    assert [r.trigger for r in store.list()].count(TriggerKind.HEALTH) == 2
 
 
 def test_a_session_gets_one_suggestion_after_a_second_run_a_dismiss_or_a_move_by_hand() -> None:
@@ -4842,3 +4862,205 @@ def test_a_session_gets_one_suggestion_after_a_second_run_a_dismiss_or_a_move_by
     # With no suggestion before, the moved session gets one.
     fresh = Suggest(suggest.plans.plans[0], local_now=suggest.local_now)
     assert fresh.suggestions.suggest() is not None
+
+
+def test_a_failed_write_ends_the_suggestion_failed_never_running() -> None:
+    suggest = Suggest(store=FakeFailingWaitStore)
+
+    assert suggest.suggestions.suggest() is None
+    assert suggest.row().status is AdjustmentStatus.FAILED
+
+
+def test_no_health_value_goes_to_a_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    marked = _health(SUGGEST_NOW.date(), (31.0, 32.0, 33.0))
+    Suggest(health=marked, store=FakeFailingWaitStore).suggestions.suggest()
+    Suggest(_maintenance(), health=marked, template=TEMPLATE).suggestions.suggest()
+
+    assert caplog.records
+    assert not any(n in caplog.text for n in ("31", "32", "33", "HRV", "55", "60"))
+
+
+def test_the_local_clock_of_the_job_picks_tomorrow() -> None:
+    late = Suggest(local_now=datetime.combine(day(2, 1), time(23, 59)))
+    after_midnight = Suggest(local_now=datetime.combine(day(2, 2), time(0, 1)))
+    after_midnight.health.rows = _health(day(2, 2)).rows
+
+    assert late.suggestions.suggest() is not None
+    assert late.row().trigger_on == INTERVAL_DAY
+    assert after_midnight.suggestions.suggest() is None
+
+
+def test_with_no_change_that_passes_the_guardrails_no_row_is_written_and_a_later_call_may(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    plan = replace(_maintenance(), weeks=active(maintenance_plan((24, 22, 24, 24))).weeks)
+    plan = replace(plan, sessions=active(maintenance_plan((24, 22, 24, 24))).sessions)
+    suggest = Suggest(plan, template=MAINTENANCE_TEMPLATE)
+
+    with caplog.at_level(logging.INFO):
+        assert suggest.suggestions.suggest() is None
+    assert suggest.store.rows == {}
+    assert caplog.messages == [f"No easier session passes the guardrails for {day(2, 2)}"]
+
+    suggest.plans.plans[0] = _maintenance()
+    assert suggest.suggestions.suggest() is not None
+
+
+def _suggested() -> tuple[Suggest, int]:
+    suggest = Suggest()
+    return suggest, suggest.suggestions.suggest() or 0
+
+
+def _tomorrow(suggest: Suggest) -> RunSession:
+    return next(s for s in suggest.plans.plans[0].sessions if s.on == INTERVAL_DAY)
+
+
+def _zones(suggest: Suggest) -> PaceZones:
+    zones = PaceZoneManager(suggest.results, FakeActivityLookup(), lambda: day(2, 1), lambda: AT)
+    current = zones.current()
+    assert current is not None
+    return current
+
+
+def _niggled_plan(suggest: Suggest, niggles: tuple[Niggle, ...]) -> None:
+    """Open `niggles` and apply their limits to the active plan, as their save does: a mild
+    niggle caps the long runs of its weeks."""
+    suggest.niggles.rows.extend(niggles)
+    plan, unit = suggest.plans.plans[0], suggest.settings.units().distance
+    limits = from_today(niggles, day(2, 1))
+    ruled = apply_niggles(
+        Proposal(plan.weeks, plan.sessions, plan.lifts), limits, _zones(suggest), unit
+    )
+    suggest.plans.plans[0] = replace(plan, sessions=ruled.sessions, lifts=ruled.lifts)
+
+
+def _niggle_breaks(suggest: Suggest) -> list[str]:
+    """What in the active plan breaks the limits of the open niggles, from today on."""
+    plan, limits = suggest.plans.plans[0], from_today(suggest.niggles.open(), day(2, 1))
+    sessions = (*plan.sessions, *plan.lifts)
+    return [b for s in sessions if (b := breaks(s, limits, _zones(suggest))) is not None]
+
+
+@pytest.mark.parametrize(
+    ("plan", "niggles"),
+    [
+        (_plan(), ()),
+        (_plan(), (_niggle(NIGGLE_HARD_SEVERITY - 1),)),
+        (_maintenance(), (_niggle(NIGGLE_HARD_SEVERITY - 1),)),
+    ],
+    ids=["no niggle", "an open niggle", "an open niggle on a maintenance plan"],
+)
+def test_accept_applies_the_suggestion_as_an_approve_that_the_runner_can_undo(
+    plan: Plan, niggles: tuple[Niggle, ...]
+) -> None:
+    suggest = Suggest(plan, template=TEMPLATE if plan.event else MAINTENANCE_TEMPLATE)
+    _niggled_plan(suggest, niggles)
+    capped = [s for s in suggest.plans.plans[0].sessions if s.uncapped_m is not None]
+    assert (bool(capped), _niggle_breaks(suggest)) == (bool(niggles), [])
+    before = suggest.plans.plans[0].sessions
+    suggestion = suggest.suggestions.suggest() or 0
+
+    approved = suggest.manager.approve(suggestion)
+
+    assert approved.status is AdjustmentStatus.APPROVED
+    if plan.event is not None:
+        assert (_tomorrow(suggest).run_type, _tomorrow(suggest).description) == (RunType.EASY, "")
+    assert _tomorrow(suggest).distance_m <= _interval(plan).distance_m
+    assert _niggle_breaks(suggest) == []
+    assert undoable(approved)
+    suggest.manager.undo(suggestion)
+    assert (suggest.plans.plans[0].sessions, _niggle_breaks(suggest)) == (before, [])
+    assert (suggest.proposer.requests, suggest.manager.log().calls_7_days) == ([], 0)
+
+
+def test_accept_after_the_session_changed_is_stale_and_keeps_the_plan_as_the_runner_left_it() -> (
+    None
+):
+    suggest, suggestion = _suggested()
+    suggest.plans.plans[0] = _session(suggest.plans.plans[0], 6, distance_m=5 * MILE_M)
+    changed = list(suggest.plans.plans)
+
+    with pytest.raises(ProposalNotAppliedError, match=STALE):
+        suggest.manager.approve(suggestion)
+
+    assert suggest.plans.plans == changed
+    assert suggest.store.rows[suggestion].status is AdjustmentStatus.FAILED
+
+
+def test_dismiss_is_a_reject_with_no_note_no_claude_and_no_second_suggestion() -> None:
+    suggest, suggestion = _suggested()
+
+    with pytest.raises(RequestRefusedError, match=SUGGESTION_NOTE):
+        suggest.manager.reject(suggestion, "Not today")
+    assert suggest.store.rows[suggestion].status is AdjustmentStatus.WAITING
+    outcome = suggest.manager.reject(suggestion, None)
+
+    assert (outcome.rejected.status, outcome.follow_up_id) == (AdjustmentStatus.REJECTED, None)
+    assert suggest.plans.plans == suggest.before
+    assert suggest.suggestions.suggest() is None
+    assert (suggest.proposer.requests, suggest.manager.log().calls_7_days) == ([], 0)
+
+
+def test_a_suggestion_not_accepted_before_its_day_ends_with_its_own_sentence() -> None:
+    suggest, suggestion = _suggested()
+    other, refused = _suggested()
+    suggest.local_now = other.local_now = datetime.combine(INTERVAL_DAY, time(7))
+
+    suggest.manager.check()
+    with pytest.raises(ProposalNotAppliedError, match=SUGGESTION_EXPIRED):
+        other.manager.approve(refused)
+
+    for harness, row_id in ((suggest, suggestion), (other, refused)):
+        row = harness.store.rows[row_id]
+        assert (row.status, row.reason) == (AdjustmentStatus.FAILED, SUGGESTION_EXPIRED)
+        assert harness.plans.plans == harness.before
+
+
+def test_the_api_lists_a_suggestion_accepts_it_and_refuses_a_note() -> None:
+    suggest, suggestion = _suggested()
+    other, noted = _suggested()
+
+    with _client(suggest) as client:
+        [waiting] = client.get("/api/adjustments/waiting").json()["adjustments"]
+        approved = client.post(f"/api/adjustments/{suggestion}/approve")
+    with _client(other) as client:
+        note = client.post(f"/api/adjustments/{noted}/reject", json={"note": "Later"})
+
+    assert (waiting["trigger"], waiting["status"]) == ("health", "waiting")
+    assert (approved.status_code, approved.json()["status"]) == (200, "approved")
+    assert (note.status_code, note.json()["detail"]) == (409, SUGGESTION_NOTE)
+
+
+def test_a_suggestion_waits_is_approved_and_undone_in_the_database(migrated_engine: Engine) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start(HALF, AT)
+    builds.add_try(build.id, ())
+    builds.finish(build.id, BuildState.READY, AT)
+    design = design_plan()
+    plans.approve(plans.add_pending(build.id, design, STARTS_ON, 0, AT).id, AT)
+    suggest = Suggest()
+    manager = _sql_manager(migrated_engine, suggest)
+    suggestions = SuggestionManager(
+        SqlAdjustmentStore(migrated_engine),
+        suggest.health,
+        plans,
+        builds=builds,
+        zones=PaceZoneManager(suggest.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
+        settings=suggest.settings,
+        local_now=lambda: suggest.local_now,
+        now=lambda: AT,
+    )
+
+    suggestion = suggestions.suggest() or 0
+    assert manager.get(suggestion).trigger is TriggerKind.HEALTH
+    assert suggestions.suggest() is None
+    manager.approve(suggestion)
+    after = plans.active()
+    manager.undo(suggestion)
+
+    assert after is not None
+    assert [s.run_type for s in after.sessions if s.on == INTERVAL_DAY] == [RunType.EASY]
+    back = plans.active()
+    assert back is not None
+    assert [s.run_type for s in back.sessions if s.on == INTERVAL_DAY] == [RunType.INTERVAL]
