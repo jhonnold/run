@@ -1,15 +1,25 @@
-from datetime import UTC, datetime
+import logging
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, time
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Engine, delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from run_app.adapters.tables import HevyConnectionRow, HevyExerciseTemplateRow, HevyRoutineRow
-from run_app.errors import DatabaseUnavailableError
+from run_app.adapters.hevy import parse_workout
+from run_app.adapters.tables import (
+    HevyConnectionRow,
+    HevyExerciseTemplateRow,
+    HevyRoutineRow,
+    HevyWorkoutRow,
+)
+from run_app.errors import DatabaseUnavailableError, HevyUnavailableError
 from run_app.hevy import (
+    DeletedWorkout,
     HevyConnection,
     HevyTemplate,
+    HevyWorkout,
     RoutineDraft,
     RoutineRecord,
     RoutineSlot,
@@ -17,6 +27,8 @@ from run_app.hevy import (
     StoredHevyKey,
 )
 from run_app.models import ExerciseKey
+
+logger = logging.getLogger(__name__)
 
 _DRAFT = TypeAdapter(RoutineDraft)
 
@@ -72,6 +84,30 @@ def _routine_row(session: Session, slot: RoutineSlot) -> HevyRoutineRow | None:
             HevyRoutineRow.on_date == slot.on, HevyRoutineRow.slot == slot.slot
         )
     ).one_or_none()
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment.astimezone(UTC).replace(tzinfo=None)
+
+
+def _newer(row: HevyWorkoutRow, workout: HevyWorkout) -> bool:
+    """Whether the stored workout is newer than the event, or was deleted after its edit: an
+    event that an overlap of reads gives again changes nothing."""
+    updated_at = _utc(workout.updated_at)
+    return row.updated_at > updated_at or (
+        row.deleted_at is not None and row.deleted_at >= updated_at
+    )
+
+
+def _write_workout(row: HevyWorkoutRow, workout: HevyWorkout, at: datetime) -> None:
+    row.routine_id = workout.routine_id
+    row.title = workout.title
+    row.started_at = _utc(workout.started_at)
+    row.ended_at = _utc(workout.ended_at)
+    row.updated_at = _utc(workout.updated_at)
+    row.deleted_at = None
+    row.body = workout.body
+    row.read_at = _utc(at)
 
 
 class SqlHevyStore:
@@ -219,3 +255,79 @@ class SqlHevyStore:
                 _write(row, record)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+    def save_workouts(self, items: Sequence[HevyWorkout | DeletedWorkout], at: datetime) -> None:
+        """Add or update each workout by its Hevy id, and mark each deleted one, in one
+        transaction. The items come newest first, as Hevy lists them, so the first item of an id
+        wins. A deletion of an unknown id adds nothing."""
+        first: dict[str, HevyWorkout | DeletedWorkout] = {}
+        for item in items:
+            first.setdefault(item.id, item)
+        try:
+            with Session(self._engine) as session, session.begin():
+                known = session.scalars(
+                    select(HevyWorkoutRow).where(HevyWorkoutRow.workout_id.in_(first))
+                )
+                rows = {row.workout_id: row for row in known}
+                for workout_id, item in first.items():
+                    row = rows.get(workout_id)
+                    if isinstance(item, DeletedWorkout):
+                        if row is not None and row.deleted_at is None:
+                            row.deleted_at = _utc(item.deleted_at or at)
+                    elif row is None:
+                        row = HevyWorkoutRow(workout_id=workout_id)
+                        _write_workout(row, item, at)
+                        session.add(row)
+                    elif not _newer(row, item):
+                        _write_workout(row, item, at)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def workouts(self, since: date) -> list[HevyWorkout]:
+        """The workouts not deleted that started from `since` on, UTC, by start. A stored body
+        that no longer reads is skipped with a warning that names its Hevy id."""
+        query = (
+            select(HevyWorkoutRow.workout_id, HevyWorkoutRow.body)
+            .where(
+                HevyWorkoutRow.deleted_at.is_(None),
+                HevyWorkoutRow.started_at >= datetime.combine(since, time()),
+            )
+            .order_by(HevyWorkoutRow.started_at, HevyWorkoutRow.workout_id)
+        )
+        try:
+            with Session(self._engine) as session:
+                bodies = [(row.workout_id, row.body) for row in session.execute(query)]
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        found: list[HevyWorkout] = []
+        for workout_id, body in bodies:
+            try:
+                found.append(parse_workout(body))
+            except HevyUnavailableError:
+                logger.warning(
+                    "The stored Hevy workout %s no longer reads; it is skipped", workout_id
+                )
+        return found
+
+    def unplanned_workouts(self) -> frozenset[str]:
+        """The Hevy ids of the workouts whose link the runner removed."""
+        query = select(HevyWorkoutRow.workout_id).where(HevyWorkoutRow.unplanned_at.is_not(None))
+        try:
+            with Session(self._engine) as session:
+                return frozenset(session.scalars(query))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def routine_slots(self) -> dict[str, RoutineSlot]:
+        """The slot of each routine that Hevy holds, by its routine id, past slots included."""
+        query = select(HevyRoutineRow).where(HevyRoutineRow.routine_id.is_not(None))
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(query).all()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return {
+            row.routine_id: RoutineSlot(row.on_date, row.slot)
+            for row in rows
+            if row.routine_id is not None
+        }

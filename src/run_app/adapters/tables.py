@@ -286,6 +286,7 @@ class PlanSessionRow(Base):
     __table_args__ = (
         Index("ix_plan_session_plan_id_on_date", "plan_id", "on_date"),
         Index("uq_plan_session_plan_id_garmin_id", "plan_id", "garmin_id", unique=True),
+        Index("uq_plan_session_plan_id_hevy_workout_id", "plan_id", "hevy_workout_id", unique=True),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -307,6 +308,10 @@ class PlanSessionRow(Base):
     """The runner set the link by hand. True only with a `garmin_id`."""
     minutes: Mapped[int | None]
     """The duration of a mobility session, which has no run type, distance or profile."""
+    hevy_workout_id: Mapped[str | None] = mapped_column(Text)
+    """The Hevy workout linked to a lift, if one. Within a plan, a Hevy workout links once."""
+    hevy_manual_link: Mapped[bool] = mapped_column(server_default=false())
+    """The runner set the Hevy link by hand. True only with a `hevy_workout_id`."""
 
 
 class PlanExerciseRow(Base):
@@ -443,6 +448,11 @@ class HevyConnectionRow(Base):
     user_id: Mapped[str] = mapped_column(Text)
     folder_id: Mapped[int | None]
     connected_at: Mapped[datetime]
+    workouts_since: Mapped[datetime | None]
+    """The time from which the next read of the Hevy workouts starts."""
+    workouts_read_at: Mapped[datetime | None]
+    workouts_error: Mapped[str | None] = mapped_column(Text)
+    """Why the last read of the Hevy workouts failed. None after a read that worked."""
 
 
 class HevyExerciseTemplateRow(Base):
@@ -504,3 +514,27 @@ class HealthSignalSyncRow(Base):
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime]
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class HevyWorkoutRow(Base):
+    """A Hevy workout, by Hevy's id. `body` is the workout as the Hevy adapter keeps it; the
+    other columns copy it for queries. Times are UTC with no offset.
+
+    `deleted_at` is set when the runner deleted it in Hevy, and `unplanned_at` when the runner
+    removed its link.
+    """
+
+    __tablename__ = "hevy_workout"
+    __table_args__ = (UniqueConstraint("workout_id", name="uq_hevy_workout_workout_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workout_id: Mapped[str] = mapped_column(Text)
+    routine_id: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+    deleted_at: Mapped[datetime | None]
+    unplanned_at: Mapped[datetime | None]
+    body: Mapped[str] = mapped_column(Text)
+    read_at: Mapped[datetime]
