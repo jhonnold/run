@@ -121,7 +121,8 @@ class SuggestionManager:
     def suggest(self) -> int | None:
         """Store a suggestion for tomorrow's hard session, by the local clock, and give its id.
         None, with nothing written, when none is due: no active plan, a recovery block, a pending
-        plan, a running build or no pace zones; no session to change; a waiting suggestion of
+        plan, a running build or no pace zones; no session to change, as when a hard input rules
+        or eases it (`target`); a waiting suggestion of
         the plan; a suggestion of the session already; normal signals; or no change that passes
         the guardrails."""
         ready = self._ready()
@@ -129,9 +130,9 @@ class SuggestionManager:
             return None
         plan, zones = ready
         today = self._local_now().date()
-        disruptions = self._disruptions.disruptions()
+        disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         waiting = self._store.waiting()
-        session = target(plan, today, held_ids(waiting, plan.id), disruptions)
+        session = target(plan, today, held_ids(waiting, plan.id), disruptions, niggles)
         if session is None or any(
             r.plan_id == plan.id
             and r.trigger is TriggerKind.HEALTH
@@ -148,7 +149,9 @@ class SuggestionManager:
             return None
         unit = self._settings.units().distance
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        context = plan_context(self._settings, plan, zones, self._disruptions, disruptions)
+        context = plan_context(
+            self._settings, plan, zones, self._disruptions, disruptions, niggles=niggles
+        )
         for edit in candidates(session, unit):
             reason = suggestion_reason(found, session, easy=edit.easy)
             proposal = AdjustmentProposal((), reason, (edit,))

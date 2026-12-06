@@ -761,16 +761,18 @@ def ruled(
     return apply_niggles(apply_rules(proposal, disruptions, zones, unit), niggles, zones, unit)
 
 
-def plan_context(
+def plan_context(  # noqa: PLR0913 - the hard inputs, or a snapshot of each
     settings: SettingsSource,
     plan: Plan,
     zones: PaceZones,
     source: DisruptionSource,
     disruptions: Sequence[Disruption] | None = None,
+    *,
+    niggles: Sequence[Niggle] | None = None,
 ) -> GuardrailContext:
     """The context of every check of a change to the active plan, with the hard inputs of
-    `source`: its disruptions (or the snapshot `disruptions` of them) and its open niggles. The
-    adjustments and the suggestions read it alike."""
+    `source`: its disruptions and its open niggles, or the snapshots `disruptions` and `niggles`
+    of them. The adjustments and the suggestions read it alike."""
     return guardrail_context(
         settings,
         plan.event,
@@ -780,7 +782,7 @@ def plan_context(
         weekly_target_m=plan.weekly_target_m,
         detail_through=plan.detail_through,
         disruptions=source.disruptions() if disruptions is None else disruptions,
-        niggles=source.niggles(),
+        niggles=source.niggles() if niggles is None else niggles,
     )
 
 

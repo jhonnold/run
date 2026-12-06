@@ -4649,7 +4649,7 @@ class Suggest(Adjust):
             settings=self.settings,
             local_now=lambda: self.local_now,
             now=lambda: AT,
-            disruptions=HardInputs(self.disruptions, self._today),
+            disruptions=HardInputs(self.disruptions, self._today, self.niggles),
         )
 
 
