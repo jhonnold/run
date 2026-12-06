@@ -1,7 +1,7 @@
 """The values of the guardrails, and the limits of a disruption. The Plan page shows them and the
 prompt quotes them."""
 
-from run_app.models import BodyPart, ExerciseKey, WeeklyTemplate
+from run_app.models import BodyPart, ExerciseKey, PlanLimits, WeeklyTemplate
 
 TOLERANCE = 0.005
 """Every limit allows this share more, so that the rounding of meters cannot tip a plan over."""
@@ -179,18 +179,36 @@ NIGGLE_EXERCISES: dict[BodyPart, frozenset[ExerciseKey]] = {
 session. The side does not change them."""
 
 
-def taper_weeks(distance_m: float) -> int:
-    """The taper weeks for an event of `distance_m`, the event week included."""
+def taper_weeks(distance_m: float, limits: PlanLimits) -> int:
+    """The taper weeks for an event of `distance_m`, the event week included: the plan type's, or
+    those for the distance."""
+    if limits.taper_weeks is not None:
+        return limits.taper_weeks
     for most_m, weeks in TAPER_WEEKS:
         if distance_m <= most_m:
             return weeks
     return TAPER_WEEKS[-1][1]
 
 
-def long_run_share_max(template: WeeklyTemplate) -> float:
-    """The most share of its week that the long run may be: the runner's, or the default."""
-    share = template.long_run_share_max
-    return LONG_RUN_SHARE_MAX if share is None else share
+def taper_week_max(limits: PlanLimits) -> float:
+    """The most share of the week before that each taper week may be: the plan type's, or the
+    default."""
+    return TAPER_WEEK_MAX if limits.taper_week_max is None else limits.taper_week_max
+
+
+def long_run_share_max(template: WeeklyTemplate, limits: PlanLimits) -> float:
+    """The most share of its week that the long run may be: the runner's, the plan type's, or the
+    default."""
+    for share in (template.long_run_share_max, limits.long_run_share_max):
+        if share is not None:
+            return share
+    return LONG_RUN_SHARE_MAX
+
+
+def long_run_max_m(template: WeeklyTemplate, limits: PlanLimits) -> float | None:
+    """The longest long run in meters: the runner's, the plan type's, or none."""
+    most = template.long_run_max_m
+    return limits.long_run_max_m if most is None else most
 
 
 def within(value: float, limit: float) -> bool:

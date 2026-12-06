@@ -27,6 +27,9 @@ from run_app.guardrail_limits import (
     VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
+    long_run_max_m,
+    long_run_share_max,
+    taper_week_max,
     taper_weeks,
     weekly_aims,
 )
@@ -38,6 +41,7 @@ from run_app.models import (
     LiftExercise,
     LiftingSession,
     Phase,
+    PlanLimits,
     Proposal,
     ProposalRequest,
     RunSession,
@@ -503,8 +507,9 @@ is exempt.
 and no hard run in the {TUNE_UP_EASY_DAYS} day before; count its distance in the week's volume.
 - Lifting load: the lifting load of each peak and taper week is at most \
 {_percent(LIFTING_DROP_MAX)} of the lowest build week with lifting.
-- Taper: the last weeks, the event week included, have the phase taper ({tapers}). Each taper \
-week is at most {_percent(TAPER_WEEK_MAX)} of the week before.
+- Taper: the last weeks, the event week included, have the phase taper ({tapers}, or as many as \
+the user prompt says). Each taper week is at most {_percent(TAPER_WEEK_MAX)} of the week before, \
+or the taper drop that the user prompt gives.
 {_DISRUPTIONS}
 - Skeleton weeks: one skeleton week for each week from the first week asked for to the event \
 week.
@@ -588,12 +593,20 @@ def _exercises(request: ProposalRequest) -> str:
 
 
 def _limits(request: ProposalRequest) -> str:
-    """The runner's long run limits, after the weekly template's other values, or nothing."""
-    template = request.template
-    share, most = template.long_run_share_max, template.long_run_max_m
-    return ("" if share is None else f"; long run share at most {_percent(share)}") + (
-        "" if most is None else f"; longest long run {distance_text(most, request.unit)}"
-    )
+    """The long run limits of the runner or the plan type, after the weekly template's other
+    values, or nothing when both take the defaults."""
+    share = long_run_share_max(request.template, request.limits)
+    most = long_run_max_m(request.template, request.limits)
+    return (
+        "" if share == LONG_RUN_SHARE_MAX else f"; long run share at most {_percent(share)}"
+    ) + ("" if most is None else f"; longest long run {distance_text(most, request.unit)}")
+
+
+def _taper_drop(limits: PlanLimits) -> str:
+    """The plan type's taper drop, or nothing for the default."""
+    if limits.taper_week_max is None:
+        return ""
+    return f", each at most {_percent(taper_week_max(limits))} of the week before"
 
 
 def _runner(request: ProposalRequest) -> str:
@@ -698,7 +711,7 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
 {event.run_on.strftime("%A")} {event.run_on}, goal time {_duration(event.goal_s)}.
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
-{taper_weeks(event.distance_m)} weeks taper.
+{taper_weeks(event.distance_m, request.limits)} weeks taper{_taper_drop(request.limits)}.
 {_runner(request)}{start}{_kept_days(request)}{_tune_ups(request, event)}
 If the exercise list is empty or there are no lifting days, give no lifting sessions and \
 lift_sets 0.

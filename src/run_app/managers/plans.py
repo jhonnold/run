@@ -45,6 +45,7 @@ from run_app.models import (
     Plan,
     PlanBuild,
     PlanKind,
+    PlanLimits,
     Plans,
     PlanState,
     Proposal,
@@ -487,7 +488,7 @@ class PlanManager:
         if self._plans.pending() is not None:
             raise PlanPendingError
         event = replace(event, tune_ups=active.event.tune_ups)
-        _check_event_change(event, active, active.event, self._today())
+        _check_event_change(event, active, active.event, self._today(), PlanLimits())
         self._event_rebuild_request(event, active)
         return self._builds.start(
             event, self._now(), base_plan_id=active.id, reason=BuildReason.EVENT_CHANGE
@@ -647,7 +648,7 @@ class PlanManager:
             and plan.event is not None
             and active.event is not None
             and _moved(plan.event, active.event)
-            and not _open_taper(plan.event, plan.starts_on, first_week)
+            and not _open_taper(plan.event, plan.starts_on, first_week, PlanLimits())
         ):
             msg = (
                 "This plan is out of date: its taper starts in a week that has started. Change "
@@ -1088,13 +1089,16 @@ def _moved(event: Event, old: Event) -> bool:
     return (event.run_on, event.distance_m) != (old.run_on, old.distance_m)
 
 
-def _open_taper(event: Event, starts_on: date, first_week: int) -> bool:
+def _open_taper(event: Event, starts_on: date, first_week: int, limits: PlanLimits) -> bool:
     """Whether the whole taper of the event is in weeks from `first_week`, which have not
     started."""
-    return week_count(starts_on, event.run_on) - taper_weeks(event.distance_m) + 1 >= first_week
+    taper = taper_weeks(event.distance_m, limits)
+    return week_count(starts_on, event.run_on) - taper + 1 >= first_week
 
 
-def _check_event_change(event: Event, plan: Plan, old: Event, today: date) -> None:
+def _check_event_change(
+    event: Event, plan: Plan, old: Event, today: date, limits: PlanLimits
+) -> None:
     """The event in the plan limits from the plan's start, and a change to it. A new date or
     distance keeps the whole taper in weeks that have not started. Any other change needs an
     event week that has not started. Each tune-up race is before the event week."""
@@ -1104,8 +1108,8 @@ def _check_event_change(event: Event, plan: Plan, old: Event, today: date) -> No
         msg = "The event and the goal did not change."
         raise InvalidEventError(msg)
     first = first_open_week(plan.starts_on, today)
-    if _moved(event, old) and not _open_taper(event, plan.starts_on, first):
-        monday = plan.starts_on + timedelta(weeks=first + taper_weeks(event.distance_m) - 2)
+    if _moved(event, old) and not _open_taper(event, plan.starts_on, first, limits):
+        monday = plan.starts_on + timedelta(weeks=first + taper_weeks(event.distance_m, limits) - 2)
         msg = (
             f"Pick a date from Monday {monday:%B} {monday.day} on: the whole taper must be in "
             "weeks that have not started."

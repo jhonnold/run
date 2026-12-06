@@ -19,12 +19,13 @@ from run_app.guardrail_limits import (
     REDUCED_RUN_MAX_MIN,
     SICK_RAMP_SHARE,
     START_VOLUME_MIN,
-    TAPER_WEEK_MAX,
     TUNE_UP_EASY_DAYS,
     VOLUME_MATCH,
     WEEKLY_INCREASE_MAX,
     WEEKLY_TARGET_MATCH,
+    long_run_max_m,
     long_run_share_max,
+    taper_week_max,
     taper_weeks,
     weekly_aims,
     within,
@@ -42,6 +43,7 @@ from run_app.models import (
     PaceZoneName,
     PaceZones,
     Phase,
+    PlanLimits,
     Proposal,
     RunSession,
     RunType,
@@ -124,7 +126,7 @@ def _event_week(context: GuardrailContext) -> int | None:
 
 def _long_run_share(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     event_week = _event_week(context)
-    share = long_run_share_max(context.template)
+    share = long_run_share_max(context.template, context.limits)
     return [
         GuardrailFailure(
             Guardrail.LONG_RUN_SHARE,
@@ -140,16 +142,16 @@ def _long_run_share(proposal: Proposal, context: GuardrailContext) -> list[Guard
 
 
 def _long_run_max(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
-    """No long run is longer than the runner's longest long run, when the runner set one. The
-    event week is exempt: its long run is the event."""
-    most = context.template.long_run_max_m
+    """No long run is longer than the longest long run, when the runner or the plan type sets one.
+    The event week is exempt: its long run is the event."""
+    most = long_run_max_m(context.template, context.limits)
     if most is None:
         return []
     event_week = _event_week(context)
     failures = [
         GuardrailFailure(
             Guardrail.LONG_RUN_MAX,
-            f"The long run of week {week.number} is {_percent(week.long_run_m / most)} of your "
+            f"The long run of week {week.number} is {_percent(week.long_run_m / most)} of the "
             "longest long run.",
             week.number,
         )
@@ -159,7 +161,7 @@ def _long_run_max(proposal: Proposal, context: GuardrailContext) -> list[Guardra
     failures.extend(
         GuardrailFailure(
             Guardrail.LONG_RUN_MAX,
-            f"The long run on {session.on} is {_percent(session.distance_m / most)} of your "
+            f"The long run on {session.on} is {_percent(session.distance_m / most)} of the "
             "longest long run.",
             week_of(context.starts_on, session.on),
         )
@@ -259,10 +261,11 @@ def _tune_up(proposal: Proposal, context: GuardrailContext, event: Event) -> lis
     return failures
 
 
-def _taper(proposal: Proposal, event: Event) -> list[GuardrailFailure]:
+def _taper(proposal: Proposal, event: Event, limits: PlanLimits) -> list[GuardrailFailure]:
     failures: list[GuardrailFailure] = []
     weeks = sorted(proposal.weeks, key=lambda w: w.number)
-    count = taper_weeks(event.distance_m)
+    count = taper_weeks(event.distance_m, limits)
+    most = taper_week_max(limits)
     for index in range(max(0, len(weeks) - count), len(weeks)):
         week = weeks[index]
         if week.phase != Phase.TAPER:
@@ -277,13 +280,13 @@ def _taper(proposal: Proposal, event: Event) -> list[GuardrailFailure]:
         if (
             before is not None
             and before.volume_m > 0
-            and not within(week.volume_m, before.volume_m * TAPER_WEEK_MAX)
+            and not within(week.volume_m, before.volume_m * most)
         ):
             failures.append(
                 GuardrailFailure(
                     Guardrail.TAPER,
                     f"Taper week {week.number} is {_percent(week.volume_m / before.volume_m)} of "
-                    f"the week before (max {_percent(TAPER_WEEK_MAX)}).",
+                    f"the week before (max {_percent(most)}).",
                     week.number,
                 )
             )
@@ -933,7 +936,7 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
     return {
         Guardrail.START_VOLUME: _start_volume,
         Guardrail.TUNE_UP: lambda proposal, context: _tune_up(proposal, context, event),
-        Guardrail.TAPER: lambda proposal, _: _taper(proposal, event),
+        Guardrail.TAPER: lambda proposal, context: _taper(proposal, event, context.limits),
         Guardrail.LIFTING_LOAD: _lifting_load,
     }
 

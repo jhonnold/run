@@ -25,6 +25,7 @@ from run_app.models import (
     PaceZoneName,
     Phase,
     Plan,
+    PlanLimits,
     Proposal,
     RunSession,
     RunType,
@@ -164,11 +165,15 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _plan(lambda p: with_week(p, 7, long_run_mi=13)),
         # The runner's long run share of 25% is under the design plan's long runs.
         _context(lambda c: replace(c, template=replace(c.template, long_run_share_max=0.25))),
+        # So is a plan type's long run share of 25%.
+        _context(lambda c: replace(c, limits=PlanLimits(long_run_share_max=0.25))),
     ],
     Guardrail.LONG_RUN_MAX: [
         # The runner's longest long run of 7 mi is under the 8 mi long run of week 1, and the
         # skeleton long runs after it.
         _context(lambda c: replace(c, template=replace(c.template, long_run_max_m=7 * MILE_M))),
+        # So is a plan type's longest long run of 7 mi.
+        _context(lambda c: replace(c, limits=PlanLimits(long_run_max_m=7 * MILE_M))),
     ],
     # Thursday of week 1 turns to threshold, the day after Wednesday's threshold run.
     Guardrail.HARD_DAYS: [_plan(lambda p: with_run(p, day(1, 3), RunType.THRESHOLD, 4))],
@@ -188,6 +193,10 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
                 weeks=tuple(replace(w, phase=Phase.PEAK) if w.number == 14 else w for w in p.weeks),
             )
         ),
+        # A plan type with a 4 week taper: week 13 is a peak week.
+        _context(lambda c: replace(c, limits=PlanLimits(taper_weeks=4))),
+        # A plan type whose taper weeks drop to at most 50% of the week before.
+        _context(lambda c: replace(c, limits=PlanLimits(taper_week_max=0.5))),
     ],
     Guardrail.DISRUPTIONS: [
         # The Saturday run of the reduced weekend grows to 4 mi, 43 min. Thursday gives back 1.5 mi.
@@ -623,6 +632,11 @@ def test_the_design_plan_passes() -> None:
     limits = replace(context().template, long_run_share_max=0.4, long_run_max_m=14 * MILE_M)
     longer = with_week(design_plan(), 7, long_run_mi=13)
     assert check(longer, replace(context(), template=limits)) == []
+    # The runner's limits win over a plan type's, and a plan type's limits apply on their own.
+    plan_type = PlanLimits(long_run_share_max=0.25, long_run_max_m=7 * MILE_M)
+    assert check(longer, replace(context(), template=limits, limits=plan_type)) == []
+    plan_type = PlanLimits(long_run_share_max=0.4, long_run_max_m=14 * MILE_M, taper_weeks=3)
+    assert check(longer, replace(context(), limits=plan_type)) == []
     # A recovery block has no long run and no lifting, and weeks 1 and 2 only.
     assert check(_recovery_plan(), _recovery_context()) == []
 
@@ -843,7 +857,8 @@ def test_a_skeleton_long_run_past_the_longest_session_fails() -> None:
 
 
 def test_the_taper_weeks_grow_with_the_distance() -> None:
-    assert [taper_weeks(m) for m in (5000, 10_000, 21_097.5, 42_195)] == [2, 2, 3, 4]
+    assert [taper_weeks(m, PlanLimits()) for m in (5000, 10_000, 21_097.5, 42_195)] == [2, 2, 3, 4]
+    assert taper_weeks(42_195, PlanLimits(taper_weeks=2)) == 2
 
 
 def test_an_empty_proposal_fails_the_structure_rules() -> None:
