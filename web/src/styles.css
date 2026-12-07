@@ -2442,6 +2442,71 @@ a.activity-name:hover {
   }
 }
 
+/* The event plan's header: its name, then a request for an adjustment and the ⋯ menu. */
+
+.plan-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plan-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-menu {
+  position: relative;
+}
+
+.plan-menu__button {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.plan-menu__list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 16px 40px rgb(0 0 0 / 50%);
+}
+
+.plan-menu__item {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-menu__item:hover,
+.plan-menu__item:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+
+@media (width < 1024px) {
+  .plan-ask {
+    display: none;
+  }
+}
+
 .plan-add {
   align-self: flex-start;
 }
