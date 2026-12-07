@@ -722,6 +722,27 @@ class Event:
     tune_ups: tuple[TuneUpRace, ...] = ()
 
 
+class PlanType(StrEnum):
+    """A published training plan that a plan follows. `plan_types.PLAN_TYPES` holds its values."""
+
+    HIGDON_MARATHON_NOVICE_1 = "higdon_marathon_novice_1"
+    HIGDON_MARATHON_NOVICE_2 = "higdon_marathon_novice_2"
+    HIGDON_MARATHON_INTERMEDIATE_1 = "higdon_marathon_intermediate_1"
+    HIGDON_MARATHON_INTERMEDIATE_2 = "higdon_marathon_intermediate_2"
+    HIGDON_MARATHON_ADVANCED_1 = "higdon_marathon_advanced_1"
+    HANSONS_MARATHON_BEGINNER = "hansons_marathon_beginner"
+    HANSONS_MARATHON_ADVANCED = "hansons_marathon_advanced"
+    HIGDON_HALF_NOVICE_1 = "higdon_half_novice_1"
+    HIGDON_HALF_INTERMEDIATE_1 = "higdon_half_intermediate_1"
+    HANSONS_HALF_BEGINNER = "hansons_half_beginner"
+    HANSONS_HALF_ADVANCED = "hansons_half_advanced"
+    RUNNERS_WORLD_HALF_BREAK_130 = "runners_world_half_break_130"
+    HIGDON_10K_NOVICE = "higdon_10k_novice"
+    HIGDON_10K_INTERMEDIATE = "higdon_10k_intermediate"
+    HIGDON_5K_NOVICE = "higdon_5k_novice"
+    HIGDON_5K_INTERMEDIATE = "higdon_5k_intermediate"
+
+
 class Phase(StrEnum):
     BASE = "base"
     BUILD = "build"
