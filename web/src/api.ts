@@ -979,8 +979,11 @@ export interface SettingsClient {
   getUnits: () => Promise<Units>;
   saveUnits: (units: Units) => Promise<Units>;
   getWeeklyTemplate: () => Promise<WeeklyTemplate>;
-  /** Rejects with the reason when the template breaks a rule. */
-  saveWeeklyTemplate: (template: WeeklyTemplate) => Promise<WeeklyTemplate>;
+  /**
+   * Save the template. With an active event or maintenance plan, a replan from today starts.
+   * Rejects with the reason when the template breaks a rule.
+   */
+  saveWeeklyTemplate: (template: WeeklyTemplate) => Promise<TemplateChange>;
   getHomeGym: () => Promise<HomeGym>;
   /** Rejects with the reason when added gear breaks a rule. */
   saveHomeGym: (homeGym: HomeGym) => Promise<HomeGym>;
@@ -1240,7 +1243,7 @@ export const settingsClient: SettingsClient = {
       await requestJson("/api/settings/weekly-template", SettingsError),
     ),
   saveWeeklyTemplate: async (template) =>
-    parseWeeklyTemplate(
+    parseTemplateChange(
       await requestJson(
         "/api/settings/weekly-template",
         SettingsError,
@@ -2490,12 +2493,42 @@ const REBUILD_OUTCOMES = [
   "started",
   "unchanged",
   "no_maintenance_plan",
+  "no_plan",
+  "recovery",
   "plan_pending",
   "build_running",
 ] as const;
 
-/** What a change of the weekly volume target did. `started`: a rebuild began. */
+/**
+ * What a change of the weekly volume target or the weekly template did. `started`: a rebuild,
+ * or a replan from today, began.
+ */
 export type RebuildOutcome = (typeof REBUILD_OUTCOMES)[number];
+
+/** A saved weekly template, and the build of the replan from today, when one started. */
+export interface TemplateChange {
+  template: WeeklyTemplate;
+  rebuild: RebuildOutcome;
+  build: PlanBuild | null;
+}
+
+function parseTemplateChange(body: unknown): TemplateChange {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "template" in body &&
+    "rebuild" in body &&
+    isOneOf(REBUILD_OUTCOMES, body.rebuild) &&
+    "build" in body
+  ) {
+    return {
+      template: parseWeeklyTemplate(body.template),
+      rebuild: body.rebuild,
+      build: parsePlanBuild(body.build),
+    };
+  }
+  throw new SettingsError(INVALID);
+}
 
 /** A saved weekly volume target in meters, and the build of the rebuild, when one started. */
 export interface TargetChange {
@@ -3028,6 +3061,21 @@ const BUILD_STATES = ["running", "ready", "failed"] as const;
 
 export type BuildState = (typeof BUILD_STATES)[number];
 
+const BUILD_REASONS = [
+  "new_event",
+  "maintenance",
+  "event_change",
+  "tune_ups",
+  "target",
+  "event_removal",
+  "after_recovery",
+  "template",
+  "plan_change",
+] as const;
+
+/** Why a plan build started. `template` and `plan_change` are replans from a day. */
+export type BuildReason = (typeof BUILD_REASONS)[number];
+
 /** A rule that a proposal broke. `week` is null for a rule of the whole plan. */
 export interface GuardrailFailure {
   guardrail: string;
@@ -3059,6 +3107,10 @@ export interface PlanBuild {
   /** UTC times with no offset. */
   startedAt: string;
   finishedAt: string | null;
+  /** Null in a build stored before reasons were kept. */
+  reason: BuildReason | null;
+  /** The first day of a replan, an ISO date; the days before it stay. Null in other builds. */
+  replanFrom: string | null;
 }
 
 export interface BuildsClient {
@@ -3074,6 +3126,8 @@ export interface BuildsClient {
   changeEvent: (event: GoalEvent) => Promise<PlanBuild>;
   /** Remove the event: save the weekly volume target and start a maintenance plan build. */
   removeEvent: (weeklyTargetM: number) => Promise<PlanBuild>;
+  /** Start the replan of the active plan from today again, e.g. after it failed. */
+  replan: () => Promise<PlanBuild>;
 }
 
 function parseFailure(item: unknown): GuardrailFailure {
@@ -3128,7 +3182,11 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
     "started_at" in body &&
     typeof body.started_at === "string" &&
     "finished_at" in body &&
-    isNullableString(body.finished_at)
+    isNullableString(body.finished_at) &&
+    "reason" in body &&
+    (body.reason === null || isOneOf(BUILD_REASONS, body.reason)) &&
+    "replan_from" in body &&
+    isNullableString(body.replan_from)
   ) {
     return {
       id: body.id,
@@ -3141,6 +3199,8 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
       planId: body.plan_id,
       startedAt: body.started_at,
       finishedAt: body.finished_at,
+      reason: body.reason,
+      replanFrom: body.replan_from,
     };
   }
   throw new PlansError(INVALID);
@@ -3187,6 +3247,7 @@ export const buildsClient: BuildsClient = {
     startBuild("/api/plan-builds/event-removal", {
       weekly_target_m: weeklyTargetM,
     }),
+  replan: () => startBuild("/api/plan-builds/replan", {}),
 };
 
 export const RECOVERY_LENGTHS = [

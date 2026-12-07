@@ -8,7 +8,6 @@ from run_app.errors import (
     DatabaseUnavailableError,
     InvalidBaselineError,
     InvalidHomeGymError,
-    InvalidWeeklyTemplateError,
 )
 from run_app.lifting import GEAR_NAMES
 from run_app.managers.baseline import BaselineManager
@@ -166,7 +165,17 @@ def _days(days: frozenset[Weekday]) -> list[Weekday]:
     return [day for day in Weekday if day in days]
 
 
-def _template_body(template: WeeklyTemplate) -> WeeklyTemplateBody:
+def weekly_template(body: WeeklyTemplateBody) -> WeeklyTemplate:
+    return WeeklyTemplate(
+        run_days=frozenset(body.run_days),
+        long_run_day=body.long_run_day,
+        lifting_days=frozenset(body.lifting_days),
+        max_session_min=body.max_session_min,
+        max_long_run_min=body.max_long_run_min,
+    )
+
+
+def template_body(template: WeeklyTemplate) -> WeeklyTemplateBody:
     return WeeklyTemplateBody(
         run_days=_days(template.run_days),
         long_run_day=template.long_run_day,
@@ -254,27 +263,7 @@ def put_units(body: UnitsBody, manager: Manager) -> UnitsBody:
 @router.get("/settings/weekly-template")
 def get_weekly_template(manager: Manager) -> WeeklyTemplateBody:
     try:
-        return _template_body(manager.weekly_template())
-    except DatabaseUnavailableError as error:
-        raise _database_unavailable() from error
-
-
-@router.put("/settings/weekly-template")
-def put_weekly_template(body: WeeklyTemplateBody, manager: Manager) -> WeeklyTemplateBody:
-    template = WeeklyTemplate(
-        run_days=frozenset(body.run_days),
-        long_run_day=body.long_run_day,
-        lifting_days=frozenset(body.lifting_days),
-        max_session_min=body.max_session_min,
-        max_long_run_min=body.max_long_run_min,
-    )
-    try:
-        return _template_body(manager.save_weekly_template(template))
-    except InvalidWeeklyTemplateError as error:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(error),
-        ) from error
+        return template_body(manager.weekly_template())
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error
 
