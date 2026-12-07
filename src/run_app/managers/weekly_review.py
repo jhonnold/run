@@ -27,6 +27,7 @@ from run_app.managers.plans import (
     guardrail_context,
     ruled,
     runner_request,
+    stored_context,
 )
 from run_app.models import (
     Activity,
@@ -428,16 +429,10 @@ class WeeklyReviewManager:
         # From the week before the first entering week, so that a failure across it counts.
         disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         unit = self._settings.units().distance
-        context = guardrail_context(
-            self._settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
-            zones,
+        context = replace(
+            stored_context(self._settings, plan, zones, disruptions=disruptions, niggles=niggles),
             first_week=weeks[0] - 1,
             detail_through=weeks[-1],
-            disruptions=disruptions,
-            niggles=niggles,
         )
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         kept, rest = split_at(plan, weeks[0])

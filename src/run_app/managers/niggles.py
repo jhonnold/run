@@ -11,7 +11,7 @@ from run_app.managers.plans import (
     DisruptionSource,
     PaceZoneSource,
     SettingsSource,
-    guardrail_context,
+    stored_context,
 )
 from run_app.models import (
     AdjustedSession,
@@ -207,20 +207,15 @@ class NiggleManager:
     ) -> None:
         """Refuse changes that add a guardrail failure (ADR 3), with the open niggles and the
         disruptions in the context."""
-        context = guardrail_context(
+        context = stored_context(
             self._settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
+            plan,
             zones,
-            weekly_target_m=plan.weekly_target_m,
-            detail_through=plan.detail_through,
             disruptions=self._disruptions.disruptions(),
+            niggles=niggles,
         )
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
-        failures = added_failures(
-            before, written(before, changes), replace(context, niggles=tuple(niggles))
-        )
+        failures = added_failures(before, written(before, changes), context)
         if failures:
             failure = failures[0]
             week = "" if failure.week is None else f" in week {failure.week}"

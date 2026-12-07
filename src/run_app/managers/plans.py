@@ -769,6 +769,25 @@ def plan_context(  # noqa: PLR0913 - the hard inputs, or a snapshot of each
     """The context of every check of a change to the active plan, with the hard inputs of
     `source`: its disruptions and its open niggles, or the snapshots `disruptions` and `niggles`
     of them. The adjustments and the suggestions read it alike."""
+    return stored_context(
+        settings,
+        plan,
+        zones,
+        disruptions=source.disruptions() if disruptions is None else disruptions,
+        niggles=source.niggles() if niggles is None else niggles,
+    )
+
+
+def stored_context(
+    settings: SettingsSource,
+    plan: Plan,
+    zones: PaceZones,
+    *,
+    disruptions: Sequence[Disruption],
+    niggles: Sequence[Niggle],
+) -> GuardrailContext:
+    """The context of a check of the stored `plan`, from its own values, with the hard inputs
+    `disruptions` and `niggles`."""
     return guardrail_context(
         settings,
         plan.event,
@@ -777,8 +796,8 @@ def plan_context(  # noqa: PLR0913 - the hard inputs, or a snapshot of each
         zones,
         weekly_target_m=plan.weekly_target_m,
         detail_through=plan.detail_through,
-        disruptions=source.disruptions() if disruptions is None else disruptions,
-        niggles=source.niggles() if niggles is None else niggles,
+        disruptions=disruptions,
+        niggles=niggles,
     )
 
 

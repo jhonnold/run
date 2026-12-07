@@ -12,7 +12,7 @@ from run_app.managers.plans import (
     NiggleSource,
     PaceZoneSource,
     SettingsSource,
-    guardrail_context,
+    stored_context,
 )
 from run_app.models import (
     AdjustedSession,
@@ -295,14 +295,10 @@ class SickManager:
         zones = self._zones.current()
         if zones is None or not changes:
             return
-        context = guardrail_context(
+        context = stored_context(
             self._settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
+            plan,
             zones,
-            weekly_target_m=plan.weekly_target_m,
-            detail_through=plan.detail_through,
             disruptions=disruptions,
             niggles=self._niggles.niggles(),
         )

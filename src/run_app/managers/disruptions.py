@@ -24,7 +24,7 @@ from run_app.managers.plans import (
     NiggleSource,
     PaceZoneSource,
     SettingsSource,
-    guardrail_context,
+    stored_context,
 )
 from run_app.models import (
     AdjustedSession,
@@ -372,14 +372,10 @@ class DisruptionManager:
         that comes back, still refuses."""
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         after = written(before, changes)
-        context = guardrail_context(
+        context = stored_context(
             self._settings,
-            plan.event,
-            plan.starts_on,
-            plan.baseline_weekly_m,
+            plan,
             zones,
-            weekly_target_m=plan.weekly_target_m,
-            detail_through=plan.detail_through,
             disruptions=others if own is None else (*others, own),
             niggles=self._niggles.niggles(),
         )
