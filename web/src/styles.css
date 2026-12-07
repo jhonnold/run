@@ -1972,9 +1972,116 @@ a.activity-name:hover {
   white-space: nowrap;
 }
 
+.detail .session--sick {
+  opacity: 0.45;
+}
+
+/* The next session of an event plan, in the accent color. */
+.plan-now {
+  display: grid;
+  gap: 12px;
+}
+
+.next-up {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--accent);
+  color: var(--bg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.next-up:hover {
+  background: var(--accent-hover);
+}
+
+.next-up__when {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.next-up__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.next-up__big {
+  font-family: var(--font-display);
+  font-size: 44px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.next-up__type {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.next-up__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.next-up__then {
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+/* On a phone, a request for an adjustment looks like a field to type in. */
+.plan-ask-field {
+  padding: 14px 16px;
+  border: 1px solid var(--input-border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 @media (width >= 1024px) {
   .detail__weeks {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .plan-now {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+  }
+
+  .plan-now .next-up {
+    flex: 1 1 300px;
+    padding: 20px;
+  }
+
+  .plan-now .next-up__big {
+    font-size: 64px;
+  }
+
+  .plan-now .next-up__type {
+    font-size: 18px;
+  }
+
+  .plan-now .detail {
+    flex: 3 1 640px;
+    min-width: 0;
+  }
+
+  .plan-ask-field {
+    display: none;
   }
 }
 

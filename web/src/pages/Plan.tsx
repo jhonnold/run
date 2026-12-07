@@ -32,6 +32,7 @@ import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { GuardrailCard } from "./GuardrailCard";
 import { LogResultDialog } from "./LogResultDialog";
+import { NextUpCard } from "./NextUpCard";
 import { NextPlanCard } from "./NextPlanCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { ChangePlanDialog } from "./ChangePlanDialog";
@@ -157,7 +158,7 @@ export function Plan({
   const [showActive, setShowActive] = useState(false);
 
   // A sick entry logged or ended changes the plan's sessions.
-  const { version: sickVersion } = useSick();
+  const { version: sickVersion, sick } = useSick();
   useEffect(reload, [reload, sickVersion]);
 
   const active = state.kind === "ready" ? state.plans.active : null;
@@ -211,6 +212,17 @@ export function Plan({
     )
       ? build
       : null;
+
+  // An adjustment is asked of the active event plan alone.
+  const canAsk =
+    shown === active && shown?.kind === "event" && pending === null;
+  const openAsk = () => {
+    setAsking(true);
+  };
+  // An open sickness: the plan's sessions from its first day on wait on it.
+  const sickFrom = sick?.open?.startsOn ?? null;
+  // The event plan on view shows the next session and 2 weeks of full sessions.
+  const event = shown?.kind === "event";
 
   /** The move by hand of the active plan on view; none on a plan that waits or a recovery block. */
   const moveOf = (plan: PlanModel) =>
@@ -279,13 +291,7 @@ export function Plan({
                 }
               : undefined
           }
-          onAsk={
-            shown === active && shown.kind === "event" && pending === null
-              ? () => {
-                  setAsking(true);
-                }
-              : undefined
-          }
+          onAsk={canAsk ? openAsk : undefined}
         />
       )}
       {logging && zones.kind === "ready" && (
@@ -427,13 +433,6 @@ export function Plan({
           }}
         />
       )}
-      {shown !== null && !maintenance && !recovery && (
-        <Skeleton
-          plan={shown}
-          unit={units.distance}
-          proposed={shown === active ? proposed : undefined}
-        />
-      )}
       {shown !== null && recovery && (
         <>
           <EventResultCard state={eventResult} unit={units.distance} />
@@ -441,13 +440,38 @@ export function Plan({
         </>
       )}
       {shown !== null && (
-        <DetailWindow
+        <div className="plan-now">
+          {event && shown.state === "active" && sickFrom === null && (
+            <NextUpCard
+              plan={shown}
+              zones={zones.kind === "ready" ? zones.zones : null}
+              unit={units.distance}
+              today={isoDate(now)}
+              onOpen={setOpened}
+            />
+          )}
+          <DetailWindow
+            plan={shown}
+            unit={units.distance}
+            onOpen={setOpened}
+            today={isoDate(now)}
+            held={held}
+            onMove={moveOf(shown)}
+            sickFrom={sickFrom}
+            {...(event ? { limit: 2 } : {})}
+          />
+        </div>
+      )}
+      {canAsk && (
+        <button type="button" className="plan-ask-field" onClick={openAsk}>
+          Ask for an adjustment…
+        </button>
+      )}
+      {shown !== null && !maintenance && !recovery && (
+        <Skeleton
           plan={shown}
           unit={units.distance}
-          onOpen={setOpened}
-          today={isoDate(now)}
-          held={held}
-          onMove={moveOf(shown)}
+          proposed={shown === active ? proposed : undefined}
         />
       )}
       {shown !== null && opened !== null && (
