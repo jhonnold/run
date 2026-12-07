@@ -65,6 +65,7 @@ from run_app.models import (
     AdjustmentProposal,
     AdjustmentStatus,
     BodyPart,
+    BuildReason,
     BuildState,
     BuildTry,
     Disruption,
@@ -270,7 +271,13 @@ def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> 
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
     base = plans.add_pending(_built(builds), design_plan(), STARTS_ON, BASELINE_M, AT)
     # The tune-up races come back in date order.
-    build = builds.start(replace(HALF, tune_ups=(RACE_B, RACE_A)), AT, base_plan_id=base.id)
+    build = builds.start(
+        replace(HALF, tune_ups=(RACE_B, RACE_A)),
+        AT,
+        base_plan_id=base.id,
+        reason=BuildReason.TEMPLATE,
+        replan_from=STARTS_ON,
+    )
     half = replace(HALF, tune_ups=(RACE_A, RACE_B))
     assert builds.latest() == build
     assert (build.event, build.state, build.tries, build.started_at) == (
@@ -279,7 +286,11 @@ def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> 
         (),
         AT,
     )
-    assert build.base_plan_id == base.id
+    assert (build.base_plan_id, build.reason, build.replan_from) == (
+        base.id,
+        BuildReason.TEMPLATE,
+        STARTS_ON,
+    )
 
     share = GuardrailFailure(Guardrail.LONG_RUN_SHARE, "The long run is 36%.", 7)
     shape = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "weeks: Field required")
@@ -404,7 +415,7 @@ def test_an_adjustment_keeps_its_trigger_tries_and_failures(migrated_engine: Eng
 
 def test_a_maintenance_build_makes_a_maintenance_plan(migrated_engine: Engine) -> None:
     builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
-    build = builds.start_maintenance(BASELINE_M, None, AT)
+    build = builds.start_maintenance(BASELINE_M, None, AT, reason=BuildReason.MAINTENANCE)
     assert builds.get(build.id) == build
     assert (build.kind, build.event, build.weekly_target_m, build.base_plan_id) == (
         PlanKind.MAINTENANCE,
@@ -412,6 +423,7 @@ def test_a_maintenance_build_makes_a_maintenance_plan(migrated_engine: Engine) -
         BASELINE_M,
         None,
     )
+    assert (build.reason, build.replan_from) == (BuildReason.MAINTENANCE, None)
     # A kept lift of a rebuild keeps its state and its hand mark.
     kept = replace(maintenance_plan().lifts[0], state=SessionState.COMPLETED, mark=HandMark(38, AT))
     proposal = replace(maintenance_plan(), lifts=(kept, *maintenance_plan().lifts[1:]))

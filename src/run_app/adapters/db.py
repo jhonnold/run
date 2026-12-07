@@ -91,6 +91,7 @@ from run_app.models import (
     AdjustmentStatus,
     BaselineCorrections,
     BodyPart,
+    BuildReason,
     BuildState,
     BuildTry,
     Disruption,
@@ -1470,7 +1471,15 @@ class SqlPlanBuildStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def start(self, event: Event, at: datetime, base_plan_id: int | None = None) -> PlanBuild:
+    def start(
+        self,
+        event: Event,
+        at: datetime,
+        base_plan_id: int | None = None,
+        *,
+        reason: BuildReason | None = None,
+        replan_from: date | None = None,
+    ) -> PlanBuild:
         """Store the event with its tune-up races, and a running build for it, unless a build is
         running. `base_plan_id` is the event plan that the build rebuilds, if one."""
 
@@ -1497,10 +1506,16 @@ class SqlPlanBuildStore:
                 kind=PlanKind.EVENT.value, event_id=event_row.id, base_plan_id=base_plan_id
             )
 
-        return self._start(new_row, at)
+        return self._start(new_row, at, reason, replan_from)
 
     def start_maintenance(
-        self, weekly_target_m: float, base_plan_id: int | None, at: datetime
+        self,
+        weekly_target_m: float,
+        base_plan_id: int | None,
+        at: datetime,
+        *,
+        reason: BuildReason | None = None,
+        replan_from: date | None = None,
     ) -> PlanBuild:
         """Store a running maintenance build for the target, unless a build is running.
 
@@ -1513,9 +1528,17 @@ class SqlPlanBuildStore:
                 base_plan_id=base_plan_id,
             ),
             at,
+            reason,
+            replan_from,
         )
 
-    def _start(self, new_row: Callable[[Session], PlanBuildRow], at: datetime) -> PlanBuild:
+    def _start(
+        self,
+        new_row: Callable[[Session], PlanBuildRow],
+        at: datetime,
+        reason: BuildReason | None,
+        replan_from: date | None,
+    ) -> PlanBuild:
         """Store a running build, of any kind, unless a build is running.
 
         The insert comes first, so the transaction holds the write lock when it looks for another
@@ -1528,6 +1551,8 @@ class SqlPlanBuildStore:
                 row.tries = 0
                 row.failures = []
                 row.started_at = _to_db(at)
+                row.reason = None if reason is None else reason.value
+                row.replan_from = replan_from
                 session.add(row)
                 session.flush()
                 running = select(func.count()).where(
@@ -3270,6 +3295,8 @@ def _build(session: Session, row: PlanBuildRow) -> PlanBuild:
         kind=PlanKind(row.kind),
         weekly_target_m=row.weekly_target_m,
         base_plan_id=row.base_plan_id,
+        reason=None if row.reason is None else BuildReason(row.reason),
+        replan_from=row.replan_from,
     )
 
 

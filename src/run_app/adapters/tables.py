@@ -369,6 +369,8 @@ class PlanBuildRow(Base):
     kind: Mapped[str] = mapped_column(Text, server_default="event")
     weekly_target_m: Mapped[float | None]
     base_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plan.id"))
+    reason: Mapped[str | None] = mapped_column(Text)
+    replan_from: Mapped[date | None]
 
 
 class AdjustmentRow(Base):

@@ -602,6 +602,27 @@ def test_a_downgrade_to_0027_drops_the_hevy_workouts_and_links(database_path: Pa
     engine.dispose()
 
 
+def test_a_downgrade_to_0029_drops_the_build_reason_and_keeps_the_builds(
+    database_path: Path,
+) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011 + _BUILD_0011)
+    _upgrade(
+        engine, "0030", "UPDATE plan_build SET reason = 'template', replan_from = '2026-12-09';"
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0029")
+        builds = connection.execute(text("SELECT COUNT(*) FROM plan_build")).scalar_one()
+
+    assert builds == 1
+    columns = {c["name"] for c in inspect(engine).get_columns("plan_build")}
+    assert {"reason", "replan_from"}.isdisjoint(columns)
+    engine.dispose()
+
+
 def test_a_downgrade_to_0028_drops_the_niggles_and_keeps_the_rows(database_path: Path) -> None:
     engine = create_db_engine(f"sqlite:///{database_path}")
     _upgrade(engine, "0011", _PLAN_0011)

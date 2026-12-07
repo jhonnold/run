@@ -25,6 +25,7 @@ from run_app.lifting import GEAR_NAMES
 from run_app.models import (
     Baseline,
     BaselineValues,
+    BuildReason,
     BuildState,
     CurrentFitness,
     Disruption,
@@ -125,13 +126,28 @@ class PlanStore(Protocol):
 
 
 class PlanBuildStore(Protocol):
-    def start(self, event: Event, at: datetime, base_plan_id: int | None = None) -> PlanBuild:
-        """Store a running build with the event and its tune-up races. `base_plan_id` is the
-        event plan that it rebuilds, if one. Raise `BuildInProgressError` when one is running."""
+    def start(
+        self,
+        event: Event,
+        at: datetime,
+        base_plan_id: int | None = None,
+        *,
+        reason: BuildReason | None = None,
+        replan_from: date | None = None,
+    ) -> PlanBuild:
+        """Store a running build with the event and its tune-up races, why it started, and the
+        first day of a replan. `base_plan_id` is the event plan that it rebuilds, if one. Raise
+        `BuildInProgressError` when one is running."""
         ...
 
     def start_maintenance(
-        self, weekly_target_m: float, base_plan_id: int | None, at: datetime
+        self,
+        weekly_target_m: float,
+        base_plan_id: int | None,
+        at: datetime,
+        *,
+        reason: BuildReason | None = None,
+        replan_from: date | None = None,
     ) -> PlanBuild:
         """Store a running maintenance build. Raise `BuildInProgressError` when one is running."""
         ...
@@ -281,9 +297,11 @@ class PlanManager:
         """Store the event and a running build. `run` does the build."""
         event = replace(event, name=event.name.strip())
         self._request(event)
-        return self._builds.start(event, self._now())
+        return self._builds.start(event, self._now(), reason=BuildReason.NEW_EVENT)
 
-    def start_maintenance(self, weekly_target_m: float) -> PlanBuild:
+    def start_maintenance(
+        self, weekly_target_m: float, *, reason: BuildReason = BuildReason.MAINTENANCE
+    ) -> PlanBuild:
         """Store a running maintenance build, then save the weekly volume target. `run` does the
         build. A build that cannot start changes nothing.
 
@@ -294,7 +312,7 @@ class PlanManager:
         base = active if active is not None and active.kind is PlanKind.MAINTENANCE else None
         self._maintenance_request(weekly_target_m, base)
         base_id = None if base is None else base.id
-        build = self._builds.start_maintenance(weekly_target_m, base_id, self._now())
+        build = self._builds.start_maintenance(weekly_target_m, base_id, self._now(), reason=reason)
         self._settings.save_maintenance_target(weekly_target_m)
         return build
 
@@ -310,7 +328,9 @@ class PlanManager:
             weekly_m = _fitness(raw, zones).weekly_distance_m
             target = min(max(weekly_m, MIN_TARGET_M), MAX_TARGET_M)
         self._maintenance_request(target, None, starts_on=_after_recovery(self._today()))
-        build = self._builds.start_maintenance(target, recovery.id, self._now())
+        build = self._builds.start_maintenance(
+            target, recovery.id, self._now(), reason=BuildReason.AFTER_RECOVERY
+        )
         self._settings.save_maintenance_target(target)
         return build
 
@@ -343,7 +363,7 @@ class PlanManager:
             outcome = RebuildOutcome.NO_MAINTENANCE_PLAN
         else:
             try:
-                build = self.start_maintenance(weekly_target_m)
+                build = self.start_maintenance(weekly_target_m, reason=BuildReason.TARGET)
             except BuildInProgressError:
                 outcome = RebuildOutcome.BUILD_RUNNING
             else:
@@ -368,7 +388,9 @@ class PlanManager:
         _check_tune_ups(new, active, active.event, self._today())
         event = replace(active.event, tune_ups=tuple(new))
         self._event_rebuild_request(event, active)
-        return self._builds.start(event, self._now(), base_plan_id=active.id)
+        return self._builds.start(
+            event, self._now(), base_plan_id=active.id, reason=BuildReason.TUNE_UPS
+        )
 
     def change_event(self, event: Event) -> PlanBuild:
         """Save a new name, distance, date or goal time for the event of the active event plan,
@@ -386,7 +408,9 @@ class PlanManager:
         event = replace(event, tune_ups=active.event.tune_ups)
         _check_event_change(event, active, active.event, self._today())
         self._event_rebuild_request(event, active)
-        return self._builds.start(event, self._now(), base_plan_id=active.id)
+        return self._builds.start(
+            event, self._now(), base_plan_id=active.id, reason=BuildReason.EVENT_CHANGE
+        )
 
     def remove_event(self, weekly_target_m: float) -> PlanBuild:
         """Build a maintenance plan from current fitness in place of the active event plan, as
@@ -399,7 +423,7 @@ class PlanManager:
             raise MissingPlanInputError(msg)
         if self._plans.pending() is not None:
             raise PlanPendingError
-        return self.start_maintenance(weekly_target_m)
+        return self.start_maintenance(weekly_target_m, reason=BuildReason.EVENT_REMOVAL)
 
     def run(self, build_id: int) -> None:
         """Do the build. An unexpected error fails it, so that a new build can start."""
