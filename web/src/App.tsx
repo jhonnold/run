@@ -224,6 +224,8 @@ export function App({
                   <Adjustments
                     client={adjustments}
                     weeklyReview={weeklyReview}
+                    plans={plans}
+                    builds={builds}
                   />
                 }
               />

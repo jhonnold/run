@@ -5446,11 +5446,34 @@ describe("Adjustments", () => {
 
   async function table(): Promise<HTMLElement> {
     const log = screen.getByRole("region", { name: "Adjustment log" });
-    return within(log).findByRole("table");
+    return within(log).findByRole("list", { name: "Adjustments" });
   }
 
+  /** The rows of the log, in order. */
+  function rows(table: HTMLElement): HTMLElement[] {
+    return Array.from(table.children, (child) => {
+      if (!(child instanceof HTMLElement)) throw new Error("Not an element.");
+      return child;
+    });
+  }
+
+  /** The one row whose text matches. */
   function row(table: HTMLElement, name: RegExp): HTMLElement {
-    return within(table).getByRole("row", { name });
+    const found = rows(table).filter((item) => name.test(item.textContent));
+    const [first] = found;
+    if (first === undefined || found.length > 1)
+      throw new Error(`${String(found.length)} rows match ${String(name)}.`);
+    return first;
+  }
+
+  /** The trigger of each row, without its day. */
+  async function triggers(): Promise<string[]> {
+    return rows(await table()).map(
+      (item) =>
+        item
+          .querySelector(".adjustment-row__trigger")
+          ?.textContent.split(" · ")[0] ?? "",
+    );
   }
 
   it("shows each adjustment with its trigger, change, reason and sessions", async () => {
@@ -5459,17 +5482,10 @@ describe("Adjustments", () => {
     });
 
     const applied = row(await table(), /Missed threshold run/);
-    expect(
-      within(applied)
-        .getAllByRole("cell")
-        .map((cell) => cell.textContent),
-    ).toEqual([
-      "Dec 3 · 7:02 AM",
-      "MINOR",
-      "Missed threshold run · Wed Dec 2" + "5.0 mi planned",
-      "Thu Dec 3 Easy run → Fri Dec 4" + APPLIED.reason,
-      "1",
-      "Applied",
+    expect(Array.from(applied.children, (part) => part.textContent)).toEqual([
+      "MINOR" + "Dec 3 · 7:02 AM" + "Missed threshold run · Wed Dec 2",
+      "Thu Dec 3 Easy run → Fri Dec 4" + "5.0 mi planned" + APPLIED.reason,
+      "Applied" + "1 session",
     ]);
     expect(screen.getByText(/Claude calls this week/)).toHaveTextContent(
       "Claude calls this week: 3",
@@ -5481,22 +5497,20 @@ describe("Adjustments", () => {
     );
     expect(within(running).getByText("Running")).toBeInTheDocument();
     expect(within(running).getByText("No change")).toBeInTheDocument();
+    expect(within(running).getByText("0 sessions")).toBeInTheDocument();
   });
 
   it("shows a failed adjustment with its tries and the guardrails each broke", async () => {
     renderAt("/adjustments", { adjustments: logWith(FAILED) });
 
     const failed = row(await table(), /Heart rate off target/);
-    expect(
-      within(failed)
-        .getAllByRole("cell")
-        .slice(1, 3)
-        .map((cell) => cell.textContent),
-    ).toEqual([
-      "—",
-      "Heart rate off target · Mon Nov 30" +
-        "Average heart rate 158 bpm, 7 over the top of zone 2 (151; limit 5)",
-    ]);
+    // With no kind, the row names none.
+    expect(failed.firstElementChild?.textContent).toBe(
+      "Dec 1 · 6:30 PM" + "Heart rate off target · Mon Nov 30",
+    );
+    expect(failed).toHaveTextContent(
+      "Average heart rate 158 bpm, 7 over the top of zone 2 (151; limit 5)",
+    );
     expect(within(failed).getByText("No change")).toBeInTheDocument();
     expect(within(failed).getByText("Failed")).toBeInTheDocument();
     const details = within(failed).getByText("Details").closest("details");
@@ -5505,41 +5519,25 @@ describe("Adjustments", () => {
     expect(details).toHaveTextContent(
       "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
     );
-    // The phone card has the same details.
-    const card = screen.getByRole("article");
-    const phone = within(card).getByText("Details").closest("details");
-    if (phone === null) throw new Error("No details on the card.");
-    expect(phone).toHaveTextContent("3 calls to Claude.");
-    expect(phone).toHaveTextContent(
-      "Try 1: hard days · week 1 · Hard days on Dec 2 and 3.",
-    );
   });
 
-  it("shows a card for each adjustment on a phone", async () => {
-    renderAt("/adjustments", { adjustments: logWith(APPLIED, RUNNING) });
-
-    await table();
-    const [card, running] = screen.getAllByRole("article");
-    if (card === undefined || running === undefined)
-      throw new Error("No card.");
-    // A running adjustment has no reason yet, and no separator for it.
-    expect(within(running).getByText(/^Pace off target/).textContent).toBe(
-      "Pace off target · Mon Nov 30 · Averaged 7:47/mi, 27 s/mi fast of the easy zone (limit 24 s/mi)",
-    );
-    expect(card).toHaveTextContent("MINOR · Dec 3 · 7:02 AM");
-    expect(card).toHaveTextContent(
-      `Missed threshold run · Wed Dec 2 · 5.0 mi planned · ${APPLIED.reason}`,
-    );
-    expect(within(card).getByText("Applied")).toBeInTheDocument();
-  });
-
-  it("shows a skipped and a rejected adjustment with what their triggers measured", async () => {
+  it("shows an adjustment with no change as No change, never Skipped, and a rejected one with what their triggers measured", async () => {
     renderAt("/adjustments", { adjustments: logWith(SKIPPED, REJECTED) });
 
     const skipped = row(await table(), /Partial threshold run/);
     expect(skipped).toHaveTextContent("3.0 of 5.0 mi");
     expect(skipped).toHaveTextContent(SKIPPED.reason);
-    expect(within(skipped).getByText("Skipped")).toBeInTheDocument();
+    const status = skipped.lastElementChild;
+    if (!(status instanceof HTMLElement)) throw new Error("No status.");
+    expect(within(status).getByText("No change")).toHaveClass(
+      "chip",
+      "adjustment-chip--nochange",
+    );
+    expect(skipped).not.toHaveTextContent(/skipped/i);
+    // Claude made no call for it, so it points to no other plan.
+    expect(
+      within(skipped).queryByRole("button", { name: "Change plan" }),
+    ).toBeNull();
     const rejected = row(await table(), /Pace off target/);
     expect(rejected).toHaveTextContent(
       "The reps averaged 7:47/mi, 27 s/mi slow of the threshold zone (limit 16 s/mi)",
@@ -5547,33 +5545,102 @@ describe("Adjustments", () => {
     expect(within(rejected).getByText("Rejected")).toBeInTheDocument();
   });
 
+  it("points a request that Claude answered with no change to Change plan", async () => {
+    const reason =
+      "Claude made no change: I cannot lengthen your long runs. To change the shape of the plan, for example longer long runs, use Change plan on the Plan page.";
+    const NO_CHANGE: Adjustment = {
+      ...REQUEST,
+      kind: null,
+      status: "skipped",
+      reason,
+      tries: 1,
+      sessionsChanged: 0,
+      changes: [],
+      note: "Get my long run to 14 miles by the end of December",
+    };
+    const changes: PlanChange[] = [];
+    const active: Plan = { ...PLAN, state: "active" };
+    renderAt("/adjustments", {
+      adjustments: logWith(NO_CHANGE),
+      plans: plansWith({ active, pending: null }),
+      builds: buildsWith([null], [], [], [], [], [], [], [], changes),
+    });
+
+    const answered = row(await table(), /Your request/);
+    const change = await within(answered).findByRole("button", {
+      name: "Change plan",
+    });
+    expect(answered.children[1]?.textContent).toBe(
+      '"Get my long run to 14 miles by the end of December"' +
+        "No change" +
+        reason +
+        "Change plan",
+    );
+    expect(within(answered).getAllByText("No change")[1]).toHaveClass(
+      "adjustment-chip--nochange",
+    );
+    expect(answered).toHaveTextContent("0 sessions");
+    fireEvent.click(change);
+    const dialog = screen.getByRole("dialog", { name: "Change plan" });
+    fireEvent.change(await within(dialog).findByLabelText("Longest long run"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save and replan" }),
+    );
+
+    // The Plan page follows the build.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Adjustment log" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(changes).toHaveLength(1);
+  });
+
+  it("offers no Change plan while a new plan waits for approval", async () => {
+    const NO_CHANGE: Adjustment = {
+      ...REQUEST,
+      kind: null,
+      status: "skipped",
+      reason: "Claude made no change: I cannot lengthen your long runs.",
+      tries: 1,
+      sessionsChanged: 0,
+      changes: [],
+    };
+    const active: Plan = { ...PLAN, state: "active" };
+    const get = vi.fn(() => Promise.resolve({ active, pending: PLAN }));
+    renderAt("/adjustments", {
+      adjustments: logWith(NO_CHANGE),
+      plans: plansWith({ active, pending: PLAN }, { get }),
+    });
+
+    const answered = row(await table(), /Your request/);
+    await waitFor(() => {
+      expect(get).toHaveBeenCalled();
+    });
+    expect(
+      within(answered).queryByRole("button", { name: "Change plan" }),
+    ).toBeNull();
+  });
+
   it("shows a request with its quoted text as the reason, and a cancelled one", async () => {
     renderAt("/adjustments", { adjustments: logWith(REQUEST, CANCELLED) });
 
-    const [applied, cancelled] = within(await table())
-      .getAllByRole("row")
-      .slice(1);
+    const [applied, cancelled] = rows(await table());
     if (applied === undefined || cancelled === undefined)
       throw new Error("No rows.");
-    expect(
-      within(applied)
-        .getAllByRole("cell")
-        .slice(1, 4)
-        .map((cell) => cell.textContent),
-    ).toEqual([
-      "MINOR",
-      "Your request · Sat Dec 5",
-      "Thu Dec 3 Easy run → Fri Dec 4" +
-        '"Swap Thursday and Friday"' +
+    expect(applied.firstElementChild?.textContent).toBe(
+      "MINOR" + "Dec 5 · 6:40 PM" + "Your request · Sat Dec 5",
+    );
+    // The request in quotes comes before the change and the reason.
+    expect(applied.children[1]?.textContent).toBe(
+      '"Swap Thursday and Friday"' +
+        "Thu Dec 3 Easy run → Fri Dec 4" +
         APPLIED.reason,
-    ]);
+    );
     expect(within(cancelled).getByText("Cancelled")).toBeInTheDocument();
     expect(cancelled).toHaveTextContent(CANCELLED.reason);
-    // The phone card puts the quoted text before the reason.
-    const [card] = screen.getAllByRole("article");
-    expect(card).toHaveTextContent(
-      `Your request · Sat Dec 5 · "Swap Thursday and Friday" · ${APPLIED.reason}`,
-    );
   });
 
   it("filters requests and disruptions, and keeps a cancelled request with the failed", async () => {
@@ -5587,11 +5654,7 @@ describe("Adjustments", () => {
         NIGGLE,
       ),
     });
-    const ids = async (): Promise<(string | undefined)[]> =>
-      within(await table())
-        .getAllByRole("row")
-        .slice(1)
-        .map((tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0]);
+    const ids = triggers;
     await table();
 
     fireEvent.change(screen.getByLabelText("Trigger"), {
@@ -5623,11 +5686,7 @@ describe("Adjustments", () => {
     renderAt("/adjustments", {
       adjustments: logWith(RUNNING, APPLIED, FAILED, REJECTED),
     });
-    const names = async (): Promise<(string | undefined)[]> =>
-      within(await table())
-        .getAllByRole("row")
-        .slice(1)
-        .map((tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0]);
+    const names = triggers;
     await table();
 
     fireEvent.click(screen.getByRole("button", { name: "Rejected or failed" }));
@@ -5747,10 +5806,9 @@ describe("Adjustments", () => {
     expect(
       screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
     ).not.toBeInTheDocument();
-    const row = within(await table()).getByRole("row", {
-      name: /Partial long run/,
-    });
-    expect(row).toHaveTextContent("Approved");
+    expect(row(await table(), /Partial long run/)).toHaveTextContent(
+      "Approved",
+    );
     expect(document.querySelector(".nav-badge")).toBeNull();
   });
 
@@ -6020,17 +6078,16 @@ describe("Adjustments", () => {
       .fn<AdjustmentsClient>(logWith(applied))
       .mockImplementationOnce(logWith(running));
     renderAt("/adjustments", { adjustments: log });
-    expect(
-      within(await table()).getByRole("row", { name: /Partial long run/ }),
-    ).toHaveTextContent("Running");
+    expect(row(await table(), /Partial long run/)).toHaveTextContent("Running");
 
     await act(() => vi.advanceTimersByTimeAsync(60_000));
 
     await waitFor(() => {
       expect(
-        within(screen.getByRole("table")).getByRole("row", {
-          name: /Partial long run/,
-        }),
+        row(
+          screen.getByRole("list", { name: "Adjustments" }),
+          /Partial long run/,
+        ),
       ).toHaveTextContent("Applied");
     });
     // With nothing running, the log reads again no more.
@@ -6117,23 +6174,14 @@ describe("Adjustments", () => {
     };
     renderAt("/adjustments", { adjustments: logWith(approved, APPLIED) });
 
-    const row = within(await table()).getByRole("row", {
-      name: /Partial long run/,
-    });
-    expect(
-      within(row)
-        .getAllByRole("cell")
-        .slice(1)
-        .map((cell) => cell.textContent),
-    ).toEqual([
-      "MAJOR",
-      "Partial long run · Wed Dec 2" + "9.3 of 12.4 mi",
-      "Sat Dec 19 Long run 9.9 → 8.9 mi" + WAITING.reason,
-      "1",
-      "Approved",
+    const major = row(await table(), /Partial long run/);
+    expect(Array.from(major.children, (part) => part.textContent)).toEqual([
+      "MAJOR" + "Dec 3 · 7:02 AM" + "Partial long run · Wed Dec 2",
+      "Sat Dec 19 Long run 9.9 → 8.9 mi" + "9.3 of 12.4 mi" + WAITING.reason,
+      "Approved" + "1 session",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Major" }));
-    expect(within(await table()).getAllByRole("row")).toHaveLength(2);
+    expect(rows(await table())).toHaveLength(1);
     expect(
       screen.queryByRole("region", { name: "Adjustment waiting for approval" }),
     ).not.toBeInTheDocument();
@@ -6168,15 +6216,12 @@ describe("Adjustments", () => {
     const waiting = waitingWith([]);
     renderAt("/adjustments", { adjustments: log, waiting });
 
-    // Only a row that the runner can undo has the button, on the desk and on the phone.
+    // Only a row that the runner can undo has the button.
     const undo = "Undo Partial long run · Wed Dec 2";
-    await table();
-    expect(screen.getAllByRole("button", { name: /^Undo/ })).toHaveLength(2);
-    const card = screen
-      .getAllByRole("article")
-      .find((article) => article.textContent.includes("MAJOR"));
+    const major = row(await table(), /MAJOR/);
+    expect(screen.getAllByRole("button", { name: /^Undo/ })).toHaveLength(1);
     expect(
-      within(card ?? document.body).getByRole("button", { name: undo }),
+      within(major).getByRole("button", { name: undo }),
     ).toBeInTheDocument();
     fireEvent.click(within(await table()).getByRole("button", { name: undo }));
     let dialog = screen.getByRole("dialog");
@@ -6214,16 +6259,13 @@ describe("Adjustments", () => {
     // The undo is its own row on top, and the adjustment shows undone, with no button.
     await waitFor(() => {
       expect(
-        within(screen.getByRole("table"))
-          .getAllByRole("row")
-          .slice(1)
-          .map((tr) => [
-            tr.querySelectorAll("td")[2]?.textContent,
-            tr.querySelectorAll("td")[5]?.textContent,
-          ]),
+        rows(screen.getByRole("list", { name: "Adjustments" })).map((item) => [
+          item.querySelector(".adjustment-row__trigger")?.textContent,
+          item.querySelector(".adjustment-chip")?.textContent,
+        ]),
       ).toEqual([
-        ["Undo · Partial long run · Wed Dec 2" + "9.3 of 12.4 mi", "Applied"],
-        ["Partial long run · Wed Dec 2" + "9.3 of 12.4 mi", "Undone"],
+        ["Undo · Partial long run · Wed Dec 2", "Applied"],
+        ["Partial long run · Wed Dec 2", "Undone"],
       ]);
     });
     expect(screen.getAllByText("Undone")[0]).toHaveClass(
@@ -6292,7 +6334,9 @@ describe("Adjustments", () => {
   it("shows the trigger limits in the runner's unit", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
 
-    const card = await screen.findByRole("region", { name: "Trigger limits" });
+    const card = await screen.findByRole("group", { name: "Trigger limits" });
+    // The limits are a footnote, closed until the runner opens them.
+    expect(card).not.toHaveAttribute("open");
     expect(
       within(card)
         .getAllByRole("listitem")
@@ -6322,7 +6366,7 @@ describe("Adjustments", () => {
         }),
     });
 
-    const card = await screen.findByRole("region", { name: "Trigger limits" });
+    const card = await screen.findByRole("group", { name: "Trigger limits" });
     expect(
       within(card).getByText(
         "Claude proposes the weeks near it (2 weeks each side)",
@@ -6424,18 +6468,16 @@ describe("Adjustments", () => {
       renderAt("/adjustments", { adjustments: logWith(REVIEW) });
 
       const review = row(await table(), /Weekly review/);
+      expect(review.firstElementChild).toHaveTextContent(
+        /^MINOR.*Weekly review · Sun Dec 13$/,
+      );
       expect(
-        within(review)
-          .getAllByRole("cell")
-          .slice(1)
-          .map((cell) => cell.textContent),
+        Array.from(review.children, (part) => part.textContent).slice(1),
       ).toEqual([
-        "MINOR",
-        "Weekly review · Sun Dec 13" +
-          "4 of 6 sessions completed · 18.2 of 22.0 mi run",
-        "Added the week of Mon Dec 21 (6 sessions)" + REVIEW.reason,
-        "6",
-        "Applied",
+        "Added the week of Mon Dec 21 (6 sessions)" +
+          "4 of 6 sessions completed · 18.2 of 22.0 mi run" +
+          REVIEW.reason,
+        "Applied" + "6 sessions",
       ]);
     });
 
@@ -6443,7 +6485,7 @@ describe("Adjustments", () => {
       renderAt("/adjustments", { adjustments: logWith(FAILED_REVIEW) });
 
       const failed = row(await table(), /Weekly review/);
-      expect(within(failed).getAllByRole("cell")[1]).toHaveTextContent("—");
+      expect(failed.firstElementChild).not.toHaveTextContent(/MAJOR|MINOR/);
       expect(within(failed).getByText("No change")).toBeInTheDocument();
       expect(within(failed).getByText("Details")).toBeInTheDocument();
     });
@@ -6457,13 +6499,7 @@ describe("Adjustments", () => {
       renderAt("/adjustments", {
         adjustments: logWith(REVIEW, RUNNING, APPLIED, major),
       });
-      const names = async (): Promise<(string | undefined)[]> =>
-        within(await table())
-          .getAllByRole("row")
-          .slice(1)
-          .map(
-            (tr) => tr.querySelectorAll("td")[2]?.textContent.split(" · ")[0],
-          );
+      const names = triggers;
       await table();
 
       fireEvent.change(screen.getByLabelText("Trigger"), {
@@ -6499,10 +6535,10 @@ describe("Adjustments", () => {
         weeklyReview: () => Promise.resolve(next),
       });
       const shown = async (): Promise<(string | null)[]> =>
-        within(await table())
-          .getAllByRole("row")
-          .slice(1)
-          .map((tr) => tr.querySelectorAll("td")[2]?.textContent ?? null);
+        rows(await table()).map(
+          (item) =>
+            item.querySelector(".adjustment-row__trigger")?.textContent ?? null,
+        );
 
       expect(
         await screen.findByText("Next weekly review: Sun, Dec 13 · 8:00 PM"),
@@ -6516,10 +6552,8 @@ describe("Adjustments", () => {
       expect(
         within(row(log, /Weekly review/)).queryByRole("button"),
       ).toBeNull();
-      expect(row(log, /MAJOR Undo · Partial long run/)).toHaveTextContent(
-        "Applied",
-      );
-      expect(row(log, /MAJOR Partial long run/)).toHaveTextContent("Undone");
+      expect(row(log, /Undo · Partial long run/)).toHaveTextContent("Applied");
+      expect(row(log, /[AP]MPartial long run/)).toHaveTextContent("Undone");
 
       fireEvent.change(screen.getByLabelText("Trigger"), {
         target: { value: "session" },
@@ -6932,17 +6966,14 @@ describe("Adjustments", () => {
     renderAt("/adjustments", { adjustments: logWith(HAND, APPLIED, FAILED) });
 
     const hand = row(await table(), /Your change/);
+    expect(hand.firstElementChild).toHaveTextContent(
+      /^MINOR.*Your change · Thu Dec 10$/,
+    );
     expect(
-      within(hand)
-        .getAllByRole("cell")
-        .slice(1)
-        .map((cell) => cell.textContent),
+      Array.from(hand.children, (part) => part.textContent).slice(1),
     ).toEqual([
-      "MINOR",
-      "Your change · Thu Dec 10",
       "Thu Dec 10 Easy run → Fri Dec 11" + HAND.reason,
-      "1",
-      "AppliedUndo",
+      "Applied" + "1 session" + "Undo",
     ]);
     expect(
       within(hand).getByRole("button", { name: /^Undo/ }),
@@ -6992,11 +7023,8 @@ describe("Adjustments", () => {
 
     const accepted = row(await table(), /Accepted/);
     expect(
-      within(accepted)
-        .getAllByRole("cell")
-        .slice(2, 3)
-        .map((cell) => cell.textContent),
-    ).toEqual(["Health signals · Thu Dec 10"]);
+      accepted.querySelector(".adjustment-row__trigger")?.textContent,
+    ).toBe("Health signals · Thu Dec 10");
     expect(accepted).toHaveTextContent(reason);
     expect(row(await table(), /Dismissed/)).toHaveTextContent(
       "Health signals · Thu Dec 10",
@@ -7004,11 +7032,10 @@ describe("Adjustments", () => {
     fireEvent.change(screen.getByLabelText("Trigger"), {
       target: { value: "health" },
     });
-    const rows = within(await table())
-      .getAllByRole("row")
-      .slice(1);
     expect(
-      rows.map((r) => within(r).getAllByRole("cell")[2]?.textContent),
+      rows(await table()).map(
+        (item) => item.querySelector(".adjustment-row__trigger")?.textContent,
+      ),
     ).toEqual(["Health signals · Thu Dec 10", "Health signals · Thu Dec 10"]);
     expect(screen.queryByText(/Missed threshold run/)).toBeNull();
   });
@@ -13236,9 +13263,7 @@ describe("Sick pages", () => {
     };
     renderAt("/adjustments", { adjustments: logWith(skips) });
     const log = screen.getByRole("region", { name: "Adjustment log" });
-    expect(
-      await within(log).findByRole("row", { name: /Sick · Fri Nov 27/ }),
-    ).toBeVisible();
+    expect(await within(log).findByText("Sick · Fri Nov 27")).toBeVisible();
   });
 });
 
