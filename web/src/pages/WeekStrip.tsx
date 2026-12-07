@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
 import type { DistanceUnit, ListedActivity, PaceZones, Plan } from "../api";
-import { formatDay, metersPer } from "../format";
+import { formatDay, formatShortDate, metersPer } from "../format";
 import { useSync } from "../sync";
 import {
   fromIsoDate,
@@ -12,7 +12,14 @@ import {
   weekStart,
   weeklyDistance,
 } from "../weeks";
-import { RUN_TYPES, inUnit, liftDetail, runDetail } from "./DetailWindow";
+import {
+  RUN_TYPES,
+  inUnit,
+  liftDetail,
+  runDetail,
+  runName,
+} from "./DetailWindow";
+import type { SessionKey } from "./DetailWindow";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 import { NOT_PLANNED } from "./TodaySession";
@@ -41,6 +48,8 @@ interface WeekStripProps {
   /** The pace zones now, or null before the first result. */
   zones: PaceZones | null;
   unit: DistanceUnit;
+  /** Open the details of a session. */
+  onOpen: (key: SessionKey) => void;
 }
 
 /** This calendar week from Monday: each day's sessions, and the run distance done against planned. */
@@ -49,6 +58,7 @@ export function WeekStrip({
   activities,
   zones,
   unit,
+  onOpen,
 }: WeekStripProps): ReactElement {
   const { now } = useSync();
   const today = isoDate(now);
@@ -115,7 +125,15 @@ export function WeekStrip({
                 lifts.length === 0 &&
                 mobility.length === 0 && <span className="muted">Rest</span>}
               {dayRuns.map((session, index) => (
-                <div key={index} className="session">
+                <button
+                  key={index}
+                  type="button"
+                  className="session"
+                  aria-label={`${runName(session)} ${formatShortDate(day)}`}
+                  onClick={() => {
+                    onOpen({ kind: "run", id: session.id, on: session.on });
+                  }}
+                >
                   <span
                     className="session__tag"
                     style={{ color: ZONE_LABELS[session.paceZone][2] }}
@@ -133,22 +151,38 @@ export function WeekStrip({
                     on={session.on}
                     id={session.id}
                   />
-                </div>
+                </button>
               ))}
               {lifts.map((lift) => (
-                <div key={lift.on} className="session week-strip__lift">
+                <button
+                  key={lift.on}
+                  type="button"
+                  className="session week-strip__lift"
+                  aria-label={`${lift.description || "Lifting"} ${formatShortDate(day)}`}
+                  onClick={() => {
+                    onOpen({ kind: "lift", id: lift.id, on: lift.on });
+                  }}
+                >
                   <span className="session__tag">LIFT</span>
                   <b>{lift.description || "Lifting"}</b>
                   <span className="muted">{liftDetail(lift)}</span>
                   <SessionChip state={lift.state} labels="plan" on={lift.on} />
-                </div>
+                </button>
               ))}
               {mobility.map((item) => (
-                <div key={item.on} className="session week-strip__lift">
+                <button
+                  key={item.on}
+                  type="button"
+                  className="session week-strip__lift"
+                  aria-label={`Mobility ${formatShortDate(day)}`}
+                  onClick={() => {
+                    onOpen({ kind: "mobility", id: item.id, on: item.on });
+                  }}
+                >
                   <span className="session__tag">MOB</span>
                   <b>Mobility · {item.minutes} min</b>
                   <SessionChip state={item.state} labels="plan" />
-                </div>
+                </button>
               ))}
             </li>
           );

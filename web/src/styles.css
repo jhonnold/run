@@ -2615,8 +2615,14 @@ button.today-session__item {
 }
 
 .week-strip__day .session {
+  width: 100%;
   padding: 0;
+  border: 0;
   background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .week-strip__day .session__tag {
