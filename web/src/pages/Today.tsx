@@ -22,6 +22,7 @@ import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
 import { waitingTitle } from "./Adjustments";
 import { useBuild, useReplanFrom } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
+import type { SessionKey } from "./DetailWindow";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { HealthStrip } from "./HealthStrip";
 import { LatestActivity, RecentActivities } from "./LatestActivity";
@@ -29,6 +30,7 @@ import { usePaceZones } from "./PaceZonesPanel";
 import { PlanHeader } from "./PlanHeader";
 import { blockEnd, blockWhere } from "./RecoveryCard";
 import { NiggleCards, useNiggles } from "./NiggleCard";
+import { SessionDialog } from "./SessionDialog";
 import { SickCard } from "./SickCard";
 import { PHASES, SkeletonChart } from "./Skeleton";
 import { TodaySession } from "./TodaySession";
@@ -88,6 +90,8 @@ export function Today({
   const [state, setState] = useState<PlansState>({ kind: "loading" });
   const [acts, setActs] = useState<ActivitiesState>({ kind: "loading" });
   const [adding, setAdding] = useState(false);
+  // The session whose details are open.
+  const [opened, setOpened] = useState<SessionKey | null>(null);
   const closeDialog = useCallback(() => {
     setAdding(false);
   }, []);
@@ -165,6 +169,17 @@ export function Today({
     state.plans.pending === null &&
     isoDate(now) > blockEnd(plan);
   const failed = build?.state === "failed" && build.kind === "maintenance";
+  // A session that a waiting proposal changes does not move by hand.
+  const held = new Set(
+    waiting
+      .flatMap((a) =>
+        a.changes.flatMap((c) => [c.before?.id ?? null, c.after?.id ?? null]),
+      )
+      .filter((id) => id !== null),
+  );
+  const ready = (next: Plans) => {
+    setState({ kind: "ready", plans: next });
+  };
   return (
     <div className="today">
       {plan === null ? (
@@ -189,7 +204,38 @@ export function Today({
       {plan !== null && <SuggestionCards />}
       {plan !== null && <WaitingCards titleOf={waitingTitle} max={1} />}
       {plan !== null && (
-        <TodaySession plan={plan} zones={zones} unit={units.distance} />
+        <TodaySession
+          plan={plan}
+          zones={zones}
+          unit={units.distance}
+          weight={units.weight}
+          onOpen={setOpened}
+        />
+      )}
+      {plan !== null && opened !== null && (
+        <SessionDialog
+          plan={plan}
+          at={opened}
+          zones={zones.kind === "ready" ? zones.zones : null}
+          client={plans}
+          onChanged={ready}
+          onMove={
+            plan.kind === "recovery"
+              ? undefined
+              : (sessionId, fromOn, on) =>
+                  plans.move(sessionId, fromOn, on).then(ready)
+          }
+          onMarkMobility={(sessionId, done) =>
+            (done
+              ? plans.markMobility(sessionId)
+              : plans.unmarkMobility(sessionId)
+            ).then(ready)
+          }
+          held={held}
+          onClose={() => {
+            setOpened(null);
+          }}
+        />
       )}
       {ended && (
         <section className="card" aria-label="Next plan">

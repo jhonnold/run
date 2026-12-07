@@ -1767,6 +1767,10 @@ describe("Today", () => {
 
     expect(await within(card).findByText("8:23–10:02 /mi")).toBeInTheDocument();
     expect(card).toHaveTextContent("Today · Long run8.0 miPace zone · Easy");
+    expect(
+      await openSession("Today: Long run 8.0 mi. Open details"),
+    ).toHaveTextContent("Distance8.0 miPace zoneE 8:23–10:02 /mi");
+    fireEvent.keyDown(document, { key: "Escape" });
     fireEvent.click(within(nav("Main")).getByRole("link", { name: "Plan" }));
     expect(await openSession("Long run Sat 12/5")).toHaveTextContent(
       "Distance8.0 miPace zoneE 8:23–10:02 /mi",
@@ -1794,7 +1798,9 @@ describe("Today", () => {
 
     expect(
       screen.getByRole("region", { name: "Today's session" }),
-    ).toHaveTextContent(/^Today · Tune-up raceParkrun3\.1 miFixed session$/);
+    ).toHaveTextContent(
+      /^Today · Tune-up raceParkrun3\.1 miFixed sessionThen Wed · 6 x 800 m 6\.0 mi$/,
+    );
     expect(within(week).getAllByRole("listitem")[6]).toHaveTextContent(
       /^Sun6TodayRACE 3\.1Parkrun3\.1 mi · fixed session$/,
     );
@@ -1833,8 +1839,47 @@ describe("Today", () => {
     const card = await sessionOn(1, { plans });
 
     expect(card).toHaveTextContent(
-      "Today · Easy run5.0 miPace zone · Easy" +
+      "Today · Easy run5.0 miPace zone · EasyThen Wed · 2 x 2 mi 6.0 mi" +
         "Today · Lifting sessionLift Blegs + core · 10 min · light · home gymDone",
+    );
+  });
+
+  it("leads with today's lifting session and its exercises when it is today's alone", async () => {
+    const card = await sessionOn(3);
+
+    expect(card).toHaveTextContent(
+      "Today · Lifting sessionLift Alegs + upper · 20 min · heavy legs · home gym" +
+        "Goblet squat3 × 1050 lbRomanian deadlift3 × 840 lbPush-up2 × 12body",
+    );
+    expect(
+      await openSession("Today: Lift A. Open details"),
+    ).toHaveAccessibleName("Lift A");
+  });
+
+  it("says today is done once today's run is, and leads with the next session", async () => {
+    const run: SessionActivity = {
+      garminId: 4001,
+      name: "Long run",
+      distanceM: 8.1 * METERS_PER_MILE,
+      durationS: 4374,
+    };
+    const plans = plansWith(
+      changeRuns(PLAN_PLANS, {
+        "2026-12-05": { state: "completed", activity: run },
+      }),
+    );
+    const card = await sessionOn(5, { plans });
+
+    expect(card).toHaveTextContent(
+      "Next up · Wed 12/96.0 miIntervalsPace zone IThen Sat · Long run 9.0 mi" +
+        "Today done · Long run · did 8.10 mi · 9:00 /mi DoneReview",
+    );
+    expect(within(card).getByRole("link", { name: "Review" })).toHaveAttribute(
+      "href",
+      "/activities/4001",
+    );
+    expect(await openSession(/^Next up: Wed 12\/9/)).toHaveAccessibleName(
+      "6 x 800 m",
     );
   });
 

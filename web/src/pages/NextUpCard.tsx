@@ -73,6 +73,8 @@ interface NextUpCardProps {
   onOpen: (key: SessionKey) => void;
   /** The line at the top; "Next up" by default. */
   title?: string;
+  /** The first day to look from; today by default. */
+  from?: string;
 }
 
 /**
@@ -87,8 +89,9 @@ export function NextUpCard({
   today,
   onOpen,
   title = "Next up",
+  from = today,
 }: NextUpCardProps): ReactElement | null {
-  const [next, then] = upcoming(plan, unit, today);
+  const [next, then] = upcoming(plan, unit, from);
   if (next === undefined) return null;
   const run =
     next.key.kind === "run"
