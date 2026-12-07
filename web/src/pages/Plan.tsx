@@ -26,16 +26,17 @@ import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, planWeek } from "../weeks";
 import { BuildStatus, useBuild, useReplanFrom } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
+import type { SessionKey } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { GuardrailCard } from "./GuardrailCard";
-import { LiftingCard } from "./LiftingCard";
 import { NextPlanCard } from "./NextPlanCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { ChangePlanDialog } from "./ChangePlanDialog";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
 import { RecoveryCard } from "./RecoveryCard";
+import { SessionDialog } from "./SessionDialog";
 import { SickCard } from "./SickCard";
 import { Skeleton } from "./Skeleton";
 import { TuneUpCard } from "./TuneUpCard";
@@ -145,8 +146,8 @@ export function Plan({
   // The build dialog is open, and the failed build that the runner closed.
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState<number | null>(null);
-  // The date of the lifting session on view; the first one until the runner picks another.
-  const [liftOn, setLiftOn] = useState<string | null>(null);
+  // The session whose details are open.
+  const [opened, setOpened] = useState<SessionKey | null>(null);
   // The active plan is on view in place of the new plan that waits.
   const [showActive, setShowActive] = useState(false);
 
@@ -159,8 +160,6 @@ export function Plan({
     state.kind === "ready"
       ? ((showActive ? active : state.plans.pending) ?? active)
       : null;
-  const lift =
-    shown?.lifts.find((item) => item.on === liftOn) ?? shown?.lifts[0];
   const pending = state.kind === "ready" ? state.plans.pending : null;
   const running = build?.state === "running";
   const maintenance = shown?.kind === "maintenance";
@@ -207,6 +206,23 @@ export function Plan({
     )
       ? build
       : null;
+
+  /** The move by hand of the active plan on view; none on a plan that waits or a recovery block. */
+  const moveOf = (plan: PlanModel) =>
+    plan === active && plan.state === "active" && plan.kind !== "recovery"
+      ? (sessionId: number, fromOn: string, on: string) =>
+          plans.move(sessionId, fromOn, on).then(
+            (next) => {
+              setState({ kind: "ready", plans: next });
+              refresh();
+            },
+            (failure: unknown) => {
+              // A refusal may come from a plan that changed: show it as it is now.
+              reload();
+              throw failure;
+            },
+          )
+      : undefined;
 
   return (
     <>
@@ -386,12 +402,24 @@ export function Plan({
       {shown !== null && (
         <DetailWindow
           plan={shown}
-          zones={zones.kind === "ready" ? zones.zones : null}
           unit={units.distance}
-          selected={lift}
-          onSelect={(item) => {
-            setLiftOn(item.on);
+          onOpen={setOpened}
+          today={isoDate(now)}
+          held={held}
+          onMove={moveOf(shown)}
+        />
+      )}
+      {shown !== null && opened !== null && (
+        <SessionDialog
+          plan={shown}
+          at={opened}
+          zones={zones.kind === "ready" ? zones.zones : null}
+          client={plans}
+          onChanged={(next) => {
+            setState({ kind: "ready", plans: next });
+            refresh();
           }}
+          onMove={moveOf(shown)}
           onMarkMobility={
             shown.state === "active"
               ? (sessionId, done) =>
@@ -403,24 +431,10 @@ export function Plan({
                   })
               : undefined
           }
-          today={isoDate(now)}
           held={held}
-          onMove={
-            shown === active && shown.state === "active" && !recovery
-              ? (sessionId, fromOn, on) =>
-                  plans.move(sessionId, fromOn, on).then(
-                    (next) => {
-                      setState({ kind: "ready", plans: next });
-                      refresh();
-                    },
-                    (failure: unknown) => {
-                      // A refusal may come from a plan that changed: show it as it is now.
-                      reload();
-                      throw failure;
-                    },
-                  )
-              : undefined
-          }
+          onClose={() => {
+            setOpened(null);
+          }}
         />
       )}
       {note !== null && <p className="muted">{note}</p>}
@@ -457,19 +471,6 @@ export function Plan({
             onStarted={(next) => {
               started(next);
               setOpen(true);
-            }}
-          />
-        )}
-        {shown !== null && lift !== undefined && (
-          <LiftingCard
-            key={lift.id ?? lift.on}
-            lift={lift}
-            plan={shown}
-            unit={units.weight}
-            client={plans}
-            onChanged={(next) => {
-              setState({ kind: "ready", plans: next });
-              refresh();
             }}
           />
         )}
