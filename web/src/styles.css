@@ -1924,6 +1924,51 @@ a.activity-name:hover {
   border-color: var(--input-border);
 }
 
+/* The Move section of a session: the days of its week. */
+
+.move__days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0 8px;
+}
+
+.move__day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.move__day[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgb(212 255 58 / 8%);
+}
+
+.move__day:disabled {
+  color: #5b6573;
+  cursor: default;
+}
+
+.move__note {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.move__hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
 .lift__title {
   margin: 2px 0 0;
   font-size: 16px;

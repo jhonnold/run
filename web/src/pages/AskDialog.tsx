@@ -47,14 +47,20 @@ interface AskDialogProps {
   running: Adjustment | null;
   /** Close the dialog. `drafting` says whether the request still runs. */
   onClose: (drafting: boolean) => void;
+  /** The start of the request, for example the session that it is about. */
+  initial?: string;
 }
 
 /** Ask for an adjustment in plain text, watch Claude draft it, and cancel it. Closing the
  * dialog while Claude drafts does not cancel the request. */
-export function AskDialog({ running, onClose }: AskDialogProps): ReactElement {
+export function AskDialog({
+  running,
+  onClose,
+  initial = "",
+}: AskDialogProps): ReactElement {
   const id = useId();
   const { ask, get, cancel, refresh } = useWaiting();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initial);
   const [phase, setPhase] = useState<Phase>(
     running === null
       ? { kind: "compose" }

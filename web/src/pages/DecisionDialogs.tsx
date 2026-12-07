@@ -14,20 +14,26 @@ function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : "Unknown error.";
 }
 
+/** The open dialogs that Escape closes, the latest last: Escape closes the top one alone. */
+const OPEN: object[] = [];
+
 /** Escape closes the dialog, unless `close` does nothing while it saves. One listener calls
  * the `close` of the latest render, so an Escape pressed just after a commit, before the
- * effects run, still reaches it. */
+ * effects run, still reaches it. Over another dialog, Escape closes this one alone. */
 export function useEscape(close: () => void): void {
   const latest = useRef(close);
   useLayoutEffect(() => {
     latest.current = close;
   });
   useEffect(() => {
+    const token = {};
+    OPEN.push(token);
     function closeOnEscape(key: KeyboardEvent): void {
-      if (key.key === "Escape") latest.current();
+      if (key.key === "Escape" && OPEN.at(-1) === token) latest.current();
     }
     document.addEventListener("keydown", closeOnEscape);
     return () => {
+      OPEN.splice(OPEN.indexOf(token), 1);
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, []);
