@@ -1130,6 +1130,28 @@ describe("the settings client", () => {
     );
   });
 
+  it("reads the rest timers and saves them with a PUT", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(Response.json({ legs_s: 90, core_s: 45, upper_s: 60 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(settingsClient.getRestTimers()).resolves.toEqual({
+      legsS: 90,
+      coreS: 45,
+      upperS: 60,
+    });
+    await settingsClient.saveRestTimers({ legsS: 120, coreS: 30, upperS: 60 });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/settings/rest-timers",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ legs_s: 120, core_s: 30, upper_s: 60 }),
+      }),
+    );
+  });
+
   it("fails on a recovery block length it does not know", async () => {
     stubFetch(() => Promise.resolve(Response.json({ length: "three_weeks" })));
 
@@ -2075,6 +2097,7 @@ describe("the plans client", () => {
         sets: 3,
         reps: 10,
         load_kg: 11.34,
+        rest_s: 90,
       },
       {
         exercise: "side_plank",
@@ -2084,6 +2107,7 @@ describe("the plans client", () => {
         sets: 2,
         reps: 30,
         load_kg: 0,
+        rest_s: 45,
       },
     ],
     activity: null,
@@ -2181,6 +2205,7 @@ describe("the plans client", () => {
                 sets: 3,
                 reps: 10,
                 loadKg: 11.34,
+                restS: 90,
               },
               {
                 exercise: "side_plank",
@@ -2190,6 +2215,7 @@ describe("the plans client", () => {
                 sets: 2,
                 reps: 30,
                 loadKg: 0,
+                restS: 45,
               },
             ],
             activity: null,

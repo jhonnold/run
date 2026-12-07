@@ -22,13 +22,18 @@ import { useGarmin } from "../garmin";
 import {
   useExerciseListDraft,
   useHomeGymDraft,
+  useRestTimersDraft,
   useSave,
   useSettings,
   useWeeklyTemplateDraft,
 } from "../settings";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
 import { HevyRow } from "./HevyRow";
-import { ExerciseListSection, HomeGymSection } from "./LiftingSettings";
+import {
+  ExerciseListSection,
+  HomeGymSection,
+  RestTimersSection,
+} from "./LiftingSettings";
 
 interface SettingsProps {
   claude: ClaudeClient;
@@ -43,13 +48,15 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
   const [template, setTemplate] = useWeeklyTemplateDraft();
   const [homeGym, setHomeGym] = useHomeGymDraft();
   const [exercises, setExercises] = useExerciseListDraft();
+  const [restTimers, setRestTimers] = useRestTimersDraft();
   const { busy, error, save } = useSave();
   /** The status after a save: what the new weekly template did to the plan, or "Saved". */
   const [saved, setSaved] = useState<string | null>(null);
   const ready =
     template.kind === "ready" &&
     homeGym.kind === "ready" &&
-    exercises.kind === "ready";
+    exercises.kind === "ready" &&
+    restTimers.kind === "ready";
 
   function saveChanges(): void {
     if (!ready) return;
@@ -66,6 +73,7 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
           .map((exercise) => exercise.key);
         // The new gear can change the suggestions, so show the list that comes back.
         setExercises(await client.saveApprovedExercises(approved));
+        setRestTimers(await client.saveRestTimers(restTimers.value));
       },
       () => {
         setSaved(TEMPLATE_OUTCOMES[outcome] ?? "Saved");
@@ -154,6 +162,13 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
         state={exercises}
         onChange={(next) => {
           setExercises(next);
+          setSaved(null);
+        }}
+      />
+      <RestTimersSection
+        state={restTimers}
+        onChange={(next) => {
+          setRestTimers(next);
           setSaved(null);
         }}
       />

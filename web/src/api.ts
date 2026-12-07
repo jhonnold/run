@@ -1003,6 +1003,9 @@ export interface SettingsClient {
   /** The length of the next recovery block. */
   getRecoveryLength: () => Promise<RecoveryLength>;
   saveRecoveryLength: (length: RecoveryLength) => Promise<RecoveryLength>;
+  /** The rest timer between sets of each exercise group. */
+  getRestTimers: () => Promise<RestTimers>;
+  saveRestTimers: (timers: RestTimers) => Promise<RestTimers>;
 }
 
 export class SettingsError extends Error {
@@ -1313,6 +1316,22 @@ export const settingsClient: SettingsClient = {
         "/api/settings/recovery-length",
         SettingsError,
         putJson({ length }),
+      ),
+    ),
+  getRestTimers: async () =>
+    parseRestTimers(
+      await requestJson("/api/settings/rest-timers", SettingsError),
+    ),
+  saveRestTimers: async (timers) =>
+    parseRestTimers(
+      await requestJson(
+        "/api/settings/rest-timers",
+        SettingsError,
+        putJson({
+          legs_s: timers.legsS,
+          core_s: timers.coreS,
+          upper_s: timers.upperS,
+        }),
       ),
     ),
 };
@@ -2389,6 +2408,8 @@ export interface LiftExercise {
   reps: number;
   /** Kilograms per dumbbell, kettlebell or bar; 0 is body weight. */
   loadKg: number;
+  /** The rest timer between sets, in seconds. */
+  restS: number;
 }
 
 export const EQUIPMENT_PROFILES = ["home", "gym"] as const;
@@ -2738,7 +2759,9 @@ function parseLiftExercise(item: unknown): LiftExercise {
     "reps" in item &&
     typeof item.reps === "number" &&
     "load_kg" in item &&
-    typeof item.load_kg === "number"
+    typeof item.load_kg === "number" &&
+    "rest_s" in item &&
+    typeof item.rest_s === "number"
   ) {
     return {
       exercise: item.exercise,
@@ -2748,6 +2771,7 @@ function parseLiftExercise(item: unknown): LiftExercise {
       sets: item.sets,
       reps: item.reps,
       loadKg: item.load_kg,
+      restS: item.rest_s,
     };
   }
   throw new PlansError(INVALID);
@@ -3432,6 +3456,32 @@ function parseRecoveryLength(body: unknown): RecoveryLength {
     isOneOf(RECOVERY_LENGTHS, body.length)
   ) {
     return body.length;
+  }
+  throw new SettingsError(INVALID);
+}
+
+/** The rest timer between sets of each exercise group, in seconds. Claude starts from them. */
+export interface RestTimers {
+  legsS: number;
+  coreS: number;
+  upperS: number;
+}
+
+/** The longest rest timer between sets, in seconds, as the server allows. */
+export const MAX_REST_S = 300;
+
+function parseRestTimers(body: unknown): RestTimers {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "legs_s" in body &&
+    typeof body.legs_s === "number" &&
+    "core_s" in body &&
+    typeof body.core_s === "number" &&
+    "upper_s" in body &&
+    typeof body.upper_s === "number"
+  ) {
+    return { legsS: body.legs_s, coreS: body.core_s, upperS: body.upper_s };
   }
   throw new SettingsError(INVALID);
 }
