@@ -1,13 +1,16 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactElement } from "react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 
 import type {
   Adjustment,
   AdjustmentLog,
   AdjustmentStatus,
   AdjustmentsClient,
+  BuildsClient,
   DistanceUnit,
+  Plan,
+  PlansClient,
   TriggerFacts,
   TriggerKind,
   TriggerLimits,
@@ -27,6 +30,7 @@ import { useSync } from "../sync";
 import { REFRESH_MS, useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
 import { ASK_POLL_MS, AskDialog } from "./AskDialog";
+import { ChangePlanDialog } from "./ChangePlanDialog";
 import { RUN_TYPES, inUnit, shortOf } from "./DetailWindow";
 import { UndoDialog } from "./DecisionDialogs";
 import { WaitingCards, WaitingChanges, changeLine } from "./WaitingCard";
@@ -179,17 +183,28 @@ function addedText(adjustment: Adjustment): string {
     .join("; ");
 }
 
-/** The reason of an adjustment: for a request, its quoted text first, then Claude's reason or
- * the failure sentence. Empty parts are left out. */
-function reasonText(adjustment: Adjustment): string[] {
-  const { trigger, note, reason } = adjustment;
-  const quoted = trigger === "request" && note !== null ? `"${note}"` : "";
-  return [quoted, reason].filter((part) => part !== "");
+/** The runner's words of a request, in quotes, or null for any other adjustment. */
+function quoteText(adjustment: Adjustment): string | null {
+  const { trigger, note } = adjustment;
+  return trigger === "request" && note !== null ? `"${note}"` : null;
+}
+
+/**
+ * Whether Claude answered a request with no change, and the log points to Change plan: the
+ * shape of the plan does not allow what it asks. A request that nothing could answer, for
+ * example with no session left to move, ends with no call to Claude.
+ */
+export function pointsToChangePlan(adjustment: Adjustment): boolean {
+  return (
+    adjustment.trigger === "request" &&
+    adjustment.status === "skipped" &&
+    adjustment.tries > 0
+  );
 }
 
 /** "Thu Dec 10 Easy run → Fri Dec 11; Sat Dec 12 Long run 9.9 → 8.9 mi", or "No change". */
 function changeText(adjustment: Adjustment, unit: DistanceUnit): string {
-  if (adjustment.changes.length === 0) return "No change";
+  if (adjustment.changes.length === 0) return NO_CHANGE;
   if (adjustment.trigger === "weekly_review") return addedText(adjustment);
   return adjustment.changes.map((c) => changeLine(c, unit)).join("; ");
 }
@@ -201,8 +216,11 @@ const SUGGESTION_STATUSES: Partial<Record<AdjustmentStatus, string>> = {
   rejected: "Dismissed",
 };
 
-/** The status of an adjustment as a chip, for example "Applied", or "Accepted" for a
- * suggestion. */
+/** An adjustment that ended with no change. "Skipped" is a session state, not an adjustment's. */
+const NO_CHANGE = "No change";
+
+/** The status of an adjustment as a chip, for example "Applied", "No change", or "Accepted" for
+ * a suggestion. */
 export function StatusChip({
   status,
   trigger,
@@ -210,6 +228,13 @@ export function StatusChip({
   status: AdjustmentStatus;
   trigger?: TriggerKind;
 }): ReactElement {
+  if (status === "skipped") {
+    return (
+      <span className="chip adjustment-chip adjustment-chip--nochange">
+        {NO_CHANGE}
+      </span>
+    );
+  }
   const label =
     (trigger === "health" ? SUGGESTION_STATUSES[status] : undefined) ??
     status.charAt(0).toUpperCase() + status.slice(1);
@@ -247,10 +272,15 @@ function Details({ adjustment }: { adjustment: Adjustment }): ReactElement {
 interface RowProps {
   adjustment: Adjustment;
   onUndo: (adjustment: Adjustment) => void;
+  /** Open Change plan, or undefined when no plan can change now. */
+  onChangePlan: (() => void) | undefined;
 }
 
 /** The Undo button of a row that the runner can undo, or nothing. */
-function UndoButton({ adjustment, onUndo }: RowProps): ReactElement | null {
+function UndoButton({
+  adjustment,
+  onUndo,
+}: Pick<RowProps, "adjustment" | "onUndo">): ReactElement | null {
   if (!adjustment.undoable) return null;
   return (
     <button
@@ -266,106 +296,56 @@ function UndoButton({ adjustment, onUndo }: RowProps): ReactElement | null {
   );
 }
 
-function Row({ adjustment, onUndo }: RowProps): ReactElement {
+/**
+ * One adjustment: when, the trigger and kind; the request in quotes, the change in plain words,
+ * what the trigger measured and the reason; the status and the number of sessions changed.
+ */
+function Row({ adjustment, onUndo, onChangePlan }: RowProps): ReactElement {
   const { distance } = useSettings().units;
   const facts = factsText(adjustment, distance);
+  const quote = quoteText(adjustment);
+  const { kind, reason, sessionsChanged, status } = adjustment;
   return (
-    <tr>
-      <td className="muted">{when(adjustment.at)}</td>
-      <td className="adjustment-kind">
-        {adjustment.kind?.toUpperCase() ?? "—"}
-      </td>
-      <td>
-        {triggerText(adjustment)}
-        {facts !== null && <span className="activity-sub">{facts}</span>}
-      </td>
-      <td>
-        <span className="activity-name">
-          {changeText(adjustment, distance)}
-        </span>
-        {reasonText(adjustment).map((part) => (
-          <span key={part} className="activity-sub">
-            {part}
+    <li
+      className={`adjustment-row${status === "waiting" ? " adjustment-row--waiting" : ""}`}
+    >
+      <div className="adjustment-row__meta">
+        {kind !== null && (
+          <span className={`adjustment-kind adjustment-kind--${kind}`}>
+            {kind.toUpperCase()}
           </span>
-        ))}
-        {adjustment.status === "failed" && <Details adjustment={adjustment} />}
-      </td>
-      <td className="num">{adjustment.sessionsChanged}</td>
-      <td>
-        <StatusChip status={adjustment.status} trigger={adjustment.trigger} />
-        <UndoButton adjustment={adjustment} onUndo={onUndo} />
-      </td>
-    </tr>
-  );
-}
-
-function Card({ adjustment, onUndo }: RowProps): ReactElement {
-  const { distance } = useSettings().units;
-  const facts = factsText(adjustment, distance);
-  return (
-    <article className="activity-card adjustment-card">
-      <div className="activity-card__text">
-        <span className="muted">
-          <b>{adjustment.kind?.toUpperCase() ?? "—"}</b> · {when(adjustment.at)}
+        )}
+        <span className="muted">{when(adjustment.at)}</span>
+        <span className="adjustment-row__trigger">
+          {triggerText(adjustment)}
         </span>
-        <span className="activity-name">
+      </div>
+      <div className="adjustment-row__body">
+        {quote !== null && <span className="adjustment-quote">{quote}</span>}
+        <span className="adjustment-row__what">
           {changeText(adjustment, distance)}
         </span>
-        <span className="activity-sub">
-          {triggerText(adjustment)}
-          {facts === null ? "" : ` · ${facts}`}
-          {reasonText(adjustment).map((part) => ` · ${part}`)}
-        </span>
-        {adjustment.status === "failed" && <Details adjustment={adjustment} />}
+        {facts !== null && <span className="activity-sub">{facts}</span>}
+        {reason !== "" && <span className="activity-sub">{reason}</span>}
+        {status === "failed" && <Details adjustment={adjustment} />}
+        {onChangePlan !== undefined && pointsToChangePlan(adjustment) && (
+          <button
+            type="button"
+            className="button adjustment-row__action"
+            onClick={onChangePlan}
+          >
+            Change plan
+          </button>
+        )}
       </div>
-      <div className="adjustment-card__status">
-        <StatusChip status={adjustment.status} trigger={adjustment.trigger} />
+      <div className="adjustment-row__status">
+        <StatusChip status={status} trigger={adjustment.trigger} />
+        <span className="muted num">
+          {sessionsChanged} {sessionsChanged === 1 ? "session" : "sessions"}
+        </span>
         <UndoButton adjustment={adjustment} onUndo={onUndo} />
       </div>
-    </article>
-  );
-}
-
-function AdjustmentList({
-  adjustments,
-  onUndo,
-}: {
-  adjustments: Adjustment[];
-  onUndo: (adjustment: Adjustment) => void;
-}): ReactElement {
-  return (
-    <>
-      <div className="table-scroll desk-only">
-        <table className="activity-table">
-          <thead>
-            <tr>
-              <th scope="col">When</th>
-              <th scope="col">Kind</th>
-              <th scope="col">Trigger</th>
-              <th scope="col">Change</th>
-              <th scope="col" className="num">
-                Sessions
-              </th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {adjustments.map((adjustment) => (
-              <Row
-                key={adjustment.id}
-                adjustment={adjustment}
-                onUndo={onUndo}
-              />
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="adjustment-cards">
-        {adjustments.map((adjustment) => (
-          <Card key={adjustment.id} adjustment={adjustment} onUndo={onUndo} />
-        ))}
-      </div>
-    </>
+    </li>
   );
 }
 
@@ -413,8 +393,11 @@ function TriggerLimitsCard({
     ],
   ];
   return (
-    <section className="card zones" aria-label="Trigger limits">
-      <span className="label">Trigger limits</span>
+    <details className="card adjustment-limits" aria-label="Trigger limits">
+      <summary>
+        <span className="label">Trigger limits</span>
+        <span className="muted">When code asks Claude for a change</span>
+      </summary>
       <ul className="zones__list">
         {rows.map(([name, value]) => (
           <li key={name} className="zone guardrail">
@@ -424,7 +407,7 @@ function TriggerLimitsCard({
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   );
 }
 
@@ -464,11 +447,16 @@ type LogState =
 export function Adjustments({
   client,
   weeklyReview,
+  plans,
+  builds,
 }: {
   client: AdjustmentsClient;
   weeklyReview: WeeklyReviewClient;
+  plans: PlansClient;
+  builds: BuildsClient;
 }): ReactElement {
   const id = useId();
+  const navigate = useNavigate();
   const sync = useSync();
   const { revision, get, refresh } = useWaiting();
   const [state, setState] = useState<LogState>({ kind: "loading" });
@@ -524,6 +512,28 @@ export function Adjustments({
       active = false;
     };
   }, [weeklyReview, lastSyncedAt]);
+
+  // Change plan, from a request that Claude answered with no change: the active event or
+  // maintenance plan, while no new plan waits.
+  const pointed = all.some(pointsToChangePlan);
+  const [changeable, setChangeable] = useState<Plan | null>(null);
+  const [changing, setChanging] = useState(false);
+  useEffect(() => {
+    if (!pointed) return;
+    let active = true;
+    plans.get().then(
+      (loaded) => {
+        const plan = loaded.active;
+        const shaped = plan?.kind === "event" || plan?.kind === "maintenance";
+        if (active)
+          setChangeable(shaped && loaded.pending === null ? plan : null);
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [plans, pointed, revision]);
 
   const shown = all.filter((a) => keeps(filter, trigger, a));
 
@@ -661,13 +671,25 @@ export function Adjustments({
           </p>
         )}
         {state.kind === "ready" && shown.length > 0 && (
-          <AdjustmentList
-            adjustments={shown}
-            onUndo={(adjustment) => {
-              setUndone(false);
-              setUndoing(adjustment);
-            }}
-          />
+          <ol className="adjustment-log" aria-label="Adjustments">
+            {shown.map((adjustment) => (
+              <Row
+                key={adjustment.id}
+                adjustment={adjustment}
+                onUndo={(undo) => {
+                  setUndone(false);
+                  setUndoing(undo);
+                }}
+                onChangePlan={
+                  changeable === null
+                    ? undefined
+                    : () => {
+                        setChanging(true);
+                      }
+                }
+              />
+            ))}
+          </ol>
         )}
         {state.kind === "ready" && shown.length === 0 && (
           <p className="list-note">
@@ -681,6 +703,19 @@ export function Adjustments({
       </section>
       {state.kind === "ready" && (
         <TriggerLimitsCard limits={state.log.limits} />
+      )}
+      {changing && changeable !== null && (
+        <ChangePlanDialog
+          builds={builds}
+          plan={changeable}
+          onClose={() => {
+            setChanging(false);
+          }}
+          onStarted={() => {
+            // The Plan page follows the build.
+            void navigate("/plan");
+          }}
+        />
       )}
       {undoing !== null && (
         <UndoDialog
