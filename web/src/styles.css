@@ -754,6 +754,16 @@ a.activity-name:hover {
   color: var(--accent);
 }
 
+/* The title of a run review: at most 2 lines, the full name in its tooltip. */
+.review-title {
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: 1.05;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .stats {
   display: flex;
   flex-wrap: wrap;
@@ -787,34 +797,51 @@ a.activity-name:hover {
   padding: 0;
 }
 
-.review-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-bottom: 1px solid var(--border);
-}
-
-.review-tabs__tab {
-  min-height: 48px;
-  padding: 0 20px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.review-tabs__tab[aria-selected="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--text);
-}
-
-.review-panel {
+/* The run review: one scrolling page. On a phone each section follows the one before, with the
+heart rate zones after the charts; on a desk the reps and the zones sit beside the map. */
+.review-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.review-top,
+.review-side {
+  display: contents;
+}
+
+@media (width < 1024px) {
+  .review-map {
+    order: 1;
+  }
+
+  .review-reps {
+    order: 2;
+  }
+
+  .review-laps {
+    order: 3;
+  }
+
+  .review-charts {
+    order: 4;
+  }
+
+  .review-side .hr-zones {
+    order: 5;
+  }
+}
+
+.review-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.review-section__title {
+  margin: 8px 0 0;
+  color: var(--text);
+  font-size: 12px;
 }
 
 .run-charts {
@@ -1120,13 +1147,20 @@ a.activity-name:hover {
     display: block;
   }
 
-  .review-tabs {
-    display: flex;
-    gap: 4px;
+  .review-top {
+    display: grid;
+    gap: 16px;
+    align-items: start;
   }
 
-  .review-tabs__tab {
-    font-size: 15px;
+  .review-top--split {
+    grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
+  }
+
+  .review-side {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
 
   .review-grid {
@@ -3075,9 +3109,45 @@ button.today-session__item {
   align-self: flex-start;
 }
 
-/* Review: the linked session and each rep against the pace zone. */
+/* Review: the linked session on one line, and each rep against the pace zone. */
 .linked-session p {
   margin: 0;
+}
+
+.linked-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.linked-row .chip {
+  flex: none;
+}
+
+.linked-row__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linked-row__action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .reps {
@@ -3248,29 +3318,33 @@ button.today-session__item {
   color: var(--accent);
 }
 
-/* Review: whether a trigger fired for the activity, and why. */
+/* Review: whether a trigger fired for the activity, and why, as a collapsed footnote. */
 .adjustment-check {
-  display: flex;
-  gap: 12px;
-  padding: 14px;
+  padding: 10px 14px;
   border: 1px dashed var(--input-border);
-  border-radius: 14px;
-  background: var(--surface-2);
-  color: var(--muted);
-}
-
-.adjustment-check h2,
-.adjustment-check p {
-  margin: 0 0 4px;
+  border-radius: 12px;
   color: var(--text-2);
   font-size: 13px;
-  line-height: 1.45;
+}
+
+.adjustment-check summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 28px;
+  color: var(--muted);
+  cursor: pointer;
 }
 
 .adjustment-check h2 {
-  color: var(--text);
-  font-size: 15px;
+  margin: 0;
+  font-size: 13px;
   font-weight: 600;
+}
+
+.adjustment-check p {
+  margin: 8px 0 0;
+  line-height: 1.45;
 }
 
 /* Recovery block */

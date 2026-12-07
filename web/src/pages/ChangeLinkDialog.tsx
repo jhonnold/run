@@ -166,8 +166,6 @@ interface ChangeLinkDialogProps {
   activity: Activity;
   /** The activity links to a session now, so the runner may remove the link. */
   linked: boolean;
-  /** "change" opens on the choice of a session, "remove" straight on the removal. */
-  start: "change" | "remove";
   links: LinkClient;
   onClose: () => void;
   /** The link is saved: the review loads again at once. */
@@ -181,7 +179,6 @@ interface ChangeLinkDialogProps {
 export function ChangeLinkDialog({
   activity,
   linked,
-  start,
   links,
   onClose,
   onSaved,
@@ -189,7 +186,7 @@ export function ChangeLinkDialog({
   const id = useId();
   const { distance } = useSettings().units;
   const { garminId } = activity;
-  const [view, setView] = useState(start);
+  const [view, setView] = useState<"change" | "remove">("change");
   const [choices, setChoices] = useState<LinkChoices | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   // The preview of each choice: "remove", NO_SESSION or a session id. A late answer is ignored.
@@ -212,7 +209,6 @@ export function ChangeLinkDialog({
   useEscape(close);
 
   useEffect(() => {
-    if (start === "remove") return;
     let active = true;
     links.choices(garminId).then(
       (value) => {
@@ -228,7 +224,7 @@ export function ChangeLinkDialog({
     return () => {
       active = false;
     };
-  }, [links, garminId, start]);
+  }, [links, garminId]);
 
   useEffect(() => {
     if (choice === null) return;
@@ -352,17 +348,13 @@ export function ChangeLinkDialog({
               <button
                 type="button"
                 className="button"
-                onClick={
-                  start === "remove"
-                    ? close
-                    : () => {
-                        setError(null);
-                        setView("change");
-                      }
-                }
-                disabled={saving && start !== "remove"}
+                onClick={() => {
+                  setError(null);
+                  setView("change");
+                }}
+                disabled={saving}
               >
-                {start === "remove" ? "Cancel" : "Back"}
+                Back
               </button>
               <button
                 type="button"
