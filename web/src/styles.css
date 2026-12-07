@@ -1817,8 +1817,56 @@ a.activity-name:hover {
 }
 
 .guardrail {
-  grid-template-columns: 18px minmax(0, 1fr) auto;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  padding: 9px 0;
   font-size: 13px;
+}
+
+.guardrail .zone__name {
+  display: block;
+  font-weight: 600;
+}
+
+.guardrail__rule {
+  display: block;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* A card that opens to show its list: pace zones and guardrails. */
+.fold > summary {
+  min-height: 28px;
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+}
+
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fold > summary::after {
+  content: "+";
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.fold[open] > summary::after {
+  content: "−";
+}
+
+.fold > summary .muted {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.fold > summary .label {
+  white-space: nowrap;
+}
+
+.fold__action {
+  padding: 8px 0 0;
 }
 
 .guardrail svg {
