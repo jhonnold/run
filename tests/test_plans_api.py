@@ -709,8 +709,10 @@ TEMPLATE_JSON = {
     "lifting_days": ["monday"],
     "max_session_min": 45,
     "max_long_run_min": 120,
+    "long_run_share_max": 0.45,
+    "long_run_max_m": 20 * MILE_M,
 }
-"""Another weekly template than `TEMPLATE`, which the clients start with."""
+"""Another weekly template than `TEMPLATE`, which the clients start with, with long run limits."""
 
 
 def _template(client: TestClient, body: Mapping[str, object]) -> dict[str, object]:
@@ -749,6 +751,30 @@ def test_the_api_rejects_a_session_length_out_of_range(client: TestClient, minut
     body = {**TEMPLATE_JSON, "max_session_min": minutes}
 
     assert client.put("/api/settings/weekly-template", json=body).status_code == 422
+
+
+def test_the_runners_long_run_limits_let_a_marathon_plan_build_to_20_mi(
+    generated: TestClient,
+) -> None:
+    limits = {
+        **SATURDAY_LONG_RUN,
+        "long_run_day": "sunday",
+        "max_long_run_min": 240,
+        "long_run_share_max": 0.5,
+        "long_run_max_m": 20 * MILE_M,
+    }
+    assert _template(generated, limits)["rebuild"] == "no_plan"
+    marathon = {"name": "Spring Marathon", "distance_m": 42_195, "run_on": "2027-04-11"}
+
+    assert generated.post("/api/plan-builds", json={**marathon, "goal_s": 14_400}).status_code == (
+        202
+    )
+
+    latest = generated.get("/api/plan-builds/latest").json()
+    assert (latest["state"], latest["tries"]) == ("ready", [])
+    weeks = generated.get("/api/plans").json()["pending"]["weeks"][:-1]
+    assert max(w["long_run_m"] for w in weeks) == pytest.approx(20 * MILE_M)
+    assert all(w["long_run_m"] <= 0.5 * w["volume_m"] * 1.005 for w in weeks)
 
 
 SATURDAY_LONG_RUN = {
@@ -1058,13 +1084,20 @@ def test_current_fitness_comes_from_the_runs_or_needs_a_baseline(
     }
 
 
-def test_the_guardrail_values(client: TestClient) -> None:
+def test_the_guardrail_values_with_the_runners_long_run_limits(
+    client: TestClient, migrated_engine: Engine
+) -> None:
     limits = client.get("/api/guardrails").json()
 
     assert (limits["weekly_increase_max"], limits["start_volume_min"]) == (0.1, 0.75)
     assert (limits["heavy_leg_sets"], limits["lifting_drop_max"]) == (6, 0.75)
     assert (limits["minutes_per_set"], limits["tune_up_easy_days"]) == (2.5, 1)
-    assert limits["long_run_share_max"] == pytest.approx(1 / 3)
+    assert (limits["long_run_share_max"], limits["long_run_max_m"]) == (pytest.approx(1 / 3), None)
+    SqlSettingsStore(migrated_engine).save_weekly_template(
+        replace(TEMPLATE, long_run_share_max=0.45, long_run_max_m=20 * MILE_M)
+    )
+    mine = client.get("/api/guardrails").json()
+    assert (mine["long_run_share_max"], mine["long_run_max_m"]) == (0.45, 20 * MILE_M)
     assert limits["taper_weeks"][1] == {"max_distance_m": 21_100, "weeks": 3}
     assert (limits["weekly_target_match"], limits["light_quality_share_max"]) == (0.1, 0.2)
     assert (limits["disruption_max_days"], limits["disruption_proposal_min_days"]) == (28, 4)

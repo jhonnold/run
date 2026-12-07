@@ -189,6 +189,8 @@ const TEMPLATE: WeeklyTemplate = {
   liftingDays: ["tuesday", "thursday"],
   maxSessionMin: 60,
   maxLongRunMin: 150,
+  longRunShareMax: null,
+  longRunMaxM: null,
 };
 
 const GEAR: Gear[] = [
@@ -581,6 +583,7 @@ const PLAN_PLANS: Plans = {
 const LIMITS: GuardrailLimits = {
   weeklyIncreaseMax: 0.1,
   longRunShareMax: 1 / 3,
+  longRunMaxM: null,
   maxHardDaysInARow: 1,
   tuneUpEasyDays: 1,
   taperWeeks: [
@@ -2905,6 +2908,27 @@ describe("Plan", () => {
       "Lifting load in peak and taper≤ 75% of the sets of the lowest build week with lifting",
     );
     expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
+    expect(card).not.toHaveTextContent("Longest long run");
+  });
+
+  it("shows the runner's long run limits among the guardrail values", async () => {
+    const limits = {
+      ...LIMITS,
+      longRunShareMax: 0.5,
+      longRunMaxM: 20 * METERS_PER_MILE,
+    };
+    renderAt("/plan", {
+      plans: plansWith(
+        { active: PLAN, pending: null },
+        { guardrails: () => Promise.resolve(limits) },
+      ),
+    });
+    const card = screen.getByRole("region", { name: "Guardrails" });
+
+    expect(await within(card).findAllByRole("listitem")).toHaveLength(15);
+    expect(card).toHaveTextContent(
+      "Long run share of weekmax 50% · event week exemptLongest long runmax 20.00 mi · your limit",
+    );
   });
 
   it("shows an error in the guardrail card and the rest of the page", async () => {
@@ -4545,6 +4569,15 @@ describe("Maintenance plan", () => {
 });
 
 describe("Settings", () => {
+  /** Pick the option with this text in the select with this label. */
+  function choose(label: string, option: string): void {
+    const select = screen.getByLabelText(label);
+    const { value } = within(select).getByRole<HTMLOptionElement>("option", {
+      name: option,
+    });
+    fireEvent.change(select, { target: { value } });
+  }
+
   function garminRow(): HTMLElement {
     const title = screen.getByText("Garmin Connect · Personal API");
     const row = title.closest(".row");
@@ -4596,11 +4629,17 @@ describe("Settings", () => {
     expect(garminRow()).toHaveClass("row--warn");
   });
 
-  it("shows the saved units and weekly template", async () => {
+  it("shows the saved units and weekly template, with its long run limits", async () => {
     renderAt("/settings", {
       settings: settingsWith(
         { distance: "km", weight: "kg" },
-        { ...TEMPLATE, longRunDay: "sunday", maxSessionMin: 45 },
+        {
+          ...TEMPLATE,
+          longRunDay: "sunday",
+          maxSessionMin: 45,
+          longRunShareMax: 0.45,
+          longRunMaxM: 32_000,
+        },
       ),
     });
 
@@ -4608,6 +4647,12 @@ describe("Settings", () => {
     expect(screen.getByLabelText("Kilograms")).toBeChecked();
     expect(await screen.findByLabelText("Long run day")).toHaveValue("sunday");
     expect(screen.getByLabelText("Max weekday session")).toHaveValue("45");
+    expect(screen.getByLabelText("Long run share")).toHaveDisplayValue(
+      "up to 45% of the week",
+    );
+    expect(screen.getByLabelText("Longest long run")).toHaveDisplayValue(
+      "32 km",
+    );
     expect(
       within(screen.getByRole("group", { name: "Tue" })).getByLabelText("Lift"),
     ).toBeChecked();
@@ -4623,6 +4668,9 @@ describe("Settings", () => {
         "Run",
       ),
     );
+    choose("Long run share", "up to 50% of the week");
+    choose("Longest long run", "20 mi");
+    choose("Max long run", "4 h");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByRole("status")).toHaveTextContent(
@@ -4643,6 +4691,9 @@ describe("Settings", () => {
         "saturday",
         "sunday",
       ],
+      maxLongRunMin: 240,
+      longRunShareMax: 0.5,
+      longRunMaxM: 20 * METERS_PER_MILE,
     });
     fireEvent.click(
       within(nav("Main")).getByRole("link", { name: "Activities" }),

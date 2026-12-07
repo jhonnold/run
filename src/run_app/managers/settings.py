@@ -1,6 +1,7 @@
 from typing import Protocol
 
 from run_app.errors import InvalidHomeGymError, InvalidTargetError, InvalidWeeklyTemplateError
+from run_app.guardrail_limits import LONG_RUN_MAX_LIMITS_M, LONG_RUN_SHARE_LIMITS
 from run_app.lifting import GEAR_NAMES, gym_exercises, suggest
 from run_app.models import (
     DistanceUnit,
@@ -100,6 +101,21 @@ class SettingsManager:
             raise InvalidWeeklyTemplateError(msg)
         if template.long_run_day not in template.run_days:
             msg = "The long run day must be a run day."
+            raise InvalidWeeklyTemplateError(msg)
+        low, high = LONG_RUN_SHARE_LIMITS
+        share = template.long_run_share_max
+        if share is not None and not low <= share <= high:
+            msg = f"Pick a long run share from {low:.0%} to {high:.0%}."
+            raise InvalidWeeklyTemplateError(msg)
+        shortest, longest = LONG_RUN_MAX_LIMITS_M
+        most = template.long_run_max_m
+        if most is not None and not shortest <= most <= longest:
+            unit = self.units().distance
+            per = meters_per(unit)
+            msg = (
+                f"Pick a longest long run from {shortest / per:.0f} to {longest / per:.1f} "
+                f"{unit.value}."
+            )
             raise InvalidWeeklyTemplateError(msg)
         self._store.save_weekly_template(template)
         return template

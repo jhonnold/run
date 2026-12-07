@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 
-import type { GuardrailLimits, Plan, PlansClient } from "../api";
+import type { DistanceUnit, GuardrailLimits, Plan, PlansClient } from "../api";
+import { formatDistance } from "../format";
+import { useSettings } from "../settings";
 import { Icon } from "../shell/Icon";
 
 type LimitsState =
@@ -54,8 +56,13 @@ function daysBefore(days: number): string {
   return days === 1 ? "the day before" : `the ${String(days)} days before`;
 }
 
-function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
+function rows(
+  limits: GuardrailLimits,
+  plan: Plan | null,
+  unit: DistanceUnit,
+): [string, string][] {
   const maintenance = plan?.kind === "maintenance";
+  const longest = limits.longRunMaxM;
   return [
     [
       "Weekly increase limit",
@@ -73,6 +80,14 @@ function rows(limits: GuardrailLimits, plan: Plan | null): [string, string][] {
       "Long run share of week",
       `max ${percent(limits.longRunShareMax)}${maintenance ? "" : " · event week exempt"}`,
     ],
+    ...(longest === null
+      ? []
+      : [
+          [
+            "Longest long run",
+            `max ${formatDistance(longest, unit)} ${unit} · your limit`,
+          ] as [string, string],
+        ]),
     ["Hard days in a row", `max ${String(limits.maxHardDaysInARow)}`],
     ...(maintenance
       ? []
@@ -129,6 +144,7 @@ export function GuardrailCard({
   plan,
 }: GuardrailCardProps): ReactElement {
   const [state, setState] = useState<LimitsState>({ kind: "loading" });
+  const { units } = useSettings();
 
   useEffect(() => {
     let active = true;
@@ -160,7 +176,7 @@ export function GuardrailCard({
       )}
       {state.kind === "ready" && (
         <ul className="zones__list">
-          {rows(state.limits, plan).map(([name, value]) => (
+          {rows(state.limits, plan, units.distance).map(([name, value]) => (
             <li key={name} className="zone guardrail">
               <Icon path="M5 12l5 5 9-10" size={16} />
               <span className="zone__name">{name}</span>

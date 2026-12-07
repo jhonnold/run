@@ -67,6 +67,7 @@ NUMBER_RULES = frozenset(
         Guardrail.WEEKLY_INCREASE,
         Guardrail.START_VOLUME,
         Guardrail.LONG_RUN_SHARE,
+        Guardrail.LONG_RUN_MAX,
         Guardrail.TAPER,
         Guardrail.LIFTING_LOAD,
         Guardrail.SESSION_LENGTH,

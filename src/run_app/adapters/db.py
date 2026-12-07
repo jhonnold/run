@@ -250,6 +250,8 @@ class SqlSettingsStore:
             lifting_days=frozenset(Weekday(day) for day in row.lifting_days),
             max_session_min=row.max_session_min,
             max_long_run_min=row.max_long_run_min,
+            long_run_share_max=row.long_run_share_max,
+            long_run_max_m=row.long_run_max_m,
         )
 
     def save_weekly_template(self, template: WeeklyTemplate) -> None:
@@ -260,6 +262,8 @@ class SqlSettingsStore:
             lifting_days=_day_names(template.lifting_days),
             max_session_min=template.max_session_min,
             max_long_run_min=template.max_long_run_min,
+            long_run_share_max=template.long_run_share_max,
+            long_run_max_m=template.long_run_max_m,
         )
         try:
             with Session(self._engine) as session, session.begin():

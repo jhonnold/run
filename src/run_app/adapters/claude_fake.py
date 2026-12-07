@@ -14,10 +14,10 @@ from run_app.errors import InvalidProposalError
 from run_app.guardrail_limits import (
     LIFTING_DROP_MAX,
     LIGHT_QUALITY_SHARE_MAX,
-    LONG_RUN_SHARE_MAX,
     MAINTENANCE_LIFTS,
     TAPER_WEEK_MAX,
     WEEKLY_INCREASE_MAX,
+    long_run_share_max,
     taper_weeks,
 )
 from run_app.lifting import exercise
@@ -78,7 +78,7 @@ HOLD_SHARE = 0.1
 
 class GeneratedProposer:
     """Build a proposal that passes the guardrails: +8% a week up to what the template allows,
-    a long run of a third of the week, one threshold run a week, and a taper.
+    a long run of the long run share of the week, one threshold run a week, and a taper.
 
     A tune-up race takes its day and its distance from the run sessions of its week, as
     `_sessions` says, and its day's lift in the detail window.
@@ -446,6 +446,15 @@ def _meters(
     return minutes * 60 / slow * 1000 * safety
 
 
+def _longest(request: ProposalRequest, safety: float = SAFETY) -> float:
+    """The longest long run: within the time limit at the slow end of the easy zone, and no longer
+    than the runner's longest long run."""
+    template = request.template
+    longest = _meters(request, template.max_long_run_min, PaceZoneName.EASY, safety)
+    most = template.long_run_max_m
+    return longest if most is None else min(longest, most)
+
+
 def _other_days(request: ProposalRequest) -> list[Weekday]:
     template = request.template
     return [d for d in Weekday if d in template.run_days and d != template.long_run_day]
@@ -456,11 +465,12 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
     and the weeks after it grow or taper from that volume, so that no other guardrail breaks.
     """
     template = request.template
-    longest = _meters(request, template.max_long_run_min, PaceZoneName.EASY)
+    longest = _longest(request)
     session = _meters(request, template.max_session_min, PaceZoneName.EASY)
-    # The other run days carry what the long run leaves: 2/3 of the week, or all above `longest`.
+    share = long_run_share_max(template)
+    # The other run days carry what the long run leaves, or all above `longest`.
     others = len(_other_days(request)) * session
-    most = min(others / (1 - LONG_RUN_SHARE_MAX), longest + others)
+    most = min(others / (1 - share), longest + others)
     taper = taper_weeks(event.distance_m)
     kept = {} if request.kept is None else {w.number: w.volume_m for w in request.kept.weeks}
     weeks: list[SkeletonWeek] = []
@@ -476,7 +486,7 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
         volume = kept.get(number, volume)
         # The long run of the event week is the event.
         last = number == request.weeks
-        long_run = event.distance_m if last else min(volume / 3, longest)
+        long_run = event.distance_m if last else min(volume * share, longest)
         if number == broken:
             volume = long_run / BROKEN_LONG_RUN_SHARE
         starts_on = request.starts_on + timedelta(weeks=number - 1)
@@ -546,7 +556,7 @@ def _maintenance(request: ProposalRequest, *, broken: bool) -> Proposal:
     level = max([request.baseline.weekly_distance_m, *(week.volume_m for week in kept)])
     template = request.template
     # Each limit in full: the guardrails allow a little more, so the plan passes on the limit.
-    longest = _meters(request, template.max_long_run_min, PaceZoneName.EASY, 1)
+    longest = _longest(request, 1)
     session = _meters(request, template.max_session_min, PaceZoneName.EASY, 1)
     quality = _meters(request, template.max_session_min, PaceZoneName.THRESHOLD, 1)
     most = _most(request, longest, session, quality)
@@ -575,13 +585,14 @@ def _maintenance(request: ProposalRequest, *, broken: bool) -> Proposal:
 
 
 def _most(request: ProposalRequest, longest: float, session: float, quality: float) -> float:
-    """The most volume a week can hold: a long run of a third of it at most, a threshold run of
+    """The most volume a week can hold: a long run of the long run share at most, a threshold run of
     `LIGHT_QUALITY_SHARE_MAX` at most, and each easy run within the session length."""
     easy = max(len(_other_days(request)) - 1, 0) * session
+    share = long_run_share_max(request.template)
     return min(
-        easy / (1 - LONG_RUN_SHARE_MAX - LIGHT_QUALITY_SHARE_MAX),
+        easy / (1 - share - LIGHT_QUALITY_SHARE_MAX),
         (easy + longest) / (1 - LIGHT_QUALITY_SHARE_MAX),
-        (easy + quality) / (1 - LONG_RUN_SHARE_MAX),
+        (easy + quality) / (1 - share),
         easy + longest + quality,
     )
 
@@ -593,7 +604,7 @@ def _maintenance_runs(
     days = _other_days(request)
     hard = days[len(days) // 2] if days else None
     easy_days = [d for d in days if d != hard]
-    long_run = min(volume * LONG_RUN_SHARE_MAX, longest)
+    long_run = min(volume * long_run_share_max(request.template), longest)
     threshold = min(volume * LIGHT_QUALITY_SHARE_MAX, quality) if hard else 0
     each = (volume - long_run - threshold) / len(easy_days) if easy_days else 0
 

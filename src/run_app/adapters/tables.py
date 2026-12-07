@@ -53,6 +53,8 @@ class WeeklyTemplateRow(Base):
     lifting_days: Mapped[list[str]] = mapped_column(JSON)
     max_session_min: Mapped[int]
     max_long_run_min: Mapped[int]
+    long_run_share_max: Mapped[float | None]
+    long_run_max_m: Mapped[float | None]
 
 
 class HomeGymRow(Base):

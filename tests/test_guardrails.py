@@ -159,8 +159,17 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         _context(lambda c: replace(c, baseline_weekly_m=36 * MILE_M)),
         _context(lambda c: replace(c, baseline_weekly_m=26 / 0.74 * MILE_M)),
     ],
-    # A 13 mi long run is 36% of the 36 mi of week 7.
-    Guardrail.LONG_RUN_SHARE: [_plan(lambda p: with_week(p, 7, long_run_mi=13))],
+    Guardrail.LONG_RUN_SHARE: [
+        # A 13 mi long run is 36% of the 36 mi of week 7.
+        _plan(lambda p: with_week(p, 7, long_run_mi=13)),
+        # The runner's long run share of 25% is under the design plan's long runs.
+        _context(lambda c: replace(c, template=replace(c.template, long_run_share_max=0.25))),
+    ],
+    Guardrail.LONG_RUN_MAX: [
+        # The runner's longest long run of 7 mi is under the 8 mi long run of week 1, and the
+        # skeleton long runs after it.
+        _context(lambda c: replace(c, template=replace(c.template, long_run_max_m=7 * MILE_M))),
+    ],
     # Thursday of week 1 turns to threshold, the day after Wednesday's threshold run.
     Guardrail.HARD_DAYS: [_plan(lambda p: with_run(p, day(1, 3), RunType.THRESHOLD, 4))],
     Guardrail.HEAVY_LEGS: [
@@ -609,6 +618,11 @@ def test_the_design_plan_passes() -> None:
     # Race A takes the place of the long run, and race B is on a skeleton week's Friday with no
     # run, longer than the maximum session length.
     assert check(tune_up_plan(), tune_up_context()) == []
+    # With the runner's long run share of 40%, a 13 mi long run in the 36 mi of week 7 passes,
+    # and so do the long runs of a longest long run of 14 mi, the design plan's peak.
+    limits = replace(context().template, long_run_share_max=0.4, long_run_max_m=14 * MILE_M)
+    longer = with_week(design_plan(), 7, long_run_mi=13)
+    assert check(longer, replace(context(), template=limits)) == []
     # A recovery block has no long run and no lifting, and weeks 1 and 2 only.
     assert check(_recovery_plan(), _recovery_context()) == []
 
