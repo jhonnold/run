@@ -2439,7 +2439,10 @@ def test_a_request_that_no_change_answers_is_skipped_after_one_call() -> None:
 
     assert (row.status, row.reason, row.tries) == (
         AdjustmentStatus.SKIPPED,
-        "Claude made no change: Code cannot add a session.",
+        (
+            "Claude made no change: Code cannot add a session. To change the shape of the plan, "
+            "for example longer long runs, use Change plan on the Plan page."
+        ),
         1,
     )
     assert len(adjust.proposer.requests) == 1

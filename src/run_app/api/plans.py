@@ -167,6 +167,7 @@ class PlanBuildBody(BaseModel):
     finished_at: datetime | None
     reason: BuildReason | None
     replan_from: date | None
+    plan_type: PlanType | None
 
 
 class SkeletonWeekBody(BaseModel):
@@ -518,6 +519,7 @@ def _build_body(build: PlanBuild) -> PlanBuildBody:
         finished_at=build.finished_at,
         reason=build.reason,
         replan_from=build.replan_from,
+        plan_type=build.plan_type,
     )
 
 

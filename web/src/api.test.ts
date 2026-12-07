@@ -2111,6 +2111,7 @@ describe("the plans client", () => {
     created_at: "2026-12-04T18:00:00",
     approved_at: null,
     detail_through: 2,
+    plan_type: "higdon_half_intermediate_1",
     plan_type_name: "Hal Higdon Intermediate 1",
   };
 
@@ -2198,6 +2199,7 @@ describe("the plans client", () => {
         createdAt: "2026-12-04T18:00:00",
         approvedAt: null,
         mobility: [],
+        planType: "higdon_half_intermediate_1",
         planTypeName: "Hal Higdon Intermediate 1",
         detailThrough: 2,
       },
@@ -2817,6 +2819,7 @@ describe("the plan builds client", () => {
       finishedAt: null,
       reason: "new_event",
       replanFrom: null,
+      planType: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds", {
       method: "POST",
@@ -2907,7 +2910,7 @@ describe("the plan builds client", () => {
     });
   });
 
-  it("posts a change to the event, a removal of the event and a replan, and gives the reason when one cannot start", async () => {
+  it("posts a change to the event, a removal of the event, a replan and a plan change, and gives the reason when one cannot start", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(
         Response.json(
@@ -2927,6 +2930,12 @@ describe("the plan builds client", () => {
     const changed = await buildsClient.changeEvent(goal);
     await buildsClient.removeEvent(32_186.88);
     await buildsClient.replan();
+    const change = {
+      planType: null,
+      longRunShareMax: 0.4,
+      longRunMaxM: 32_186.88,
+    };
+    await buildsClient.changePlan(change);
 
     expect(changed.event).toEqual({ ...goal, tuneUps: [] });
     const post = {
@@ -2943,6 +2952,17 @@ describe("the plan builds client", () => {
         { ...post, body: JSON.stringify({ weekly_target_m: 32_186.88 }) },
       ],
       ["/api/plan-builds/replan", { ...post, body: "{}" }],
+      [
+        "/api/plan-builds/plan-change",
+        {
+          ...post,
+          body: JSON.stringify({
+            plan_type: null,
+            long_run_share_max: 0.4,
+            long_run_max_m: 32_186.88,
+          }),
+        },
+      ],
     ]);
     const detail = "The event and the goal did not change.";
     stubFetch(() =>
@@ -2951,6 +2971,7 @@ describe("the plan builds client", () => {
     await expect(buildsClient.changeEvent(goal)).rejects.toThrow(detail);
     await expect(buildsClient.removeEvent(1)).rejects.toThrow(detail);
     await expect(buildsClient.replan()).rejects.toThrow(detail);
+    await expect(buildsClient.changePlan(change)).rejects.toThrow(detail);
   });
 
   it("gives the reason when a build cannot start", async () => {
@@ -3007,6 +3028,7 @@ describe("the plan builds client", () => {
       finishedAt: "2026-12-04T18:01:00",
       reason: "maintenance",
       replanFrom: null,
+      planType: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds/maintenance", {
       method: "POST",

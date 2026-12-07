@@ -33,6 +33,22 @@ interface PlanHeaderProps {
   onAddTuneUp?: (() => void) | undefined;
   /** Opens the event dialog to change the event; with none, an event plan offers no change. */
   onEditEvent?: (() => void) | undefined;
+  /** Opens the Change plan dialog; with none, the plan offers no change. */
+  onChangePlan?: (() => void) | undefined;
+}
+
+/** The button that opens the Change plan dialog, if the plan offers one. */
+function ChangePlan({
+  onChangePlan,
+}: {
+  onChangePlan: (() => void) | undefined;
+}): ReactElement | null {
+  if (onChangePlan === undefined) return null;
+  return (
+    <button type="button" className="button plan-add" onClick={onChangePlan}>
+      Change plan
+    </button>
+  );
 }
 
 /** The weekly volume, long run and threshold pace that an event plan starts from. */
@@ -87,6 +103,7 @@ export function PlanHeader({
   fitness,
   onAddTuneUp,
   onEditEvent,
+  onChangePlan,
 }: PlanHeaderProps): ReactElement {
   const { units } = useSettings();
   const { now } = useSync();
@@ -131,6 +148,7 @@ export function PlanHeader({
             <dd className="kpi__value">{formatDate(plan.startsOn)}</dd>
           </div>
         </dl>
+        <ChangePlan onChangePlan={onChangePlan} />
         {onAddEvent !== undefined && (
           <section className="card add-event" aria-label="Add an event">
             <span className="row__title">Training for something?</span>
@@ -213,6 +231,7 @@ export function PlanHeader({
           Edit event or goal
         </button>
       )}
+      <ChangePlan onChangePlan={onChangePlan} />
     </>
   );
 }

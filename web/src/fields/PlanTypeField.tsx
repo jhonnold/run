@@ -14,6 +14,8 @@ interface PlanTypeFieldProps {
   /** The key of the chosen plan type, or null for a plan from scratch. */
   value: string | null;
   onChange: (planType: string | null) => void;
+  /** The weeks of the plan, for a change to an active plan; by default, from next Monday. */
+  weeks?: number | undefined;
 }
 
 /** The share as a whole percentage, for example "47%". */
@@ -80,6 +82,7 @@ export function PlanTypeField({
   runOn,
   value,
   onChange,
+  weeks,
 }: PlanTypeFieldProps): ReactElement | null {
   const id = useId();
   // The answer for one distance and date: a new distance or date waits for its own answer.
@@ -117,14 +120,15 @@ export function PlanTypeField({
   }, [builds, key, distanceM, runOn]);
 
   const offered = types?.planTypes ?? [];
+  const planWeeks = weeks ?? types?.weeks ?? 0;
   const choice = offered.find((t) => t.planType === value) ?? null;
 
   // A new distance or date can drop the chosen plan type.
   useEffect(() => {
     if (types === null || value === null) return;
     const kept = types.planTypes.find((t) => t.planType === value);
-    if (kept === undefined || kept.minWeeks > types.weeks) onChange(null);
-  }, [types, value, onChange]);
+    if (kept === undefined || kept.minWeeks > planWeeks) onChange(null);
+  }, [types, value, onChange, planWeeks]);
 
   if (error !== null) {
     return (
@@ -151,10 +155,10 @@ export function PlanTypeField({
             <option
               key={t.planType}
               value={t.planType}
-              disabled={t.minWeeks > types.weeks}
+              disabled={t.minWeeks > planWeeks}
             >
               {t.name}
-              {t.minWeeks > types.weeks
+              {t.minWeeks > planWeeks
                 ? ` (needs ${String(t.minWeeks)} weeks)`
                 : ""}
             </option>

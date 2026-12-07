@@ -55,8 +55,6 @@ export function WeeklyTemplateFields({
   onChange,
 }: WeeklyTemplateFieldsProps): ReactElement {
   const id = useId();
-  const unit = useSettings().units.distance;
-  const per = metersPer(unit);
   return (
     <>
       <div className="week-days">
@@ -140,31 +138,45 @@ export function WeeklyTemplateFields({
             onChange({ ...value, maxLongRunMin });
           }}
         />
-        <ChoiceField
-          label="Long run share"
-          empty="Default (33%)"
-          choices={LONG_RUN_SHARES.map((share) => ({
-            value: share,
-            label: `up to ${String(Math.round(share * 100))}% of the week`,
-          }))}
-          value={value.longRunShareMax}
-          onChange={(longRunShareMax) => {
-            onChange({ ...value, longRunShareMax });
-          }}
-        />
-        <ChoiceField
-          label="Longest long run"
-          empty="No limit"
-          choices={LONGEST_LONG_RUNS[unit].map((distance) => ({
-            value: distance * per,
-            label: `${String(distance)} ${unit}`,
-          }))}
-          value={value.longRunMaxM}
-          onChange={(longRunMaxM) => {
-            onChange({ ...value, longRunMaxM });
-          }}
-        />
+        <LongRunLimitFields value={value} onChange={onChange} />
       </div>
+    </>
+  );
+}
+
+/** The runner's long run limits, for every plan: the long run share and the longest long run. */
+export function LongRunLimitFields({
+  value,
+  onChange,
+}: WeeklyTemplateFieldsProps): ReactElement {
+  const unit = useSettings().units.distance;
+  const per = metersPer(unit);
+  return (
+    <>
+      <ChoiceField
+        label="Long run share"
+        empty="Default (33%)"
+        choices={LONG_RUN_SHARES.map((share) => ({
+          value: share,
+          label: `up to ${String(Math.round(share * 100))}% of the week`,
+        }))}
+        value={value.longRunShareMax}
+        onChange={(longRunShareMax) => {
+          onChange({ ...value, longRunShareMax });
+        }}
+      />
+      <ChoiceField
+        label="Longest long run"
+        empty="No limit"
+        choices={LONGEST_LONG_RUNS[unit].map((distance) => ({
+          value: distance * per,
+          label: `${String(distance)} ${unit}`,
+        }))}
+        value={value.longRunMaxM}
+        onChange={(longRunMaxM) => {
+          onChange({ ...value, longRunMaxM });
+        }}
+      />
     </>
   );
 }

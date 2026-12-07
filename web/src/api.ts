@@ -2439,7 +2439,8 @@ export interface Plan {
   mobility: MobilitySession[];
   /** The last week with full sessions: weeks 1 to it are the detail window. */
   detailThrough: number;
-  /** The name of the plan type that the plan follows, e.g. "Hal Higdon Intermediate 1". */
+  /** The key and the name of the plan type that the plan follows, if one. */
+  planType: string | null;
   planTypeName: string | null;
 }
 
@@ -2851,6 +2852,10 @@ function parsePlan(item: unknown): Plan | null {
           ? item.mobility.map(parseMobilitySession)
           : [],
       detailThrough: item.detail_through,
+      planType:
+        "plan_type" in item && typeof item.plan_type === "string"
+          ? item.plan_type
+          : null,
       planTypeName:
         "plan_type_name" in item && typeof item.plan_type_name === "string"
           ? item.plan_type_name
@@ -3135,6 +3140,8 @@ export interface PlanBuild {
   reason: BuildReason | null;
   /** The first day of a replan, an ISO date; the days before it stay. Null in other builds. */
   replanFrom: string | null;
+  /** The plan type of an event build, which its plan follows; Try again keeps it. */
+  planType: string | null;
 }
 
 /** A published plan for an event's distance. Distances are in meters; shares are fractions. */
@@ -3256,6 +3263,18 @@ export interface BuildsClient {
   removeEvent: (weeklyTargetM: number) => Promise<PlanBuild>;
   /** Start the replan of the active plan from today again, e.g. after it failed. */
   replan: () => Promise<PlanBuild>;
+  /** Replan the active plan from today with a new plan type and long run limits. */
+  changePlan: (change: PlanChange) => Promise<PlanBuild>;
+}
+
+/**
+ * A new plan type for the active event plan, and the runner's long run limits for every plan, a
+ * share as a fraction and a distance in meters. Null clears each one.
+ */
+export interface PlanChange {
+  planType: string | null;
+  longRunShareMax: number | null;
+  longRunMaxM: number | null;
 }
 
 function parseFailure(item: unknown): GuardrailFailure {
@@ -3329,6 +3348,10 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
       finishedAt: body.finished_at,
       reason: body.reason,
       replanFrom: body.replan_from,
+      planType:
+        "plan_type" in body && typeof body.plan_type === "string"
+          ? body.plan_type
+          : null,
     };
   }
   throw new PlansError(INVALID);
@@ -3384,6 +3407,12 @@ export const buildsClient: BuildsClient = {
       weekly_target_m: weeklyTargetM,
     }),
   replan: () => startBuild("/api/plan-builds/replan", {}),
+  changePlan: (change) =>
+    startBuild("/api/plan-builds/plan-change", {
+      plan_type: change.planType,
+      long_run_share_max: change.longRunShareMax,
+      long_run_max_m: change.longRunMaxM,
+    }),
 };
 
 export const RECOVERY_LENGTHS = [

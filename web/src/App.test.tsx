@@ -62,6 +62,7 @@ import type {
   PaceZonesClient,
   Plan,
   PlanBuild,
+  PlanChange,
   PlanTypes,
   Plans,
   PlansClient,
@@ -540,6 +541,7 @@ const PLAN: Plan = {
   approvedAt: null,
   mobility: [],
   detailThrough: 2,
+  planType: null,
   planTypeName: null,
 };
 
@@ -781,6 +783,7 @@ function buildOf(
     finishedAt: null,
     reason: "new_event",
     replanFrom: null,
+    planType: null,
     ...changes,
   };
 }
@@ -843,6 +846,7 @@ function buildsWith(
   removed: number[] = [],
   replans: PlanBuild[] = [],
   planTypes: (string | null)[] = [],
+  changes: PlanChange[] = [],
 ): BuildsClient {
   return {
     start: (event, planType = null) => {
@@ -878,6 +882,12 @@ function buildsWith(
       });
       replans.push(build);
       return Promise.resolve(build);
+    },
+    changePlan: (change) => {
+      changes.push(change);
+      return Promise.resolve(
+        buildOf(EVENT, { reason: "plan_change", replanFrom: "2026-12-02" }),
+      );
     },
   };
 }
@@ -3788,10 +3798,18 @@ describe("Plan build", () => {
       ],
     }));
     const started: GoalEvent[] = [];
+    const types: (string | null)[] = [];
+    const planType = "higdon_half_intermediate_1";
     renderAt("/plan", {
       builds: buildsWith(
-        [null, buildOf(EVENT, { state: "failed", tries })],
+        [null, buildOf(EVENT, { state: "failed", tries, planType })],
         started,
+        [],
+        [],
+        [],
+        [],
+        [],
+        types,
       ),
     });
     await startBuild();
@@ -3816,6 +3834,8 @@ describe("Plan build", () => {
       await screen.findByRole("dialog", { name: "Building your event plan" }),
     ).toBeInTheDocument();
     expect(started).toEqual([EVENT, EVENT]);
+    // Try again builds the plan of the failed build's plan type.
+    expect(types).toEqual([null, planType]);
   });
 
   /** The active event plan with City 10K, and nothing pending. */
@@ -10279,6 +10299,53 @@ describe("lifting session page", () => {
       }),
     ).toBeInTheDocument();
     expect(asked).toEqual([11]);
+  });
+});
+
+describe("Change plan", () => {
+  it("opens with the plan type and the long run limits, and replans with new ones", async () => {
+    const changes: PlanChange[] = [];
+    const active: Plan = {
+      ...PLAN,
+      state: "active",
+      planType: "higdon_half_intermediate_1",
+    };
+    renderAt("/plan", {
+      plans: plansWith({ active, pending: null }),
+      builds: buildsWith([null], [], [], [], [], [], [], [], changes),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Change plan" }));
+    const dialog = screen.getByRole("dialog", { name: "Change plan" });
+    const type = await within(dialog).findByLabelText("Plan type");
+    expect(type).toHaveValue("higdon_half_intermediate_1");
+    // The plan's 16 weeks are too few for a plan type of 20.
+    expect(
+      within(dialog).getByRole("option", {
+        name: "Hansons Beginner (needs 20 weeks)",
+      }),
+    ).toBeDisabled();
+    expect(within(dialog).getByLabelText("Long run share")).toHaveValue("-1");
+    fireEvent.change(within(dialog).getByLabelText("Long run share"), {
+      target: { value: "3" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Longest long run"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save and replan" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: /Building/ }),
+    ).toBeInTheDocument();
+    expect(changes).toEqual([
+      {
+        planType: "higdon_half_intermediate_1",
+        longRunShareMax: 0.4,
+        longRunMaxM: 14 * METERS_PER_MILE,
+      },
+    ]);
   });
 });
 
