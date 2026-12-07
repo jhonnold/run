@@ -27,7 +27,7 @@ export const PROFILE_NAMES: Record<EquipmentProfile, string> = {
   gym: "Gym",
 };
 
-function setsText(exercise: LiftExercise): string {
+export function setsText(exercise: LiftExercise): string {
   const reps = exercise.timed
     ? `${String(exercise.reps)} s`
     : String(exercise.reps);

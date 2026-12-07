@@ -2437,6 +2437,80 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   gap: 8px;
 }
 
+button.today-session__item {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.today-session__then {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.today-session__lifts {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid rgb(11 13 16 / 25%);
+}
+
+.today-session__lift {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(60px, auto);
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid rgb(11 13 16 / 15%);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.today-session__lift > :last-child {
+  text-align: right;
+}
+
+/* Once today's sessions are done: the next session leads, and a row says today is done. */
+.today-session.today-session--done {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 0;
+  background: none;
+  color: var(--text);
+}
+
+.today-done {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.today-done__mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.today-done a {
+  font-weight: 600;
+}
+
 .today-session__item + .today-session__item {
   padding-top: 12px;
   border-top: 1px solid rgb(11 13 16 / 25%);
@@ -3768,6 +3842,7 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
 
 .today__sick {
   align-self: flex-start;
+  justify-self: start;
 }
 
 /* The lifting session page: what recorded it, and planned against done. */

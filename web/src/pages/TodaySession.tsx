@@ -1,16 +1,22 @@
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 
-import type { DistanceUnit, Plan } from "../api";
-import { formatDay } from "../format";
+import type { DistanceUnit, Plan, SessionState, WeightUnit } from "../api";
+import { formatDay, formatLoad } from "../format";
 import { useSync } from "../sync";
-import { isoDate, sessionsPending } from "../weeks";
+import { fromIsoDate, isoDate, sessionsPending } from "../weeks";
 import {
   RUN_TYPES,
   inUnit,
   liftDetail,
   paceRange,
+  runName,
   stateDetail,
 } from "./DetailWindow";
+import type { SessionKey } from "./DetailWindow";
+import { Icon } from "../shell/Icon";
+import { setsText } from "./LiftingCard";
+import { NextUpCard, upcoming } from "./NextUpCard";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 import type { ZonesState } from "./PaceZonesPanel";
@@ -22,13 +28,27 @@ interface TodaySessionProps {
   plan: Plan;
   zones: ZonesState;
   unit: DistanceUnit;
+  weight: WeightUnit;
+  /** Open the details of a session. */
+  onOpen: (key: SessionKey) => void;
 }
 
-/** The run, lifting and mobility sessions of today, with the pace range of each run's zone now. */
+const CHECK = "M5 12l5 5 9-10";
+
+/** A session that is done today: completed, or partly. */
+const DONE: readonly SessionState[] = ["completed", "partial"];
+
+/**
+ * Today's run, lifting and mobility sessions, with the pace range of each run's zone now; each
+ * opens its details. A lifting session that is today's alone lists its exercises. Once today's
+ * sessions are done, a row says so, and the next session leads.
+ */
 export function TodaySession({
   plan,
   zones,
   unit,
+  weight,
+  onOpen,
 }: TodaySessionProps): ReactElement {
   const { now } = useSync();
   const today = isoDate(now);
@@ -36,21 +56,87 @@ export function TodaySession({
   const lifts = plan.lifts.filter((lift) => lift.on === today);
   const mobility = plan.mobility.filter((item) => item.on === today);
   const current = zones.kind === "ready" ? zones.zones : null;
-  const empty =
-    runs.length === 0 && lifts.length === 0 && mobility.length === 0;
+  const all = [...runs, ...lifts, ...mobility];
+  const empty = all.length === 0;
   const pending = sessionsPending(plan, now);
+  const done =
+    !empty &&
+    all.every((item) => item.state !== "planned") &&
+    all.some((item) => DONE.includes(item.state));
+  // The session after today's, for a run that is still planned.
+  const then = upcoming(plan, unit, today).find((item) => item.key.on > today);
+  const alert = zones.kind === "error" && (
+    <p role="alert">The pace zones cannot load. {zones.message}</p>
+  );
+  if (done) {
+    const tomorrow = fromIsoDate(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return (
+      <section
+        className="today-session today-session--done"
+        aria-label="Today's session"
+      >
+        <NextUpCard
+          plan={plan}
+          zones={current}
+          unit={unit}
+          today={today}
+          from={isoDate(tomorrow)}
+          onOpen={onOpen}
+        />
+        {runs.map((session) => (
+          <div key={session.on} className="today-done">
+            <span className="today-done__mark">
+              <Icon path={CHECK} size={16} />
+            </span>
+            <span>
+              <b>Today done</b> · {runName(session)}
+              {stateDetail(session, unit) === null
+                ? ""
+                : ` · ${stateDetail(session, unit) ?? ""}`}{" "}
+              <SessionChip state={session.state} labels="plan" />
+            </span>
+            {session.activity !== null && (
+              <Link to={`/activities/${String(session.activity.garminId)}`}>
+                Review
+              </Link>
+            )}
+          </div>
+        ))}
+        {runs.length === 0 && (
+          <div className="today-done">
+            <span className="today-done__mark">
+              <Icon path={CHECK} size={16} />
+            </span>
+            <span>
+              <b>Today done</b>
+            </span>
+          </div>
+        )}
+        {alert}
+      </section>
+    );
+  }
   return (
     <section className="card today-session" aria-label="Today's session">
       {runs.map((session, index) => {
         const range = paceRange(session, current, unit);
-        const done = stateDetail(session, unit);
+        const detail = stateDetail(session, unit);
         return (
-          <div key={index} className="today-session__item">
+          <button
+            key={index}
+            type="button"
+            className="today-session__item"
+            aria-label={`Today: ${runName(session)} ${inUnit(session.distanceM, unit)}. Open details`}
+            onClick={() => {
+              onOpen({ kind: "run", id: session.id, on: session.on });
+            }}
+          >
             <span className="label">
               Today · {RUN_TYPES[session.runType][1]}
             </span>
             {session.description !== "" && <b>{session.description}</b>}
-            <div className="today-session__main">
+            <span className="today-session__main">
               <span className="today-session__big">
                 {inUnit(session.distanceM, unit)}
               </span>
@@ -64,27 +150,60 @@ export function TodaySession({
                   )}
                 </span>
               )}
-            </div>
-            {done !== null && <span>{done}</span>}
+            </span>
+            {detail !== null && <span>{detail}</span>}
             <SessionChip state={session.state} labels="plan" />
-          </div>
+            {session.state === "planned" && then !== undefined && (
+              <span className="today-session__then">
+                Then {formatDay(then.key.on).slice(0, 3)} · {then.name}{" "}
+                {then.size}
+              </span>
+            )}
+          </button>
         );
       })}
       {lifts.map((lift) => (
-        <div key={lift.on} className="today-session__item">
+        <button
+          key={lift.on}
+          type="button"
+          className="today-session__item"
+          aria-label={`Today: ${lift.description || "Lifting"}. Open details`}
+          onClick={() => {
+            onOpen({ kind: "lift", id: lift.id, on: lift.on });
+          }}
+        >
           <span className="label">Today · Lifting session</span>
           <b>{lift.description || "Lifting"}</b>
           <span>{liftDetail(lift)}</span>
           <SessionChip state={lift.state} labels="plan" />
-        </div>
+          {lift.state === "planned" && runs.length === 0 && (
+            <span className="today-session__lifts">
+              {lift.exercises.map((exercise, index) => (
+                <span key={index} className="today-session__lift">
+                  <span>{exercise.name}</span>
+                  <b>{setsText(exercise)}</b>
+                  <span>{formatLoad(exercise.loadKg, weight)}</span>
+                </span>
+              ))}
+            </span>
+          )}
+        </button>
       ))}
       {mobility.map((item) => (
-        <div key={item.on} className="today-session__item">
+        <button
+          key={item.on}
+          type="button"
+          className="today-session__item"
+          aria-label="Today: Mobility. Open details"
+          onClick={() => {
+            onOpen({ kind: "mobility", id: item.id, on: item.on });
+          }}
+        >
           <span className="label">Today · Mobility session</span>
           <b>Mobility · {item.minutes} min</b>
           <span>{item.description}</span>
           <SessionChip state={item.state} labels="plan" />
-        </div>
+        </button>
       ))}
       {empty && pending && (
         <div className="today-session__item">
@@ -101,9 +220,7 @@ export function TodaySession({
           )}
         </div>
       )}
-      {zones.kind === "error" && (
-        <p role="alert">The pace zones cannot load. {zones.message}</p>
-      )}
+      {alert}
     </section>
   );
 }
