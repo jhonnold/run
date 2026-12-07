@@ -1074,6 +1074,9 @@ class GuardrailContext:
     """The last week of the plan's detail window, as `Plan.detail_through`."""
     niggles: tuple["Niggle", ...] = ()
     """The open niggles, each from today at the latest (`niggles.from_today`)."""
+    first_day: date | None = None
+    """The first day of a replan, in week `first_week`. The sessions before it stay, so a failure
+    of one of them alone does not count."""
 
 
 @dataclass(frozen=True)
@@ -1105,6 +1108,9 @@ class ProposalRequest:
     detail_through: int | None = None
     """The last week of the detail window of the plan that a rebuild keeps, as
     `Plan.detail_through`."""
+    first_day: date | None = None
+    """The first day of a replan. `kept` then holds the sessions before it, and the week rows
+    before its week, `first_week`: Claude proposes that week's row again."""
 
 
 @dataclass(frozen=True)
