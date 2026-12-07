@@ -32,6 +32,7 @@ import { GuardrailCard } from "./GuardrailCard";
 import { LiftingCard } from "./LiftingCard";
 import { NextPlanCard } from "./NextPlanCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
+import { ChangePlanDialog } from "./ChangePlanDialog";
 import { PlanBuildDialog } from "./PlanBuildDialog";
 import { PlanHeader } from "./PlanHeader";
 import { RecoveryCard } from "./RecoveryCard";
@@ -119,6 +120,10 @@ export function Plan({
     setAddingTuneUp(false);
   }, []);
   const [editing, setEditing] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const closeChange = useCallback(() => {
+    setChanging(false);
+  }, []);
   const replanFrom = useReplanFrom(
     builds,
     state.kind === "ready" ? (state.plans.pending?.id ?? null) : null,
@@ -184,6 +189,13 @@ export function Plan({
   // A change to the event or the goal rebuilds the active event plan too.
   const canChange = active?.kind === "event" && pending === null && !running;
   const editable = canChange ? active.event : null;
+  // Change plan replans the active event or maintenance plan from today.
+  const changeable =
+    (active?.kind === "event" || active?.kind === "maintenance") &&
+    pending === null &&
+    !running
+      ? active
+      : null;
   // A failed build stays on view until it is closed, or a newer plan waits for approval.
   const visible =
     build !== null &&
@@ -230,6 +242,13 @@ export function Plan({
               ? undefined
               : () => {
                   setEditing(true);
+                }
+          }
+          onChangePlan={
+            changeable === null
+              ? undefined
+              : () => {
+                  setChanging(true);
                 }
           }
         />
@@ -335,6 +354,18 @@ export function Plan({
           onStarted={(next) => {
             started(next);
             setEditing(false);
+            setOpen(true);
+          }}
+        />
+      )}
+      {changing && changeable !== null && (
+        <ChangePlanDialog
+          builds={builds}
+          plan={changeable}
+          onClose={closeChange}
+          onStarted={(next) => {
+            started(next);
+            setChanging(false);
             setOpen(true);
           }}
         />

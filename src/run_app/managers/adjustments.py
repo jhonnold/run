@@ -141,7 +141,10 @@ NO_PLAN = "There is no active plan to adjust."
 RECOVERY = "A recovery block takes no adjustment."
 PENDING = "A new plan waits for your approval. Approve or reject it first."
 BUILDING = "A plan build is running. Ask again when it ends."
-NO_CHANGE = "Claude made no change: {reason}"
+NO_CHANGE = (
+    "Claude made no change: {reason} To change the shape of the plan, for example longer long "
+    "runs, use Change plan on the Plan page."
+)
 CANCELLED_TEXT = "You cancelled the request. Nothing changed."
 NOT_A_REQUEST = "Only a request can be cancelled."
 WAITS = "The proposal waits for your approval. Reject it if you do not want it."
