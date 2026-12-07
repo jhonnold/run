@@ -153,8 +153,8 @@ async function startAgain(
         ? builds.saveTuneUps(build.event.tuneUps)
         : builds.changeEvent(event);
     }
-    // A new goal event starts with no tune-up races.
-    return builds.start(event);
+    // A new goal event starts with no tune-up races, and with the plan type of the build.
+    return builds.start(event, build.planType);
   }
   if (build.weeklyTargetM !== null) {
     return builds.startMaintenance(build.weeklyTargetM);

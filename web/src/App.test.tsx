@@ -783,6 +783,7 @@ function buildOf(
     finishedAt: null,
     reason: "new_event",
     replanFrom: null,
+    planType: null,
     ...changes,
   };
 }
@@ -3797,10 +3798,18 @@ describe("Plan build", () => {
       ],
     }));
     const started: GoalEvent[] = [];
+    const types: (string | null)[] = [];
+    const planType = "higdon_half_intermediate_1";
     renderAt("/plan", {
       builds: buildsWith(
-        [null, buildOf(EVENT, { state: "failed", tries })],
+        [null, buildOf(EVENT, { state: "failed", tries, planType })],
         started,
+        [],
+        [],
+        [],
+        [],
+        [],
+        types,
       ),
     });
     await startBuild();
@@ -3825,6 +3834,8 @@ describe("Plan build", () => {
       await screen.findByRole("dialog", { name: "Building your event plan" }),
     ).toBeInTheDocument();
     expect(started).toEqual([EVENT, EVENT]);
+    // Try again builds the plan of the failed build's plan type.
+    expect(types).toEqual([null, planType]);
   });
 
   /** The active event plan with City 10K, and nothing pending. */

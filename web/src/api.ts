@@ -3140,6 +3140,8 @@ export interface PlanBuild {
   reason: BuildReason | null;
   /** The first day of a replan, an ISO date; the days before it stay. Null in other builds. */
   replanFrom: string | null;
+  /** The plan type of an event build, which its plan follows; Try again keeps it. */
+  planType: string | null;
 }
 
 /** A published plan for an event's distance. Distances are in meters; shares are fractions. */
@@ -3346,6 +3348,10 @@ function parsePlanBuild(body: unknown): PlanBuild | null {
       finishedAt: body.finished_at,
       reason: body.reason,
       replanFrom: body.replan_from,
+      planType:
+        "plan_type" in body && typeof body.plan_type === "string"
+          ? body.plan_type
+          : null,
     };
   }
   throw new PlansError(INVALID);

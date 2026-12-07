@@ -877,7 +877,10 @@ def test_a_plan_change_replans_the_event_plan_with_its_plan_type(generated: Test
     started = generated.post("/api/plan-builds/plan-change", json=change)
 
     assert started.status_code == 202
-    assert started.json()["reason"] == "plan_change"
+    assert (started.json()["reason"], started.json()["plan_type"]) == (
+        "plan_change",
+        "higdon_half_intermediate_1",
+    )
     template = generated.get("/api/settings/weekly-template").json()
     assert (template["long_run_share_max"], template["long_run_max_m"]) == (0.4, 14 * MILE_M)
     latest = generated.get("/api/plan-builds/latest").json()

@@ -2819,6 +2819,7 @@ describe("the plan builds client", () => {
       finishedAt: null,
       reason: "new_event",
       replanFrom: null,
+      planType: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds", {
       method: "POST",
@@ -3027,6 +3028,7 @@ describe("the plan builds client", () => {
       finishedAt: "2026-12-04T18:01:00",
       reason: "maintenance",
       replanFrom: null,
+      planType: null,
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds/maintenance", {
       method: "POST",
