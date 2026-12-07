@@ -38,7 +38,7 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Unknown error.";
 }
 
-interface LiftingCardProps {
+interface LiftDetailsProps {
   lift: LiftingSession;
   plan: Plan;
   unit: WeightUnit;
@@ -47,16 +47,17 @@ interface LiftingCardProps {
 }
 
 /**
- * One lifting session: its exercises in order, with sets, repetitions and loads. A planned
- * session from today on switches its equipment profile; one of the active plan takes a hand mark.
+ * The body of one lifting session: its exercises in order, with sets, repetitions and loads. A
+ * planned session from today on switches its equipment profile; one of the active plan takes a
+ * hand mark.
  */
-export function LiftingCard({
+export function LiftDetails({
   lift,
   plan,
   unit,
   client,
   onChanged,
-}: LiftingCardProps): ReactElement {
+}: LiftDetailsProps): ReactElement {
   const id = useId();
   const { now } = useSync();
   const [busy, setBusy] = useState<"profile" | "unmark" | null>(null);
@@ -87,14 +88,11 @@ export function LiftingCard({
   }
 
   return (
-    <section className="card zones" aria-label="Lifting session">
+    <>
       <div className="lift__head">
-        <div>
-          <span className="label">{formatShortDate(lift.on)} · Lifting</span>
-          <h2 className="lift__title">
-            {lift.description || "Lifting"} · {liftSummary(lift)}
-          </h2>
-        </div>
+        <span className="muted">
+          {liftSummary(lift)} · {PROFILE_NAMES[lift.profile].toLowerCase()}
+        </span>
         <div className="field">
           <label htmlFor={`${id}-profile`}>Equipment</label>
           <select
@@ -200,6 +198,22 @@ export function LiftingCard({
           }}
         />
       )}
+    </>
+  );
+}
+
+/** One lifting session as a card: its day and name over its body. */
+export function LiftingCard(props: LiftDetailsProps): ReactElement {
+  const { lift } = props;
+  return (
+    <section className="card zones" aria-label="Lifting session">
+      <div>
+        <span className="label">{formatShortDate(lift.on)} · Lifting</span>
+        <h2 className="lift__title">
+          {lift.description || "Lifting"} · {liftSummary(lift)}
+        </h2>
+      </div>
+      <LiftDetails {...props} />
     </section>
   );
 }
