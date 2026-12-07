@@ -115,14 +115,14 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - The guardrails are:
   - a limit on the increase in weekly volume from one week to the next
   - a first week of an event plan of at least 75% of the baseline weekly volume
-  - a limit on the long run as a share of weekly volume: one third, or the runner's long run share from 25% to 50%
-  - no long run longer than the runner's longest long run, when the runner sets one
+  - a limit on the long run as a share of weekly volume: one third, the plan type's, or the runner's long run share from 25% to 50%
+  - no long run longer than the runner's longest long run, or the plan type's, when one is set
   - no hard run sessions on consecutive days
   - no hard run session on the day before a tune-up race, and no other session on its day
   - no heavy leg lifting on the day before a hard run session or a long run
   - only approved exercises that the gear of the equipment profile allows
   - lower lifting load in the peak and taper weeks than in the build weeks
-  - a taper before the goal event
+  - a taper before the goal event: its weeks by the event distance, or the plan type's, and each taper week a smaller share of the week before
   - no session that breaks a disruption, a sick entry or a niggle entry
 - The guardrail values live in one module in code. The Plan page shows them.
 - Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.

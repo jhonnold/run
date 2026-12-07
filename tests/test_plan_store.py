@@ -85,6 +85,7 @@ from run_app.models import (
     Plan,
     PlanKind,
     PlanState,
+    PlanType,
     Proposal,
     RepVerdict,
     RunSession,
@@ -277,6 +278,7 @@ def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> 
         base_plan_id=base.id,
         reason=BuildReason.TEMPLATE,
         replan_from=STARTS_ON,
+        plan_type=PlanType.HANSONS_HALF_BEGINNER,
     )
     half = replace(HALF, tune_ups=(RACE_A, RACE_B))
     assert builds.latest() == build
@@ -286,11 +288,15 @@ def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> 
         (),
         AT,
     )
-    assert (build.base_plan_id, build.reason, build.replan_from) == (
+    assert (build.base_plan_id, build.reason, build.replan_from, build.plan_type) == (
         base.id,
         BuildReason.TEMPLATE,
         STARTS_ON,
+        PlanType.HANSONS_HALF_BEGINNER,
     )
+    # The build's plan takes its plan type. A plan before plan types has none.
+    pending = plans.add_pending(build.id, design_plan(), STARTS_ON, BASELINE_M, AT)
+    assert (base.plan_type, pending.plan_type) == (None, PlanType.HANSONS_HALF_BEGINNER)
 
     share = GuardrailFailure(Guardrail.LONG_RUN_SHARE, "The long run is 36%.", 7)
     shape = GuardrailFailure(Guardrail.PROPOSAL_SHAPE, "weeks: Field required")

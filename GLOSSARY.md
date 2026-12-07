@@ -116,9 +116,13 @@ The relation between one activity and the session that it completes. An activity
 
 Your normal week: the days that you run, the long run day, the lifting days, the maximum session length, the maximum long run length and your long run limits. The long run may last up to the maximum long run length. Every other session may last up to the maximum session length. A new weekly template replans the active plan.
 
+## Plan type
+
+A published training plan that a plan follows, for example Hal Higdon Intermediate 1 or Hansons Beginner. It sets the long run share, the longest long run and the taper of the plan, and guides its phases, hard sessions and volume. See `docs/plan-types.md`.
+
 ## Long run limits
 
-Your own limits on the long run, in the weekly template, for every plan: the long run share, the most share of its week that the long run may be (one third unless you set 25% to 50%), and the longest long run, which plans build to and never pass. With none set, no longest long run applies. The event week is exempt from both.
+Your own limits on the long run, in the weekly template, for every plan: the long run share, the most share of its week that the long run may be (one third unless you set 25% to 50%), and the longest long run, which plans build to and never pass. With none set, no longest long run applies. The event week is exempt from both. Your long run limits win over those of the plan type.
 
 ## Disruption
 

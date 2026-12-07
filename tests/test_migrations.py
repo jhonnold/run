@@ -623,6 +623,32 @@ def test_a_downgrade_to_0029_drops_the_build_reason_and_keeps_the_builds(
     engine.dispose()
 
 
+def test_a_downgrade_to_0031_drops_the_plan_types_and_keeps_the_plans(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011 + _BUILD_0011)
+    _upgrade(
+        engine,
+        "0032",
+        """
+        UPDATE plan SET plan_type = 'hansons_half_beginner';
+        UPDATE plan_build SET plan_type = 'hansons_half_beginner';
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0031")
+        counts = connection.execute(
+            text("SELECT (SELECT COUNT(*) FROM plan), (SELECT COUNT(*) FROM plan_build)")
+        ).one()
+
+    assert tuple(counts) == (1, 1)
+    for table in ("plan", "plan_build"):
+        assert "plan_type" not in {c["name"] for c in inspect(engine).get_columns(table)}
+    engine.dispose()
+
+
 def test_a_downgrade_to_0030_drops_the_long_run_limits_and_keeps_the_template(
     database_path: Path,
 ) -> None:

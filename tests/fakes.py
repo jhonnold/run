@@ -84,6 +84,7 @@ from run_app.models import (
     PlanBuild,
     PlanKind,
     PlanState,
+    PlanType,
     Proposal,
     ProposalRequest,
     Recording,
@@ -535,7 +536,7 @@ class FakePlanBuildStore:
         self.builds: dict[int, PlanBuild] = {}
         self.calls: dict[int, int] = {}
 
-    def start(
+    def start(  # noqa: PLR0913 - the build's values by keyword
         self,
         event: Event,
         at: datetime,
@@ -543,10 +544,17 @@ class FakePlanBuildStore:
         *,
         reason: BuildReason | None = None,
         replan_from: date | None = None,
+        plan_type: PlanType | None = None,
     ) -> PlanBuild:
         build = PlanBuild(0, event, BuildState.RUNNING, (), None, None, at, None)
         return self._start(
-            replace(build, base_plan_id=base_plan_id, reason=reason, replan_from=replan_from)
+            replace(
+                build,
+                base_plan_id=base_plan_id,
+                reason=reason,
+                replan_from=replan_from,
+                plan_type=plan_type,
+            )
         )
 
     def start_maintenance(
@@ -675,6 +683,7 @@ class FakePlanStore:
             lifts=proposal.lifts,
             weekly_target_m=build.weekly_target_m,
             detail_through=detail_through,
+            plan_type=build.plan_type,
         )
         self.plans.append(plan)
         return plan
