@@ -107,7 +107,10 @@ function checkText(
   return ["No trigger fired", lines];
 }
 
-/** Whether a trigger fired, and why. It loads after the review, which stores the file it reads. */
+/**
+ * Whether a trigger fired, and why, as a collapsed footnote. It loads after the review, which
+ * stores the file it reads.
+ */
 export function AdjustmentCheckCard({
   garminId,
   getCheck,
@@ -140,11 +143,14 @@ export function AdjustmentCheckCard({
   }
   const [title, lines] = checkText(check, unit);
   const { adjustment } = check;
+  const summary = `${title.charAt(0).toLowerCase()}${title.slice(1)}`;
   return (
     <section aria-label="Adjustment check" className="adjustment-check">
-      <Icon path={SHIELD} size={20} />
-      <div>
-        <h2>{title}</h2>
+      <details>
+        <summary>
+          <Icon path={SHIELD} size={16} />
+          <h2>Adjustment check · {summary}</h2>
+        </summary>
         {lines.map((line) => (
           <p key={line}>{line}</p>
         ))}
@@ -154,7 +160,7 @@ export function AdjustmentCheckCard({
             <Link to="/adjustments">See the adjustment log</Link>
           </p>
         )}
-      </div>
+      </details>
     </section>
   );
 }

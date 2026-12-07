@@ -8191,12 +8191,8 @@ describe("Run review", () => {
       "85 ft",
       "162 spm",
     ]);
-    expect(
-      screen.getByRole("tab", { name: "Overview", selected: true }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     expect(screen.getByText("This run has no GPS route.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
-    expect(screen.getByRole("tabpanel", { name: "Laps" })).toBeInTheDocument();
     expect(screen.getByText("3 laps")).toBeInTheDocument();
     const laps = within(screen.getByRole("table"))
       .getAllByRole("row")
@@ -8239,7 +8235,6 @@ describe("Run review", () => {
         "162 spm",
       ]);
     });
-    fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
     const table = within(screen.getByRole("table"));
     expect(table.getByRole("columnheader", { name: "Km" })).toBeInTheDocument();
     expect(
@@ -8413,19 +8408,37 @@ describe("Run review", () => {
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
-  it("moves between the tabs with the arrow keys and keeps the tab in the URL", async () => {
-    renderAt("/activities/1?tab=laps", { review: reviewOf(intervals) });
+  it("shows every section on one page in order, with the full title in its tooltip", async () => {
+    const long =
+      "Cruise intervals 3 × 1.5 mi with a long name that Garmin keeps";
+    renderAt("/activities/1", {
+      review: reviewOf({
+        ...scored,
+        activity: { ...run, name: long },
+        route,
+        chart,
+        hrZones,
+      }),
+    });
 
-    const laps = await screen.findByRole("tab", { name: "Laps" });
-    expect(laps).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("3 laps")).toBeInTheDocument();
-    fireEvent.keyDown(laps, { key: "ArrowRight" });
-    const overview = screen.getByRole("tab", { name: "Overview" });
-    expect(overview).toHaveAttribute("aria-selected", "true");
-    expect(overview).toHaveFocus();
-    expect(screen.queryByText("3 laps")).not.toBeInTheDocument();
-    fireEvent.keyDown(overview, { key: "End" });
-    expect(laps).toHaveFocus();
+    const title = await screen.findByRole("heading", { level: 1 });
+    expect(title).toHaveAttribute("title", long);
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toEqual([
+      "Reps vs pace zone",
+      "Time in HR zones",
+      "Laps & splits",
+      "Laps · from activity file",
+      "Mile splits",
+      "Charts",
+      "Pace · Heart rate · Elevation",
+    ]);
+    expect(
+      screen.getByRole("region", { name: "Route map" }),
+    ).toBeInTheDocument();
   });
 
   const chart = [0, 800, 1600, 2400].map((distanceM, index) => ({
@@ -8443,7 +8456,7 @@ describe("Run review", () => {
   ];
 
   it("reads pace, heart rate and elevation at the cursor on the Charts tab", async () => {
-    renderAt("/activities/1?tab=charts", {
+    renderAt("/activities/1", {
       review: reviewOf({ ...intervals, chart, hrZones }),
     });
 
@@ -8481,7 +8494,7 @@ describe("Run review", () => {
   });
 
   it("reads the charts in kilometers when the runner picked them", async () => {
-    renderAt("/activities/1?tab=charts", {
+    renderAt("/activities/1", {
       review: reviewOf({ ...intervals, chart, hrZones }),
       settings: settingsWith({ distance: "km", weight: "kg" }),
     });
@@ -8510,7 +8523,7 @@ describe("Run review", () => {
 
   it("shows pace and elevation for a run with no heart rate", async () => {
     const noHr = chart.map((point) => ({ ...point, heartRate: null }));
-    renderAt("/activities/1?tab=charts", {
+    renderAt("/activities/1", {
       review: reviewOf({ ...intervals, chart: noHr, hrZones: null }),
     });
 
@@ -8595,13 +8608,10 @@ describe("Run review", () => {
   it("shows the linked session and each rep in zone, fast or slow", async () => {
     renderAt("/activities/1", { review: reviewOf(scored) });
 
-    const card = within(
-      await screen.findByRole("region", { name: "Linked session" }),
+    const card = await screen.findByRole("region", { name: "Linked session" });
+    expect(card).toHaveTextContent(
+      "CompletedTue · Cruise intervals · plan 5.0 mi · did 4.32 · auto link",
     );
-    expect(card.getByText("Linked session · auto")).toBeInTheDocument();
-    expect(card.getByText("Completed")).toBeInTheDocument();
-    expect(card.getByText("Tue, Nov 3 · Cruise intervals")).toBeInTheDocument();
-    expect(card.getByText("Plan 5.0 mi · did 4.32")).toBeInTheDocument();
     expect(screen.getByText("T · 7:15–7:31 /mi")).toBeInTheDocument();
     expect(reps()).toEqual([
       "Rep 17:23In zone",
@@ -8609,7 +8619,6 @@ describe("Run review", () => {
       "Rep 37:376 s slow",
       "Rep 47:14<1 s fast",
     ]);
-    fireEvent.click(screen.getByRole("tab", { name: "Laps" }));
     const table = within(screen.getByRole("table"));
     expect(
       table.getByRole("columnheader", { name: "Result" }),
@@ -8684,7 +8693,7 @@ describe("Run review", () => {
       "on target",
       onTarget,
       [
-        "No trigger fired",
+        "Adjustment check · no trigger fired",
         "The reps averaged 7:19/mi, in the threshold zone.",
         "Heart rate is not checked on a hard session.",
         "It is inside the far-from-target limits, so the plan is unchanged.",
@@ -8698,7 +8707,7 @@ describe("Run review", () => {
         overLimit: ["pace"],
       },
       [
-        "No trigger fired",
+        "Adjustment check · no trigger fired",
         "The reps averaged 7:47/mi, 18 s/mi slow of the threshold zone (limit 16 s/mi).",
         "Heart rate is not checked on a hard session.",
         "Only sessions of the last 7 days count, so the plan is unchanged.",
@@ -8717,7 +8726,7 @@ describe("Run review", () => {
         },
       },
       [
-        "A trigger fired · Pace off target",
+        "Adjustment check · a trigger fired · Pace off target",
         "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
         "Average heart rate 158 bpm was 7 bpm over the top of zone 2 (151; limit 5).",
         "Code adjusts the plan at its next check, after a sync or in the morning.",
@@ -8727,7 +8736,7 @@ describe("Run review", () => {
       "fired, with the trigger checks off",
       { ...tooFast, jobOn: false },
       [
-        "A trigger fired · Pace off target",
+        "Adjustment check · a trigger fired · Pace off target",
         "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
         "Average heart rate 150 bpm was at or under the top of zone 2 (151).",
         "Trigger checks are off.",
@@ -8737,7 +8746,7 @@ describe("Run review", () => {
       "not checked",
       { ...onTarget, notChecked: "unlinked", pace: null },
       [
-        "No trigger fired",
+        "Adjustment check · no trigger fired",
         "No run session of the active plan links to this activity, so code checks no trigger on it.",
       ],
     ],
@@ -8745,7 +8754,7 @@ describe("Run review", () => {
       "a run of a recovery block",
       { ...onTarget, notChecked: "recovery", pace: null },
       [
-        "No trigger fired",
+        "Adjustment check · no trigger fired",
         "A recovery block gets no adjustment, so code checks no trigger on its runs.",
       ],
     ],
@@ -8758,7 +8767,7 @@ describe("Run review", () => {
         adjustment: { id: 4, status: "applied", kind: "minor" },
       },
       [
-        "A trigger fired",
+        "Adjustment check · a trigger fired",
         "No run session of the active plan links to this activity, so code checks no trigger on it.",
         "Applied See the adjustment log",
       ],
@@ -8767,7 +8776,7 @@ describe("Run review", () => {
       "a hard session with no stored file",
       { ...onTarget, pace: null, paceNotChecked: "no_file" },
       [
-        "No trigger fired",
+        "Adjustment check · no trigger fired",
         "Pace not checked: the activity file is not stored yet.",
         "Heart rate is not checked on a hard session.",
         "It is inside the far-from-target limits, so the plan is unchanged.",
@@ -8783,7 +8792,9 @@ describe("Run review", () => {
       adjustment: { id: 4, status: "applied", kind: "minor" },
     });
 
-    expect(lines[0]).toBe("A trigger fired · Pace off target");
+    expect(lines[0]).toBe(
+      "Adjustment check · a trigger fired · Pace off target",
+    );
     expect(lines.at(-1)).toBe("Applied See the adjustment log");
     expect(
       screen.getByRole("link", { name: "See the adjustment log" }),
@@ -8802,7 +8813,7 @@ describe("Run review", () => {
     expect(
       screen.getByRole("region", { name: "Linked session" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("tablist")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Laps" })).toBeInTheDocument();
   });
 
   it("shows the seconds off the zone per kilometer when the runner picked them", async () => {
@@ -8820,14 +8831,16 @@ describe("Run review", () => {
       "Rep 34:444 s slow",
       "Rep 44:30<1 s fast",
     ]);
-    expect(screen.getByText("Plan 8.0 km · did 6.95")).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Linked session" }),
+    ).toHaveTextContent("plan 8.0 km · did 6.95");
   });
 
   it.each([
     [
       "an unplanned run",
       { ...intervals, unplanned: true },
-      ["Linked session", "Unplanned", "No session · counts toward load"],
+      "UnplannedNo session · counts toward load",
     ],
     [
       "a run linked to an easy run",
@@ -8835,12 +8848,12 @@ describe("Run review", () => {
         ...intervals,
         session: { ...cruise, runType: "easy", description: "" },
       },
-      ["Linked session · auto", "Completed", "Tue, Nov 3 · Easy run"],
+      "CompletedTue · Easy run · plan 5.0 mi · did 4.32 · auto link",
     ],
     [
       "a run whose file Garmin could not send",
       { ...intervals, file: "unavailable", laps: [], session: cruise },
-      ["Linked session · auto", "Completed", "Plan 5.0 mi · did 4.32"],
+      "CompletedTue · Cruise intervals · plan 5.0 mi · did 4.32 · auto link",
     ],
     [
       "a strength activity linked to a lift",
@@ -8851,19 +8864,16 @@ describe("Run review", () => {
         laps: [],
         session: { ...cruise, kind: "lift", runType: null, distanceM: null },
       },
-      ["Linked session · auto", "Completed", "did 38 min"],
+      "CompletedTue · Lifting · did 38 min · auto link",
     ],
-  ] satisfies [string, RunReview, string[]][])(
+  ] satisfies [string, RunReview, string][])(
     "shows %s with no reps",
-    async (_name, review, texts) => {
+    async (_name, review, text) => {
       renderAt("/activities/1", { review: reviewOf(review) });
 
-      const card = within(
+      expect(
         await screen.findByRole("region", { name: "Linked session" }),
-      );
-      for (const text of texts) {
-        expect(card.getByText(text)).toBeInTheDocument();
-      }
+      ).toHaveTextContent(text);
       expect(
         screen.queryByRole("region", { name: "Reps against the pace zone" }),
       ).not.toBeInTheDocument();
@@ -8907,10 +8917,13 @@ describe("Run review", () => {
 
   async function openRemoval(clients: Clients): Promise<HTMLElement> {
     renderAt("/activities/1", { review: reviewOf(linked), ...clients });
-    const card = within(
-      await screen.findByRole("region", { name: "Linked session" }),
+    fireEvent.click(await screen.findByRole("button", { name: "Change link" }));
+    const dialog = screen.getByRole("dialog", { name: "Link to a session" });
+    // The choices fail to load in these tests: the removal does not need them.
+    await within(dialog).findByRole("alert");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove link" }),
     );
-    fireEvent.click(card.getByRole("button", { name: "Remove link" }));
     return screen.findByRole("dialog", { name: "Remove this link?" });
   }
 
@@ -8944,7 +8957,9 @@ describe("Run review", () => {
       adjustmentCheck,
     });
 
-    expect(screen.getByText("Linked session · manual")).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Linked session" }),
+    ).toHaveTextContent("manual link");
     await waitFor(() => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
@@ -8968,7 +8983,7 @@ describe("Run review", () => {
     ]);
     const card = within(screen.getByRole("region", { name: "Linked session" }));
     expect(await card.findByText("Unplanned")).toBeInTheDocument();
-    expect(card.getByRole("button")).toHaveTextContent("Link to a session");
+    expect(card.getByRole("button")).toHaveAccessibleName("Link to a session");
     // The trigger check reads again for the new link.
     expect(adjustmentCheck).toHaveBeenCalledTimes(2);
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
@@ -9005,7 +9020,7 @@ describe("Run review", () => {
     });
   });
 
-  it.each(["Cancel", "Close", "Escape"])(
+  it.each(["Close", "Escape"])(
     "closes the removal with %s and saves nothing",
     async (how) => {
       const links = linksWith({ preview: () => Promise.resolve(removal) });
@@ -9018,6 +9033,18 @@ describe("Run review", () => {
       expect(links.saves).toEqual([]);
     },
   );
+
+  it("goes back from the removal to the choice of a session", async () => {
+    const links = linksWith({ preview: () => Promise.resolve(removal) });
+    const dialog = await openRemoval({ links });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+
+    expect(
+      screen.getByRole("dialog", { name: "Link to a session" }),
+    ).toBeInTheDocument();
+    expect(links.saves).toEqual([]);
+  });
 
   it("shows a refusal in the dialog and lets the runner try again", async () => {
     const links = linksWith({
@@ -9057,7 +9084,7 @@ describe("Run review", () => {
     fireEvent.click(remove);
     fireEvent.click(remove);
     fireEvent.keyDown(document, { key: "Escape" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
 
     expect(remove).toBeDisabled();
     expect(links.saves).toHaveLength(1);
@@ -9086,7 +9113,7 @@ describe("Run review", () => {
 
   it.each([
     ["a run outside the active plan", { ...linked, linkable: false }, []],
-    ["a linked run", linked, ["Change link", "Remove link"]],
+    ["a linked run", linked, ["Change link"]],
     [
       "an unplanned run",
       { ...intervals, unplanned: true, linkable: true },
@@ -9099,7 +9126,9 @@ describe("Run review", () => {
       await screen.findByRole("region", { name: "Linked session" }),
     );
     expect(
-      card.queryAllByRole("button").map((button) => button.textContent),
+      card
+        .queryAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
     ).toEqual(actions);
   });
 
@@ -9219,9 +9248,7 @@ describe("Run review", () => {
     ).toBeInTheDocument();
     expect(links.saves).toEqual([[run.garminId, 8]]);
     const card = within(screen.getByRole("region", { name: "Linked session" }));
-    expect(
-      await card.findByText("Linked session · manual"),
-    ).toBeInTheDocument();
+    expect(await card.findByText(/manual link/)).toBeInTheDocument();
     expect(card.getByText("Completed")).toBeInTheDocument();
   });
 

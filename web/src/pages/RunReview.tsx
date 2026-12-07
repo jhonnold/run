@@ -32,8 +32,6 @@ import { useSettings } from "../settings";
 import { ChangeLinkDialog } from "./ChangeLinkDialog";
 import { RUN_TYPES, inUnit } from "./DetailWindow";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
-import { ReviewTabs } from "./ReviewTabs";
-import type { ReviewTab } from "./ReviewTabs";
 import { RouteMap } from "./RouteMap";
 import { ActivityChip } from "./SessionChip";
 
@@ -59,9 +57,7 @@ export function RunReviewPage({
   const garminId = Number(param);
   const [state, setState] = useState<ReviewState>({ kind: "loading" });
   const { distance } = useSettings().units;
-  const [linkDialog, setLinkDialog] = useState<"change" | "remove" | null>(
-    null,
-  );
+  const [linking, setLinking] = useState(false);
   // A saved link loads the review again. The old review shows until the new one comes.
   const [reloads, setReloads] = useState(0);
 
@@ -100,12 +96,14 @@ export function RunReviewPage({
   const run = activity.type === "run";
   return (
     <>
-      <header>
+      <header className="review-summary">
         <p className="label">
           <BackLink /> / {formatStart(activity.startedAt)} · Garmin
         </p>
         <p className="label review-type">{run ? "Run" : "Strength"}</p>
-        <h1 className="page-title">{activity.name}</h1>
+        <h1 className="page-title review-title" title={activity.name}>
+          {activity.name}
+        </h1>
       </header>
       <dl aria-label="Summary" className="stats">
         {stats(state.review, distance).map((stat) => (
@@ -123,22 +121,17 @@ export function RunReviewPage({
       <LinkedSession
         review={state.review}
         unit={distance}
-        onOpen={setLinkDialog}
+        onOpen={() => {
+          setLinking(true);
+        }}
       />
-      <AdjustmentCheckCard
-        key={reloads}
-        garminId={garminId}
-        getCheck={getCheck}
-        unit={distance}
-      />
-      {linkDialog !== null && (
+      {linking && (
         <ChangeLinkDialog
           activity={activity}
           linked={state.review.session !== null}
-          start={linkDialog}
           links={links}
           onClose={() => {
-            setLinkDialog(null);
+            setLinking(false);
           }}
           onSaved={() => {
             setReloads((count) => count + 1);
@@ -155,8 +148,14 @@ export function RunReviewPage({
         </p>
       )}
       {run && file === "read" && (
-        <ReviewTabs tabs={reviewTabs(state.review, MapView, distance)} />
+        <ReviewBody review={state.review} MapView={MapView} unit={distance} />
       )}
+      <AdjustmentCheckCard
+        key={reloads}
+        garminId={garminId}
+        getCheck={getCheck}
+        unit={distance}
+      />
       <a
         href={`https://connect.garmin.com/modern/activity/${String(activity.garminId)}`}
       >
@@ -166,82 +165,84 @@ export function RunReviewPage({
   );
 }
 
-function reviewTabs(
-  { laps, splits, kmSplits, route, chart, hrZones, repZone }: RunReview,
-  MapView: MapViewComponent,
-  unit: DistanceUnit,
-): ReviewTab[] {
-  const unitSplits = unit === "km" ? kmSplits : splits;
-  const map =
-    route === null ? (
-      <p className="muted">This run has no GPS route.</p>
-    ) : (
-      <RouteMap route={route} MapView={MapView} unit={unit} />
-    );
-  const tabs: ReviewTab[] = [
-    {
-      id: "overview",
-      label: "Overview",
-      // On a wide screen the reps sit beside the map.
-      panel:
-        repZone === null ? (
-          map
-        ) : (
-          <div className="review-grid">
-            {map}
-            <Reps laps={laps} zone={repZone} unit={unit} />
-          </div>
-        ),
-    },
-    {
-      id: "laps",
-      label: "Laps",
-      panel: (
-        <div className="review-grid">
-          {laps.length > 0 && <LapTable laps={laps} unit={unit} />}
-          {unitSplits.length > 0 && <Splits splits={unitSplits} unit={unit} />}
-        </div>
-      ),
-    },
-  ];
-  if (chart.length > 0) {
-    tabs.push({
-      id: "charts",
-      label: "Charts",
-      panel: <Charts chart={chart} hrZones={hrZones} unit={unit} />,
-    });
-  }
-  return tabs;
-}
-
-function Charts({
-  chart,
-  hrZones,
+/**
+ * The sections of a run with an activity file, in one scrolling page: the map, the reps, the
+ * laps and splits, then the charts. On a desk the reps and the heart rate zones sit beside the
+ * map; on a phone the heart rate zones follow the charts.
+ */
+function ReviewBody({
+  review: { laps, splits, kmSplits, route, chart, hrZones, repZone },
+  MapView,
   unit,
-}: Pick<RunReview, "chart" | "hrZones"> & {
+}: {
+  review: RunReview;
+  MapView: MapViewComponent;
   unit: DistanceUnit;
 }): ReactElement {
+  const unitSplits = unit === "km" ? kmSplits : splits;
+  const side = repZone !== null || hrZones !== null;
   const hasHr = chart.some((point) => point.heartRate !== null);
   return (
-    <>
-      <RunCharts points={chart} unit={unit} />
-      {hrZones !== null ? (
-        <HrZones zones={hrZones} />
-      ) : (
-        <p className="muted">
-          {hasHr
-            ? "The heart rate zones come with the next Garmin sync."
-            : "This run has no heart rate data."}
-        </p>
+    <div className="review-body">
+      <div className={`review-top${side ? " review-top--split" : ""}`}>
+        <div className="review-map">
+          {route === null ? (
+            <p className="muted">This run has no GPS route.</p>
+          ) : (
+            <RouteMap route={route} MapView={MapView} unit={unit} />
+          )}
+        </div>
+        {side && (
+          <div className="review-side">
+            {repZone !== null && (
+              <Reps laps={laps} zone={repZone} unit={unit} />
+            )}
+            {hrZones !== null && <HrZones zones={hrZones} />}
+          </div>
+        )}
+      </div>
+      {(laps.length > 0 || unitSplits.length > 0) && (
+        <section
+          aria-labelledby="review-laps"
+          className="review-section review-laps"
+        >
+          <h2 id="review-laps" className="label review-section__title">
+            Laps &amp; splits
+          </h2>
+          <div className="review-grid">
+            {laps.length > 0 && <LapTable laps={laps} unit={unit} />}
+            {unitSplits.length > 0 && (
+              <Splits splits={unitSplits} unit={unit} />
+            )}
+          </div>
+        </section>
       )}
-    </>
+      {chart.length > 0 && (
+        <section
+          aria-labelledby="review-charts"
+          className="review-section review-charts"
+        >
+          <h2 id="review-charts" className="label review-section__title">
+            Charts
+          </h2>
+          <RunCharts points={chart} unit={unit} />
+          {hrZones === null && (
+            <p className="muted">
+              {hasHr
+                ? "The heart rate zones come with the next Garmin sync."
+                : "This run has no heart rate data."}
+            </p>
+          )}
+        </section>
+      )}
+    </div>
   );
 }
 
 /**
- * The session the activity links to: "Plan 7.5 mi · did 7.42" for a run. An unplanned activity
- * says so. An activity from before the first plan has no card. In a week of the active plan, the
- * runner may change or remove the link.
+ * The session the activity links to, on one line: "Tue · Cruise intervals · plan 7.5 mi · did
+ * 7.42 · auto". An unplanned activity says so. An activity from before the first plan has no
+ * row. In a week of the active plan, the row opens the dialog that changes or removes the link.
  */
 function LinkedSession({
   review: { activity, session, unplanned, linkable },
@@ -250,63 +251,42 @@ function LinkedSession({
 }: {
   review: RunReview;
   unit: DistanceUnit;
-  onOpen: (view: "change" | "remove") => void;
+  onOpen: () => void;
 }): ReactElement | null {
   if (session === null && !unplanned) return null;
-  let name = "Lifting";
-  let detail = `did ${String(Math.round(activity.durationS / 60))} min`;
-  const runType = session?.runType ?? null;
-  const plannedM = session?.distanceM ?? null;
-  if (session !== null && runType !== null && plannedM !== null) {
-    name = session.description || RUN_TYPES[runType][1];
-    detail = `Plan ${inUnit(plannedM, unit)}`;
-    if (activity.distanceM !== null) {
-      detail += ` · did ${formatDistance(activity.distanceM, unit)}`;
+  let name = "No session";
+  let detail = "counts toward load";
+  if (session !== null) {
+    const runType = session.runType;
+    const plannedM = session.distanceM;
+    name = `${formatDay(session.on).slice(0, 3)} · ${runType === null ? "Lifting" : session.description || RUN_TYPES[runType][1]}`;
+    const parts: string[] = [];
+    if (runType !== null && plannedM !== null) {
+      parts.push(`plan ${inUnit(plannedM, unit)}`);
+      if (activity.distanceM !== null) {
+        parts.push(`did ${formatDistance(activity.distanceM, unit)}`);
+      }
+    } else {
+      parts.push(`did ${String(Math.round(activity.durationS / 60))} min`);
     }
+    parts.push(session.manualLink ? "manual link" : "auto link");
+    detail = parts.join(" · ");
   }
   return (
-    <section aria-label="Linked session" className="card linked-session">
-      <div className="section-head section-head--inset">
-        <h2 className="label">
-          {session === null
-            ? "Linked session"
-            : `Linked session · ${session.manualLink ? "manual" : "auto"}`}
-        </h2>
-        <ActivityChip session={session} unplanned={unplanned} />
-      </div>
-      {session === null ? (
-        <p className="muted">No session · counts toward load</p>
-      ) : (
-        <>
-          <p>
-            {formatDay(session.on)} · {name}
-          </p>
-          <p className="muted">{detail}</p>
-        </>
-      )}
+    <section aria-label="Linked session" className="linked-row">
+      <ActivityChip session={session} unplanned={unplanned} />
+      <span className="linked-row__text">
+        {name} <span className="muted">· {detail}</span>
+      </span>
       {linkable && (
-        <div className="linked-session__actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              onOpen("change");
-            }}
-          >
-            {session === null ? "Link to a session" : "Change link"}
-          </button>
-          {session !== null && (
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                onOpen("remove");
-              }}
-            >
-              Remove link
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          className="linked-row__action"
+          aria-label={session === null ? "Link to a session" : "Change link"}
+          onClick={onOpen}
+        >
+          {session === null ? "Link" : "Change"}
+        </button>
       )}
     </section>
   );
@@ -332,7 +312,10 @@ function Reps({
   unit: DistanceUnit;
 }): ReactElement {
   return (
-    <section aria-label="Reps against the pace zone" className="card">
+    <section
+      aria-label="Reps against the pace zone"
+      className="card review-reps"
+    >
       <div className="section-head section-head--inset">
         <h2 className="label">Reps vs pace zone</h2>
         <span className="muted">
