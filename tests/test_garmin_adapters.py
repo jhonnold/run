@@ -140,6 +140,9 @@ def search_entry(activity_id: int, type_key: str = "running") -> dict[str, objec
 
 def test_the_source_reads_pages_until_a_short_one(tmp_path: Path) -> None:
     full = [search_entry(n) for n in range(PAGE_SIZE)]
+    # A long name comes through whole: the app cuts no name.
+    long_name = "Saturday long run along the river trail with the club, then the hills " * 2
+    full[0]["activityName"] = long_name
     short = [
         search_entry(PAGE_SIZE, "strength_training"),
         {"activityId": PAGE_SIZE + 1, "activityType": {"typeKey": "walking"}},
@@ -159,6 +162,7 @@ def test_the_source_reads_pages_until_a_short_one(tmp_path: Path) -> None:
     )
     assert len(fetched.activities) == PAGE_SIZE + 1
     assert fetched.activities[-1].type == ActivityType.STRENGTH
+    assert fetched.activities[0].name == long_name
 
 
 @pytest.mark.parametrize(
