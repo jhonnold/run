@@ -240,7 +240,6 @@ def test_a_routine_is_sent_in_the_documented_shape() -> None:
             "distance_meters": None,
             "duration_seconds": seconds,
             "custom_metric": None,
-            "rep_range": None,
         }
 
     def an_exercise(template_id: str, one: dict[str, object]) -> dict[str, object]:

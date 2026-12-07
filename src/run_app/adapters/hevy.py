@@ -218,7 +218,8 @@ def parse_workout(body: str) -> HevyWorkout:
 
 
 def _body(draft: RoutineDraft) -> dict[str, object]:
-    """The routine as Hevy's POST and PUT take it. Every set is a normal set."""
+    """The routine as Hevy's POST and PUT take it. Every set is a normal set. A set has no
+    `rep_range`: Hevy's PUT refuses a null one."""
     exercises = [
         {
             "exercise_template_id": exercise.template_id,
@@ -233,7 +234,6 @@ def _body(draft: RoutineDraft) -> dict[str, object]:
                     "distance_meters": None,
                     "duration_seconds": one.duration_s,
                     "custom_metric": None,
-                    "rep_range": None,
                 }
                 for one in exercise.sets
             ],
@@ -252,7 +252,7 @@ def _body(draft: RoutineDraft) -> dict[str, object]:
 
 def _error_text(response: requests.Response) -> str:
     try:
-        return _Error.model_validate_json(response.content).error[:200]
+        return _Error.model_validate_json(response.content).error[:2000]
     except ValidationError:
         return ""
 
