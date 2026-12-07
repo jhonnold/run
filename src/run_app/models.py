@@ -1024,6 +1024,7 @@ class Guardrail(StrEnum):
     TUNE_UP = "tune_up"
     HEAVY_LEGS = "heavy_legs"
     TAPER = "taper"
+    PHASES = "phases"
     DISRUPTIONS = "disruptions"
     EXERCISES = "exercises"
     LIFTING_LOAD = "lifting_load"
@@ -1084,6 +1085,9 @@ class PlanLimits:
     """The taper weeks, the event week included. None takes them from the event distance."""
     taper_week_max: float | None = None
     """The most share of the week before that each taper week may be."""
+    phases: tuple[int, int, int, int] | None = None
+    """The weeks of base, build, peak and taper of the published plan, which
+    `guardrail_limits.phase_layout` fits to the plan's weeks. None: any phases."""
 
 
 @dataclass(frozen=True)
@@ -1154,6 +1158,8 @@ class ProposalRequest:
     """The first day of a replan. `kept` then holds the sessions before it, and the week rows
     before its week, `first_week`: Claude proposes that week's row again."""
     limits: PlanLimits = PlanLimits()
+    plan_type: PlanType | None = None
+    """The published plan to follow. `limits` holds its limits."""
 
 
 @dataclass(frozen=True)

@@ -55,6 +55,7 @@ from run_app.models import (
     LiftExercise,
     Niggle,
     PaceZoneName,
+    Phase,
     Plan,
     PlanKind,
     Plans,
@@ -994,9 +995,12 @@ def _rest(base: Plan, first_day: date) -> Proposal:
 
 
 def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
-    hansons = PlanType.HANSONS_HALF_ADVANCED
-    setup = _event_plan_setup(_rest(_plan(1, PlanState.ACTIVE), day(1, 3)))
-    setup.plans.plans[0] = replace(setup.plans.plans[0], plan_type=hansons)
+    # A plan type with no base weeks, and the peak and taper weeks of the design plan.
+    higdon = PlanType.HIGDON_MARATHON_INTERMEDIATE_1
+    plan = _plan(1, PlanState.ACTIVE)
+    weeks = tuple(replace(w, phase=Phase.BUILD) if w.phase is Phase.BASE else w for w in plan.weeks)
+    setup = _event_plan_setup(_rest(replace(plan, weeks=weeks), day(1, 3)))
+    setup.plans.plans[0] = replace(setup.plans.plans[0], weeks=weeks, plan_type=higdon)
     base = setup.plans.active()
     assert base is not None
     setup.today = day(1, 3)
@@ -1010,11 +1014,11 @@ def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
     assert change.build is not None
     assert (change.build.reason, change.build.replan_from) == (BuildReason.TEMPLATE, day(1, 3))
     # The replan follows the plan type of the active plan, with its limits.
-    assert change.build.plan_type is hansons
+    assert change.build.plan_type is higdon
     setup.manager.run(change.build.id)
     [request] = setup.proposer.requests
     assert (request.first_week, request.first_day, request.template) == (1, day(1, 3), longer)
-    assert request.limits == plan_limits(hansons)
+    assert (request.plan_type, request.limits) == (higdon, plan_limits(higdon))
     assert request.kept is not None
     assert {s.on for s in request.kept.sessions} == {day(1, 1), day(1, 2)}
     assert setup.manager.change_template(TEMPLATE).outcome is RebuildOutcome.PLAN_PENDING
@@ -1027,7 +1031,7 @@ def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
     )
     setup.plans.plans[0] = replace(base, sessions=sessions)
     active = setup.manager.approve(pending.id)
-    assert (active.state, active.plan_type) == (PlanState.ACTIVE, hansons)
+    assert (active.state, active.plan_type) == (PlanState.ACTIVE, higdon)
     assert next(s for s in active.sessions if s.on == day(1, 3)).activity is not None
     assert len(active.sessions) == len(base.sessions)
 

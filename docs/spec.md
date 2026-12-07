@@ -123,6 +123,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
   - only approved exercises that the gear of the equipment profile allows
   - lower lifting load in the peak and taper weeks than in the build weeks
   - a taper before the goal event: its weeks by the event distance, or the plan type's, and each taper week a smaller share of the week before
+  - each skeleton week in the phase of the plan type, when the plan has one: the published peak and taper weeks, with base and build sharing the other weeks
   - no session that breaks a disruption, a sick entry or a niggle entry
 - The guardrail values live in one module in code. The Plan page shows them.
 - Claude returns weeks and weekdays. Code sets the dates and the pace zone of each session.

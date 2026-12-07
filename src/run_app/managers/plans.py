@@ -537,7 +537,11 @@ class PlanManager:
         if build is None:
             return
         try:
-            request = replace(self._build_request(build), limits=plan_limits(build.plan_type))
+            request = replace(
+                self._build_request(build),
+                limits=plan_limits(build.plan_type),
+                plan_type=build.plan_type,
+            )
         except (InvalidEventError, MissingPlanInputError) as error:
             self._builds.finish(build_id, BuildState.FAILED, self._now(), error=str(error))
             return
