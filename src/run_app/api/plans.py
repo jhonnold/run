@@ -44,6 +44,7 @@ from run_app.models import (
     Plan,
     PlanBuild,
     PlanKind,
+    PlanLimits,
     Plans,
     PlanState,
     RebuildOutcome,
@@ -650,18 +651,19 @@ def get_guardrails(
     limits."""
     with _http_errors():
         template = settings.weekly_template()
+    limits = PlanLimits()
     return GuardrailLimitsBody(
         weekly_increase_max=guardrail_limits.WEEKLY_INCREASE_MAX,
         start_volume_min=guardrail_limits.START_VOLUME_MIN,
-        long_run_share_max=guardrail_limits.long_run_share_max(template),
-        long_run_max_m=template.long_run_max_m,
+        long_run_share_max=guardrail_limits.long_run_share_max(template, limits),
+        long_run_max_m=guardrail_limits.long_run_max_m(template, limits),
         max_hard_days_in_a_row=guardrail_limits.MAX_HARD_DAYS_IN_A_ROW,
         tune_up_easy_days=guardrail_limits.TUNE_UP_EASY_DAYS,
         taper_weeks=[
             TaperWeeksBody(max_distance_m=most_m, weeks=weeks)
             for most_m, weeks in guardrail_limits.TAPER_WEEKS
         ],
-        taper_week_max=guardrail_limits.TAPER_WEEK_MAX,
+        taper_week_max=guardrail_limits.taper_week_max(limits),
         reduced_run_max_min=guardrail_limits.REDUCED_RUN_MAX_MIN,
         heavy_leg_sets=guardrail_limits.HEAVY_LEG_SETS,
         lifting_drop_max=guardrail_limits.LIFTING_DROP_MAX,

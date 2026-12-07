@@ -1051,6 +1051,19 @@ class Disruption:
 
 
 @dataclass(frozen=True)
+class PlanLimits:
+    """The limits that a plan's plan type sets. None takes the default. The runner's long run
+    share and longest long run in the weekly template win over the plan type's."""
+
+    long_run_share_max: float | None = None
+    long_run_max_m: float | None = None
+    taper_weeks: int | None = None
+    """The taper weeks, the event week included. None takes them from the event distance."""
+    taper_week_max: float | None = None
+    """The most share of the week before that each taper week may be."""
+
+
+@dataclass(frozen=True)
 class GuardrailContext:
     """What the guardrails check a plan against, besides the plan.
 
@@ -1082,6 +1095,7 @@ class GuardrailContext:
     first_day: date | None = None
     """The first day of a replan, in week `first_week`. The sessions before it stay, so a failure
     of one of them alone does not count."""
+    limits: PlanLimits = PlanLimits()
 
 
 @dataclass(frozen=True)
@@ -1116,6 +1130,7 @@ class ProposalRequest:
     first_day: date | None = None
     """The first day of a replan. `kept` then holds the sessions before it, and the week rows
     before its week, `first_week`: Claude proposes that week's row again."""
+    limits: PlanLimits = PlanLimits()
 
 
 @dataclass(frozen=True)

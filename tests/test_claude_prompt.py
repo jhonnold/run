@@ -53,6 +53,7 @@ from run_app.models import (
     LiftRequest,
     PaceCheck,
     PaceZoneName,
+    PlanLimits,
     Proposal,
     ProposalRequest,
     RepVerdict,
@@ -345,6 +346,10 @@ def test_the_user_prompt_holds_the_event_baseline_template_and_long_run_limits()
     assert (
         "maximum long run 180 min; long run share at most 45%; longest long run 20.0 mi."
     ) in user_prompt(replace(_request(), template=limits))
+    plan_type = PlanLimits(0.5, 20 * MILE_M, taper_weeks=2, taper_week_max=0.9)
+    with_type = user_prompt(replace(_request(), limits=plan_type))
+    assert "long run share at most 50%; longest long run 20.0 mi." in with_type
+    assert "The last 2 weeks taper, each at most 90% of the week before." in with_type
 
 
 def test_a_replan_prompt_lists_the_kept_days_of_its_week() -> None:
