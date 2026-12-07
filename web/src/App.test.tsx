@@ -1970,6 +1970,15 @@ describe("Today", () => {
     expect(days.filter((day) => day.hasAttribute("aria-current"))).toHaveLength(
       1,
     );
+    // Log sick sits below the week, and a session of the week opens its details.
+    expect(
+      week.compareDocumentPosition(
+        await screen.findByRole("button", { name: "Log sick" }),
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await openSession("2 x 2 mi Wed 12/2")).toHaveAccessibleName(
+      "2 x 2 mi",
+    );
     cleanup();
 
     week = await weekOn(1, 7, {

@@ -251,24 +251,25 @@ export function Today({
       )}
       <SickCard />
       <TodayNiggles />
-      {sick !== null && sick.open === null && (
-        <button
-          type="button"
-          className="button today__sick"
-          onClick={() => {
-            open("sick");
-          }}
-        >
-          Log sick
-        </button>
-      )}
       {plan !== null && (
         <WeekStrip
           plan={plan}
           activities={acts}
           zones={zones.kind === "ready" ? zones.zones : null}
           unit={units.distance}
+          onOpen={setOpened}
         />
+      )}
+      {sick !== null && sick.open === null && (
+        <button
+          type="button"
+          className="link-button today__sick"
+          onClick={() => {
+            open("sick");
+          }}
+        >
+          Log sick
+        </button>
       )}
       {plan !== null && (
         <EventResultCard state={eventResult} unit={units.distance} compact />
