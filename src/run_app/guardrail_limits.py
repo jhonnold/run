@@ -1,7 +1,7 @@
 """The values of the guardrails, and the limits of a disruption. The Plan page shows them and the
 prompt quotes them."""
 
-from run_app.models import BodyPart, ExerciseKey, PlanLimits, WeeklyTemplate
+from run_app.models import BodyPart, ExerciseKey, Phase, PlanLimits, WeeklyTemplate
 
 TOLERANCE = 0.005
 """Every limit allows this share more, so that the rounding of meters cannot tip a plan over."""
@@ -188,6 +188,24 @@ def taper_weeks(distance_m: float, limits: PlanLimits) -> int:
         if distance_m <= most_m:
             return weeks
     return TAPER_WEEKS[-1][1]
+
+
+def phase_layout(phases: tuple[int, int, int, int], weeks: int) -> tuple[Phase, ...] | None:
+    """The phase of each week of a plan of `weeks` weeks, from the base, build, peak and taper
+    weeks of a published plan, or None when the plan has too few weeks. The peak and the taper
+    keep their published weeks. Base and build share the other weeks in the published
+    proportion, with at least one build week."""
+    base, build, peak, taper = phases
+    rest = weeks - peak - taper
+    if rest < 1:
+        return None
+    bases = min(round(rest * base / (base + build)), rest - 1)
+    return (
+        (Phase.BASE,) * bases
+        + (Phase.BUILD,) * (rest - bases)
+        + (Phase.PEAK,) * peak
+        + (Phase.TAPER,) * taper
+    )
 
 
 def taper_week_max(limits: PlanLimits) -> float:

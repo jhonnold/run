@@ -54,6 +54,7 @@ from run_app.models import (
     PaceCheck,
     PaceZoneName,
     PlanLimits,
+    PlanType,
     Proposal,
     ProposalRequest,
     RepVerdict,
@@ -69,6 +70,7 @@ from run_app.models import (
     WeightUnit,
 )
 from run_app.plan import CLAUDE_RUN_TYPES, week_of
+from run_app.plan_types import plan_limits
 from run_app.weekly_review import WeekScore, WindowProposal, WindowRequest
 from tests.plans import (
     GEAR,
@@ -350,6 +352,14 @@ def test_the_user_prompt_holds_the_event_baseline_template_and_long_run_limits()
     with_type = user_prompt(replace(_request(), limits=plan_type))
     assert "long run share at most 50%; longest long run 20.0 mi." in with_type
     assert "The last 2 weeks taper, each at most 90% of the week before." in with_type
+    hansons = PlanType.HANSONS_HALF_BEGINNER
+    prompt = user_prompt(replace(_request(), plan_type=hansons, limits=plan_limits(hansons)))
+    assert (
+        "The last 2 weeks taper, each at most 90% of the week before.\nPlan type: Hansons "
+        "Beginner, a published 18-week plan. Follow its shape. Phases: base weeks 1-3, build "
+        "weeks 4-7, peak weeks 8-14, taper weeks 15-16. Its longest long run is 12.0 mi, 4 times, "
+        "in the peak weeks. Its biggest week is 47.0 mi. It has at most 2 hard sessions a week.\n"
+    ) in prompt
 
 
 def test_a_replan_prompt_lists_the_kept_days_of_its_week() -> None:

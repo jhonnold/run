@@ -5,7 +5,7 @@ long run and the taper. The rest guides Claude."""
 
 from dataclasses import dataclass
 
-from run_app.models import Phase, PlanLimits, PlanType
+from run_app.models import PlanLimits, PlanType
 from run_app.units import METERS_PER_MILE
 
 MARATHON_M = 42_195.0
@@ -279,21 +279,5 @@ def plan_limits(plan_type: PlanType | None) -> PlanLimits:
         long_run_max_m=spec.long_run_max_m,
         taper_weeks=spec.taper_weeks,
         taper_week_max=spec.taper_week_max,
-    )
-
-
-def phase_layout(spec: PlanTypeSpec, weeks: int) -> tuple[Phase, ...] | None:
-    """The phase of each week of a plan of `weeks` weeks of the plan type, or None when it has too
-    few weeks. The peak and the taper keep their published weeks. Base and build share the other
-    weeks in the published proportion, with at least one build week."""
-    base, build, peak, taper = spec.phases
-    rest = weeks - peak - taper
-    if rest < 1:
-        return None
-    bases = min(round(rest * base / (base + build)), rest - 1)
-    return (
-        (Phase.BASE,) * bases
-        + (Phase.BUILD,) * (rest - bases)
-        + (Phase.PEAK,) * peak
-        + (Phase.TAPER,) * taper
+        phases=spec.phases,
     )

@@ -25,6 +25,7 @@ from run_app.guardrail_limits import (
     WEEKLY_TARGET_MATCH,
     long_run_max_m,
     long_run_share_max,
+    phase_layout,
     taper_week_max,
     taper_weeks,
     weekly_aims,
@@ -291,6 +292,28 @@ def _taper(proposal: Proposal, event: Event, limits: PlanLimits) -> list[Guardra
                 )
             )
     return failures
+
+
+def _phases(proposal: Proposal, context: GuardrailContext, event: Event) -> list[GuardrailFailure]:
+    """Each skeleton week has the phase of the plan type's layout, when the plan has a plan
+    type."""
+    phases = context.limits.phases
+    if phases is None:
+        return []
+    layout = phase_layout(phases, week_count(context.starts_on, event.run_on))
+    if layout is None:
+        least = phases[2] + phases[3] + 1
+        return [GuardrailFailure(Guardrail.PHASES, f"The plan type needs at least {least} weeks.")]
+    return [
+        GuardrailFailure(
+            Guardrail.PHASES,
+            f"Week {week.number} must be a {layout[week.number - 1]} week, not {week.phase}: the "
+            "plan type has its phases.",
+            week.number,
+        )
+        for week in proposal.weeks
+        if 0 < week.number <= len(layout) and week.phase != layout[week.number - 1]
+    ]
 
 
 def _disruptions(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
@@ -937,6 +960,7 @@ def _kind_rules(context: GuardrailContext) -> dict[Guardrail, Rule]:
         Guardrail.START_VOLUME: _start_volume,
         Guardrail.TUNE_UP: lambda proposal, context: _tune_up(proposal, context, event),
         Guardrail.TAPER: lambda proposal, context: _taper(proposal, event, context.limits),
+        Guardrail.PHASES: lambda proposal, context: _phases(proposal, context, event),
         Guardrail.LIFTING_LOAD: _lifting_load,
     }
 

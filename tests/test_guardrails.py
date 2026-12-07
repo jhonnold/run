@@ -198,6 +198,12 @@ BREAKERS: dict[Guardrail, list[Breaker]] = {
         # A plan type whose taper weeks drop to at most 50% of the week before.
         _context(lambda c: replace(c, limits=PlanLimits(taper_week_max=0.5))),
     ],
+    Guardrail.PHASES: [
+        # A plan type with no base or peak weeks: weeks 1 to 5 must be build weeks.
+        _context(lambda c: replace(c, limits=PlanLimits(phases=(0, 13, 0, 3)))),
+        # A plan type with a 10 week peak and a 10 week taper needs 21 weeks.
+        _context(lambda c: replace(c, limits=PlanLimits(phases=(0, 1, 10, 10)))),
+    ],
     Guardrail.DISRUPTIONS: [
         # The Saturday run of the reduced weekend grows to 4 mi, 43 min. Thursday gives back 1.5 mi.
         _plan(
@@ -635,7 +641,7 @@ def test_the_design_plan_passes() -> None:
     # The runner's limits win over a plan type's, and a plan type's limits apply on their own.
     plan_type = PlanLimits(long_run_share_max=0.25, long_run_max_m=7 * MILE_M)
     assert check(longer, replace(context(), template=limits, limits=plan_type)) == []
-    plan_type = PlanLimits(long_run_share_max=0.4, long_run_max_m=14 * MILE_M, taper_weeks=3)
+    plan_type = PlanLimits(0.4, 14 * MILE_M, taper_weeks=3, phases=(5, 5, 3, 3))
     assert check(longer, replace(context(), limits=plan_type)) == []
     # A recovery block has no long run and no lifting, and weeks 1 and 2 only.
     assert check(_recovery_plan(), _recovery_context()) == []

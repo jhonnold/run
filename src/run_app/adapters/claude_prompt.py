@@ -7,6 +7,7 @@ from its exercises (ADR 3).
 
 from collections.abc import Sequence
 from datetime import date, timedelta
+from itertools import groupby
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
@@ -29,6 +30,7 @@ from run_app.guardrail_limits import (
     WEEKLY_TARGET_MATCH,
     long_run_max_m,
     long_run_share_max,
+    phase_layout,
     taper_week_max,
     taper_weeks,
     weekly_aims,
@@ -63,6 +65,7 @@ from run_app.plan import (
     week_of,
     window_end,
 )
+from run_app.plan_types import PLAN_TYPES
 from run_app.units import METERS_PER_KM, kg_per, meters_per
 from run_app.weekly_review import WindowProposal, WindowRequest
 
@@ -510,6 +513,7 @@ and no hard run in the {TUNE_UP_EASY_DAYS} day before; count its distance in the
 - Taper: the last weeks, the event week included, have the phase taper ({tapers}, or as many as \
 the user prompt says). Each taper week is at most {_percent(TAPER_WEEK_MAX)} of the week before, \
 or the taper drop that the user prompt gives.
+- Phases: when the user prompt gives the phases of a plan type, each skeleton week has its phase.
 {_DISRUPTIONS}
 - Skeleton weeks: one skeleton week for each week from the first week asked for to the event \
 week.
@@ -600,6 +604,32 @@ def _limits(request: ProposalRequest) -> str:
     return (
         "" if share == LONG_RUN_SHARE_MAX else f"; long run share at most {_percent(share)}"
     ) + ("" if most is None else f"; longest long run {distance_text(most, request.unit)}")
+
+
+def _plan_type(request: ProposalRequest) -> str:
+    """The plan type to follow: its phases week by week, and its shape as guidance. Nothing for a
+    plan with no plan type."""
+    if request.plan_type is None:
+        return ""
+    spec = PLAN_TYPES[request.plan_type]
+    unit = request.unit
+    runs: list[str] = []
+    first = 1
+    for phase, group in groupby(phase_layout(spec.phases, request.weeks) or ()):
+        count = len(list(group))
+        runs.append(f"{phase} weeks {first}-{first + count - 1}")
+        first += count
+    return f"""
+Plan type: {spec.name}, a published {spec.weeks}-week plan. Follow its shape. Phases: \
+{", ".join(runs)}. Its longest long run is {distance_text(spec.long_run_max_m, unit)}, \
+{spec.peak_long_runs} time{"" if spec.peak_long_runs == 1 else "s"}, in the peak weeks. Its \
+biggest week is {distance_text(spec.peak_m, unit)}. {_hard_sessions(spec.hard_sessions)}"""
+
+
+def _hard_sessions(count: int) -> str:
+    if count == 0:
+        return "It has no hard sessions."
+    return f"It has at most {count} hard session{'' if count == 1 else 's'} a week."
 
 
 def _taper_drop(limits: PlanLimits) -> str:
@@ -711,7 +741,8 @@ def _event_prompt(request: ProposalRequest, event: Event) -> str:
 {event.run_on.strftime("%A")} {event.run_on}, goal time {_duration(event.goal_s)}.
 Plan: starts on Monday {request.starts_on}, {request.weeks} weeks. Week \
 {week_count(request.starts_on, event.run_on)} is the event week. The last \
-{taper_weeks(event.distance_m, request.limits)} weeks taper{_taper_drop(request.limits)}.
+{taper_weeks(event.distance_m, request.limits)} weeks taper{_taper_drop(request.limits)}.\
+{_plan_type(request)}
 {_runner(request)}{start}{_kept_days(request)}{_tune_ups(request, event)}
 If the exercise list is empty or there are no lifting days, give no lifting sessions and \
 lift_sets 0.

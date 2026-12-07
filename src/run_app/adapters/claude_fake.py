@@ -18,6 +18,7 @@ from run_app.guardrail_limits import (
     WEEKLY_INCREASE_MAX,
     long_run_max_m,
     long_run_share_max,
+    phase_layout,
     taper_week_max,
     taper_weeks,
 )
@@ -473,6 +474,8 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
     others = len(_other_days(request)) * session
     most = min(others / (1 - share), longest + others)
     taper = taper_weeks(event.distance_m, request.limits)
+    phases = request.limits.phases
+    layout = None if phases is None else phase_layout(phases, request.weeks)
     kept = {} if request.kept is None else {w.number: w.volume_m for w in request.kept.weeks}
     weeks: list[SkeletonWeek] = []
     volume = request.baseline.weekly_distance_m
@@ -483,6 +486,8 @@ def _weeks(request: ProposalRequest, event: Event, broken: int | None) -> list[S
         else:
             volume = min(volume * WEEKLY_GROWTH, most)
             phase = Phase.BASE if number <= (request.weeks - taper) // 2 else Phase.BUILD
+        if layout is not None:
+            phase = layout[number - 1]
         # The week after a kept week grows from the kept week's volume.
         volume = kept.get(number, volume)
         # The long run of the event week is the event.
