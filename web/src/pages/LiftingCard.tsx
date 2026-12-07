@@ -15,6 +15,7 @@ import { formatLoad, formatShortDate } from "../format";
 import { useSync } from "../sync";
 import { isoDate } from "../weeks";
 import { HevyRoutineLine } from "./HevyRoutineLine";
+import { restText } from "./LiftingSettings";
 import { MarkLiftDialog } from "./MarkLiftDialog";
 
 /** The groups and minutes of a lifting session, for example "legs + core · 40 min". */
@@ -32,6 +33,11 @@ export function setsText(exercise: LiftExercise): string {
     ? `${String(exercise.reps)} s`
     : String(exercise.reps);
   return `${String(exercise.sets)} × ${reps}`;
+}
+
+/** "1:30 rest timer", or "No rest timer" for 0 seconds. */
+export function restTimerText(seconds: number): string {
+  return seconds === 0 ? "No rest timer" : `${restText(seconds)} rest timer`;
 }
 
 function messageOf(error: unknown): string {
@@ -122,6 +128,7 @@ export function LiftDetails({
           <li key={index} className="lift__exercise">
             <span>{exercise.name}</span>
             <b>{setsText(exercise)}</b>
+            <span className="muted">{restTimerText(exercise.restS)}</span>
             <span className="muted">{formatLoad(exercise.loadKg, unit)}</span>
           </li>
         ))}

@@ -12,6 +12,7 @@ import type {
   Baseline,
   ExerciseChoice,
   HomeGym,
+  RestTimers,
   SettingsClient,
   Units,
   WeeklyTemplate,
@@ -135,6 +136,14 @@ export function useExerciseListDraft(): [
 ] {
   const { client } = useSettings();
   return useDraft(useCallback(() => client.getExercises(), [client]));
+}
+
+export function useRestTimersDraft(): [
+  Draft<RestTimers>,
+  (timers: RestTimers) => void,
+] {
+  const { client } = useSettings();
+  return useDraft(useCallback(() => client.getRestTimers(), [client]));
 }
 
 export function useBaselineDraft(): [

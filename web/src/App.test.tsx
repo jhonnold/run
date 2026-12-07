@@ -70,6 +70,7 @@ import type {
   PredictionsClient,
   RebuildOutcome,
   RecoveryLength,
+  RestTimers,
   RejectOutcome,
   ResultEntry,
   RunReview,
@@ -286,6 +287,7 @@ function settingsWith(
   let savedHomeGym: HomeGym = { catalog: GEAR, gear: [], customGear: [] };
   let approved: Set<string> | null = null;
   let savedLength: RecoveryLength = "by_distance";
+  let savedRestTimers: RestTimers = { legsS: 60, coreS: 60, upperS: 60 };
   const suggested = (): ExerciseChoice[] =>
     EXERCISES.filter(({ needs }) =>
       needs.every((options) =>
@@ -343,6 +345,11 @@ function settingsWith(
     saveRecoveryLength: (length) => {
       savedLength = length;
       return Promise.resolve(length);
+    },
+    getRestTimers: () => Promise.resolve(savedRestTimers),
+    saveRestTimers: (next) => {
+      savedRestTimers = next;
+      return Promise.resolve(next);
     },
   };
 }
@@ -460,7 +467,7 @@ function exercise(
 ): LiftExercise {
   const key = name.toLowerCase().replaceAll(" ", "_");
   const loadKg = loadLb * KG_PER_LB;
-  return { exercise: key, name, group, timed, sets, reps, loadKg };
+  return { exercise: key, name, group, timed, sets, reps, loadKg, restS: 60 };
 }
 
 /** A light lift on the Tuesday before a threshold run, and heavy legs on Thursday. */
@@ -2714,10 +2721,10 @@ describe("Plan", () => {
 
     const card = await openSession("Lift A Thu 12/3");
     expect(within(card).getAllByRole("listitem")[0]).toHaveTextContent(
-      "Goblet squat3 × 1022.5 kg",
+      "Goblet squat3 × 101:00 rest timer22.5 kg",
     );
     expect(within(card).getAllByRole("listitem")[1]).toHaveTextContent(
-      "Romanian deadlift3 × 818 kg",
+      "Romanian deadlift3 × 81:00 rest timer18 kg",
     );
   });
 
@@ -2938,7 +2945,10 @@ describe("Plan", () => {
       within(card)
         .getAllByRole("listitem")
         .map((row) => row.textContent),
-    ).toEqual(["Reverse lunge2 × 8body", "Side plank2 × 30 sbody"]);
+    ).toEqual([
+      "Reverse lunge2 × 81:00 rest timerbody",
+      "Side plank2 × 30 s1:00 rest timerbody",
+    ]);
     fireEvent.keyDown(document, { key: "Escape" });
 
     card = await openSession("Lift A Thu 12/3");
@@ -2950,9 +2960,9 @@ describe("Plan", () => {
         .getAllByRole("listitem")
         .map((row) => row.textContent),
     ).toEqual([
-      "Goblet squat3 × 1050 lb",
-      "Romanian deadlift3 × 840 lb",
-      "Push-up2 × 12body",
+      "Goblet squat3 × 101:00 rest timer50 lb",
+      "Romanian deadlift3 × 81:00 rest timer40 lb",
+      "Push-up2 × 121:00 rest timerbody",
     ]);
   });
 
@@ -2993,7 +3003,7 @@ describe("Plan", () => {
       within(card)
         .getAllByRole("listitem")
         .map((row) => row.textContent),
-    ).toEqual(["Leg press2 × 890 lb"]);
+    ).toEqual(["Leg press2 × 81:00 rest timer90 lb"]);
     expect(equipment).toHaveValue("gym");
     expect(equipment).toBeEnabled();
     expect(card).toHaveTextContent("legs + core · 10 min · gym");
@@ -5020,7 +5030,7 @@ describe("Settings", () => {
     expect(screen.getByRole("button", { name: "Suggest more" })).toBeDisabled();
   });
 
-  it("saves the home gym and the exercise list, then shows the new suggestions", async () => {
+  it("saves the home gym, the exercise list and the rest timers, then shows the new suggestions", async () => {
     const settings = settingsWith();
     renderAt("/settings", { settings });
 
@@ -5029,6 +5039,13 @@ describe("Settings", () => {
       screen.getByRole("heading", { name: "Exercise list · 2 approved" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Flat bench"));
+    const rest = screen.getByRole("region", {
+      name: "Rest timer between sets",
+    });
+    expect(within(rest).getByLabelText("Core")).toHaveDisplayValue("1:00");
+    fireEvent.change(within(rest).getByLabelText("Legs"), {
+      target: { value: "90" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByRole("status")).toHaveTextContent("Saved");
@@ -5038,6 +5055,11 @@ describe("Settings", () => {
       catalog: GEAR,
       gear: ["bench"],
       customGear: [],
+    });
+    await expect(settings.getRestTimers()).resolves.toEqual({
+      legsS: 90,
+      coreS: 60,
+      upperS: 60,
     });
   });
 
