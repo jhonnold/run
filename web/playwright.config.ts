@@ -168,6 +168,10 @@ const SUGGEST_DB = (process.env["RUN_E2E_SUGGEST_DB"] ??= `sqlite:///${join(
   "run.db",
 )}`);
 
+// The replan spec has its own server and database: a new weekly template replans its event
+// plan from today.
+const REPLAN_PORT = 8141;
+
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: true,
@@ -193,6 +197,7 @@ export default defineConfig({
         "workouts.spec.ts",
         "niggle.spec.ts",
         "suggest.spec.ts",
+        "replan.spec.ts",
       ],
       use: { baseURL: `http://127.0.0.1:${String(PORT)}` },
     },
@@ -281,6 +286,11 @@ export default defineConfig({
       testMatch: "suggest.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(SUGGEST_PORT)}` },
     },
+    {
+      name: "replan",
+      testMatch: "replan.spec.ts",
+      use: { baseURL: `http://127.0.0.1:${String(REPLAN_PORT)}` },
+    },
   ],
   // These servers keep the adjustment job off, so that no trigger moves the sessions of
   // their plans under their specs.
@@ -326,6 +336,11 @@ export default defineConfig({
       RUN_LINK_JOB: "0",
       RUN_HEVY_SEND: "off",
       RUN_DATABASE_URL: SUGGEST_DB,
+    }),
+    server(REPLAN_PORT, "fake", undefined, {
+      ...NO_ADJUST,
+      RUN_LINK_JOB: "0",
+      RUN_HEVY_SEND: "off",
     }),
   ],
 });

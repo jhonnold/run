@@ -54,6 +54,7 @@ from run_app.models import (
     HomeGym,
     LiftExercise,
     Niggle,
+    PaceZoneName,
     Plan,
     PlanKind,
     Plans,
@@ -70,7 +71,7 @@ from run_app.models import (
     Weekday,
     WeightUnit,
 )
-from run_app.plan import MAX_TARGET_M, maintenance_weeks, split_on, week_of
+from run_app.plan import MAX_TARGET_M, maintenance_weeks, split_on, week_of, with_tune_ups
 from run_app.sick import RAMP_RUN, ramp_changes
 from tests.fakes import (
     FakeActivityLookup,
@@ -1038,6 +1039,80 @@ def test_a_replan_is_out_of_date_once_another_plan_is_active() -> None:
 
     with pytest.raises(MissingPlanInputError, match="out of date"):
         setup.manager.approve(pending.id)
+
+
+def test_a_replan_that_fails_once_days_passed_since_its_build_is_out_of_date() -> None:
+    setup = _event_plan_setup(_rest(_plan(1, PlanState.ACTIVE), day(1, 3)))
+    setup.today = day(1, 3)
+    change = setup.manager.change_template(replace(TEMPLATE, max_session_min=90))
+    assert change.build is not None
+    setup.manager.run(change.build.id)
+    pending = setup.plans.pending()
+    base = setup.plans.active()
+    assert pending is not None
+    assert base is not None
+    # By Friday the runner made Thursday a threshold run, and the replan has one on Friday.
+    hard = {day(1, 1): RunType.EASY, day(1, 3): RunType.THRESHOLD}
+    setup.plans.plans[0] = replace(
+        base,
+        sessions=tuple(replace(s, run_type=hard.get(s.on, s.run_type)) for s in base.sessions),
+    )
+    friday = RunSession(day(1, 4), RunType.THRESHOLD, 8000, PaceZoneName.THRESHOLD)
+    index = setup.plans.plans.index(pending)
+    setup.plans.plans[index] = replace(
+        pending, sessions=tuple(sorted((*pending.sessions, friday), key=lambda s: s.on))
+    )
+    setup.today = day(1, 4)
+
+    with pytest.raises(MissingPlanInputError, match="days passed since it was built"):
+        setup.manager.approve(pending.id)
+
+
+EARLY_RACE = TuneUpRace("Winter 5K", 5000, day(3, 4))
+"""A tune-up race on Friday of week 3."""
+
+
+def test_a_replan_keeps_a_tune_up_race_before_its_first_day_and_places_the_later_one() -> None:
+    event = replace(HALF, tune_ups=(EARLY_RACE, RACE_A2))
+    raced = with_tune_ups(design_plan(), event, STARTS_ON, 1)
+    base = replace(_plan(1, PlanState.ACTIVE), event=event, sessions=raced.sessions)
+    answer = split_on(_plan(1, PlanState.ACTIVE), day(3, 5))[1]
+    setup = _event_plan_setup(answer)
+    setup.plans.plans[0] = replace(base, baseline_weekly_m=24 * MILE_M)
+    setup.today = day(3, 5)
+
+    change = setup.manager.change_template(replace(TEMPLATE, max_session_min=90))
+    assert change.build is not None
+    setup.manager.run(change.build.id)
+    pending = setup.plans.pending()
+    assert pending is not None
+    active = setup.manager.approve(pending.id)
+
+    assert [(on, name) for on, _, name in _races(active)] == [
+        (EARLY_RACE.run_on, "Winter 5K"),
+        (RACE_A2.run_on, "Spring 10K"),
+    ]
+
+
+def test_a_replan_in_the_event_week_runs_to_the_event_and_none_starts_after_the_event() -> None:
+    weeks = week_of(STARTS_ON, HALF.run_on)
+    setup = _event_plan_setup(_rest(_plan(1, PlanState.ACTIVE), day(weeks, 2)))
+    setup.today = day(weeks, 2)
+
+    change = setup.manager.change_template(replace(TEMPLATE, max_session_min=90))
+
+    assert change.build is not None
+    setup.manager.run(change.build.id)
+    [request] = setup.proposer.requests
+    assert (request.first_week, request.first_day) == (weeks, day(weeks, 2))
+    pending = setup.plans.pending()
+    assert pending is not None
+    setup.manager.reject(pending.id)
+    # The day after the event, before the recovery block starts, nothing is left to replan.
+    setup.today = HALF.run_on + timedelta(days=1)
+    after = setup.manager.change_template(TEMPLATE)
+    assert after == TemplateChange(TEMPLATE, RebuildOutcome.NO_PLAN)
+    assert setup.settings.template == TEMPLATE
 
 
 def test_a_new_weekly_template_replans_the_maintenance_plan_and_needs_3_run_days() -> None:

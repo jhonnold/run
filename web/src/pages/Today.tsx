@@ -20,7 +20,7 @@ import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { RANGE_WEEKS, isoDate, planWeek, weekStart } from "../weeks";
 import { waitingTitle } from "./Adjustments";
-import { useBuild } from "./BuildStatus";
+import { useBuild, useReplanFrom } from "./BuildStatus";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { HealthStrip } from "./HealthStrip";
@@ -98,6 +98,10 @@ export function Today({
   }, []);
   // A maintenance plan offers an event only while no build runs.
   const { build } = useBuild(builds, reload);
+  const replanFrom = useReplanFrom(
+    builds,
+    state.kind === "ready" ? (state.plans.pending?.id ?? null) : null,
+  );
   // A decision on a proposal may change the plan.
   const { revision, waiting } = useWaiting();
   const { sick, open } = useSick();
@@ -244,6 +248,9 @@ export function Today({
             <span className="row__title">
               A new plan waits for your approval
             </span>
+            {replanFrom !== null && (
+              <span className="muted">{`From ${formatDay(replanFrom)}`}</span>
+            )}
             <Link to="/plan">Review the plan</Link>
           </section>
         ) : (

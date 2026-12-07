@@ -125,15 +125,19 @@ const MAINTENANCE_TEXT = {
 } as const;
 
 /**
- * Start a build of the same kind: the same event, or the same weekly volume target. Beside an
- * active event plan, a failed event build is a rebuild: with the active event and goal, for its
- * tune-up races, so it saves them again; else for a changed event or goal, so it changes it again.
+ * Start a build of the same kind: the same event, or the same weekly volume target. A replan
+ * from a day starts again from today. Beside an active event plan, a failed event build is a
+ * rebuild: with the active event and goal, for its tune-up races, so it saves them again; else
+ * for a changed event or goal, so it changes it again.
  */
 async function startAgain(
   builds: BuildsClient,
   plans: PlansClient,
   build: PlanBuild,
 ): Promise<PlanBuild> {
+  if (build.reason === "template" || build.reason === "plan_change") {
+    return builds.replan();
+  }
   if (build.event !== null) {
     const { active } = await plans.get();
     const { name, distanceM, runOn, goalS } = build.event;

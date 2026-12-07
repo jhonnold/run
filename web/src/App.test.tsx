@@ -2062,11 +2062,23 @@ describe("Today", () => {
     );
   });
 
-  it("links to the new plan that waits for approval, with no active plan", async () => {
-    renderAt("/", { plans: plansWith({ active: null, pending: PLAN }) });
+  it("links to the new plan that waits for approval, with the first day of its replan", async () => {
+    const replan = buildOf(EVENT, {
+      state: "ready",
+      planId: PLAN.id,
+      reason: "template",
+      replanFrom: "2026-12-02",
+    });
+    renderAt("/", {
+      plans: plansWith({ active: null, pending: PLAN }),
+      builds: buildsWith([replan]),
+    });
 
     const card = await screen.findByRole("region", { name: "New plan" });
     expect(card).toHaveTextContent("A new plan waits for your approval");
+    expect(
+      await within(card).findByText("From Wed, Dec 2"),
+    ).toBeInTheDocument();
     expect(
       within(card).getByRole("link", { name: "Review the plan" }),
     ).toHaveAttribute("href", "/plan");
@@ -4483,6 +4495,52 @@ describe("Maintenance plan", () => {
       }),
     ).toBeInTheDocument();
     expect(targets).toEqual([20 * METERS_PER_MILE]);
+  });
+
+  it("tries a failed replan again from today, and shows its first day on the new plan", async () => {
+    const replans: PlanBuild[] = [];
+    const failed = buildOf(EVENT, {
+      state: "failed",
+      tries: [1, 2, 3].map((number) => ({
+        number,
+        failures: [{ guardrail: "start_volume", detail: "Low.", week: 1 }],
+      })),
+      reason: "template",
+      replanFrom: "2026-11-30",
+    });
+    const builds = buildsWith([failed], [], [], [], [], [], replans);
+    renderAt("/plan", { builds });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Show each try" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "No valid plan after 3 tries",
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+
+    expect(
+      await screen.findByRole("dialog", { name: "Building your event plan" }),
+    ).toBeInTheDocument();
+    expect(replans.map((build) => build.replanFrom)).toEqual(["2026-12-02"]);
+    cleanup();
+
+    const ready = buildOf(EVENT, {
+      state: "ready",
+      planId: PLAN.id,
+      reason: "template",
+      replanFrom: "2026-12-02",
+    });
+    renderAt("/plan", {
+      plans: plansWith({ active: { ...PLAN, state: "active" }, pending: PLAN }),
+      builds: buildsWith([ready]),
+    });
+    const banner = await screen.findByRole("region", { name: "New plan" });
+    expect(
+      await within(banner).findByText(
+        "From Wed, Dec 2: the days before it stay as they are.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 
