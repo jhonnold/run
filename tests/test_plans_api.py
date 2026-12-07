@@ -91,6 +91,7 @@ from run_app.plan import (
     window_end,
     with_tune_ups,
 )
+from run_app.plan_types import PLAN_TYPES
 from run_app.recovery import block_start, recovery_block
 from run_app.weekly_review import reviewed_monday
 from tests.fakes import a_run, a_strength
@@ -775,6 +776,38 @@ def test_the_runners_long_run_limits_let_a_marathon_plan_build_to_20_mi(
     weeks = generated.get("/api/plans").json()["pending"]["weeks"][:-1]
     assert max(w["long_run_m"] for w in weeks) == pytest.approx(20 * MILE_M)
     assert all(w["long_run_m"] <= 0.5 * w["volume_m"] * 1.005 for w in weeks)
+
+
+def test_a_plan_type_shapes_a_marathon_plan_to_its_20_mi_long_runs(generated: TestClient) -> None:
+    _template(generated, {**SATURDAY_LONG_RUN, "long_run_day": "sunday", "max_long_run_min": 240})
+    query = {"distance_m": 42_195, "run_on": "2027-04-11"}
+    options = generated.get("/api/plan-types", params=query).json()
+    higdon = next(
+        t for t in options["plan_types"] if t["plan_type"] == "higdon_marathon_intermediate_1"
+    )
+    assert (options["weeks"], higdon["min_weeks"], higdon["taper_weeks"]) == (18, 7, 3)
+    assert higdon["reachable_long_run_m"] == pytest.approx(20 * MILE_M)
+    assert {t["plan_type"] for t in options["plan_types"]} == {
+        t.value for t, spec in PLAN_TYPES.items() if spec.distance_m == 42_195
+    }
+    marathon = {"name": "Spring Marathon", "distance_m": 42_195, "run_on": "2027-04-11"}
+    body = {**marathon, "goal_s": 14_400, "plan_type": "higdon_marathon_intermediate_1"}
+
+    assert generated.post("/api/plan-builds", json=body).status_code == 202
+
+    latest = generated.get("/api/plan-builds/latest").json()
+    assert (latest["state"], latest["tries"]) == ("ready", [])
+    pending = generated.get("/api/plans").json()["pending"]
+    assert (pending["plan_type"], pending["plan_type_name"]) == (
+        "higdon_marathon_intermediate_1",
+        "Hal Higdon Intermediate 1",
+    )
+    # 15 build weeks, the 3 peak weeks of the 20 mi runs and the 3 taper weeks.
+    phases = [w["phase"] for w in pending["weeks"]]
+    assert phases == ["build"] * 12 + ["peak"] * 3 + ["taper"] * 3
+    weeks = pending["weeks"][:-1]
+    assert max(w["long_run_m"] for w in weeks) == pytest.approx(20 * MILE_M)
+    assert all(w["long_run_m"] <= 0.47 * w["volume_m"] * 1.005 for w in weeks)
 
 
 SATURDAY_LONG_RUN = {

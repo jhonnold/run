@@ -5,7 +5,8 @@ long run and the taper. The rest guides Claude."""
 
 from dataclasses import dataclass
 
-from run_app.models import PlanLimits, PlanType
+from run_app.guardrail_limits import WEEKLY_INCREASE_MAX, long_run_max_m, long_run_share_max
+from run_app.models import PaceZoneName, PaceZones, PlanLimits, PlanType, WeeklyTemplate
 from run_app.units import METERS_PER_MILE
 
 MARATHON_M = 42_195.0
@@ -42,6 +43,11 @@ class PlanTypeSpec:
     def weeks(self) -> int:
         """The weeks of the published plan."""
         return sum(self.phases)
+
+    @property
+    def min_weeks(self) -> int:
+        """The fewest weeks of a plan of this type: the peak, the taper and one build week."""
+        return self.phases[2] + self.phases[3] + 1
 
     @property
     def taper_weeks(self) -> int:
@@ -267,6 +273,33 @@ PLAN_TYPES: dict[PlanType, PlanTypeSpec] = {
     ),
 }
 """Every plan type, with the values of its published plan."""
+
+
+def reachable_long_run_m(
+    plan_type: PlanType,
+    template: WeeklyTemplate,
+    zones: PaceZones,
+    baseline_weekly_m: float,
+    weeks: int,
+) -> float:
+    """About the longest long run that a plan of `weeks` weeks of the plan type can reach, in
+    meters: within the long run time at the slow end of the easy zone, within the long run share
+    of a week that the other run days can carry at the session length, within 10% more volume
+    each week before the taper, and within the longest long run."""
+    spec, limits = PLAN_TYPES[plan_type], plan_limits(plan_type)
+    share = long_run_share_max(template, limits)
+    slow = next(z.slow_s_per_km for z in zones.zones if z.name is PaceZoneName.EASY)
+    meters_per_min = 1000 / slow * 60
+    others = len(template.run_days - {template.long_run_day})
+    carried = share / (1 - share) * others * template.max_session_min * meters_per_min
+    growth = (1 + WEEKLY_INCREASE_MAX) ** max(weeks - spec.taper_weeks, 0)
+    most = long_run_max_m(template, limits)
+    return min(
+        template.max_long_run_min * meters_per_min,
+        carried,
+        share * baseline_weekly_m * growth,
+        spec.long_run_max_m if most is None else most,
+    )
 
 
 def plan_limits(plan_type: PlanType | None) -> PlanLimits:

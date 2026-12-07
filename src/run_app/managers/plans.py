@@ -49,6 +49,8 @@ from run_app.models import (
     Plans,
     PlanState,
     PlanType,
+    PlanTypeOption,
+    PlanTypeOptions,
     Proposal,
     ProposalRequest,
     RebuildOutcome,
@@ -82,7 +84,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
-from run_app.plan_types import plan_limits
+from run_app.plan_types import PLAN_TYPES, plan_limits, reachable_long_run_m
 from run_app.sick import ramp_changes, ramp_runs, week_before
 
 MAX_EVENT_NAME = 60
@@ -306,6 +308,23 @@ class PlanManager:
         self._today = today
         self._now = now
         self._disruptions = disruptions
+
+    def plan_types(self, distance_m: float, run_on: date) -> PlanTypeOptions:
+        """The plan types for an event of `distance_m` on `run_on`, each with the longest long run
+        that a plan from next Monday can reach with the runner's weekly template and baseline."""
+        zones, values, _ = self._inputs()
+        weeks = week_count(plan_start(self._today()), run_on)
+        template = self._settings.weekly_template()
+        baseline = values.weekly_distance_m
+        return PlanTypeOptions(
+            weeks,
+            baseline,
+            tuple(
+                PlanTypeOption(t, reachable_long_run_m(t, template, zones, baseline, weeks))
+                for t, spec in PLAN_TYPES.items()
+                if abs(spec.distance_m - distance_m) <= 1
+            ),
+        )
 
     def start(self, event: Event, plan_type: PlanType | None = None) -> PlanBuild:
         """Store the event and a running build of a plan of the plan type. `run` does the
