@@ -44,6 +44,7 @@ from run_app.models import (
     PaceZones,
     Plan,
     PlanBuild,
+    PlanChange,
     PlanKind,
     PlanLimits,
     Plans,
@@ -220,6 +221,10 @@ class SettingsSource(Protocol):
     def save_maintenance_target(self, weekly_m: float) -> float: ...
 
     def save_weekly_template(self, template: WeeklyTemplate) -> WeeklyTemplate:
+        """Raise `InvalidWeeklyTemplateError` for a template that breaks a rule."""
+        ...
+
+    def check_weekly_template(self, template: WeeklyTemplate) -> None:
         """Raise `InvalidWeeklyTemplateError` for a template that breaks a rule."""
         ...
 
@@ -438,27 +443,53 @@ class PlanManager:
         if active.kind is PlanKind.RECOVERY:
             return TemplateChange(template, RebuildOutcome.RECOVERY)
         try:
-            build = self._replan(active, BuildReason.TEMPLATE)
+            build = self._replan(active, BuildReason.TEMPLATE, active.plan_type)
         except BuildInProgressError:
             return TemplateChange(template, RebuildOutcome.BUILD_RUNNING)
         return TemplateChange(template, RebuildOutcome.STARTED, build)
 
     def replan(self) -> PlanBuild:
         """Start the replan of the active plan from today again, for the reason of the latest
-        replan, for example after one failed or was rejected."""
+        replan, for example after one failed or was rejected. Again after a plan change, it
+        takes the plan type of that change."""
+        active = self._replannable()
+        latest = self._builds.latest()
+        if latest is not None and latest.reason is BuildReason.PLAN_CHANGE:
+            return self._replan(active, BuildReason.PLAN_CHANGE, latest.plan_type)
+        return self._replan(active, BuildReason.TEMPLATE, active.plan_type)
+
+    def change_plan(self, change: PlanChange) -> PlanBuild:
+        """Replan the active plan from today with the plan type of the change, and save its long
+        run limits in the weekly template, for every plan. The new plan waits for approval like
+        any new plan. `run` does the build, and reads the saved template then.
+
+        A plan type is for an event plan of its distance, with its whole taper in weeks from the
+        replan's first week. A change that cannot start saves nothing.
+        """
+        active = self._replannable()
+        if change.plan_type is not None:
+            _check_plan_type(change.plan_type, active, replan_day(active, self._today()))
+        template = replace(
+            self._settings.weekly_template(),
+            long_run_share_max=change.long_run_share_max,
+            long_run_max_m=change.long_run_max_m,
+        )
+        self._settings.check_weekly_template(template)
+        build = self._replan(active, BuildReason.PLAN_CHANGE, change.plan_type)
+        self._settings.save_weekly_template(template)
+        return build
+
+    def _replannable(self) -> Plan:
+        """The active event or maintenance plan, with no plan that waits for approval."""
         active = self._plans.active()
         if active is None or active.kind is PlanKind.RECOVERY:
             msg = "There is no event or maintenance plan to replan."
             raise MissingPlanInputError(msg)
         if self._plans.pending() is not None:
             raise PlanPendingError
-        latest = self._builds.latest()
-        reason = BuildReason.TEMPLATE
-        if latest is not None and latest.reason is BuildReason.PLAN_CHANGE:
-            reason = BuildReason.PLAN_CHANGE
-        return self._replan(active, reason)
+        return active
 
-    def _replan(self, active: Plan, reason: BuildReason) -> PlanBuild:
+    def _replan(self, active: Plan, reason: BuildReason, plan_type: PlanType | None) -> PlanBuild:
         """Store a running replan of the active event or maintenance plan from today, or from
         tomorrow when a session of today stays. `run` does the build. A replan that cannot start
         changes nothing."""
@@ -471,7 +502,7 @@ class PlanManager:
                 base_plan_id=active.id,
                 reason=reason,
                 replan_from=first_day,
-                plan_type=active.plan_type,
+                plan_type=plan_type,
             )
         target = active.weekly_target_m or self._settings.maintenance_target() or 0
         self._maintenance_request(target, active, first_day=first_day)
@@ -1134,6 +1165,27 @@ def _check_event(event: Event, starts_on: date, weeks: int) -> None:
 def _moved(event: Event, old: Event) -> bool:
     """Whether the event has a new date or distance, which moves its taper."""
     return (event.run_on, event.distance_m) != (old.run_on, old.distance_m)
+
+
+def _check_plan_type(plan_type: PlanType, plan: Plan, first_day: date) -> None:
+    """A plan type for the event plan: of the event's distance, with its phases in the plan's
+    weeks and its whole taper in weeks from the week of `first_day`."""
+    spec = PLAN_TYPES[plan_type]
+    event = plan.event
+    if event is None:
+        msg = "A maintenance plan has no plan type."
+        raise InvalidEventError(msg)
+    if abs(spec.distance_m - event.distance_m) > 1:
+        msg = f"{spec.name} is a plan for another distance."
+        raise InvalidEventError(msg)
+    if week_count(plan.starts_on, event.run_on) < spec.min_weeks:
+        msg = f"{spec.name} needs at least {spec.min_weeks} weeks."
+        raise InvalidEventError(msg)
+    if not _open_taper(
+        event, plan.starts_on, week_of(plan.starts_on, first_day), plan_limits(plan_type)
+    ):
+        msg = f"The taper of {spec.name} would start in a week that has started."
+        raise InvalidEventError(msg)
 
 
 def _open_taper(event: Event, starts_on: date, first_week: int, limits: PlanLimits) -> bool:

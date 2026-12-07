@@ -96,6 +96,12 @@ class SettingsManager:
         return self._store.load_weekly_template() or DEFAULT_WEEKLY_TEMPLATE
 
     def save_weekly_template(self, template: WeeklyTemplate) -> WeeklyTemplate:
+        self.check_weekly_template(template)
+        self._store.save_weekly_template(template)
+        return template
+
+    def check_weekly_template(self, template: WeeklyTemplate) -> None:
+        """Raise `InvalidWeeklyTemplateError` for a template that breaks a rule."""
         if not template.run_days:
             msg = "Pick at least one run day."
             raise InvalidWeeklyTemplateError(msg)
@@ -117,8 +123,6 @@ class SettingsManager:
                 f"{unit.value}."
             )
             raise InvalidWeeklyTemplateError(msg)
-        self._store.save_weekly_template(template)
-        return template
 
     def home_gym(self) -> HomeGym:
         return self._store.load_home_gym() or DEFAULT_HOME_GYM

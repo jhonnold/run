@@ -43,6 +43,7 @@ from run_app.models import (
     Phase,
     Plan,
     PlanBuild,
+    PlanChange,
     PlanKind,
     Plans,
     PlanState,
@@ -71,6 +72,16 @@ class NewEventBody(EventBody):
     """A goal event for a new plan, and the plan type that the plan follows, if one."""
 
     plan_type: PlanType | None = None
+
+
+class PlanChangeBody(BaseModel):
+    """A new plan type for the active event plan, and the runner's long run limits for every
+    plan, a share as a fraction and a distance in meters. Each field is required: null clears
+    it."""
+
+    plan_type: PlanType | None
+    long_run_share_max: float | None
+    long_run_max_m: float | None
 
 
 class PlanTypeBody(BaseModel):
@@ -633,6 +644,25 @@ def post_replan(manager: PlanManagerDep, tasks: BackgroundTasks) -> PlanBuildBod
     409 with no plan to replan, a pending plan or a running build."""
     with _http_errors():
         build = manager.replan()
+    tasks.add_task(manager.run, build.id)
+    return _build_body(build)
+
+
+@router.post("/plan-builds/plan-change", status_code=status.HTTP_202_ACCEPTED)
+def post_plan_change(
+    body: PlanChangeBody, manager: PlanManagerDep, tasks: BackgroundTasks
+) -> PlanBuildBody:
+    """Replan the active plan from today with a new plan type and long run limits; the new plan
+    waits for approval. 422 for a plan type or limits that do not fit the plan, 409 with no plan
+    to replan, a pending plan or a running build."""
+    change = PlanChange(body.plan_type, body.long_run_share_max, body.long_run_max_m)
+    try:
+        with _http_errors():
+            build = manager.change_plan(change)
+    except InvalidWeeklyTemplateError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
     tasks.add_task(manager.run, build.id)
     return _build_body(build)
 
