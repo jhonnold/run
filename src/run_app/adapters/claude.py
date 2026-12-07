@@ -90,7 +90,13 @@ class ClaudeProposer:
         first, last = request.first_week, window_end(request.event, request.detail_through)
         answer = self._ask(user_prompt(request), system_prompt(), event_schema(first, last))
         return parse_proposal(
-            answer, request.starts_on, request.unit, request.weight, first, last_week=last
+            answer,
+            request.starts_on,
+            request.unit,
+            request.weight,
+            first,
+            last_week=last,
+            first_day=request.first_day,
         )
 
     def propose_lift(self, request: LiftRequest) -> LiftingSession:

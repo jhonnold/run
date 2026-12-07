@@ -84,7 +84,9 @@ from run_app.plan import (
     MAINTENANCE_WEEKS,
     MAX_TARGET_M,
     MIN_TARGET_M,
+    merged,
     plan_start,
+    split_on,
     week_of,
     window_end,
     with_tune_ups,
@@ -103,6 +105,9 @@ from tests.plans import (
     day,
     design_plan,
     without_lifts,
+)
+from tests.plans import (
+    active as stored_plan,
 )
 
 TODAY = date(2026, 12, 4)
@@ -1137,6 +1142,35 @@ SUNDAY_HARD = replace(
     long_run_day=Weekday.SATURDAY,
 )
 """A template whose threshold run falls on Sunday, the day before a Monday event."""
+
+
+@pytest.mark.parametrize("weekday", [0, 3, 6])
+@pytest.mark.parametrize("week", [1, 2])
+def test_a_generated_replan_keeps_the_days_before_its_first_day(week: int, weekday: int) -> None:
+    first_day = STARTS_ON + timedelta(weeks=week - 1, days=weekday)
+    event = replace(HALF, tune_ups=())
+    baseline = BaselineValues(24 * MILE_M, 5, 10 * MILE_M, 372.8)
+    exercises = tuple(suggest(GEAR))
+    request = ProposalRequest(
+        event, STARTS_ON, 16, DistanceUnit.MILES, baseline, ZONES, TEMPLATE, exercises=exercises
+    )
+    whole = GeneratedProposer().propose(request)
+    kept, _ = split_on(stored_plan(whole), first_day)
+    replan = replace(request, first_week=week, first_day=first_day, kept=kept)
+    later = GeneratedProposer().propose(replan)
+    context = GuardrailContext(
+        event,
+        STARTS_ON,
+        TEMPLATE,
+        baseline.weekly_distance_m,
+        ZONES,
+        frozenset(e.key for e in exercises),
+        first_week=week,
+        first_day=first_day,
+    )
+
+    assert min(s.on for s in (*later.sessions, *later.lifts)) >= first_day
+    assert check(merged(kept, later), context) == []
 
 
 @pytest.mark.parametrize("retry", [False, True], ids=["fake", "fake-retry"])
