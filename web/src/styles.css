@@ -1924,6 +1924,89 @@ a.activity-name:hover {
   border-color: var(--input-border);
 }
 
+/* The details of one session, in a dialog or a sheet. */
+
+.chip--planned {
+  border: 1px solid var(--input-border);
+  background: transparent;
+  color: var(--text-2);
+}
+
+.session-dialog__state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: -6px;
+}
+
+.session-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.session-stats > div {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.session-stats > div + div {
+  border-left: 1px solid var(--border);
+}
+
+.session-stats b {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-stats small {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.session-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.session-link__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.session-link__text b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-link__go {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.session-dialog__actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
 /* The Move section of a session: the days of its week. */
 
 .move__days {

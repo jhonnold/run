@@ -123,6 +123,14 @@ export function liftDetail(lift: LiftingSession): string {
   return `${liftSummary(lift)} · ${lift.heavyLegs ? "heavy legs" : "light"} · ${PROFILE_NAMES[lift.profile].toLowerCase()}`;
 }
 
+/** The session that a dialog shows: its kind, its id and its day. A session with no id, in a
+ * plan that waits for approval, is the first of its kind on its day. */
+export interface SessionKey {
+  kind: "run" | "lift" | "mobility";
+  id: number | null;
+  on: string;
+}
+
 interface DetailWindowProps {
   plan: Plan;
   /** The pace zones now, or null before the first result. */
@@ -147,7 +155,7 @@ interface DetailWindowProps {
 const NO_IDS: ReadonlySet<number> = new Set();
 
 /** The name of a run, for example "Easy run" or "2 x 2 mi". */
-function runName(session: RunSession): string {
+export function runName(session: RunSession): string {
   return session.description || RUN_TYPES[session.runType][1];
 }
 
