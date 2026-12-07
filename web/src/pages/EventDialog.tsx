@@ -17,6 +17,7 @@ import {
   toDraft,
   toGoalEvent,
 } from "../fields/EventFields";
+import { PlanTypeField } from "../fields/PlanTypeField";
 import { targetText } from "../fields/TargetField";
 import { usePrediction } from "../prediction";
 import { useSettings } from "../settings";
@@ -64,6 +65,7 @@ export function EventDialog({
   );
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [planType, setPlanType] = useState<string | null>(null);
   // The runner asked to remove the event: the dialog asks first.
   const [removing, setRemoving] = useState(false);
   const event = toGoalEvent(draft);
@@ -88,7 +90,9 @@ export function EventDialog({
   function start(): void {
     if (event === null) return;
     run(
-      editing === undefined ? builds.start(event) : builds.changeEvent(event),
+      editing === undefined
+        ? builds.start(event, planType)
+        : builds.changeEvent(event),
     );
   }
 
@@ -143,6 +147,15 @@ export function EventDialog({
               onKeep={start}
               busy={starting || unchanged}
             />
+            {editing === undefined && (
+              <PlanTypeField
+                builds={builds}
+                distanceM={distanceOf(draft)}
+                runOn={draft.runOn}
+                value={planType}
+                onChange={setPlanType}
+              />
+            )}
             <p className="dialog__note">
               {editing !== undefined
                 ? "Saving rebuilds the plan. Claude proposes a new skeleton and detail window, the guardrails check it, and you approve it. Your current plan stays active until then."

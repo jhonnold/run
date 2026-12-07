@@ -59,6 +59,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 29. As the runner, I change the event or the goal, and the plan rebuilds.
 40. As the runner, I save a new weekly template, and the plan replans from today. The new plan waits for my approval.
 41. As the runner, I set my own long run limits in the weekly template, a long run share and a longest long run, so that a plan can build to the long runs that I want, for example 20 miles.
+42. As the runner, I pick a plan type for my event, a published plan, so that my plan follows its shape and its long runs and not one made from scratch.
 
 ### Disruptions
 

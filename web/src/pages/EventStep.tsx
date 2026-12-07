@@ -17,6 +17,7 @@ import {
   toGoalEvent,
 } from "../fields/EventFields";
 import type { EventDraft } from "../fields/EventFields";
+import { PlanTypeField } from "../fields/PlanTypeField";
 import { TargetField, parseTarget, targetText } from "../fields/TargetField";
 import { usePrediction } from "../prediction";
 import { useBaselineDraft, useSettings } from "../settings";
@@ -95,6 +96,7 @@ export function EventStep({
   const [open, setOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [planType, setPlanType] = useState<string | null>(null);
   const event = toGoalEvent(draft);
   const hasZones = zones.kind === "ready" && zones.zones !== null;
   // A result logged in this step changes the prediction.
@@ -112,7 +114,7 @@ export function EventStep({
           : clients.builds.startMaintenance(targetM)
         : event === null
           ? null
-          : clients.builds.start(event);
+          : clients.builds.start(event, planType);
     if (request === null) return;
     setStarting(true);
     setError(null);
@@ -149,13 +151,24 @@ export function EventStep({
         ))}
       </div>
       {kind === "event" ? (
-        <EventFields
-          value={draft}
-          onChange={onChange}
-          prediction={prediction}
-          onKeep={start}
-          busy={starting}
-        />
+        <>
+          <EventFields
+            value={draft}
+            onChange={onChange}
+            prediction={prediction}
+            onKeep={start}
+            busy={starting}
+          />
+          {hasZones && (
+            <PlanTypeField
+              builds={clients.builds}
+              distanceM={distanceOf(draft)}
+              runOn={draft.runOn}
+              value={planType}
+              onChange={setPlanType}
+            />
+          )}
+        </>
       ) : (
         <TargetField
           text={targetDraft}

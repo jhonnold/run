@@ -161,6 +161,9 @@ export function PlanHeader({
       <div>
         <p className="label">{label}</p>
         <h1 className="page-title">{event?.name ?? "Plan"}</h1>
+        {plan.planTypeName !== null && (
+          <p className="muted">Follows {plan.planTypeName}</p>
+        )}
       </div>
       {event !== null && (
         <dl className={prediction === null ? "kpis" : "kpis kpis--4"}>

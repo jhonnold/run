@@ -2111,6 +2111,7 @@ describe("the plans client", () => {
     created_at: "2026-12-04T18:00:00",
     approved_at: null,
     detail_through: 2,
+    plan_type_name: "Hal Higdon Intermediate 1",
   };
 
   it("reads the active and the pending plan in camel case", async () => {
@@ -2197,6 +2198,7 @@ describe("the plans client", () => {
         createdAt: "2026-12-04T18:00:00",
         approvedAt: null,
         mobility: [],
+        planTypeName: "Hal Higdon Intermediate 1",
         detailThrough: 2,
       },
     });
@@ -2819,8 +2821,65 @@ describe("the plan builds client", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/plan-builds", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(event),
+      body: JSON.stringify({ ...event, plan_type: null }),
     });
+  });
+
+  it("asks for the plan types of an event and reads them", async () => {
+    const choice = {
+      plan_type: "higdon_half_intermediate_1",
+      name: "Hal Higdon Intermediate 1",
+      weeks: 12,
+      min_weeks: 3,
+      long_run_max_m: 19_312,
+      peak_long_runs: 1,
+      long_run_share_max: 0.4,
+      taper_weeks: 1,
+      hard_sessions: 2,
+      start_m: 27_359,
+      peak_m: 54_718,
+      source: "https://www.halhigdon.com/",
+      reachable_long_run_m: 16_093,
+    };
+    const body = { weeks: 16, baseline_weekly_m: 38_624, plan_types: [choice] };
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(body)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      buildsClient.planTypes(21_097.5, "2027-03-20"),
+    ).resolves.toEqual({
+      weeks: 16,
+      baselineWeeklyM: 38_624,
+      planTypes: [
+        {
+          planType: "higdon_half_intermediate_1",
+          name: "Hal Higdon Intermediate 1",
+          weeks: 12,
+          minWeeks: 3,
+          longRunMaxM: 19_312,
+          peakLongRuns: 1,
+          longRunShareMax: 0.4,
+          taperWeeks: 1,
+          hardSessions: 2,
+          startM: 27_359,
+          peakM: 54_718,
+          source: "https://www.halhigdon.com/",
+          reachableLongRunM: 16_093,
+        },
+      ],
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/plan-types?distance_m=21097.5&run_on=2027-03-20",
+      undefined,
+    );
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ ...body, plan_types: [{ ...choice, weeks: "12" }] }),
+      ),
+    );
+    await expect(
+      buildsClient.planTypes(21_097.5, "2027-03-20"),
+    ).rejects.toThrow(PlansError);
   });
 
   it("posts the tune-up races in snake case and reads the rebuild", async () => {

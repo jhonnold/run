@@ -62,6 +62,7 @@ import type {
   PaceZonesClient,
   Plan,
   PlanBuild,
+  PlanTypes,
   Plans,
   PlansClient,
   Prediction,
@@ -539,6 +540,7 @@ const PLAN: Plan = {
   approvedAt: null,
   mobility: [],
   detailThrough: 2,
+  planTypeName: null,
 };
 
 const NO_PLANS: Plans = { active: null, pending: null };
@@ -793,6 +795,44 @@ function maintenanceBuild(changes: Partial<PlanBuild> = {}): PlanBuild {
   });
 }
 
+/** Two published half marathon plans; the second needs more weeks than the event gives. */
+const PLAN_TYPES: PlanTypes = {
+  weeks: 16,
+  baselineWeeklyM: 24 * METERS_PER_MILE,
+  planTypes: [
+    {
+      planType: "higdon_half_intermediate_1",
+      name: "Hal Higdon Intermediate 1",
+      weeks: 12,
+      minWeeks: 3,
+      longRunMaxM: 12 * METERS_PER_MILE,
+      peakLongRuns: 1,
+      longRunShareMax: 0.4,
+      taperWeeks: 1,
+      hardSessions: 2,
+      startM: 17 * METERS_PER_MILE,
+      peakM: 34 * METERS_PER_MILE,
+      source: "https://www.halhigdon.com/",
+      reachableLongRunM: 10 * METERS_PER_MILE,
+    },
+    {
+      planType: "hansons_half_beginner",
+      name: "Hansons Beginner",
+      weeks: 18,
+      minWeeks: 20,
+      longRunMaxM: 12 * METERS_PER_MILE,
+      peakLongRuns: 4,
+      longRunShareMax: 0.4,
+      taperWeeks: 2,
+      hardSessions: 2,
+      startM: 10 * METERS_PER_MILE,
+      peakM: 47 * METERS_PER_MILE,
+      source: "https://hansons-running.com/",
+      reachableLongRunM: 12 * METERS_PER_MILE,
+    },
+  ],
+};
+
 /** Builds that start as running, then read as each of `latest` in turn; the last one stays. */
 function buildsWith(
   latest: (PlanBuild | null)[],
@@ -802,12 +842,15 @@ function buildsWith(
   changed: GoalEvent[] = [],
   removed: number[] = [],
   replans: PlanBuild[] = [],
+  planTypes: (string | null)[] = [],
 ): BuildsClient {
   return {
-    start: (event) => {
+    start: (event, planType = null) => {
       started.push(event);
+      planTypes.push(planType);
       return Promise.resolve(buildOf(event));
     },
+    planTypes: () => Promise.resolve(PLAN_TYPES),
     saveTuneUps: (races) => {
       saved.push(races);
       return Promise.resolve(
@@ -2042,9 +2085,12 @@ describe("Today", () => {
     expect(document.querySelector(".skeleton__col--current")).toBeNull();
   });
 
-  it("adds an event with no active plan, then shows the build on the Plan page", async () => {
+  it("adds an event of a plan type with no active plan, then shows the build on the Plan page", async () => {
     const started: GoalEvent[] = [];
-    renderAt("/", { builds: buildsWith([buildOf(EVENT)], started) });
+    const types: (string | null)[] = [];
+    renderAt("/", {
+      builds: buildsWith([buildOf(EVENT)], started, [], [], [], [], [], types),
+    });
     const card = await screen.findByRole("region", { name: "No active plan" });
 
     fireEvent.click(within(card).getByRole("button", { name: "Add an event" }));
@@ -2054,12 +2100,29 @@ describe("Today", () => {
     fireEvent.change(field("Distance"), { target: { value: "Half marathon" } });
     fireEvent.change(field("Date"), { target: { value: "2027-03-20" } });
     fireEvent.change(field("Goal time"), { target: { value: "1:39:00" } });
+    const picker = await within(dialog).findByLabelText("Plan type");
+    // Hansons needs 20 weeks, and the event is 16 weeks away.
+    expect(
+      within(picker).getByRole("option", {
+        name: "Hansons Beginner (needs 20 weeks)",
+      }),
+    ).toBeDisabled();
+    fireEvent.change(picker, {
+      target: { value: "higdon_half_intermediate_1" },
+    });
+    expect(dialog).toHaveTextContent(
+      "12 weeks published. Longest long run 12.0 mi, up to 40% of its week; up to 2 hard sessions a week; 1-week taper; biggest week 34.0 mi.",
+    );
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Your weekly template reaches a long run of about 10.0 mi, not 12.0 mi.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Build my plan" }));
 
     expect(
       await screen.findByRole("heading", { level: 1, name: "Plan" }),
     ).toBeInTheDocument();
     expect(started).toEqual([EVENT]);
+    expect(types).toEqual(["higdon_half_intermediate_1"]);
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Building your plan · try 1 of 3",
     );
@@ -2459,11 +2522,15 @@ describe("Plan", () => {
     return screen.getByRole("region", { name: "New plan" });
   }
 
-  it("shows the event, the goal, the weeks to go and a row for each week", async () => {
-    renderAt("/plan", { plans: plansWith({ active: null, pending: PLAN }) });
+  it("shows the event, the goal, the plan type, the weeks to go and a row for each week", async () => {
+    const pending = { ...PLAN, planTypeName: "Hal Higdon Intermediate 1" };
+    renderAt("/plan", { plans: plansWith({ active: null, pending }) });
 
     expect(
       await screen.findByRole("heading", { level: 1, name: "Spring Half" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Follows Hal Higdon Intermediate 1"),
     ).toBeInTheDocument();
     expect(
       screen.getByText("New event plan · 16 weeks · starts Nov 30, 2026"),

@@ -2439,6 +2439,8 @@ export interface Plan {
   mobility: MobilitySession[];
   /** The last week with full sessions: weeks 1 to it are the detail window. */
   detailThrough: number;
+  /** The name of the plan type that the plan follows, e.g. "Hal Higdon Intermediate 1". */
+  planTypeName: string | null;
 }
 
 /** The active plan, and the new plan that waits for approval. */
@@ -2849,6 +2851,10 @@ function parsePlan(item: unknown): Plan | null {
           ? item.mobility.map(parseMobilitySession)
           : [],
       detailThrough: item.detail_through,
+      planTypeName:
+        "plan_type_name" in item && typeof item.plan_type_name === "string"
+          ? item.plan_type_name
+          : null,
     };
   }
   throw new PlansError(INVALID);
@@ -3131,9 +3137,113 @@ export interface PlanBuild {
   replanFrom: string | null;
 }
 
+/** A published plan for an event's distance. Distances are in meters; shares are fractions. */
+export interface PlanTypeChoice {
+  /** The key, e.g. "higdon_marathon_intermediate_1". */
+  planType: string;
+  name: string;
+  /** The weeks of the published plan. */
+  weeks: number;
+  /** The fewest weeks of a plan of this type. */
+  minWeeks: number;
+  longRunMaxM: number;
+  peakLongRuns: number;
+  longRunShareMax: number;
+  taperWeeks: number;
+  hardSessions: number;
+  /** The volume of week 1 and of the biggest week of the published plan. */
+  startM: number;
+  peakM: number;
+  /** The plan's own page or sheet. */
+  source: string;
+  /** About the longest long run that your weekly template and baseline can reach with it. */
+  reachableLongRunM: number;
+}
+
+/** The plan types for an event, with the weeks of a plan from next Monday. */
+export interface PlanTypes {
+  weeks: number;
+  baselineWeeklyM: number;
+  planTypes: PlanTypeChoice[];
+}
+
+function parsePlanTypeChoice(item: unknown): PlanTypeChoice {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "plan_type" in item &&
+    typeof item.plan_type === "string" &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "source" in item &&
+    typeof item.source === "string"
+  ) {
+    const numbers = [
+      "weeks",
+      "min_weeks",
+      "long_run_max_m",
+      "peak_long_runs",
+      "long_run_share_max",
+      "taper_weeks",
+      "hard_sessions",
+      "start_m",
+      "peak_m",
+      "reachable_long_run_m",
+    ] as const;
+    const values = new Map<string, number>();
+    for (const key of numbers) {
+      const value: unknown = (item as Record<string, unknown>)[key];
+      if (typeof value !== "number") throw new PlansError(INVALID);
+      values.set(key, value);
+    }
+    const n = (key: (typeof numbers)[number]): number => values.get(key) ?? 0;
+    return {
+      planType: item.plan_type,
+      name: item.name,
+      weeks: n("weeks"),
+      minWeeks: n("min_weeks"),
+      longRunMaxM: n("long_run_max_m"),
+      peakLongRuns: n("peak_long_runs"),
+      longRunShareMax: n("long_run_share_max"),
+      taperWeeks: n("taper_weeks"),
+      hardSessions: n("hard_sessions"),
+      startM: n("start_m"),
+      peakM: n("peak_m"),
+      source: item.source,
+      reachableLongRunM: n("reachable_long_run_m"),
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parsePlanTypes(body: unknown): PlanTypes {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "weeks" in body &&
+    typeof body.weeks === "number" &&
+    "baseline_weekly_m" in body &&
+    typeof body.baseline_weekly_m === "number" &&
+    "plan_types" in body &&
+    Array.isArray(body.plan_types)
+  ) {
+    return {
+      weeks: body.weeks,
+      baselineWeeklyM: body.baseline_weekly_m,
+      planTypes: body.plan_types.map(parsePlanTypeChoice),
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
 export interface BuildsClient {
-  /** Start a plan build for the event. Rejects with the reason, e.g. a build already runs. */
-  start: (event: GoalEvent) => Promise<PlanBuild>;
+  /**
+   * Start a plan build for the event, of the plan type if one. Rejects with the reason, e.g. a
+   * build already runs.
+   */
+  start: (event: GoalEvent, planType?: string | null) => Promise<PlanBuild>;
+  /** The plan types for an event of the distance on the ISO date. */
+  planTypes: (distanceM: number, runOn: string) => Promise<PlanTypes>;
   /** Save the full list of tune-up races of the active event plan and start its rebuild. */
   saveTuneUps: (races: TuneUpRace[]) => Promise<PlanBuild>;
   /** Save the weekly volume target in meters and start a maintenance plan build. */
@@ -3233,13 +3343,21 @@ async function startBuild(path: string, body: object): Promise<PlanBuild> {
 }
 
 export const buildsClient: BuildsClient = {
-  start: (event) =>
+  start: (event, planType = null) =>
     startBuild("/api/plan-builds", {
       name: event.name,
       distance_m: event.distanceM,
       run_on: event.runOn,
       goal_s: event.goalS,
+      plan_type: planType,
     }),
+  planTypes: async (distanceM, runOn) =>
+    parsePlanTypes(
+      await requestJson(
+        `/api/plan-types?${new URLSearchParams({ distance_m: String(distanceM), run_on: runOn }).toString()}`,
+        PlansError,
+      ),
+    ),
   saveTuneUps: (races) =>
     startBuild("/api/plan-builds/tune-ups", {
       tune_ups: races.map((race) => ({
