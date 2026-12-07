@@ -19,6 +19,8 @@ import { usePrediction } from "../prediction";
 import { useSettings } from "../settings";
 import { useSync } from "../sync";
 import { isoDate, weeksToGo } from "../weeks";
+import { PlanMenu } from "./PlanMenu";
+import type { MenuItem } from "./PlanMenu";
 
 interface PlanHeaderProps {
   plan: Plan;
@@ -35,6 +37,10 @@ interface PlanHeaderProps {
   onEditEvent?: (() => void) | undefined;
   /** Opens the Change plan dialog; with none, the plan offers no change. */
   onChangePlan?: (() => void) | undefined;
+  /** Opens the dialog of a new result; with none, the menu has no such item. */
+  onLogResult?: (() => void) | undefined;
+  /** Opens a request for an adjustment; with none, an event plan offers none. */
+  onAsk?: (() => void) | undefined;
 }
 
 /** The button that opens the Change plan dialog, if the plan offers one. */
@@ -104,6 +110,8 @@ export function PlanHeader({
   onAddTuneUp,
   onEditEvent,
   onChangePlan,
+  onLogResult,
+  onAsk,
 }: PlanHeaderProps): ReactElement {
   const { units } = useSettings();
   const { now } = useSync();
@@ -174,14 +182,37 @@ export function PlanHeader({
       </>
     );
   }
+  const items: MenuItem[] = [];
+  if (onEditEvent !== undefined) {
+    items.push({ label: "Edit event or goal", onSelect: onEditEvent });
+  }
+  if (onAddTuneUp !== undefined) {
+    items.push({ label: "Add tune-up race", onSelect: onAddTuneUp });
+  }
+  if (onLogResult !== undefined) {
+    items.push({ label: "Log a race or time trial", onSelect: onLogResult });
+  }
+  if (onChangePlan !== undefined) {
+    items.push({ label: "Change plan", onSelect: onChangePlan });
+  }
   return (
     <>
-      <div>
-        <p className="label">{label}</p>
-        <h1 className="page-title">{event?.name ?? "Plan"}</h1>
-        {plan.planTypeName !== null && (
-          <p className="muted">Follows {plan.planTypeName}</p>
-        )}
+      <div className="plan-head">
+        <div>
+          <p className="label">{label}</p>
+          <h1 className="page-title">{event?.name ?? "Plan"}</h1>
+          {plan.planTypeName !== null && (
+            <p className="muted">Follows {plan.planTypeName}</p>
+          )}
+        </div>
+        <div className="plan-head__actions">
+          {onAsk !== undefined && (
+            <button type="button" className="button plan-ask" onClick={onAsk}>
+              Ask for an adjustment
+            </button>
+          )}
+          <PlanMenu label="Plan actions" items={items} />
+        </div>
       </div>
       {event !== null && (
         <dl className={prediction === null ? "kpis" : "kpis kpis--4"}>
@@ -221,17 +252,6 @@ export function PlanHeader({
           </div>
         </dl>
       )}
-      {onAddTuneUp !== undefined && (
-        <button type="button" className="button plan-add" onClick={onAddTuneUp}>
-          Add tune-up race
-        </button>
-      )}
-      {onEditEvent !== undefined && (
-        <button type="button" className="button plan-add" onClick={onEditEvent}>
-          Edit event or goal
-        </button>
-      )}
-      <ChangePlan onChangePlan={onChangePlan} />
     </>
   );
 }

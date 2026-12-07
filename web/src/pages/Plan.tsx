@@ -24,12 +24,14 @@ import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, planWeek } from "../weeks";
+import { AskDialog } from "./AskDialog";
 import { BuildStatus, useBuild, useReplanFrom } from "./BuildStatus";
 import { DetailWindow } from "./DetailWindow";
 import type { SessionKey } from "./DetailWindow";
 import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { GuardrailCard } from "./GuardrailCard";
+import { LogResultDialog } from "./LogResultDialog";
 import { NextPlanCard } from "./NextPlanCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
 import { ChangePlanDialog } from "./ChangePlanDialog";
@@ -146,6 +148,9 @@ export function Plan({
   // The build dialog is open, and the failed build that the runner closed.
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState<number | null>(null);
+  // The dialog of a new result, or of a request for an adjustment, is open.
+  const [logging, setLogging] = useState(false);
+  const [asking, setAsking] = useState(false);
   // The session whose details are open.
   const [opened, setOpened] = useState<SessionKey | null>(null);
   // The active plan is on view in place of the new plan that waits.
@@ -267,6 +272,42 @@ export function Plan({
                   setChanging(true);
                 }
           }
+          onLogResult={
+            zones.kind === "ready"
+              ? () => {
+                  setLogging(true);
+                }
+              : undefined
+          }
+          onAsk={
+            shown === active && shown.kind === "event" && pending === null
+              ? () => {
+                  setAsking(true);
+                }
+              : undefined
+          }
+        />
+      )}
+      {logging && zones.kind === "ready" && (
+        <LogResultDialog
+          client={paceZones}
+          activities={activities}
+          current={zones.zones}
+          onClose={() => {
+            setLogging(false);
+          }}
+          onSaved={(next) => {
+            setZones(next);
+            setLogging(false);
+          }}
+        />
+      )}
+      {asking && (
+        <AskDialog
+          running={null}
+          onClose={() => {
+            setAsking(false);
+          }}
         />
       )}
       {state.kind === "loading" && <p className="muted">Loading…</p>}

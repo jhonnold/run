@@ -2526,6 +2526,22 @@ describe("Pace zones", () => {
   });
 });
 
+/** Open the ⋯ menu of the plan and pick the item. */
+async function planAction(name: string): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Plan actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name }));
+}
+
+/** The items of the plan's ⋯ menu, or none with no menu. */
+function planActions(): string[] {
+  const button = screen.queryByRole("button", { name: "Plan actions" });
+  if (button === null) return [];
+  fireEvent.click(button);
+  const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+  fireEvent.click(button);
+  return items;
+}
+
 /** Open the details of the session whose row has the name, for example "Lift A Thu 12/3". */
 async function openSession(name: string | RegExp): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole("button", { name }));
@@ -3879,11 +3895,14 @@ describe("Plan build", () => {
   };
 
   it("offers a tune-up race and a change of the event on the Plan page beside the active event plan alone", async () => {
-    const addTuneUp = { name: "Add tune-up race" };
-    const editEvent = { name: "Edit event or goal" };
     renderAt("/plan", { plans: plansWith(TUNE_UP_PLANS) });
-    expect(await screen.findByRole("button", addTuneUp)).toBeEnabled();
-    expect(screen.getByRole("button", editEvent)).toBeEnabled();
+    await screen.findByRole("button", { name: "Plan actions" });
+    expect(planActions()).toEqual([
+      "Edit event or goal",
+      "Add tune-up race",
+      "Log a race or time trial",
+      "Change plan",
+    ]);
     cleanup();
 
     const active = TUNE_UP_PLANS.active;
@@ -3905,10 +3924,43 @@ describe("Plan build", () => {
         name: /^(Spring Half|Maintenance plan)$/,
       });
       if (builds !== idle) await screen.findByRole("status");
-      expect(screen.queryByRole("button", addTuneUp)).toBeNull();
-      expect(screen.queryByRole("button", editEvent)).toBeNull();
+      expect(planActions()).not.toContain("Add tune-up race");
+      expect(planActions()).not.toContain("Edit event or goal");
       cleanup();
     }
+  });
+
+  it("opens the plan's ⋯ menu from the keyboard, closes it with Escape, and logs a result or asks from it", async () => {
+    renderAt("/plan", {
+      plans: plansWith(TUNE_UP_PLANS),
+      paceZones: paceZonesWith(ZONES_10K),
+    });
+    const button = await screen.findByRole("button", { name: "Plan actions" });
+    expect(button).toHaveAttribute("aria-haspopup", "menu");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.keyDown(button, { key: "ArrowDown" });
+    const menu = screen.getByRole("menu", { name: "Plan actions" });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items[0]).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(items[3]).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(items[0]).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(button).toHaveFocus();
+
+    await planAction("Log a race or time trial");
+    expect(
+      screen.getByRole("dialog", { name: "Log a race or time trial" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ask for an adjustment" }),
+    );
+    expect(screen.getByLabelText("What should change?")).toHaveValue("");
   });
 
   it("adds a tune-up race with no goal time, saves it with the races of the plan and shows the rebuild", async () => {
@@ -3918,9 +3970,7 @@ describe("Plan build", () => {
       builds: buildsWith([null], [], [], saved),
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Add tune-up race" }),
-    );
+    await planAction("Add tune-up race");
     const dialog = screen.getByRole("dialog", { name: "Add a tune-up race" });
     expect(within(dialog).queryByLabelText("Goal time")).toBeNull();
     expect(dialog).toHaveTextContent(
@@ -3955,9 +4005,7 @@ describe("Plan build", () => {
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Add tune-up race" }),
-    );
+    await planAction("Add tune-up race");
     const dialog = screen.getByRole("dialog", { name: "Add a tune-up race" });
     const field = (label: string) => within(dialog).getByLabelText(label);
     fireEvent.change(field("Name"), { target: { value: "Parkrun" } });
@@ -10341,7 +10389,7 @@ describe("Change plan", () => {
       builds: buildsWith([null], [], [], [], [], [], [], [], changes),
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Change plan" }));
+    await planAction("Change plan");
     const dialog = screen.getByRole("dialog", { name: "Change plan" });
     const type = await within(dialog).findByLabelText("Plan type");
     expect(type).toHaveValue("higdon_half_intermediate_1");
@@ -10383,9 +10431,7 @@ describe("Edit the event", () => {
   /** Open the edit of the event of the active event plan on the Plan page. */
   async function openEdit(clients: Clients = {}): Promise<HTMLElement> {
     renderAt("/plan", { plans: plansWith(RACE_PLANS), ...clients });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Edit event or goal" }),
-    );
+    await planAction("Edit event or goal");
     return screen.getByRole("dialog", { name: "Edit event and goal" });
   }
 
@@ -10575,9 +10621,7 @@ describe("Edit the event", () => {
       expect(screen.queryByRole("region", { name: "New plan" })).toBeNull();
     });
     expect(headerGoal()).toMatch(/^1:42:00/);
-    expect(
-      screen.getByRole("button", { name: "Edit event or goal" }),
-    ).toBeEnabled();
+    expect(planActions()).toContain("Edit event or goal");
     cleanup();
     renderAt("/", { plans });
     await screen.findByRole("heading", { level: 1, name: "Spring Half" });
