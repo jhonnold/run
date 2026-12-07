@@ -46,13 +46,14 @@ from run_app.models import (
     PlanKind,
     Plans,
     PlanState,
+    PlanType,
     RebuildOutcome,
     RunType,
     SessionState,
     TuneUpRace,
 )
 from run_app.plan import window_end
-from run_app.plan_types import plan_limits
+from run_app.plan_types import PLAN_TYPES, plan_limits
 
 router = APIRouter()
 
@@ -64,6 +65,40 @@ class EventBody(BaseModel):
     distance_m: float
     run_on: date
     goal_s: float
+
+
+class NewEventBody(EventBody):
+    """A goal event for a new plan, and the plan type that the plan follows, if one."""
+
+    plan_type: PlanType | None = None
+
+
+class PlanTypeBody(BaseModel):
+    """A published plan for the event's distance, and the longest long run that the runner's
+    plan can reach with it. Distances are in meters, and shares are fractions."""
+
+    plan_type: PlanType
+    name: str
+    weeks: int
+    min_weeks: int
+    long_run_max_m: float
+    peak_long_runs: int
+    long_run_share_max: float
+    taper_weeks: int
+    hard_sessions: int
+    start_m: float
+    peak_m: float
+    source: str
+    reachable_long_run_m: float
+
+
+class PlanTypesBody(BaseModel):
+    """The plan types for an event, with the weeks of a plan from next Monday and the runner's
+    baseline weekly volume in meters."""
+
+    weeks: int
+    baseline_weekly_m: float
+    plan_types: list[PlanTypeBody]
 
 
 MAX_TUNE_UPS = 20
@@ -228,6 +263,9 @@ class PlanBody(BaseModel):
     detail_through: int
     """The last week with full sessions: of its stored detail window, or every week of a recovery
     block."""
+    plan_type: PlanType | None = None
+    plan_type_name: str | None = None
+    """The name of the plan type, for example "Hal Higdon Intermediate 1"."""
 
 
 class PlansBody(BaseModel):
@@ -394,6 +432,8 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
         state=plan.state,
         event=None if plan.event is None else _event_body(plan.event),
         weekly_target_m=plan.weekly_target_m,
+        plan_type=plan.plan_type,
+        plan_type_name=None if plan.plan_type is None else PLAN_TYPES[plan.plan_type].name,
         starts_on=plan.starts_on,
         baseline_weekly_m=plan.baseline_weekly_m,
         weeks=[
@@ -505,11 +545,13 @@ def _http_errors() -> Generator[None]:
 
 @router.post("/plan-builds", status_code=status.HTTP_202_ACCEPTED)
 def post_plan_build(
-    body: EventBody, manager: PlanManagerDep, tasks: BackgroundTasks
+    body: NewEventBody, manager: PlanManagerDep, tasks: BackgroundTasks
 ) -> PlanBuildBody:
     """Start a plan build for the event. It runs in the background; poll the latest build."""
     with _http_errors():
-        build = manager.start(Event(body.name, body.distance_m, body.run_on, body.goal_s))
+        build = manager.start(
+            Event(body.name, body.distance_m, body.run_on, body.goal_s), body.plan_type
+        )
     tasks.add_task(manager.run, build.id)
     return _build_body(build)
 
@@ -641,6 +683,36 @@ def reject_plan(plan_id: int, manager: PlanManagerDep) -> PlansBody:
         manager.reject(plan_id)
         plans = manager.plans()
     return plans_body(plans)
+
+
+@router.get("/plan-types")
+def get_plan_types(distance_m: float, run_on: date, manager: PlanManagerDep) -> PlanTypesBody:
+    """The plan types for an event of the distance on the date."""
+    with _http_errors():
+        options = manager.plan_types(distance_m, run_on)
+    bodies: list[PlanTypeBody] = []
+    for option in options.options:
+        spec = PLAN_TYPES[option.plan_type]
+        bodies.append(
+            PlanTypeBody(
+                plan_type=option.plan_type,
+                name=spec.name,
+                weeks=spec.weeks,
+                min_weeks=spec.min_weeks,
+                long_run_max_m=spec.long_run_max_m,
+                peak_long_runs=spec.peak_long_runs,
+                long_run_share_max=spec.long_run_share_max,
+                taper_weeks=spec.taper_weeks,
+                hard_sessions=spec.hard_sessions,
+                start_m=spec.start_m,
+                peak_m=spec.peak_m,
+                source=spec.source,
+                reachable_long_run_m=option.reachable_long_run_m,
+            )
+        )
+    return PlanTypesBody(
+        weeks=options.weeks, baseline_weekly_m=options.baseline_weekly_m, plan_types=bodies
+    )
 
 
 @router.get("/guardrails")

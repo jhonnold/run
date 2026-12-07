@@ -1091,6 +1091,25 @@ class PlanLimits:
 
 
 @dataclass(frozen=True)
+class PlanTypeOption:
+    """A plan type for an event, and the longest long run that the runner's plan can reach with
+    it, in meters."""
+
+    plan_type: PlanType
+    reachable_long_run_m: float
+
+
+@dataclass(frozen=True)
+class PlanTypeOptions:
+    """The plan types for an event's distance, with the weeks of a plan that starts next Monday
+    and the runner's baseline weekly volume in meters."""
+
+    weeks: int
+    baseline_weekly_m: float
+    options: tuple[PlanTypeOption, ...]
+
+
+@dataclass(frozen=True)
 class GuardrailContext:
     """What the guardrails check a plan against, besides the plan.
 
