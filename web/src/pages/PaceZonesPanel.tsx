@@ -63,12 +63,45 @@ export function PaceZonesPanel({
 
   return (
     <section className="card zones" aria-label="Pace zones">
-      <div className="zones__head">
-        <span className="label">Pace zones</span>
+      <details className="fold">
+        <summary className="zones__head">
+          <span className="label">Pace zones</span>
+          {state.kind === "ready" && state.zones !== null && (
+            <span className="muted zones__source">
+              Calculated from {state.zones.result.name} ·{" "}
+              {formatDate(state.zones.result.runOn)} ·{" "}
+              {formatDuration(state.zones.result.durationS)}
+            </span>
+          )}
+        </summary>
+        {state.kind === "loading" && <p className="muted">Loading…</p>}
+        {state.kind === "error" && <p role="alert">{state.message}</p>}
+        {state.kind === "ready" && state.zones === null && (
+          <p className="muted">
+            Log a race or time trial to calculate your pace zones.
+          </p>
+        )}
+        {state.kind === "ready" && state.zones !== null && (
+          <>
+            <ul className="zones__list">
+              {state.zones.zones.map((zone) => (
+                <li key={zone.name} className="zone">
+                  <ZoneCode name={zone.name} />
+                  <span className="zone__name">
+                    {ZONE_LABELS[zone.name][1]}
+                  </span>
+                  <span className="zone__range">
+                    {formatZone(zone, units.distance)} /{units.distance}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         {state.kind === "ready" && (
           <button
             type="button"
-            className="link-button"
+            className="link-button fold__action"
             onClick={() => {
               setLogging(true);
             }}
@@ -76,34 +109,7 @@ export function PaceZonesPanel({
             Log a race or time trial
           </button>
         )}
-      </div>
-      {state.kind === "loading" && <p className="muted">Loading…</p>}
-      {state.kind === "error" && <p role="alert">{state.message}</p>}
-      {state.kind === "ready" && state.zones === null && (
-        <p className="muted">
-          Log a race or time trial to calculate your pace zones.
-        </p>
-      )}
-      {state.kind === "ready" && state.zones !== null && (
-        <>
-          <p className="muted zones__source">
-            Calculated from {state.zones.result.name} ·{" "}
-            {formatDate(state.zones.result.runOn)} ·{" "}
-            {formatDuration(state.zones.result.durationS)}
-          </p>
-          <ul className="zones__list">
-            {state.zones.zones.map((zone) => (
-              <li key={zone.name} className="zone">
-                <ZoneCode name={zone.name} />
-                <span className="zone__name">{ZONE_LABELS[zone.name][1]}</span>
-                <span className="zone__range">
-                  {formatZone(zone, units.distance)} /{units.distance}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      </details>
       {logging && state.kind === "ready" && (
         <LogResultDialog
           client={client}

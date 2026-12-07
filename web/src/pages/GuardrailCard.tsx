@@ -167,24 +167,35 @@ export function GuardrailCard({
 
   return (
     <section className="card zones" aria-label="Guardrails">
-      <span className="label">Guardrails</span>
-      {state.kind === "loading" && <p className="muted">Loading…</p>}
-      {state.kind === "error" && (
-        <p className="form-error" role="alert">
-          {state.message}
-        </p>
-      )}
-      {state.kind === "ready" && (
-        <ul className="zones__list">
-          {rows(state.limits, plan, units.distance).map(([name, value]) => (
-            <li key={name} className="zone guardrail">
-              <Icon path="M5 12l5 5 9-10" size={16} />
-              <span className="zone__name">{name}</span>
-              <span className="muted">{value}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <details className="fold">
+        <summary className="zones__head">
+          <span className="label">Guardrails</span>
+          {state.kind === "ready" && (
+            <span className="muted">
+              {rows(state.limits, plan, units.distance).length} passing
+            </span>
+          )}
+        </summary>
+        {state.kind === "loading" && <p className="muted">Loading…</p>}
+        {state.kind === "error" && (
+          <p className="form-error" role="alert">
+            {state.message}
+          </p>
+        )}
+        {state.kind === "ready" && (
+          <ul className="zones__list">
+            {rows(state.limits, plan, units.distance).map(([name, value]) => (
+              <li key={name} className="zone guardrail">
+                <Icon path="M5 12l5 5 9-10" size={16} />
+                <span>
+                  <span className="zone__name">{name}</span>
+                  <span className="muted guardrail__rule">{value}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
     </section>
   );
 }
