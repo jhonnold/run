@@ -148,6 +148,10 @@ interface DetailWindowProps {
   today?: string;
   /** The ids of the sessions that a waiting proposal holds: they do not move. */
   held?: ReadonlySet<number>;
+  /** Show only this many weeks, from the week of today on. */
+  limit?: number;
+  /** The first day of an open sickness: the sessions from it on are dimmed. */
+  sickFrom?: string | null;
 }
 
 const NO_IDS: ReadonlySet<number> = new Set();
@@ -176,6 +180,8 @@ export function DetailWindow({
   onMove,
   today = "",
   held = NO_IDS,
+  limit,
+  sickFrom = null,
 }: DetailWindowProps): ReactElement {
   const [moved, setMoved] = useState<string | null>(null);
   // The session that the runner drags, and why a move did not apply.
@@ -267,7 +273,7 @@ export function DetailWindow({
         move: null,
       })),
   ];
-  const weeks = plan.weeks
+  const full = plan.weeks
     .map((week) => ({ week, days: weekDays(week.startsOn) }))
     .filter(({ days }) =>
       [
@@ -276,6 +282,10 @@ export function DetailWindow({
         ...plan.mobility,
       ].some((s) => days.includes(s.on)),
     );
+  const weeks =
+    limit === undefined
+      ? full
+      : full.filter(({ days }) => (days.at(-1) ?? "") >= today).slice(0, limit);
 
   return (
     <section className="card detail" aria-label="Detail window">
@@ -285,7 +295,9 @@ export function DetailWindow({
             ? `${String(plan.weeks.length)} weeks · all full sessions`
             : plan.kind === "recovery"
               ? "Recovery block · easy weeks"
-              : "Detail window · full sessions"}
+              : limit === undefined
+                ? "Detail window · full sessions"
+                : `Detail window · ${String(limit)} weeks of full sessions`}
         </span>
         <span className="muted detail-hint">
           {onMove === undefined
@@ -346,7 +358,7 @@ export function DetailWindow({
                         <button
                           key={`${row.key.kind}-${String(row.key.id)}`}
                           type="button"
-                          className="session"
+                          className={`session${sickFrom !== null && day >= sickFrom ? " session--sick" : ""}`}
                           aria-label={`${row.name} ${formatShortDate(day)}`}
                           onClick={() => {
                             onOpen(row.key);

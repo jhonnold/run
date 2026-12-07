@@ -2630,6 +2630,55 @@ describe("Plan", () => {
     );
   });
 
+  it("shows the next session in a Next up card that opens its details, beside 2 weeks of full sessions", async () => {
+    const active: Plan = {
+      ...PLAN,
+      state: "active",
+      approvedAt: "2026-11-29T17:00:00",
+      sessions: [...PLAN.sessions, run("2026-12-16", "easy", 5, "easy")],
+      detailThrough: 3,
+    };
+    renderAt("/plan", {
+      paceZones: paceZonesWith(ZONES_10K),
+      plans: plansWith({ active, pending: null }),
+    });
+
+    const next = await screen.findByRole("button", { name: /^Next up/ });
+    await waitFor(() => {
+      expect(next).toHaveTextContent(
+        "Next up · Tue 12/15.0 miEasy runPace zone E · 8:23–10:02 /miabout 46 minThen Tue · Lift B 10 min",
+      );
+    });
+    const detail = screen.getByRole("region", { name: "Detail window" });
+    expect(detail).toHaveTextContent(
+      "Detail window · 2 weeks of full sessions",
+    );
+    expect(
+      within(detail)
+        .getAllByRole("region")
+        .map((week) => week.getAttribute("aria-label")),
+    ).toEqual(["Week 1", "Week 2"]);
+    fireEvent.click(next);
+    expect(
+      screen.getByRole("dialog", { name: "Easy run" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides Next up while sick, and dims the sessions from the first sick day on", async () => {
+    renderAt("/plan", { plans: plansWith(PLAN_PLANS), sick: sickWith(SICK) });
+
+    expect(
+      await screen.findByRole("region", { name: "Sick entry" }),
+    ).toBeInTheDocument();
+    const easy = await screen.findByRole("button", {
+      name: "Easy run Tue 12/1",
+    });
+    await waitFor(() => {
+      expect(easy).toHaveClass("session--sick");
+    });
+    expect(screen.queryByRole("button", { name: /^Next up/ })).toBeNull();
+  });
+
   it("shows each tune-up race in the skeleton, the detail window and its card, with no pace", async () => {
     renderAt("/plan", {
       paceZones: paceZonesWith(ZONES_10K),
