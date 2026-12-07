@@ -31,16 +31,16 @@
   ],
   "lifts": [
     {"week": 1, "weekday": "monday", "description": "Legs + core", "exercises": [
-        {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25},
-        {"exercise": "romanian_deadlift", "sets": 3, "reps": 8, "load": 25},
-        {"exercise": "dead_bug", "sets": 2, "reps": 10, "load": 0},
-        {"exercise": "push_up", "sets": 2, "reps": 10, "load": 0}
+        {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25, "rest_s": 60},
+        {"exercise": "romanian_deadlift", "sets": 3, "reps": 8, "load": 25, "rest_s": 60},
+        {"exercise": "dead_bug", "sets": 2, "reps": 10, "load": 0, "rest_s": 60},
+        {"exercise": "push_up", "sets": 2, "reps": 10, "load": 0, "rest_s": 60}
     ]},
     {"week": 1, "weekday": "friday", "description": "Light legs + core", "exercises": [
-        {"exercise": "reverse_lunge", "sets": 3, "reps": 10, "load": 0},
-        {"exercise": "single_leg_calf_raise", "sets": 3, "reps": 12, "load": 0},
-        {"exercise": "side_plank", "sets": 2, "reps": 30, "load": 0},
-        {"exercise": "dumbbell_row", "sets": 2, "reps": 10, "load": 20}
+        {"exercise": "reverse_lunge", "sets": 3, "reps": 10, "load": 0, "rest_s": 60},
+        {"exercise": "single_leg_calf_raise", "sets": 3, "reps": 12, "load": 0, "rest_s": 60},
+        {"exercise": "side_plank", "sets": 2, "reps": 30, "load": 0, "rest_s": 60},
+        {"exercise": "dumbbell_row", "sets": 2, "reps": 10, "load": 20, "rest_s": 60}
     ]}
   ]
 }

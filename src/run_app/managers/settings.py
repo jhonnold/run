@@ -10,6 +10,7 @@ from run_app.models import (
     ExerciseKey,
     HomeGym,
     RecoveryLength,
+    RestTimers,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -76,6 +77,14 @@ class SettingsStore(Protocol):
 
     def save_recovery_length(self, length: RecoveryLength) -> None:
         """Save the recovery block length in place of the earlier one."""
+        ...
+
+    def load_rest_timers(self) -> RestTimers | None:
+        """Return the saved rest timers, or None before the first save."""
+        ...
+
+    def save_rest_timers(self, timers: RestTimers) -> None:
+        """Save the rest timers in place of the earlier ones."""
         ...
 
 
@@ -197,3 +206,12 @@ class SettingsManager:
     def save_recovery_length(self, length: RecoveryLength) -> RecoveryLength:
         self._store.save_recovery_length(length)
         return length
+
+    def rest_timers(self) -> RestTimers:
+        """The rest timer between sets of each exercise group. 60 seconds before the first save."""
+        return self._store.load_rest_timers() or RestTimers()
+
+    def save_rest_timers(self, timers: RestTimers) -> RestTimers:
+        """Lifting sessions planned from now on start from these. Planned ones keep theirs."""
+        self._store.save_rest_timers(timers)
+        return timers

@@ -42,6 +42,7 @@ from run_app.managers.hevy import (
     HevyManager,
 )
 from run_app.models import (
+    DEFAULT_REST_S,
     BuildState,
     EquipmentProfile,
     ExerciseKey,
@@ -262,7 +263,12 @@ def _at_the_gym(one: LiftingSession) -> LiftingSession:
     )
 
 
-@pytest.mark.parametrize("change", [_heavier, _at_the_gym])
+def _longer_rest_timer(one: LiftingSession) -> LiftingSession:
+    first = one.exercises[0]
+    return replace(one, exercises=(replace(first, rest_s=first.rest_s + 30), *one.exercises[1:]))
+
+
+@pytest.mark.parametrize("change", [_heavier, _at_the_gym, _longer_rest_timer])
 def test_a_changed_lift_updates_its_routine_and_makes_no_second_one(
     migrated_engine: Engine,
     store: SqlHevyStore,
@@ -280,6 +286,30 @@ def test_a_changed_lift_updates_its_routine_and_makes_no_second_one(
 
     assert [(name, args[1]) for name, args in _sends(hevy)] == [("update_routine", "r2")]
     assert store.routines()[FUTURE[1]].sent_at == clock.moment
+
+
+def test_a_routine_sent_before_rest_timers_is_sent_again_with_them(
+    migrated_engine: Engine, store: SqlHevyStore, hevy: FakeHevyClient
+) -> None:
+    approved(migrated_engine)
+    clock = FakeClock()
+    manager_with(migrated_engine, hevy, clock).send()
+    hevy.calls.clear()
+    for record in store.routines().values():
+        assert record.draft is not None
+        exercises = tuple(replace(e, rest_s=None) for e in record.draft.exercises)
+        store.save_routine(replace(record, draft=replace(record.draft, exercises=exercises)))
+    clock.advance(1)
+
+    manager_with(migrated_engine, hevy, clock).send()
+
+    updates = _calls(hevy, "update_routine")
+    assert sorted(str(args[1]) for args in updates) == ["r1", "r2", "r3"]
+    drafts = [args[2] for args in updates]
+    assert all(
+        isinstance(d, RoutineDraft) and {e.rest_s for e in d.exercises} == {DEFAULT_REST_S}
+        for d in drafts
+    )
 
 
 def test_a_new_plan_with_the_same_lifts_sends_only_the_changed_one(

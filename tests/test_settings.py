@@ -17,6 +17,7 @@ from run_app.models import (
     GearKey,
     HomeGym,
     RecoveryLength,
+    RestTimers,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -116,6 +117,15 @@ def test_the_store_keeps_the_last_recovery_length(migrated_engine: Engine) -> No
     assert store.load_recovery_length() is RecoveryLength.TWO_WEEKS
 
 
+def test_the_store_keeps_the_last_rest_timers(migrated_engine: Engine) -> None:
+    store = SqlSettingsStore(migrated_engine)
+    assert store.load_rest_timers() is None
+    store.save_rest_timers(RestTimers(legs_s=120))
+    store.save_rest_timers(RestTimers(legs_s=90, core_s=45, upper_s=75))
+
+    assert store.load_rest_timers() == RestTimers(legs_s=90, core_s=45, upper_s=75)
+
+
 def test_the_defaults_apply_before_the_first_save() -> None:
     manager = SettingsManager(FakeSettingsStore())
 
@@ -123,6 +133,7 @@ def test_the_defaults_apply_before_the_first_save() -> None:
     assert manager.weekly_template() == DEFAULT_WEEKLY_TEMPLATE
     assert manager.home_gym() == HomeGym(gear=frozenset())
     assert manager.recovery_length() is RecoveryLength.BY_DISTANCE
+    assert manager.rest_timers() == RestTimers(legs_s=60, core_s=60, upper_s=60)
     choices = manager.exercise_list()
     assert choices
     assert all(choice.approved and choice.exercise.needs == () for choice in choices)
@@ -232,6 +243,22 @@ def test_the_api_gives_the_defaults_before_the_first_save(client: TestClient) ->
         "long_run_max_m": None,
     }
     assert client.get("/api/settings/recovery-length").json() == {"length": "by_distance"}
+    assert client.get("/api/settings/rest-timers").json() == {
+        "legs_s": 60,
+        "core_s": 60,
+        "upper_s": 60,
+    }
+
+
+def test_the_api_saves_the_rest_timers_and_rejects_one_out_of_range(client: TestClient) -> None:
+    timers = {"legs_s": 90, "core_s": 0, "upper_s": 300}
+    saved = client.put("/api/settings/rest-timers", json=timers)
+    too_long = client.put("/api/settings/rest-timers", json={**timers, "legs_s": 301})
+    negative = client.put("/api/settings/rest-timers", json={**timers, "core_s": -1})
+
+    assert saved.json() == timers
+    assert (too_long.status_code, negative.status_code) == (422, 422)
+    assert client.get("/api/settings/rest-timers").json() == timers
 
 
 def test_the_api_saves_the_recovery_length_and_rejects_an_unknown_one(client: TestClient) -> None:

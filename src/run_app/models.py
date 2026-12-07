@@ -816,6 +816,13 @@ class RunSession:
     """The pace zone of the run before a niggle capped it, with `uncapped_m`."""
 
 
+DEFAULT_REST_S = 60
+"""The rest timer between sets of an exercise, in seconds, until the runner sets another."""
+
+MAX_REST_S = 300
+"""The longest rest timer between sets, in seconds."""
+
+
 @dataclass(frozen=True)
 class LiftExercise:
     """One exercise of a lifting session. The load in kilograms is per dumbbell, kettlebell or bar.
@@ -827,6 +834,25 @@ class LiftExercise:
     sets: int
     reps: int
     load_kg: float
+    rest_s: int = DEFAULT_REST_S
+    """The rest timer between sets, in seconds."""
+
+
+@dataclass(frozen=True)
+class RestTimers:
+    """The runner's rest timer between sets for each exercise group, in seconds. Claude starts
+    from them when it plans the rest timer of each exercise."""
+
+    legs_s: int = DEFAULT_REST_S
+    core_s: int = DEFAULT_REST_S
+    upper_s: int = DEFAULT_REST_S
+
+    def for_group(self, group: ExerciseGroup) -> int:
+        return {
+            ExerciseGroup.LEGS: self.legs_s,
+            ExerciseGroup.CORE: self.core_s,
+            ExerciseGroup.UPPER: self.upper_s,
+        }[group]
 
 
 class EquipmentProfile(StrEnum):
@@ -1179,6 +1205,7 @@ class ProposalRequest:
     limits: PlanLimits = PlanLimits()
     plan_type: PlanType | None = None
     """The published plan to follow. `limits` holds its limits."""
+    rest_timers: RestTimers = RestTimers()
 
 
 @dataclass(frozen=True)
@@ -1199,6 +1226,7 @@ class LiftRequest:
     heavy_legs: bool
     max_session_min: int
     weight: WeightUnit
+    rest_timers: RestTimers = RestTimers()
     previous: LiftingSession | None = None
     failures: tuple[GuardrailFailure, ...] = ()
 

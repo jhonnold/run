@@ -185,7 +185,13 @@ class GeneratedProposer:
                 raise InvalidProposalError(msg)
             pick = pool[-1]
             picked.append(
-                LiftExercise(pick.key, old.sets, TIMED_S if pick.timed else REPS, old.load_kg)
+                LiftExercise(
+                    pick.key,
+                    old.sets,
+                    TIMED_S if pick.timed else REPS,
+                    old.load_kg,
+                    request.rest_timers.for_group(group),
+                )
             )
         return replace(request.session, exercises=tuple(picked), profile=request.profile)
 
@@ -669,6 +675,7 @@ def _lifts(
                 sets(e),
                 TIMED_S if e.timed else REPS,
                 FAKE_LOAD_LB * KG_PER_LB if e.needs else 0,
+                request.rest_timers.for_group(e.group),
             )
             for e in picks
         )

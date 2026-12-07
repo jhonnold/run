@@ -55,6 +55,7 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
     RebuildOutcome,
+    RestTimers,
     RunSession,
     TargetChange,
     TemplateChange,
@@ -203,6 +204,8 @@ class SettingsSource(Protocol):
     def weekly_template(self) -> WeeklyTemplate: ...
 
     def home_gym(self) -> HomeGym: ...
+
+    def rest_timers(self) -> RestTimers: ...
 
     def exercise_list(self) -> list[ExerciseChoice]:
         """The exercises that the home gym gear allows, each with whether it is approved."""
@@ -976,7 +979,8 @@ def runner_request(  # noqa: PLR0913, PLR0917 - the plan's values and the runner
     zones: PaceZones,
     baseline: BaselineValues,
 ) -> ProposalRequest:
-    """The request with the runner's units, weekly template, exercise list and gear."""
+    """The request with the runner's units, weekly template, exercise list, gear and rest
+    timers."""
     units = settings.units()
     return ProposalRequest(
         event,
@@ -989,6 +993,7 @@ def runner_request(  # noqa: PLR0913, PLR0917 - the plan's values and the runner
         weight=units.weight,
         exercises=home_exercises(settings),
         gear=gear_names(settings.home_gym()),
+        rest_timers=settings.rest_timers(),
     )
 
 

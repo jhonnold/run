@@ -13,6 +13,7 @@ from run_app.lifting import GEAR_NAMES
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.settings import SettingsManager
 from run_app.models import (
+    MAX_REST_S,
     Baseline,
     BaselineCorrections,
     DistanceUnit,
@@ -22,6 +23,7 @@ from run_app.models import (
     GearKey,
     HomeGym,
     RecoveryLength,
+    RestTimers,
     Units,
     Weekday,
     WeeklyTemplate,
@@ -357,5 +359,34 @@ def get_recovery_length(manager: Manager) -> RecoveryLengthBody:
 def put_recovery_length(body: RecoveryLengthBody, manager: Manager) -> RecoveryLengthBody:
     try:
         return RecoveryLengthBody(length=manager.save_recovery_length(body.length))
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+class RestTimersBody(BaseModel):
+    """The rest timer between sets of each exercise group, in seconds."""
+
+    legs_s: int = Field(ge=0, le=MAX_REST_S)
+    core_s: int = Field(ge=0, le=MAX_REST_S)
+    upper_s: int = Field(ge=0, le=MAX_REST_S)
+
+
+def _rest_timers_body(timers: RestTimers) -> RestTimersBody:
+    return RestTimersBody(legs_s=timers.legs_s, core_s=timers.core_s, upper_s=timers.upper_s)
+
+
+@router.get("/settings/rest-timers")
+def get_rest_timers(manager: Manager) -> RestTimersBody:
+    try:
+        return _rest_timers_body(manager.rest_timers())
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+@router.put("/settings/rest-timers")
+def put_rest_timers(body: RestTimersBody, manager: Manager) -> RestTimersBody:
+    timers = RestTimers(legs_s=body.legs_s, core_s=body.core_s, upper_s=body.upper_s)
+    try:
+        return _rest_timers_body(manager.save_rest_timers(timers))
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error

@@ -89,6 +89,7 @@ from run_app.models import (
     ProposalRequest,
     Recording,
     RecoveryLength,
+    RestTimers,
     Result,
     ReviewLap,
     RunSession,
@@ -148,6 +149,7 @@ class FakeSettingsStore:
         self.baseline: BaselineCorrections | None = None
         self.maintenance_target: float | None = None
         self.recovery_length: RecoveryLength | None = None
+        self.rest_timers: RestTimers | None = None
 
     def load_units(self) -> Units | None:
         return self.units
@@ -190,6 +192,12 @@ class FakeSettingsStore:
 
     def save_recovery_length(self, length: RecoveryLength) -> None:
         self.recovery_length = length
+
+    def load_rest_timers(self) -> RestTimers | None:
+        return self.rest_timers
+
+    def save_rest_timers(self, timers: RestTimers) -> None:
+        self.rest_timers = timers
 
 
 class FakeActivitySource:

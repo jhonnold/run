@@ -107,8 +107,12 @@ class RoutineSet:
 
 @dataclass(frozen=True)
 class RoutineExercise:
+    """`rest_s` is the rest timer between sets. A draft stored before rest timers has None, so it
+    differs from the session's draft and the routine is sent again."""
+
     template_id: str
     sets: tuple[RoutineSet, ...]
+    rest_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -356,5 +360,5 @@ def routine_draft(
             duration_s=planned.reps if timed else None,
             weight_kg=set_weight_kg(planned.load_kg),
         )
-        exercises.append(RoutineExercise(template.id, (one,) * planned.sets))
+        exercises.append(RoutineExercise(template.id, (one,) * planned.sets, planned.rest_s))
     return RoutineDraft(routine_title(lift, slot), ROUTINE_NOTE, folder_id, tuple(exercises))

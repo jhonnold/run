@@ -31,8 +31,8 @@ DRAFT = RoutineDraft(
     "Planned by run.",
     7,
     (
-        RoutineExercise("D04AC939", (RoutineSet(8, None, 22.68),) * 3),
-        RoutineExercise("123", (RoutineSet(None, 30, None),) * 2),
+        RoutineExercise("D04AC939", (RoutineSet(8, None, 22.68),) * 3, 90),
+        RoutineExercise("123", (RoutineSet(None, 30, None),) * 2, 45),
     ),
 )
 SENT = RoutineRecord(TUESDAY, "r1", DRAFT.title, RoutineState.SENT, DRAFT, sent_at=NOW)
@@ -125,6 +125,23 @@ def test_saving_a_routine_twice_keeps_one_row_and_its_draft(migrated_engine: Eng
     assert store.routines()[TUESDAY].draft == DRAFT
     with migrated_engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM hevy_routine")).scalar_one() == 1
+
+
+def test_a_draft_stored_before_rest_timers_reads_with_none(migrated_engine: Engine) -> None:
+    store = _connected(migrated_engine)
+    store.save_routine(SENT)
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE hevy_routine SET draft = "
+                "json_remove(draft, '$.exercises[0].rest_s', '$.exercises[1].rest_s')"
+            )
+        )
+
+    draft = store.routines()[TUESDAY].draft
+
+    assert draft is not None
+    assert [e.rest_s for e in draft.exercises] == [None, None]
 
 
 def test_a_stored_draft_that_no_longer_reads_is_a_database_error(migrated_engine: Engine) -> None:

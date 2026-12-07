@@ -4,7 +4,8 @@ The shapes come from Hevy's OpenAPI document (https://developers.hevy.com/openap
 2026-12-04. No response has been recorded yet. ASSUMED, until checked with a real key:
 - a wrong key gets a 4xx other than 429 (the document lists no 401);
 - the integer id that a template create returns is the template's id, as a string;
-- the routine create returns the routine, or a list that holds it.
+- the routine create returns the routine, or a list that holds it;
+- the routine update keeps the `rest_seconds` of each exercise, as the create does.
 
 The workout events are ASSUMED too. Every Hevy name of a workout is an alias in the private
 models `_Workout`, `_Exercise` and `_Set` below, so a wrong name is fixed in one place:
@@ -219,12 +220,13 @@ def parse_workout(body: str) -> HevyWorkout:
 
 def _body(draft: RoutineDraft) -> dict[str, object]:
     """The routine as Hevy's POST and PUT take it. Every set is a normal set. A set has no
-    `rep_range`: Hevy's PUT refuses a null one."""
+    `rep_range`: Hevy's PUT refuses a null one. `rest_seconds` is the rest timer between the sets
+    of an exercise."""
     exercises = [
         {
             "exercise_template_id": exercise.template_id,
             "superset_id": None,
-            "rest_seconds": None,
+            "rest_seconds": exercise.rest_s,
             "notes": None,
             "sets": [
                 {

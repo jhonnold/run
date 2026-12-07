@@ -46,8 +46,8 @@ DRAFT = RoutineDraft(
     "Planned by run.",
     42,
     (
-        RoutineExercise("3BC06AD3", (RoutineSet(8, None, 22.68),)),
-        RoutineExercise("99", (RoutineSet(None, 30, None),)),
+        RoutineExercise("3BC06AD3", (RoutineSet(8, None, 22.68),), 90),
+        RoutineExercise("99", (RoutineSet(None, 30, None),), 45),
     ),
 )
 
@@ -242,11 +242,11 @@ def test_a_routine_is_sent_in_the_documented_shape() -> None:
             "custom_metric": None,
         }
 
-    def an_exercise(template_id: str, one: dict[str, object]) -> dict[str, object]:
+    def an_exercise(template_id: str, one: dict[str, object], rest: int) -> dict[str, object]:
         return {
             "exercise_template_id": template_id,
             "superset_id": None,
-            "rest_seconds": None,
+            "rest_seconds": rest,
             "notes": None,
             "sets": [one],
         }
@@ -257,8 +257,8 @@ def test_a_routine_is_sent_in_the_documented_shape() -> None:
             "folder_id": 42,
             "notes": "Planned by run.",
             "exercises": [
-                an_exercise("3BC06AD3", a_set(22.68, 8, None)),
-                an_exercise("99", a_set(None, None, 30)),
+                an_exercise("3BC06AD3", a_set(22.68, 8, None), 90),
+                an_exercise("99", a_set(None, None, 30), 45),
             ],
         }
     }

@@ -220,11 +220,13 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - A switch of one lifting session to another profile rebuilds its exercises with one small Claude call, at most 2 tries. The guardrails check it before it replaces them, and it needs no approval.
 - Lifting load decreases in the peak and taper weeks of an event plan.
 - Code decides heavy legs and the length of a lifting session from its exercises.
+- Each exercise of a lifting session has a rest timer between its sets. You set a rest timer for each exercise group in Settings, 60 seconds by default. Claude starts from it and can change it for an exercise. A saved change applies to the lifting sessions that Claude builds after it; the planned ones keep theirs until a replan.
 - In the first build, a Garmin strength activity or a manual mark completes a lifting session. A strength activity on the day of a marked lifting session links to it, so the session counts one time.
 - In version 1.1, the app sends each planned lifting session to Hevy as a routine:
   - The runner enters a Hevy Pro API key in Settings. The app checks it with Hevy and stores it only when Hevy accepts it.
   - About every minute, the app sends each planned lifting session of the active plan, from today on, to Hevy as one routine. It finds a session's routine by its date, so a rebuild or a profile switch updates the same routine. It never makes a second one.
   - The app matches each exercise to a Hevy exercise template by name. When Hevy has none, it makes a custom template.
+  - Each exercise of a routine carries its rest timer, so Hevy times the rest between its sets.
   - Hevy cannot delete a routine. A removed session's routine is renamed "not in the plan" and reused for a later session.
   - The app sends at most 30 new routines and 15 updates in 5 minutes, below Hevy's limits of 40 and 20. A failed send shows its reason and retries after 5 minutes.
   - About every 30 minutes, the app reads the completed Hevy workouts since its last read, with their edits and deletions. Hevy webhooks need a public address, so the app does not use them. A failed read changes nothing and shows its reason in Settings.

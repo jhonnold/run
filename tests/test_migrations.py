@@ -114,8 +114,9 @@ def test_a_plan_stored_before_lifting_sessions_and_profiles_loads(database_path:
     assert plan is not None
     assert plan.weeks == (SkeletonWeek(1, STARTS_ON, Phase.BASE, 41843, 12875, 1, lift_sets=0),)
     assert plan.sessions == (RunSession(day(1, 1), RunType.EASY, 8047, PaceZoneName.EASY, id=1),)
-    # A lift from before the profiles has the home profile and no hand mark.
-    squat = LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 11.34)
+    # A lift from before the profiles has the home profile and no hand mark, and an exercise
+    # from before rest timers has 60 seconds.
+    squat = LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 11.34, rest_s=60)
     assert plan.lifts == (LiftingSession(day(1, 0), (squat,), "Legs", 2),)
     assert plan.lifts[0].profile is EquipmentProfile.HOME
     assert plan.sessions[0].activity is plan.lifts[0].activity is None
@@ -646,6 +647,33 @@ def test_a_downgrade_to_0031_drops_the_plan_types_and_keeps_the_plans(database_p
     assert tuple(counts) == (1, 1)
     for table in ("plan", "plan_build"):
         assert "plan_type" not in {c["name"] for c in inspect(engine).get_columns(table)}
+    engine.dispose()
+
+
+def test_a_downgrade_to_0032_drops_the_rest_timers_and_keeps_the_exercises(
+    database_path: Path,
+) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(engine, "0012", _LIFT_0012)
+    _upgrade(
+        engine,
+        "0033",
+        """
+        UPDATE plan_exercise SET rest_s = 90;
+        INSERT INTO rest_timers VALUES (1, 90, 45, 60);
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0032")
+        exercises = connection.execute(text("SELECT COUNT(*) FROM plan_exercise")).scalar_one()
+
+    assert exercises == 1
+    assert "rest_s" not in {c["name"] for c in inspect(engine).get_columns("plan_exercise")}
+    assert "rest_timers" not in inspect(engine).get_table_names()
     engine.dispose()
 
 

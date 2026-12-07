@@ -58,6 +58,7 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
     RepVerdict,
+    RestTimers,
     RunType,
     SessionCheck,
     SessionEdit,
@@ -97,7 +98,7 @@ LB = WeightUnit.POUNDS
 IN_ZONE, FAST = RepVerdict.IN_ZONE, RepVerdict.FAST
 WEEK = {"week": 1, "phase": "base", "volume": 40, "long_run": 12, "lift_sets": 4}
 SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
-EXERCISE = {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25}
+EXERCISE = {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25, "rest_s": 90}
 LIFT = {"week": 1, "weekday": "monday", "description": "", "exercises": [EXERCISE]}
 
 
@@ -117,6 +118,7 @@ def _request() -> ProposalRequest:
         TEMPLATE,
         exercises=tuple(suggest(GEAR)),
         gear=("Dumbbells", "Kettlebell", "Flat bench", "Sandbag"),
+        rest_timers=RestTimers(legs_s=90, core_s=45, upper_s=60),
     )
 
 
@@ -183,19 +185,19 @@ def test_kilometers_turn_into_meters() -> None:
 
     assert (proposal.weeks[0].volume_m, proposal.weeks[0].long_run_m) == (40_000, 12_000)
     assert proposal.weeks[0].lift_sets == 4
-    assert proposal.lifts[0].exercises == (LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25),)
+    assert proposal.lifts[0].exercises == (LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25, 90),)
 
 
 def test_pounds_turn_into_kilograms_and_timed_reps_stay_seconds() -> None:
-    plank = {"exercise": "side_plank", "sets": 2, "reps": 30, "load": 0}
+    plank = {"exercise": "side_plank", "sets": 2, "reps": 30, "load": 0, "rest_s": 45}
     data = {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": [EXERCISE, plank]}]}
 
     [lift] = parse_proposal(data, STARTS_ON, MILES, LB).lifts
 
     assert lift.on == STARTS_ON
     assert lift.exercises == (
-        LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25 * LB_KG),
-        LiftExercise(ExerciseKey.SIDE_PLANK, 2, 30, 0),
+        LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25 * LB_KG, 90),
+        LiftExercise(ExerciseKey.SIDE_PLANK, 2, 30, 0, 45),
     )
 
 
@@ -218,6 +220,11 @@ def test_pounds_turn_into_kilograms_and_timed_reps_stay_seconds() -> None:
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "minutes": 40}]},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": [{**EXERCISE, "sets": 0}]}]},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": [{**EXERCISE, "load": -5}]}]},
+        {
+            "weeks": [],
+            "sessions": [],
+            "lifts": [{**LIFT, "exercises": [{**EXERCISE, "rest_s": -1}]}],
+        },
         {
             "weeks": [],
             "sessions": [],
@@ -304,6 +311,7 @@ def test_the_system_prompt_quotes_the_guardrail_values() -> None:
         assert value in prompt
     assert "at most 75% of the lowest build week" in prompt
     assert "week 1 is at least 75% of the baseline weekly volume" in prompt
+    assert "rest_s is the rest timer between sets in seconds" in prompt
     assert "Start volume" not in maintenance_system_prompt()
     assert "6 or more sets of legs exercises under load" in prompt
     assert "2.5 min a set" in prompt
@@ -334,6 +342,7 @@ def test_the_user_prompt_holds_the_event_baseline_template_and_long_run_limits()
     assert "side_plank: Side plank (core, timed)" in prompt
     assert "back_squat" not in prompt
     assert "Home gym gear: Dumbbells, Kettlebell, Flat bench, Sandbag." in prompt
+    assert "Rest timers between sets: legs 90 s, core 45 s, upper 60 s." in prompt
     assert "Loads are in pounds." in prompt
     assert "previous proposal" not in prompt
     assert "Tune-up races" not in prompt
@@ -406,7 +415,7 @@ def test_a_retry_holds_the_previous_proposal_and_its_failures() -> None:
     prompt = user_prompt(request)
 
     assert '"run_type":"interval"' in prompt
-    assert '"exercise":"goblet_squat","sets":3,"reps":8,"load":25.0' in prompt
+    assert '"exercise":"goblet_squat","sets":3,"reps":8,"load":25.0,"rest_s":60' in prompt
     assert "- long_run_share (week 7): The long run is 36%." in prompt
     assert prompt.endswith("Return a corrected full proposal.")
 
@@ -431,11 +440,12 @@ def _lift_request() -> LiftRequest:
         heavy_legs=False,
         max_session_min=75,
         weight=LB,
+        rest_timers=RestTimers(legs_s=120),
     )
 
 
 def test_a_lift_answer_keeps_the_date_and_gets_the_profile_and_kilograms() -> None:
-    squat = {"exercise": "back_squat", "sets": 4, "reps": 6, "load": 95}
+    squat = {"exercise": "back_squat", "sets": 4, "reps": 6, "load": 95, "rest_s": 120}
     data = {"description": "Gym legs", "exercises": [squat, EXERCISE]}
 
     lift = parse_lift(data, _lift_request())
@@ -443,8 +453,8 @@ def test_a_lift_answer_keeps_the_date_and_gets_the_profile_and_kilograms() -> No
     assert lift == replace(
         _lift_request().session,
         exercises=(
-            LiftExercise(ExerciseKey.BACK_SQUAT, 4, 6, 95 * LB_KG),
-            LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25 * LB_KG),
+            LiftExercise(ExerciseKey.BACK_SQUAT, 4, 6, 95 * LB_KG, 120),
+            LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 25 * LB_KG, 90),
         ),
         description="Gym legs",
         profile=EquipmentProfile.GYM,
@@ -461,6 +471,8 @@ def test_a_lift_answer_keeps_the_date_and_gets_the_profile_and_kilograms() -> No
         {"description": "", "exercises": [EXERCISE], "on": "2026-12-08"},
         {"description": "", "exercises": [EXERCISE], "minutes": 40},
         {"description": "", "exercises": [{**EXERCISE, "load": -5}]},
+        {"description": "", "exercises": [{**EXERCISE, "rest_s": 301}]},
+        {"description": "", "exercises": [{k: v for k, v in EXERCISE.items() if k != "rest_s"}]},
     ],
 )
 def test_a_lift_answer_off_the_schema_is_invalid(data: JsonValue) -> None:
@@ -480,9 +492,11 @@ def test_the_lift_prompts_ask_for_the_sets_and_ban_heavy_legs() -> None:
     assert "It must not be heavy legs: fewer than 6 sets of legs exercises under load." in prompt
     assert "It lasts at most 75 min." in prompt
     assert "for the home gym profile:" in prompt
-    assert '"exercise":"goblet_squat","sets":3,"reps":8,"load":25.0' in prompt
+    assert '"exercise":"goblet_squat","sets":3,"reps":8,"load":25.0,"rest_s":60' in prompt
+    assert "Rest timers between sets: legs 120 s, core 60 s, upper 60 s." in prompt
     assert "failed" not in prompt
     assert "2.5 min a set" in lift_system_prompt()
+    assert "rest_s is the rest timer between sets in seconds" in lift_system_prompt()
     assert "legs and core first, a small amount of upper body" in lift_system_prompt()
 
 
