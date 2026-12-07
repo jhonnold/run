@@ -242,6 +242,7 @@ class LiftManager:
             heavy_legs=_heavy_legs_allowed(plan, lift.on),
             max_session_min=context.template.max_session_min,
             weight=settings.units().weight,
+            rest_timers=settings.rest_timers(),
         )
         failures: tuple[GuardrailFailure, ...] = ()
         for tries in range(1, MAX_LIFT_TRIES + 1):

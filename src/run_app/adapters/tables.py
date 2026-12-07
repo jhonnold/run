@@ -114,6 +114,19 @@ class RecoveryLengthRow(Base):
     length: Mapped[str] = mapped_column(Text)
 
 
+class RestTimersRow(Base):
+    """The runner's rest timer between sets for each exercise group, in seconds. At most one row,
+    with id 1."""
+
+    __tablename__ = "rest_timers"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_rest_timers_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    legs_s: Mapped[int]
+    core_s: Mapped[int]
+    upper_s: Mapped[int]
+
+
 class ActivityRow(Base):
     __tablename__ = "activity"
 
@@ -338,6 +351,7 @@ class PlanExerciseRow(Base):
     sets: Mapped[int]
     reps: Mapped[int]
     load_kg: Mapped[float]
+    rest_s: Mapped[int] = mapped_column(server_default="60")
 
 
 class UnplannedActivityRow(Base):

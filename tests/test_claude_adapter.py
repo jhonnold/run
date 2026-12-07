@@ -183,14 +183,14 @@ def test_a_lift_answer_turns_into_a_lifting_session(tmp_path: Path) -> None:
         max_session_min=75,
         weight=WeightUnit.KILOGRAMS,
     )
-    squat = {"exercise": "back_squat", "sets": 4, "reps": 6, "load": 40}
+    squat = {"exercise": "back_squat", "sets": 4, "reps": 6, "load": 40, "rest_s": 120}
     query = FakeQuery(_result(output={"description": "Gym legs", "exercises": [squat]}))
 
     lift = _proposer(query, tmp_path).propose_lift(request)
 
     assert lift == replace(
         monday,
-        exercises=(LiftExercise(ExerciseKey.BACK_SQUAT, 4, 6, 40),),
+        exercises=(LiftExercise(ExerciseKey.BACK_SQUAT, 4, 6, 40, 120),),
         description="Gym legs",
         profile=EquipmentProfile.GYM,
     )

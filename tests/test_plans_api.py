@@ -412,6 +412,7 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
         "sets": 3,
         "reps": 8,
         "load_kg": pytest.approx(25 * LB_KG),
+        "rest_s": 60,
     }
     assert friday["heavy_legs"] is False
     assert (friday["exercises"][2]["name"], friday["exercises"][2]["timed"]) == ("Side plank", True)

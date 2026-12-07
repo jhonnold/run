@@ -222,9 +222,15 @@ _Avoid:_ manual completion.
 
 The exercises that you approved for lifting sessions. The app suggests exercises that the gear of the home gym profile allows. Each exercise has a group: legs, core or upper.
 
+## Rest timer
+
+The rest between the sets of one exercise of a lifting session, in seconds. In Settings, you set a rest timer for each exercise group: legs, core and upper, 60 seconds until you change it. Claude starts from it for each exercise and can make it shorter or longer. Hevy runs it after each set.
+
+_Avoid:_ rest (a rest day is a day with no session).
+
 ## Routine
 
-A lifting session as Hevy holds it, in the folder RUN: the exercises, sets, repetitions and loads, each exercise matched to a Hevy exercise template. The app sends each planned lifting session from today on as one routine and updates it when the session changes. Hevy cannot delete a routine, so the app renames the routine of a removed session to "not in the plan" and reuses it later.
+A lifting session as Hevy holds it, in the folder RUN: the exercises, sets, repetitions, loads and rest timers, each exercise matched to a Hevy exercise template. The app sends each planned lifting session from today on as one routine and updates it when the session changes. Hevy cannot delete a routine, so the app renames the routine of a removed session to "not in the plan" and reuses it later.
 
 _Avoid:_ workout (a workout is what you did in Hevy).
 

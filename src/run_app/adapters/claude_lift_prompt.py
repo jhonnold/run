@@ -14,7 +14,10 @@ from run_app.adapters.claude_prompt import (
     DESCRIPTION_MAX,
     LIFT_EXERCISES_SCHEMA,
     MAX_EXERCISES,
+    REST_TIMER_RULE,
     LiftExerciseBody,
+    lift_exercise_body,
+    rest_timers_text,
 )
 from run_app.errors import InvalidProposalError
 from run_app.guardrail_limits import HEAVY_LEG_SETS, MINUTES_PER_SET
@@ -58,7 +61,7 @@ def parse_lift(data: object, request: LiftRequest) -> LiftingSession:
     return replace(
         request.session,
         exercises=tuple(
-            LiftExercise(e.exercise, e.sets, e.reps, e.load * kg) for e in body.exercises
+            LiftExercise(e.exercise, e.sets, e.reps, e.load * kg, e.rest_s) for e in body.exercises
         ),
         description=body.description,
         profile=request.profile,
@@ -70,12 +73,7 @@ def _answer(lift: LiftingSession, weight: WeightUnit) -> str:
     kg = kg_per(weight)
     return LiftAnswerBody(
         description=lift.description,
-        exercises=[
-            LiftExerciseBody(
-                exercise=e.exercise, sets=e.sets, reps=e.reps, load=round(e.load_kg / kg, 2)
-            )
-            for e in lift.exercises
-        ],
+        exercises=[lift_exercise_body(e, kg) for e in lift.exercises],
     ).model_dump_json()
 
 
@@ -92,7 +90,7 @@ most a third of the sets). Give exactly the number of working sets that the runn
 repetitions of a timed exercise are seconds. The load is per dumbbell, kettlebell or bar in the \
 runner's weight unit, and 0 for body weight. Do not give minutes or heavy legs: code takes \
 {MINUTES_PER_SET} min a set, and counts a lifting session with {HEAVY_LEG_SETS} or more sets of \
-legs exercises under load as heavy legs."""
+legs exercises under load as heavy legs. {REST_TIMER_RULE}"""
 
 
 def lift_user_prompt(request: LiftRequest) -> str:
@@ -121,6 +119,7 @@ Exercise list: {exercises or "none"}.
 Give exactly {request.sets} working sets.{heavy}
 It lasts at most {request.max_session_min} min.
 Loads are in {unit}.
+{rest_timers_text(request.rest_timers)}
 The session now, for the {PROFILE_NAMES[lift.profile]} profile:
 {_answer(lift, request.weight)}"""
     if request.previous is None and not request.failures:

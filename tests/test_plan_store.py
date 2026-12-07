@@ -78,6 +78,7 @@ from run_app.models import (
     GuardrailFailure,
     HandMark,
     HeartRateCheck,
+    LiftExercise,
     MajorRule,
     Niggle,
     PaceCheck,
@@ -246,7 +247,7 @@ def test_a_saved_lift_replaces_its_exercises_and_keeps_its_place(migrated_engine
     marked = replace(
         friday,
         on=STARTS_ON,
-        exercises=friday.exercises[:0:-1],
+        exercises=tuple(replace(e, rest_s=90) for e in friday.exercises[:0:-1]),
         description="Done",
         state=SessionState.COMPLETED,
         mark=HandMark(38, AT),
@@ -266,6 +267,26 @@ def test_a_saved_lift_replaces_its_exercises_and_keeps_its_place(migrated_engine
     for missing in (replace(saved, id=None), replace(saved, id=plan.sessions[0].id)):
         with pytest.raises(SessionNotFoundError):
             plans.save_lift(missing)
+
+
+def test_a_ruled_out_exercise_stored_before_rest_timers_loads_with_60_seconds(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    squat = LiftExercise(ExerciseKey.GOBLET_SQUAT, 3, 8, 11.34, rest_s=90)
+    monday = replace(design_plan().lifts[0], ruled_out=(squat,))
+    proposal = replace(design_plan(), lifts=(monday, design_plan().lifts[1]))
+    plan = plans.add_pending(_built(builds), proposal, STARTS_ON, BASELINE_M, AT)
+    assert plan.lifts[0].ruled_out == (squat,)
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text("UPDATE plan_session SET ruled_out = json_remove(ruled_out, '$[0].rest_s')")
+        )
+
+    loaded = plans.get(plan.id)
+
+    assert loaded is not None
+    assert loaded.lifts[0].ruled_out == (replace(squat, rest_s=60),)
 
 
 def test_a_build_keeps_its_event_tries_and_failures(migrated_engine: Engine) -> None:

@@ -48,6 +48,7 @@ from run_app.adapters.tables import (
     PlanSessionRow,
     PlanWeekRow,
     RecoveryLengthRow,
+    RestTimersRow,
     ResultRow,
     TuneUpRaceRow,
     UnitsRow,
@@ -81,6 +82,7 @@ from run_app.errors import (
     SessionNotFoundError,
 )
 from run_app.models import (
+    DEFAULT_REST_S,
     Activity,
     ActivityFile,
     ActivityRoute,
@@ -124,6 +126,7 @@ from run_app.models import (
     PlanType,
     Proposal,
     RecoveryLength,
+    RestTimers,
     Result,
     RunSession,
     RunType,
@@ -377,6 +380,25 @@ class SqlSettingsStore:
         try:
             with Session(self._engine) as session, session.begin():
                 session.merge(RecoveryLengthRow(id=1, length=length.value))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def load_rest_timers(self) -> RestTimers | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(RestTimersRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return None if row is None else RestTimers(row.legs_s, row.core_s, row.upper_s)
+
+    def save_rest_timers(self, timers: RestTimers) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(
+                    RestTimersRow(
+                        id=1, legs_s=timers.legs_s, core_s=timers.core_s, upper_s=timers.upper_s
+                    )
+                )
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -1329,6 +1351,7 @@ def _exercise_rows(session_id: int, lift: LiftingSession) -> list[PlanExerciseRo
             sets=exercise.sets,
             reps=exercise.reps,
             load_kg=exercise.load_kg,
+            rest_s=exercise.rest_s,
         )
         for position, exercise in enumerate(lift.exercises)
     ]
@@ -1344,7 +1367,7 @@ def _exercises(session: Session, where: ColumnElement[bool]) -> dict[int, list[L
         query.where(where).order_by(PlanExerciseRow.session_id, PlanExerciseRow.position)
     ):
         exercises.setdefault(e.session_id, []).append(
-            LiftExercise(ExerciseKey(e.exercise), e.sets, e.reps, e.load_kg)
+            LiftExercise(ExerciseKey(e.exercise), e.sets, e.reps, e.load_kg, e.rest_s)
         )
     return exercises
 
@@ -3133,6 +3156,7 @@ def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
                     sets=e.sets,
                     reps=e.reps,
                     load_kg=e.load_kg,
+                    rest_s=e.rest_s,
                 )
                 for e in exercises
             )
@@ -3148,6 +3172,8 @@ class _ExerciseJson(BaseModel):
     sets: int
     reps: int
     load_kg: float
+    rest_s: int = DEFAULT_REST_S
+    """Stored before rest timers: the default."""
 
 
 class _RunJson(BaseModel):
@@ -3209,11 +3235,13 @@ def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
 
 
 def _exercise_json(e: LiftExercise) -> _ExerciseJson:
-    return _ExerciseJson(exercise=e.exercise, sets=e.sets, reps=e.reps, load_kg=e.load_kg)
+    return _ExerciseJson(
+        exercise=e.exercise, sets=e.sets, reps=e.reps, load_kg=e.load_kg, rest_s=e.rest_s
+    )
 
 
 def _exercise(e: _ExerciseJson) -> LiftExercise:
-    return LiftExercise(e.exercise, e.sets, e.reps, e.load_kg)
+    return LiftExercise(e.exercise, e.sets, e.reps, e.load_kg, e.rest_s)
 
 
 def _ruled_out_json(lift: LiftingSession) -> list[dict[str, JsonValue]]:

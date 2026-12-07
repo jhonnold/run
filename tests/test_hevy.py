@@ -36,8 +36,8 @@ TEMPLATES = {key: HevyTemplate(f"T-{key}", HEVY_TITLES[key], custom=False) for k
 
 def _lift(session_id: int, on: date = TUESDAY, description: str = "Lift A") -> LiftingSession:
     exercises = (
-        LiftExercise(_X.GOBLET_SQUAT, 3, 8, 22.6796),
-        LiftExercise(_X.SIDE_PLANK, 2, 30, 0),
+        LiftExercise(_X.GOBLET_SQUAT, 3, 8, 22.6796, 90),
+        LiftExercise(_X.SIDE_PLANK, 2, 30, 0, 45),
         LiftExercise(_X.PUSH_UP, 2, 10, 0),
     )
     return LiftingSession(on, exercises, description, id=session_id)
@@ -88,6 +88,7 @@ def test_the_draft_keeps_the_order_and_writes_one_set_for_each_set() -> None:
     assert squat.sets == (RoutineSet(reps=8, duration_s=None, weight_kg=22.68),) * 3
     assert plank.sets == (RoutineSet(reps=None, duration_s=30, weight_kg=None),) * 2
     assert push_up.sets == (RoutineSet(reps=10, duration_s=None, weight_kg=None),) * 2
+    assert [e.rest_s for e in draft.exercises] == [90, 45, 60]
 
 
 def test_the_weight_is_the_load_per_implement_and_none_for_body_weight() -> None:
@@ -101,12 +102,14 @@ def test_an_exercise_with_no_template_gives_no_draft() -> None:
     assert routine_draft(_lift(1), 0, templates, 42) is None
 
 
-def test_drafts_of_equal_lifts_are_equal_and_a_changed_load_differs() -> None:
+def test_drafts_of_equal_lifts_are_equal_and_a_changed_load_or_rest_timer_differs() -> None:
     lift = _lift(1)
     heavier = replace(lift, exercises=(replace(lift.exercises[0], load_kg=30), *lift.exercises[1:]))
+    longer = replace(lift, exercises=(replace(lift.exercises[0], rest_s=120), *lift.exercises[1:]))
 
     assert routine_draft(lift, 0, TEMPLATES, 42) == routine_draft(_lift(2), 0, TEMPLATES, 42)
     assert routine_draft(heavier, 0, TEMPLATES, 42) != routine_draft(lift, 0, TEMPLATES, 42)
+    assert routine_draft(longer, 0, TEMPLATES, 42) != routine_draft(lift, 0, TEMPLATES, 42)
 
 
 def test_every_exercise_has_a_hevy_title_and_a_valid_custom_template() -> None:

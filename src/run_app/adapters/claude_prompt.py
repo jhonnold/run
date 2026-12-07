@@ -37,6 +37,7 @@ from run_app.guardrail_limits import (
 )
 from run_app.lifting import heavy_legs
 from run_app.models import (
+    MAX_REST_S,
     DistanceUnit,
     Event,
     ExerciseKey,
@@ -46,6 +47,7 @@ from run_app.models import (
     PlanLimits,
     Proposal,
     ProposalRequest,
+    RestTimers,
     RunSession,
     RunType,
     SessionState,
@@ -88,12 +90,13 @@ LIFT_EXERCISES_SCHEMA: dict[str, JsonValue] = {
     "items": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["exercise", "sets", "reps", "load"],
+        "required": ["exercise", "sets", "reps", "load", "rest_s"],
         "properties": {
             "exercise": {"enum": [key.value for key in ExerciseKey]},
             "sets": {"type": "integer", "minimum": 1, "maximum": MAX_SETS},
             "reps": {"type": "integer", "minimum": 1, "maximum": MAX_REPS},
             "load": {"type": "number", "minimum": 0, "maximum": MAX_LOAD},
+            "rest_s": {"type": "integer", "minimum": 0, "maximum": MAX_REST_S},
         },
     },
 }
@@ -226,6 +229,7 @@ class LiftExerciseBody(BaseModel):
     sets: int = Field(ge=1, le=MAX_SETS)
     reps: int = Field(ge=1, le=MAX_REPS)
     load: float = Field(ge=0, le=MAX_LOAD, allow_inf_nan=False)
+    rest_s: int = Field(ge=0, le=MAX_REST_S)
 
 
 class LiftBody(BaseModel):
@@ -372,7 +376,8 @@ def _lifts(
         LiftingSession(
             on=_on(starts_on, lift.week, lift.weekday),
             exercises=tuple(
-                LiftExercise(e.exercise, e.sets, e.reps, e.load * kg) for e in lift.exercises
+                LiftExercise(e.exercise, e.sets, e.reps, e.load * kg, e.rest_s)
+                for e in lift.exercises
             ),
             description=lift.description,
         )
@@ -434,21 +439,38 @@ def _lift_bodies[L: LiftBody](
             week=week_of(starts_on, lift.on),
             weekday=list(Weekday)[lift.on.weekday()],
             description=lift.description,
-            exercises=[
-                LiftExerciseBody(
-                    exercise=e.exercise, sets=e.sets, reps=e.reps, load=round(e.load_kg / kg, 2)
-                )
-                for e in lift.exercises
-            ],
+            exercises=[lift_exercise_body(e, kg) for e in lift.exercises],
         )
         for lift in proposal.lifts
     ]
+
+
+def lift_exercise_body(e: LiftExercise, kg: float) -> LiftExerciseBody:
+    """The exercise as Claude gives it, with the load in the runner's weight unit."""
+    return LiftExerciseBody(
+        exercise=e.exercise,
+        sets=e.sets,
+        reps=e.reps,
+        load=round(e.load_kg / kg, 2),
+        rest_s=e.rest_s,
+    )
+
+
+def rest_timers_text(timers: RestTimers) -> str:
+    """For example "Rest timers between sets: legs 90 s, core 45 s, upper 60 s."."""
+    return (
+        f"Rest timers between sets: legs {timers.legs_s} s, core {timers.core_s} s, "
+        f"upper {timers.upper_s} s."
+    )
 
 
 def _percent(share: float) -> str:
     return f"{share * 100:.0f}%"
 
 
+REST_TIMER_RULE = """\
+rest_s is the rest timer between sets in seconds: give the runner's rest timer for the \
+exercise's group, and change it only when the exercise calls for a shorter or longer rest."""
 _JSON_ONLY = """\
 Answer only with JSON that fits the schema. Do not set paces or dates: code sets the pace \
 zone of each run from its run type, and its date from its week and weekday."""
@@ -457,7 +479,7 @@ from the exercise list only: legs and core first, a small amount of upper body (
 most a third of the sets). The repetitions of a timed exercise are seconds. The load is per \
 dumbbell, kettlebell or bar in the runner's weight unit, and 0 for body weight. Do not give \
 minutes or heavy legs: code takes {MINUTES_PER_SET} min a set, and counts a lifting session with \
-{HEAVY_LEG_SETS} or more sets of legs exercises under load as heavy legs."""
+{HEAVY_LEG_SETS} or more sets of legs exercises under load as heavy legs. {REST_TIMER_RULE}"""
 _WEEKLY_INCREASE = f"""\
 - Weekly increase: a week's volume is at most +{_percent(WEEKLY_INCREASE_MAX)} over the \
 highest earlier week. The baseline weekly volume counts as week 0."""
@@ -657,6 +679,7 @@ session {template.max_session_min} min; maximum long run {template.max_long_run_
 min{_limits(request)}.
 Exercise list: {_exercises(request) or "none"}.
 Home gym gear: {", ".join(request.gear) or "none"}.
+{rest_timers_text(request.rest_timers)}
 Distances are in {"miles" if unit == DistanceUnit.MILES else "kilometers"}. Loads are in \
 {"pounds" if request.weight == WeightUnit.POUNDS else "kilograms"}."""
 

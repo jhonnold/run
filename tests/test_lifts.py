@@ -15,7 +15,7 @@ from run_app.errors import (
 )
 from run_app.guardrail_limits import NIGGLE_EXERCISES
 from run_app.guardrails import check
-from run_app.lifting import FULL_GYM
+from run_app.lifting import FULL_GYM, exercise
 from run_app.managers.lifts import LiftManager, LiftProposer
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs
@@ -23,6 +23,7 @@ from run_app.managers.settings import SettingsManager
 from run_app.models import (
     BodyPart,
     EquipmentProfile,
+    ExerciseGroup,
     ExerciseKey,
     Guardrail,
     GuardrailFailure,
@@ -36,6 +37,7 @@ from run_app.models import (
     PlanKind,
     PlanState,
     Proposal,
+    RestTimers,
     Result,
     RunType,
     SessionState,
@@ -121,6 +123,7 @@ class Setup:
         settings = FakeSettingsStore()
         settings.template = TEMPLATE
         settings.home_gym = HomeGym(GEAR)
+        settings.rest_timers = RestTimers(legs_s=90, core_s=45, upper_s=60)
         results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
         self.niggles = FakeNiggles()
         self.manager = LiftManager(
@@ -166,6 +169,11 @@ def test_switch_to_gym_changes_that_session_only(session_id: int, proposal: Prop
     assert (new.id, new.on, new.profile, new.state) == (session_id, old.on, GYM, old.state)
     assert {_X.LEG_PRESS, _X.BACK_SQUAT} <= _keys(new)
     assert [e.sets for e in new.exercises] == [e.sets for e in old.exercises]
+    # The rest timers come from Settings: legs 90 s, core 45 s, upper 60 s.
+    rest = {ExerciseGroup.LEGS: 90, ExerciseGroup.CORE: 45, ExerciseGroup.UPPER: 60}
+    assert [e.rest_s for e in new.exercises] == [
+        rest[exercise(e.exercise).group] for e in new.exercises
+    ]
     # Nothing else changes: not the weeks, the runs, the other lifts or the other plan.
     assert setup.plans.plans == [
         replace(plan, lifts=tuple(new if s.id == session_id else s for s in plan.lifts))

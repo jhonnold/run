@@ -216,6 +216,8 @@ class LiftExerciseBody(BaseModel):
     sets: int
     reps: int
     load_kg: float
+    rest_s: int
+    """The rest timer between sets, in seconds."""
 
 
 class LiftingSessionBody(BaseModel):
@@ -403,6 +405,7 @@ def _lift_exercise_body(e: LiftExercise) -> LiftExerciseBody:
         sets=e.sets,
         reps=e.reps,
         load_kg=e.load_kg,
+        rest_s=e.rest_s,
     )
 
 
