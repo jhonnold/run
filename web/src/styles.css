@@ -1759,11 +1759,6 @@ a.activity-name:hover {
   --phase: var(--text-2);
 }
 
-.skeleton-table td[class^="phase--"] {
-  color: var(--phase);
-  font-weight: 600;
-}
-
 .skeleton__bars {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
@@ -1869,6 +1864,83 @@ a.activity-name:hover {
   padding: 8px 0 0;
 }
 
+/* The skeleton: a button per week, and the numbers of the week picked. */
+.skeleton__pick {
+  display: grid;
+  gap: 16px;
+}
+
+button.skeleton__col {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.skeleton__col[aria-pressed="true"] .skeleton__bar {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.skeleton__flag {
+  width: 10px;
+  height: 12px;
+  fill: #34d0e8;
+}
+
+.skeleton__readout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.skeleton__phase {
+  color: var(--phase);
+  font-family: var(--font-display);
+  font-size: 26px;
+  line-height: 1;
+}
+
+.skeleton__numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0;
+}
+
+.skeleton__numbers dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skeleton__numbers dd {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.skeleton__key {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  list-style: none;
+}
+
+.skeleton__note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .guardrail svg {
   color: var(--accent);
 }
@@ -1879,14 +1951,15 @@ a.activity-name:hover {
   overflow-wrap: anywhere;
 }
 
-.skeleton-table td {
-  white-space: nowrap;
-}
-
 @media (width >= 1024px) {
   .plan-side {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
+  }
+
+  .skeleton__pick {
+    grid-template-columns: minmax(0, 3fr) minmax(240px, 1fr);
+    gap: 20px;
   }
 
   .skeleton__bars {

@@ -2548,6 +2548,31 @@ async function openSession(name: string | RegExp): Promise<HTMLElement> {
   return screen.getByRole("dialog");
 }
 
+/** Pick a week of the skeleton, and return the numbers of the week picked. */
+async function pickWeek(number: number): Promise<HTMLElement> {
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: new RegExp(`^Week ${String(number)}, `),
+    }),
+  );
+  return screen.getByRole("region", { name: "Week picked" });
+}
+
+/** The tune-up races of the week picked, with their buttons. */
+function tuneUpRows(readout: HTMLElement): string[] {
+  return within(readout)
+    .queryAllByRole("listitem")
+    .map((item) => item.textContent)
+    .filter((text) => text.startsWith("Tune-up"));
+}
+
+/** The names of the week buttons of the skeleton. */
+function skeletonWeeks(): string[] {
+  return within(screen.getByRole("region", { name: "Skeleton" }))
+    .getAllByRole("button", { name: /^Week \d+, / })
+    .map((week) => week.getAttribute("aria-label") ?? "");
+}
+
 describe("Plan", () => {
   function banner(): HTMLElement {
     return screen.getByRole("region", { name: "New plan" });
@@ -2574,29 +2599,41 @@ describe("Plan", () => {
       "To go16 weeks",
     );
     expect(screen.queryByRole("button", { name: "Add an event" })).toBeNull();
-    const rows = within(
-      screen.getByRole("region", { name: "Skeleton by week" }),
-    ).getAllByRole("row");
-    expect(rows).toHaveLength(17);
-    expect(rows[1]).toHaveTextContent("1Mon 11/30Base268.0Detail window");
-    expect(rows[12]).toHaveTextContent("12Mon 2/15Peak4214.0Skeleton");
-    expect(rows[16]).toHaveTextContent("16Mon 3/15Taper1813.1Event week");
+    const weeks = skeletonWeeks();
+    expect(weeks).toHaveLength(16);
+    expect(weeks[0]).toBe("Week 1, Base, 26 miles");
+    expect(weeks[11]).toBe("Week 12, Peak, 42 miles");
+    expect(weeks[15]).toBe("Week 16, Taper, 18 miles");
     expect(
-      screen.getByRole("img", {
-        name: "Weekly miles across 16 weeks, peaking at 42 in week 12.",
+      screen.getByRole("group", {
+        name: "Weekly miles across 16 weeks, peaking at 42 in week 12. Pick a week to see its numbers.",
       }),
     ).toBeInTheDocument();
+    // The week of today, or the first week, is picked first.
+    const first = screen.getByRole("region", { name: "Week picked" });
+    expect(first).toHaveTextContent(
+      "Week 1 · Mon 11/30 – Sun 12/6BaseVolume26 miLong run8.0 miWed 12/2 · 2 x 2 mi · 6.0 miSat 12/5 · Long run · 8.0 miIn the detail window.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Week 1, Base, 26 miles" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(await pickWeek(12)).toHaveTextContent(
+      "Week 12 · Mon 2/15 – Sun 2/21PeakVolume42 miLong run14.0 miSkeleton week: miles and long run only.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Week 1, Base, 26 miles" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(await pickWeek(16)).toHaveTextContent(
+      /Long run13\.1 miEvent week\. Spring Half, Sat, Mar 20\.$/,
+    );
   });
 
   it("labels the weeks of the detail window that the plan stores", async () => {
     const plan = { ...PLAN, detailThrough: 4 };
     renderAt("/plan", { plans: plansWith({ active: null, pending: plan }) });
 
-    const rows = within(
-      await screen.findByRole("region", { name: "Skeleton by week" }),
-    ).getAllByRole("row");
-    expect(rows[4]).toHaveTextContent("4Mon 12/21Base3310.0Detail window");
-    expect(rows[5]).toHaveTextContent("5Mon 12/28Base288.0Skeleton");
+    expect(await pickWeek(4)).toHaveTextContent(/In the detail window\.$/);
+    expect(await pickWeek(5)).toHaveTextContent(/^Week 5.*Skeleton week/);
   });
 
   it("shows the sessions of the detail weeks alone, in kilometers", async () => {
@@ -2697,25 +2734,22 @@ describe("Plan", () => {
       "Distance3.1 miPace zoneFixed sessionAbout—",
     );
     fireEvent.keyDown(document, { key: "Escape" });
-    const rows = within(
-      screen.getByRole("region", { name: "Skeleton by week" }),
-    ).getAllByRole("row");
-    expect(rows[1]).toHaveTextContent(
-      "1Mon 11/30Base268.0 · 5K Dec 6Detail window",
-    );
-    expect(rows[11]).toHaveTextContent("11Mon 2/8Build3310.0Skeleton");
-    expect(rows[12]).toHaveTextContent(
-      "12Mon 2/15Peak4214.0 · 10K Feb 20Skeleton",
-    );
-    const card = screen.getByRole("region", { name: "Tune-up races" });
-    expect(
-      within(card)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual([
-      "Parkrun · 5K · Sun Dec 6 · fixed sessionRemove",
-      "City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
+    // A week with a tune-up race carries a flag.
+    const flagged = within(screen.getByRole("region", { name: "Skeleton" }))
+      .getAllByRole("button", { name: /^Week \d+, / })
+      .filter((week) => week.querySelector(".skeleton__flag path") !== null)
+      .map((week) => week.getAttribute("aria-label"));
+    expect(flagged).toEqual([
+      "Week 1, Base, 26 miles",
+      "Week 12, Peak, 42 miles",
     ]);
+    expect(tuneUpRows(await pickWeek(1))).toEqual([
+      "Tune-up: Parkrun · 5K · Sun Dec 6 · fixed sessionRemove",
+    ]);
+    expect(tuneUpRows(await pickWeek(12))).toEqual([
+      "Tune-up: City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
+    ]);
+    expect(tuneUpRows(await pickWeek(11))).toEqual([]);
     cleanup();
 
     // On Sunday of week 1, the parkrun is in a week that has started: it stays.
@@ -2723,16 +2757,11 @@ describe("Plan", () => {
       plans: plansWith(RACE_PLANS),
       now: new Date(2026, 11, 6, 7),
     });
-    const started = await screen.findByRole("region", {
-      name: "Tune-up races",
-    });
     expect(
-      within(started)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual([
-      "Parkrun · 5K · Sun Dec 6 · fixed session",
-      "City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
+      tuneUpRows(await screen.findByRole("region", { name: "Week picked" })),
+    ).toEqual(["Tune-up: Parkrun · 5K · Sun Dec 6 · fixed session"]);
+    expect(tuneUpRows(await pickWeek(12))).toEqual([
+      "Tune-up: City 10K · 10K · Sat Feb 20 · fixed sessionRemove",
     ]);
   });
 
@@ -2742,8 +2771,8 @@ describe("Plan", () => {
       plans: plansWith(RACE_PLANS),
       builds: buildsWith([null], [], [], saved),
     });
-    const card = await screen.findByRole("region", { name: "Tune-up races" });
-    const row = () => within(card).getAllByRole("listitem")[1] ?? card;
+    const card = await pickWeek(12);
+    const row = () => within(card).getAllByRole("listitem")[0] ?? card;
 
     fireEvent.click(within(row()).getByRole("button", { name: "Remove" }));
     fireEvent.click(within(row()).getByRole("button", { name: "Keep" }));
@@ -2771,18 +2800,16 @@ describe("Plan", () => {
         saveTuneUps: () => Promise.reject(new PlansError(reason)),
       },
     });
-    const card = await screen.findByRole("region", { name: "Tune-up races" });
+    const card = await pickWeek(1);
 
-    fireEvent.click(
-      within(card).getAllByRole("button", { name: "Remove" })[0] ?? card,
-    );
+    fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
     fireEvent.click(
       within(card).getByRole("button", { name: "Remove and rebuild" }),
     );
 
     expect(await within(card).findByRole("alert")).toHaveTextContent(reason);
     expect(
-      screen.getByRole("region", { name: "Skeleton by week" }),
+      screen.getByRole("region", { name: "Skeleton" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Detail window" }),
@@ -2792,13 +2819,17 @@ describe("Plan", () => {
   it("shows the proposed weeks over the active plan's skeleton, and not over a new plan", async () => {
     const waiting = waitingWith([WEEK_2]);
     renderAt("/plan", { plans: plansWith(PLAN_PLANS), waiting });
-    const chart = await screen.findByRole("img", {
-      name: `Weekly miles across 16 weeks, peaking at 42 in week 12.${WEEK_2_TEXT}`,
+    const week = await screen.findByRole("button", {
+      name: "Week 2, Base, 28 miles",
     });
-    expect(chart.querySelector(".skeleton__col--proposed")).toHaveTextContent(
-      /^28→242$/,
-    );
+    await waitFor(() => {
+      expect(week).toHaveClass("skeleton__col--proposed");
+    });
+    expect(week).toHaveTextContent(/^28→242$/);
     expect(screen.getByText("Proposal")).toBeInTheDocument();
+    expect(await pickWeek(2)).toHaveTextContent(
+      /Proposal waits for approval: 28 → 24 mi, long run/,
+    );
     cleanup();
 
     renderAt("/plan", {
@@ -2806,23 +2837,18 @@ describe("Plan", () => {
       waiting,
     });
     await screen.findByRole("button", { name: "Show the active plan" });
-    expect(
-      screen.getByRole("img", { name: /^Weekly miles/ }),
-    ).not.toHaveAccessibleName(/proposal/);
     expect(document.querySelector(".skeleton__col--proposed")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Show the active plan" }),
     );
-    expect(
-      await screen.findByRole("img", { name: /has a proposal/ }),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.querySelector(".skeleton__col--proposed")).not.toBeNull();
+    });
   });
 
   it("lists no tune-up race, and offers no Remove beside a plan that waits", async () => {
     renderAt("/plan", { plans: plansWith(PLAN_PLANS) });
-    expect(
-      await screen.findByRole("region", { name: "Tune-up races" }),
-    ).toHaveTextContent(/^Tune-up racesNo tune-up races\.$/);
+    expect(tuneUpRows(await pickWeek(1))).toEqual([]);
     cleanup();
 
     renderAt("/plan", {
@@ -2831,8 +2857,10 @@ describe("Plan", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Show the active plan" }),
     );
-    const card = screen.getByRole("region", { name: "Tune-up races" });
-    expect(within(card).getAllByRole("listitem")).toHaveLength(2);
+    const card = await pickWeek(12);
+    expect(tuneUpRows(card)).toEqual([
+      "Tune-up: City 10K · 10K · Sat Feb 20 · fixed session",
+    ]);
     expect(within(card).queryByRole("button")).toBeNull();
   });
 
@@ -3077,7 +3105,7 @@ describe("Plan", () => {
       "No database.",
     );
     expect(
-      screen.getByRole("region", { name: "Skeleton by week" }),
+      screen.getByRole("region", { name: "Skeleton" }),
     ).toBeInTheDocument();
   });
 
@@ -4066,7 +4094,7 @@ describe("Plan build", () => {
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(reason);
     expect(
-      screen.getByRole("region", { name: "Skeleton by week" }),
+      screen.getByRole("region", { name: "Skeleton" }),
     ).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();

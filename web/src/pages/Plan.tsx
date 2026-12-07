@@ -42,7 +42,6 @@ import { RecoveryCard } from "./RecoveryCard";
 import { SessionDialog } from "./SessionDialog";
 import { SickCard } from "./SickCard";
 import { Skeleton } from "./Skeleton";
-import { TuneUpCard } from "./TuneUpCard";
 import { TuneUpDialog } from "./TuneUpDialog";
 
 type PlansState =
@@ -171,7 +170,6 @@ export function Plan({
   const maintenance = shown?.kind === "maintenance";
   const recovery = shown?.kind === "recovery";
   const eventResult = useEventResult(plans, active?.kind === "recovery");
-  const shownEvent = shown?.event ?? null;
   // The waiting proposals change the active plan: the skeleton shows them over it.
   const { waiting } = useWaiting();
   const proposed = waiting.flatMap((a) => a.weeks);
@@ -471,7 +469,14 @@ export function Plan({
         <Skeleton
           plan={shown}
           unit={units.distance}
+          today={isoDate(now)}
           proposed={shown === active ? proposed : undefined}
+          builds={builds}
+          editable={tuneUps !== null}
+          onStarted={(next) => {
+            started(next);
+            setOpen(true);
+          }}
         />
       )}
       {shown !== null && opened !== null && (
@@ -528,17 +533,6 @@ export function Plan({
           onSaved={setZones}
         />
         {!recovery && <GuardrailCard client={plans} plan={shown} />}
-        {shownEvent !== null && (
-          <TuneUpCard
-            races={shownEvent.tuneUps}
-            builds={builds}
-            editable={tuneUps !== null}
-            onStarted={(next) => {
-              started(next);
-              setOpen(true);
-            }}
-          />
-        )}
       </div>
     </>
   );
