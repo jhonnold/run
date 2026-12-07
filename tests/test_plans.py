@@ -57,6 +57,7 @@ from run_app.models import (
     PaceZoneName,
     Phase,
     Plan,
+    PlanChange,
     PlanKind,
     Plans,
     PlanState,
@@ -1034,6 +1035,67 @@ def test_a_new_weekly_template_replans_the_event_plan_from_today() -> None:
     assert (active.state, active.plan_type) == (PlanState.ACTIVE, higdon)
     assert next(s for s in active.sessions if s.on == day(1, 3)).activity is not None
     assert len(active.sessions) == len(base.sessions)
+
+
+def test_a_plan_change_replans_with_its_plan_type_and_saves_the_long_run_limits() -> None:
+    higdon = PlanType.HIGDON_HALF_INTERMEDIATE_1
+    plan = _plan(1, PlanState.ACTIVE)
+    setup = _event_plan_setup(_rest(plan, day(1, 3)))
+    setup.today = day(1, 3)
+    change = PlanChange(higdon, 0.4, 14 * MILE_M)
+
+    # A plan type of another distance or a long run limit out of its limits saves nothing.
+    marathon = replace(change, plan_type=PlanType.HIGDON_MARATHON_INTERMEDIATE_1)
+    with pytest.raises(InvalidEventError, match="another distance"):
+        setup.manager.change_plan(marathon)
+    with pytest.raises(InvalidWeeklyTemplateError, match="longest long run"):
+        setup.manager.change_plan(replace(change, long_run_max_m=MILE_M))
+    assert (setup.settings.template, setup.builds.latest()) == (TEMPLATE, None)
+    build = setup.manager.change_plan(change)
+
+    assert (build.reason, build.replan_from) == (BuildReason.PLAN_CHANGE, day(1, 3))
+    assert build.plan_type is higdon
+    saved = replace(TEMPLATE, long_run_share_max=0.4, long_run_max_m=14 * MILE_M)
+    assert setup.settings.template == saved
+    setup.manager.run(build.id)
+    request = setup.proposer.requests[0]
+    assert (request.plan_type, request.limits, request.template) == (
+        higdon,
+        plan_limits(higdon),
+        saved,
+    )
+    # Again, the replan takes the plan type of the change, not the active plan's.
+    assert setup.plans.pending() is None
+    again = setup.manager.replan()
+    assert (again.reason, again.plan_type) == (BuildReason.PLAN_CHANGE, higdon)
+
+
+def test_a_plan_change_keeps_the_taper_of_its_plan_type_in_weeks_that_have_not_started() -> None:
+    setup = _event_plan_setup()
+    # The event is on Sunday of week 16: its week is the only one that has not started.
+    setup.today = day(16, 0)
+    hansons = PlanChange(PlanType.HANSONS_HALF_BEGINNER, None, None)
+
+    with pytest.raises(InvalidEventError, match="taper of Hansons"):
+        setup.manager.change_plan(hansons)
+    # A plan type with a 1-week taper fits.
+    novice = replace(hansons, plan_type=PlanType.HIGDON_HALF_NOVICE_1)
+    assert setup.manager.change_plan(novice).plan_type is PlanType.HIGDON_HALF_NOVICE_1
+    with pytest.raises(BuildInProgressError):
+        setup.manager.change_plan(novice)
+
+
+def test_a_maintenance_plan_change_has_no_plan_type() -> None:
+    setup = Setup()
+    setup.settings.template = MAINTENANCE_TEMPLATE
+    setup.plans.plans = [_maintenance_plan(1)]
+    setup.today = day(2, 2)
+
+    with pytest.raises(InvalidEventError, match="maintenance plan has no plan type"):
+        setup.manager.change_plan(PlanChange(PlanType.HIGDON_HALF_NOVICE_1, None, None))
+    build = setup.manager.change_plan(PlanChange(None, 0.45, None))
+    assert (build.kind, build.reason) == (PlanKind.MAINTENANCE, BuildReason.PLAN_CHANGE)
+    assert setup.settings.template.long_run_share_max == 0.45
 
 
 def test_a_replan_is_out_of_date_once_another_plan_is_active() -> None:

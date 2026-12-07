@@ -1294,6 +1294,17 @@ class TemplateChange:
     build: PlanBuild | None = None
 
 
+@dataclass(frozen=True)
+class PlanChange:
+    """A change to the shape of the active plan: its plan type, for an event plan, and the
+    runner's long run limits, which the weekly template keeps for every plan. None clears each
+    one."""
+
+    plan_type: PlanType | None
+    long_run_share_max: float | None
+    long_run_max_m: float | None
+
+
 class AdjustmentKind(StrEnum):
     """Code classifies each adjustment. A minor one applies at once; a major one waits (#26)."""
 

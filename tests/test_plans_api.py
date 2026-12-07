@@ -858,6 +858,34 @@ def test_a_new_weekly_template_replans_the_active_plan_and_the_runner_can_start_
     assert {date.fromisoformat(on).weekday() for on in longs} == {5}
 
 
+def test_a_plan_change_replans_the_event_plan_with_its_plan_type(generated: TestClient) -> None:
+    change = {
+        "plan_type": "higdon_half_intermediate_1",
+        "long_run_share_max": 0.4,
+        "long_run_max_m": 14 * MILE_M,
+    }
+    assert generated.post("/api/plan-builds/plan-change", json=change).status_code == 409
+    generated.post("/api/plan-builds", json=HALF_BODY)
+    _approve_latest(generated)
+
+    marathon = {**change, "plan_type": "higdon_marathon_intermediate_1"}
+    response = generated.post("/api/plan-builds/plan-change", json=marathon)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Hal Higdon Intermediate 1 is a plan for another distance."
+    too_long = {**change, "long_run_max_m": 100 * MILE_M}
+    assert generated.post("/api/plan-builds/plan-change", json=too_long).status_code == 422
+    started = generated.post("/api/plan-builds/plan-change", json=change)
+
+    assert started.status_code == 202
+    assert started.json()["reason"] == "plan_change"
+    template = generated.get("/api/settings/weekly-template").json()
+    assert (template["long_run_share_max"], template["long_run_max_m"]) == (0.4, 14 * MILE_M)
+    latest = generated.get("/api/plan-builds/latest").json()
+    assert (latest["id"], latest["state"]) == (started.json()["id"], "ready")
+    approved = generated.post(f"/api/plans/{latest['plan_id']}/approve").json()["active"]
+    assert approved["plan_type_name"] == "Hal Higdon Intermediate 1"
+
+
 def test_the_runner_rejects_the_new_plan(client: TestClient) -> None:
     plan_id = _build(client)
 
