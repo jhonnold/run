@@ -13,6 +13,7 @@ from run_app.errors import (
     GuardrailsFailedError,
     InvalidEventError,
     InvalidProposalError,
+    InvalidWeeklyTemplateError,
     MissingPlanInputError,
     PlanNotFoundError,
     PlanNotPendingError,
@@ -51,6 +52,7 @@ from run_app.models import (
     RebuildOutcome,
     RunSession,
     TargetChange,
+    TemplateChange,
     TuneUpRace,
     Units,
     WeeklyTemplate,
@@ -68,9 +70,12 @@ from run_app.plan import (
     MIN_RUN_DAYS,
     MIN_TARGET_M,
     first_open_week,
+    maintenance_weeks,
     merged,
     plan_start,
+    replan_day,
     split_at,
+    split_on,
     week_count,
     week_of,
     with_tune_ups,
@@ -81,6 +86,7 @@ MAX_EVENT_NAME = 60
 NOT_LOGGED_IN = "Claude is not logged in on the host. Run `claude auth login` there."
 RESTARTED = "The app restarted during the build."
 UNEXPECTED = "Something went wrong during the build. Try again."
+OUT_OF_DATE = "This plan is out of date. Build it again."
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +212,10 @@ class SettingsSource(Protocol):
         ...
 
     def save_maintenance_target(self, weekly_m: float) -> float: ...
+
+    def save_weekly_template(self, template: WeeklyTemplate) -> WeeklyTemplate:
+        """Raise `InvalidWeeklyTemplateError` for a template that breaks a rule."""
+        ...
 
 
 class NiggleSource(Protocol):
@@ -371,6 +381,58 @@ class PlanManager:
         self._settings.save_maintenance_target(weekly_target_m)
         return TargetChange(weekly_target_m, outcome)
 
+    def change_template(self, template: WeeklyTemplate) -> TemplateChange:
+        """Save a new weekly template, and replan the active plan from today. The new plan waits
+        for approval like any new plan.
+
+        No replan starts for the template that is saved already, with a pending plan, with no
+        active plan, during a recovery block or with a running build. The outcome says which. A
+        template that the active maintenance plan cannot hold saves nothing.
+        """
+        active = self._plans.active()
+        if (
+            active is not None
+            and active.kind is PlanKind.MAINTENANCE
+            and len(template.run_days) < MIN_RUN_DAYS
+        ):
+            msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
+            raise InvalidWeeklyTemplateError(msg)
+        unchanged = template == self._settings.weekly_template()
+        template = self._settings.save_weekly_template(template)
+        if unchanged:
+            return TemplateChange(template, RebuildOutcome.UNCHANGED)
+        if self._plans.pending() is not None:
+            return TemplateChange(template, RebuildOutcome.PLAN_PENDING)
+        if active is None:
+            return TemplateChange(template, RebuildOutcome.NO_PLAN)
+        if active.kind is PlanKind.RECOVERY:
+            return TemplateChange(template, RebuildOutcome.RECOVERY)
+        try:
+            build = self._replan(active, BuildReason.TEMPLATE)
+        except BuildInProgressError:
+            return TemplateChange(template, RebuildOutcome.BUILD_RUNNING)
+        return TemplateChange(template, RebuildOutcome.STARTED, build)
+
+    def _replan(self, active: Plan, reason: BuildReason) -> PlanBuild:
+        """Store a running replan of the active event or maintenance plan from today, or from
+        tomorrow when a session of today stays. `run` does the build. A replan that cannot start
+        changes nothing."""
+        first_day = replan_day(active, self._today())
+        if active.event is not None:
+            self._event_rebuild_request(active.event, active, first_day)
+            return self._builds.start(
+                active.event,
+                self._now(),
+                base_plan_id=active.id,
+                reason=reason,
+                replan_from=first_day,
+            )
+        target = active.weekly_target_m or self._settings.maintenance_target() or 0
+        self._maintenance_request(target, active, first_day=first_day)
+        return self._builds.start_maintenance(
+            target, active.id, self._now(), reason=reason, replan_from=first_day
+        )
+
     def change_tune_ups(self, races: Sequence[TuneUpRace]) -> PlanBuild:
         """Save the tune-up races of the active event plan, and rebuild its weeks that have not
         started. The new plan waits for approval like any new plan. `run` does the build.
@@ -455,6 +517,7 @@ class PlanManager:
             disruptions=disruptions,
             niggles=niggles,
         )
+        context = replace(context, first_day=request.first_day)
         for _ in range(MAX_TRIES):
             try:
                 proposal = self._proposer.propose(request)
@@ -469,13 +532,21 @@ class PlanManager:
                 # Code places the tune-up races and applies the rules of each disruption, then
                 # the limits of each open niggle. `previous` stays Claude's own proposal.
                 races = ruled(
-                    with_tune_ups(proposal, request.event, request.starts_on, request.first_week),
+                    with_tune_ups(
+                        proposal,
+                        request.event,
+                        request.starts_on,
+                        request.first_week,
+                        request.first_day,
+                    ),
                     disruptions,
                     niggles,
                     request.zones,
                     request.unit,
                 )
-                plan = merged(request.kept, races)
+                plan = _with_rows(
+                    merged(request.kept, races), request.event, request.starts_on, request.first_day
+                )
                 failures = tuple(check(plan, context))
                 if not failures:
                     self._store(build_id, request, plan)
@@ -519,6 +590,9 @@ class PlanManager:
         """
         plan = self._pending(plan_id)
         active = self._plans.active()
+        build = self._builds.of_plan(plan.id)
+        if build is not None and build.replan_from is not None:
+            return self._approve_replan(plan, active, build.base_plan_id, build.replan_from)
         first_week = self._first_week_to_check(plan, active)
         zones = self._zones.current()
         if zones is None:
@@ -547,8 +621,7 @@ class PlanManager:
             and rebuild is not None
             and _kept_races(plan, first_week) != _kept_races(active, first_week)
         ):
-            msg = "This plan is out of date. Build it again."
-            raise MissingPlanInputError(msg)
+            raise MissingPlanInputError(OUT_OF_DATE)
         if (
             active is not None
             and rebuild is not None
@@ -575,6 +648,65 @@ class PlanManager:
         if failures:
             raise GuardrailsFailedError(failures)
         return self._plans.approve(plan_id, self._now(), rebuild if ramped == candidate else ramped)
+
+    def _approve_replan(
+        self, plan: Plan, active: Plan | None, base_id: int | None, replan_from: date
+    ) -> Plan:
+        """Approve a replan. Its first day is the later of the build's and today's, so that the
+        days that passed since the build, and a session of today that stays, come from the active
+        plan as it is now; the replan gives every later day. A replan whose base plan is no
+        longer active is out of date, and so is one whose kept tune-up races differ from the
+        active plan's, or one that fails the guardrails once days passed since its build."""
+        if active is None or active.id != base_id:
+            raise MissingPlanInputError(OUT_OF_DATE)
+        zones = self._zones.current()
+        if zones is None:
+            msg = "Log a race or time trial first. Your pace zones come from it."
+            raise MissingPlanInputError(msg)
+        today = self._today()
+        first_day = max(replan_from, replan_day(active, today))
+
+        def races(of: Plan) -> frozenset[TuneUpRace]:
+            kept = () if of.event is None else of.event.tune_ups
+            return frozenset(race for race in kept if race.run_on < first_day)
+
+        if races(plan) != races(active):
+            raise MissingPlanInputError(OUT_OF_DATE)
+        first_week = week_of(plan.starts_on, first_day)
+        context = guardrail_context(
+            self._settings,
+            plan.event,
+            plan.starts_on,
+            plan.baseline_weekly_m,
+            zones,
+            weekly_target_m=plan.weekly_target_m,
+            first_week=first_week,
+            detail_through=plan.detail_through,
+            disruptions=self._disruptions.disruptions(),
+            niggles=self._disruptions.niggles(),
+        )
+        context = replace(context, first_day=first_day)
+        candidate = _with_rows(
+            merged(split_on(active, first_day)[0], split_on(plan, first_day)[1]),
+            plan.event,
+            plan.starts_on,
+            first_day,
+        )
+        ramped = _ramped(
+            plan,
+            candidate,
+            context.disruptions,
+            kept_until=first_day,
+            unit=self._settings.units().distance,
+            today=today,
+        )
+        failures = check(ramped, context)
+        if failures and first_day > replan_from:
+            msg = "This plan is out of date: days passed since it was built. Build it again."
+            raise MissingPlanInputError(msg)
+        if failures:
+            raise GuardrailsFailedError(failures)
+        return self._plans.approve(plan.id, self._now(), ramped)
 
     def _first_week_to_check(self, plan: Plan, active: Plan | None) -> int:
         """The first week that approval checks. A plan with no base plan keeps no week, so all
@@ -613,7 +745,7 @@ class PlanManager:
             if base is None:
                 msg = "The event plan to rebuild is gone."
                 raise MissingPlanInputError(msg)
-            return self._event_rebuild_request(build.event, base)
+            return self._event_rebuild_request(build.event, base, build.replan_from)
         if build.event is not None:
             return self._request(build.event)
         if build.weekly_target_m is None:
@@ -623,7 +755,7 @@ class PlanManager:
         if base is not None and base.kind is PlanKind.RECOVERY:
             starts_on = _after_recovery(self._today())
             return self._maintenance_request(build.weekly_target_m, None, starts_on=starts_on)
-        return self._maintenance_request(build.weekly_target_m, base)
+        return self._maintenance_request(build.weekly_target_m, base, first_day=build.replan_from)
 
     def _request(self, event: Event) -> ProposalRequest:
         """An event plan from next Monday. With an active maintenance plan or recovery block, the
@@ -642,11 +774,21 @@ class PlanManager:
             )
         return self._runner_request(event, starts_on, weeks, zones, values)
 
-    def _event_rebuild_request(self, event: Event, base: Plan) -> ProposalRequest:
-        """A rebuild of the `base` event plan's weeks that have not started, with its start, its
-        baseline weekly volume and its detail window. The plan length runs to the event's week,
-        which an edit may move."""
+    def _event_rebuild_request(
+        self, event: Event, base: Plan, first_day: date | None = None
+    ) -> ProposalRequest:
+        """A rebuild of the `base` event plan's weeks that have not started, or a replan from
+        `first_day`, with its start, its baseline weekly volume and its detail window. The plan
+        length runs to the event's week, which an edit may move."""
         zones, values, _ = self._inputs()
+        if first_day is not None:
+            if first_day > event.run_on:
+                msg = "The event has passed: there is nothing left to replan."
+                raise MissingPlanInputError(msg)
+            request = self._event_rebuild_request(event, base)
+            first = week_of(base.starts_on, first_day)
+            kept = split_on(base, first_day)[0]
+            return replace(request, first_week=first, kept=kept, first_day=first_day)
         first = first_open_week(base.starts_on, self._today())
         values = replace(values, weekly_distance_m=base.baseline_weekly_m)
         weeks = week_count(base.starts_on, event.run_on)
@@ -657,18 +799,26 @@ class PlanManager:
         return replace(request, first_week=first, kept=kept, detail_through=window)
 
     def _maintenance_request(
-        self, weekly_target_m: float, base: Plan | None, *, starts_on: date | None = None
+        self,
+        weekly_target_m: float,
+        base: Plan | None,
+        *,
+        starts_on: date | None = None,
+        first_day: date | None = None,
     ) -> ProposalRequest:
         """A new plan from next Monday, or from `starts_on`, or a rebuild of the `base` plan's
-        weeks that have not started, with its start and its baseline. With all 4 started, a new
-        plan. A new plan in place of an event plan or a recovery block starts from current
-        fitness; in place of a recovery block, on the day `_after_recovery` gives."""
+        weeks that have not started, or a replan of them from `first_day`, with its start and its
+        baseline. With all 4 started, a new plan. A new plan in place of an event plan or a
+        recovery block starts from current fitness; in place of a recovery block, on the day
+        `_after_recovery` gives."""
         zones, baseline, raw = self._inputs()
         if len(self._settings.weekly_template().run_days) < MIN_RUN_DAYS:
             msg = f"A maintenance plan needs at least {MIN_RUN_DAYS} run days."
             raise MissingPlanInputError(msg)
         today = self._today()
         first = 1 if base is None else first_open_week(base.starts_on, today)
+        if base is not None and first_day is not None:
+            first = week_of(base.starts_on, first_day)
         active = self._plans.active()
         if (
             base is None
@@ -688,6 +838,15 @@ class PlanManager:
             return replace(request, weekly_target_m=weekly_target_m)
         baseline = replace(baseline, weekly_distance_m=base.baseline_weekly_m)
         request = self._runner_request(None, base.starts_on, MAINTENANCE_WEEKS, zones, baseline)
+        if first_day is not None:
+            kept = split_on(base, first_day)[0]
+            return replace(
+                request,
+                weekly_target_m=weekly_target_m,
+                first_week=first,
+                kept=kept,
+                first_day=first_day,
+            )
         kept = split_at(base, first)[0] if first > 1 else None
         return replace(request, weekly_target_m=weekly_target_m, first_week=first, kept=kept)
 
@@ -833,6 +992,19 @@ def home_exercises(settings: SettingsSource) -> tuple[Exercise, ...]:
 def gear_names(home_gym: HomeGym) -> tuple[str, ...]:
     """The names of the home gym gear, added gear included."""
     return (*(GEAR_NAMES[key] for key in GearKey if key in home_gym.gear), *home_gym.custom_gear)
+
+
+def _with_rows(
+    plan: Proposal, event: Event | None, starts_on: date, first_day: date | None
+) -> Proposal:
+    """A replan of a maintenance plan with the rows of its weeks from the week of `first_day`
+    derived again, so that the row of that week counts the kept sessions too."""
+    if event is not None or first_day is None:
+        return plan
+    first = week_of(starts_on, first_day)
+    numbers = range(first, MAINTENANCE_WEEKS + 1)
+    rows = maintenance_weeks(starts_on, numbers, plan.sessions, plan.lifts)
+    return replace(plan, weeks=(*(w for w in plan.weeks if w.number < first), *rows))
 
 
 def _kept_races(plan: Plan, first_week: int) -> frozenset[TuneUpRace]:
