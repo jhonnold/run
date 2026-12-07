@@ -1892,36 +1892,90 @@ a.activity-name:hover {
   font-weight: 700;
 }
 
-@media (width >= 1024px) {
-  .detail-week__days {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
+/* The detail window: one compact row for each session, which opens its details. */
 
-  .detail-day {
-    min-height: 120px;
-  }
+.detail__weeks {
+  display: grid;
+  gap: 16px;
 }
 
-.session--lift {
-  width: 100%;
-  border: 1px solid transparent;
+.detail .detail-week__days {
+  gap: 0;
+}
+
+.detail .detail-day {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 0 8px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.detail .detail-day--today {
+  background: rgb(212 255 58 / 6%);
+}
+
+.detail .detail-day__date {
+  grid-row: span 9;
+  align-self: start;
+  padding: 14px 0 0 4px;
+  white-space: nowrap;
+}
+
+.detail .detail-day--rest {
+  display: none;
+}
+
+.detail .detail-day--drop {
+  display: grid;
+  border: 1px dashed var(--input-border);
+}
+
+.detail .session {
+  display: grid;
+  grid-column: 2;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
 
-.session--lift .session__tag {
-  align-self: flex-start;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--border);
-  color: var(--text-2);
+.detail .session:hover {
+  background: var(--surface-2);
 }
 
-.session--lift[aria-pressed="true"] {
-  border-color: var(--input-border);
+.detail .session + .session {
+  border-top: 1px solid var(--line);
+}
+
+.detail .session .chip {
+  align-self: center;
+}
+
+.session__name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (width >= 1024px) {
+  .detail__weeks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* The details of one session, in a dialog or a sheet. */
@@ -1969,6 +2023,14 @@ a.activity-name:hover {
 .session-stats small {
   color: var(--text);
   font-size: 15px;
+  white-space: nowrap;
+}
+
+@media (width < 1024px) {
+  .session-stats small {
+    display: block;
+    font-size: 13px;
+  }
 }
 
 .session-link {
@@ -2001,13 +2063,6 @@ a.activity-name:hover {
   font-size: 13px;
   font-weight: 600;
 }
-
-.session-dialog__actions {
-  flex-wrap: wrap;
-  justify-content: space-between;
-}
-
-/* The Move section of a session: the days of its week. */
 
 .move__days {
   display: grid;
@@ -2050,6 +2105,11 @@ a.activity-name:hover {
 .move__hint {
   margin: 0 0 8px;
   font-size: 12px;
+}
+
+.session-dialog__actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
 }
 
 .lift__title {
@@ -2096,13 +2156,6 @@ a.activity-name:hover {
 
 .lift__exercise .muted {
   text-align: right;
-}
-
-/* Phone: a row for each day with a session. */
-@media (width < 1024px) {
-  .detail-day:not(:has(.session)) {
-    display: none;
-  }
 }
 
 .today {
@@ -2863,19 +2916,6 @@ a.activity-name:hover {
   gap: 4px;
 }
 
-.session--mobility .session__tag {
-  align-self: flex-start;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--border);
-  color: var(--text-2);
-}
-
-.session--mobility .button {
-  align-self: flex-start;
-  margin-top: 4px;
-}
-
 /* The number of waiting proposals on the Adjustments entry, and the dot on the menu button. */
 
 .nav-badge {
@@ -3146,29 +3186,10 @@ a.activity-name:hover {
   padding: 0 16px 16px;
 }
 
-/* The Move action of a session that can move by hand inside its week. */
-
-.session-move {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.session__move {
-  align-self: flex-start;
-  margin-top: 4px;
-}
-
 /* A session drags to another day of its week on the desktop Plan page. */
 
-.session[draggable="true"],
-.session-move[draggable="true"] {
+.session[draggable="true"] {
   cursor: grab;
-}
-
-.detail-day--drop {
-  border-style: dashed;
-  border-color: var(--input-border);
 }
 
 @media (width < 1024px) {

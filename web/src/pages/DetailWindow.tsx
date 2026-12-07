@@ -6,7 +6,6 @@ import type {
   DistanceUnit,
   ListedActivity,
   LiftingSession,
-  MobilitySession,
   PaceZones,
   Plan,
   RunSession,
@@ -20,7 +19,7 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
-import { MoveDialog, moveSession } from "./MoveDialog";
+import { moveSession } from "./MoveDialog";
 import type { MoveSession } from "./MoveDialog";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
@@ -131,18 +130,17 @@ export interface SessionKey {
   on: string;
 }
 
+/** The name of a run, for example "Easy run" or "2 x 2 mi". */
+export function runName(session: RunSession): string {
+  return session.description || RUN_TYPES[session.runType][1];
+}
+
 interface DetailWindowProps {
   plan: Plan;
-  /** The pace zones now, or null before the first result. */
-  zones: PaceZones | null;
   unit: DistanceUnit;
-  /** The lifting session on view in the lifting card. */
-  selected: LiftingSession | undefined;
-  onSelect: (lift: LiftingSession) => void;
-  /** Mark a mobility session done, or undo the mark; with none, a session takes no mark. */
-  onMarkMobility?:
-    ((sessionId: number, done: boolean) => Promise<void>) | undefined;
-  /** Move a session by hand from its day to another day of its week; with none, none moves. */
+  /** Open the details of a session. */
+  onOpen: (key: SessionKey) => void;
+  /** Move a session by hand from its day to another day of its week; with none, none drags. */
   onMove?:
     | ((sessionId: number, fromOn: string, on: string) => Promise<void>)
     | undefined;
@@ -154,80 +152,31 @@ interface DetailWindowProps {
 
 const NO_IDS: ReadonlySet<number> = new Set();
 
-/** The name of a run, for example "Easy run" or "2 x 2 mi". */
-export function runName(session: RunSession): string {
-  return session.description || RUN_TYPES[session.runType][1];
-}
-
-/** A mobility session: its minutes and description, and the hand mark of the active plan. */
-function MobilityRow({
-  mobility,
-  onMark,
-}: {
-  mobility: MobilitySession;
-  onMark: DetailWindowProps["onMarkMobility"];
-}): ReactElement {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const id = mobility.id;
-  const marked = mobility.markedAt !== null;
-  return (
-    <div className="session session--mobility">
-      <span className="session__tag">MOB</span>
-      <b>Mobility · {mobility.minutes} min</b>
-      <span className="muted">{mobility.description}</span>
-      <SessionChip state={mobility.state} labels="plan" />
-      {onMark !== undefined && id !== null && (
-        <button
-          type="button"
-          className="button"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            setError(null);
-            onMark(id, !marked).then(
-              () => {
-                setBusy(false);
-              },
-              (failure: unknown) => {
-                setBusy(false);
-                setError(
-                  failure instanceof Error ? failure.message : "Unknown error.",
-                );
-              },
-            );
-          }}
-        >
-          {marked ? "Undo" : "Done"}
-        </button>
-      )}
-      {error !== null && (
-        <p role="alert" className="form-error plan-error">
-          {error}
-        </p>
-      )}
-    </div>
-  );
+/** One row of a day: the session's kind, name and state, and what drags it. */
+interface Row {
+  key: SessionKey;
+  tag: string;
+  color: string | undefined;
+  name: string;
+  size: string;
+  state: RunSession["state"];
+  move: MoveSession | null;
 }
 
 /**
- * The weeks with full sessions. Each session's paces come from the pace zones now. A tune-up race
- * alone, in a skeleton week, does not make a week of the detail window. Week 1 of a recovery block
- * is optional, and its mobility sessions have a duration and no distance.
+ * The weeks with full sessions, one compact row for each session: its day, kind, name, distance
+ * or duration and state. A row opens the session's details. On a desktop, a session that can move
+ * by hand drags to another day of its week. A tune-up race alone, in a skeleton week, does not
+ * make a week of the detail window. Week 1 of a recovery block is optional.
  */
 export function DetailWindow({
   plan,
-  zones,
   unit,
-  selected,
-  onSelect,
-  onMarkMobility,
+  onOpen,
   onMove,
   today = "",
   held = NO_IDS,
 }: DetailWindowProps): ReactElement {
-  // The id of the session in the Move dialog: the dialog follows it when the plan is read again.
-  const [movingId, setMovingId] = useState<number | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
   // The session that the runner drags, and why a move did not apply.
   const [dragging, setDragging] = useState<MoveSession | null>(null);
@@ -239,27 +188,6 @@ export function DetailWindow({
     onMove === undefined
       ? null
       : moveSession(session, name, today, held, runDays);
-  const movingRun = plan.sessions.find(
-    (s) => movingId !== null && s.id === movingId,
-  );
-  const movingLift = plan.lifts.find(
-    (l) => movingId !== null && l.id === movingId,
-  );
-  const moving =
-    movingRun !== undefined
-      ? movable(movingRun, runName(movingRun))
-      : movingLift !== undefined
-        ? movable(movingLift, movingLift.description || "Lifting")
-        : null;
-  const send = (move: MoveSession, on: string): Promise<void> => {
-    if (onMove === undefined) return Promise.resolve();
-    setPending(true);
-    return onMove(move.id, move.on, on).finally(() => {
-      setPending(false);
-    });
-  };
-  const refusal = (failure: unknown): string =>
-    failure instanceof Error ? failure.message : "Unknown error.";
   /** A session that can move by hand drags on the desktop; any other has no drag. */
   const dragOf = (move: MoveSession | null) =>
     move === null || pending
@@ -285,43 +213,60 @@ export function DetailWindow({
     const move = dragging;
     setDragging(null);
     // The day is checked again: a drop event can come from any drag.
-    if (move === null || pending || !dropsOn(day)) return;
-    send(move, day).then(
-      () => {
-        setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
-      },
-      (failure: unknown) => {
-        setRefused(refusal(failure));
-      },
-    );
+    if (move === null || pending || !dropsOn(day) || onMove === undefined) {
+      return;
+    }
+    setPending(true);
+    onMove(move.id, move.on, day)
+      .then(
+        () => {
+          setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
+        },
+        (failure: unknown) => {
+          setRefused(
+            failure instanceof Error ? failure.message : "Unknown error.",
+          );
+        },
+      )
+      .finally(() => {
+        setPending(false);
+      });
   };
-  /** The Move action of a session that can move by hand, else nothing. */
-  const moveButton = (move: MoveSession | null): ReactElement | null => {
-    return move === null ? null : (
-      <button
-        type="button"
-        className="button session__move"
-        aria-label={`Move ${move.name} ${formatShortDate(move.on)}`}
-        disabled={pending}
-        onClick={() => {
-          setMovingId(move.id);
-          setRefused(null);
-        }}
-      >
-        Move
-      </button>
-    );
-  };
-  /** What is on the day, for example "Fri 12/11 · Rest" or "Sat 12/12 · Long run, Lift A". */
-  const dayText = (day: string): string => {
-    const names = [
-      ...plan.sessions.filter((s) => s.on === day).map(runName),
-      ...plan.lifts
-        .filter((l) => l.on === day)
-        .map((l) => l.description || "Lifting"),
-    ];
-    return `${formatShortDate(day)} · ${names.length === 0 ? "Rest" : names.join(", ")}`;
-  };
+  const rowsOf = (day: string): Row[] => [
+    ...plan.sessions
+      .filter((s) => s.on === day)
+      .map((s) => ({
+        key: { kind: "run" as const, id: s.id, on: s.on },
+        tag: RUN_TYPES[s.runType][0],
+        color: ZONE_LABELS[s.paceZone][2],
+        name: runName(s),
+        size: inUnit(s.distanceM, unit),
+        state: s.state,
+        move: movable(s, runName(s)),
+      })),
+    ...plan.lifts
+      .filter((l) => l.on === day)
+      .map((l) => ({
+        key: { kind: "lift" as const, id: l.id, on: l.on },
+        tag: "LIFT",
+        color: undefined,
+        name: l.description || "Lifting",
+        size: `${String(Math.round(l.minutes))} min`,
+        state: l.state,
+        move: movable(l, l.description || "Lifting"),
+      })),
+    ...plan.mobility
+      .filter((m) => m.on === day)
+      .map((m) => ({
+        key: { kind: "mobility" as const, id: m.id, on: m.on },
+        tag: "MOB",
+        color: undefined,
+        name: "Mobility",
+        size: `${String(m.minutes)} min`,
+        state: m.state,
+        move: null,
+      })),
+  ];
   const weeks = plan.weeks
     .map((week) => ({ week, days: weekDays(week.startsOn) }))
     .filter(({ days }) =>
@@ -333,162 +278,105 @@ export function DetailWindow({
     );
 
   return (
-    <section className="card" aria-label="Detail window">
-      <span className="label">
-        {plan.kind === "maintenance"
-          ? `${String(plan.weeks.length)} weeks · all full sessions`
-          : plan.kind === "recovery"
-            ? "Recovery block · easy weeks"
-            : "Detail window · full sessions"}
-      </span>
-      {onMove !== undefined && (
-        <p className="muted detail-hint">
-          Drag a session to move it inside its week
-        </p>
-      )}
+    <section className="card detail" aria-label="Detail window">
+      <div className="zones__head">
+        <span className="label">
+          {plan.kind === "maintenance"
+            ? `${String(plan.weeks.length)} weeks · all full sessions`
+            : plan.kind === "recovery"
+              ? "Recovery block · easy weeks"
+              : "Detail window · full sessions"}
+        </span>
+        <span className="muted detail-hint">
+          {onMove === undefined
+            ? "Open a session for its details"
+            : "Open a session, or drag it inside its week"}
+        </span>
+      </div>
       {moved !== null && (
         <p role="status" className="muted">
           {moved}
         </p>
       )}
-      {refused !== null && moving === null && (
+      {refused !== null && (
         <p role="alert" className="form-error plan-error">
           {refused}
         </p>
       )}
-      {weeks.map(({ week, days }) => {
-        const sessions = plan.sessions.filter((s) => days.includes(s.on));
-        const total = sessions.reduce((sum, s) => sum + s.distanceM, 0);
-        return (
-          <section
-            key={week.number}
-            className="detail-week"
-            aria-label={`Week ${String(week.number)}`}
-          >
-            <div className="zones__head">
-              <b>Week {week.number}</b>
-              <span className="muted">
-                {inUnit(total, unit)}
-                {plan.kind === "recovery" && week.number === 1 && " · optional"}
-              </span>
-            </div>
-            <ol className="detail-week__days">
-              {days.map((day) => (
-                <li
-                  key={day}
-                  className={`detail-day${dropsOn(day) ? " detail-day--drop" : ""}`}
-                  onDragOver={(event) => {
-                    if (dropsOn(day)) event.preventDefault();
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    drop(day);
-                  }}
-                >
-                  <span className="label">{formatShortDate(day)}</span>
-                  {!plan.sessions.some((s) => s.on === day) &&
-                    !plan.lifts.some((l) => l.on === day) &&
-                    !plan.mobility.some((m) => m.on === day) && (
-                      <span className="muted">Rest</span>
-                    )}
-                  {sessions
-                    .filter((session) => session.on === day)
-                    .map((session, index) => (
-                      <div
-                        key={index}
-                        className="session"
-                        {...dragOf(movable(session, runName(session)))}
-                      >
-                        <span
-                          className="session__tag"
-                          style={{ color: ZONE_LABELS[session.paceZone][2] }}
-                        >
-                          {RUN_TYPES[session.runType][0]}
-                        </span>
-                        <b>{runName(session)}</b>
-                        <span className="muted">
-                          {runDetail(session, zones, unit)}
-                        </span>
-                        <SessionChip
-                          state={session.state}
-                          labels="plan"
-                          on={session.on}
-                          id={session.id}
-                        />
-                        {moveButton(movable(session, runName(session)))}
-                      </div>
-                    ))}
-                  {plan.lifts
-                    .filter((lift) => lift.on === day)
-                    .map((lift) => (
-                      // The action sits beside the lift's button: no button inside a button.
-                      <div
-                        key={lift.on}
-                        className="session-move"
-                        {...dragOf(
-                          movable(lift, lift.description || "Lifting"),
-                        )}
-                      >
+      <div className="detail__weeks">
+        {weeks.map(({ week, days }) => {
+          const total = plan.sessions
+            .filter((s) => days.includes(s.on))
+            .reduce((sum, s) => sum + s.distanceM, 0);
+          return (
+            <section
+              key={week.number}
+              className="detail-week"
+              aria-label={`Week ${String(week.number)}`}
+            >
+              <div className="zones__head">
+                <b>Week {week.number}</b>
+                <span className="muted">
+                  {inUnit(total, unit)}
+                  {plan.kind === "recovery" &&
+                    week.number === 1 &&
+                    " · optional"}
+                </span>
+              </div>
+              <ol className="detail-week__days">
+                {days.map((day) => {
+                  const rows = rowsOf(day);
+                  return (
+                    <li
+                      key={day}
+                      className={`detail-day${rows.length === 0 ? " detail-day--rest" : ""}${dropsOn(day) ? " detail-day--drop" : ""}${day === today ? " detail-day--today" : ""}`}
+                      onDragOver={(event) => {
+                        if (dropsOn(day)) event.preventDefault();
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        drop(day);
+                      }}
+                    >
+                      <span className="label detail-day__date">
+                        {formatShortDate(day)}
+                      </span>
+                      {rows.length === 0 && <span className="muted">Rest</span>}
+                      {rows.map((row) => (
                         <button
+                          key={`${row.key.kind}-${String(row.key.id)}`}
                           type="button"
-                          className="session session--lift"
-                          aria-pressed={lift === selected}
+                          className="session"
+                          aria-label={`${row.name} ${formatShortDate(day)}`}
                           onClick={() => {
-                            onSelect(lift);
+                            onOpen(row.key);
                           }}
+                          {...dragOf(row.move)}
                         >
-                          <span className="session__tag">LIFT</span>
-                          <b>{lift.description || "Lifting"}</b>
-                          <span className="muted">{liftDetail(lift)}</span>
+                          <span
+                            className="session__tag"
+                            style={{ color: row.color }}
+                          >
+                            {row.tag}
+                          </span>
+                          <b className="session__name">{row.name}</b>
+                          <span className="muted">{row.size}</span>
                           <SessionChip
-                            state={lift.state}
+                            state={row.state}
                             labels="plan"
-                            on={lift.on}
+                            on={day}
+                            id={row.key.kind === "run" ? row.key.id : null}
                           />
                         </button>
-                        {moveButton(
-                          movable(lift, lift.description || "Lifting"),
-                        )}
-                      </div>
-                    ))}
-                  {plan.mobility
-                    .filter((mobility) => mobility.on === day)
-                    .map((mobility) => (
-                      <MobilityRow
-                        key={mobility.on}
-                        mobility={mobility}
-                        onMark={onMarkMobility}
-                      />
-                    ))}
-                </li>
-              ))}
-            </ol>
-          </section>
-        );
-      })}
-      {moving !== null && (
-        <MoveDialog
-          key={moving.id}
-          session={moving}
-          options={moving.days.map((day) => ({ day, text: dayText(day) }))}
-          move={(on) =>
-            // A refusal reads the plan again: the dialog follows the session, or closes when
-            // it cannot move any more, and the window keeps the sentence.
-            send(moving, on).catch((failure: unknown) => {
-              setRefused(refusal(failure));
-              throw failure;
-            })
-          }
-          onClose={() => {
-            setMovingId(null);
-            setRefused(null);
-          }}
-          onMoved={(on) => {
-            setMoved(`Moved ${moving.name} to ${formatShortDate(on)}.`);
-            setMovingId(null);
-          }}
-        />
-      )}
+                      ))}
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          );
+        })}
+      </div>
     </section>
   );
 }
