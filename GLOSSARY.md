@@ -84,6 +84,12 @@ One hard lap of a workout on the watch. The review scores each rep of a hard ses
 
 _Avoid:_ repetition (that is a run type).
 
+## Step
+
+One part of a hard session, in order: a warm-up, a work step or a cool-down, each with a distance and a pace zone. A work step runs in the zone of the session and may repeat, with an easy recovery between the reps. The warm-up, the cool-down and the recoveries run easy. Claude proposes the steps and code sets their pace zones. Easy runs, long runs and races have no steps.
+
+_Avoid:_ segment, interval (that is a run type).
+
 ## Heavy legs
 
 A lifting session with 6 or more sets of legs exercises under load. Code decides it from the exercises.

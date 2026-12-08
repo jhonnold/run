@@ -177,6 +177,7 @@ from run_app.models import (
 )
 from run_app.niggles import NIGGLE_RUN, apply_niggles, breaks, from_today
 from run_app.plan import ZONE_OF, maintenance_weeks, week_of
+from run_app.steps import step_problem
 from run_app.suggestions import (
     HealthCause,
     candidates,
@@ -682,6 +683,13 @@ def test_an_edit_shortens_a_run_in_place_and_its_week_follows() -> None:
     assert major_rules(plan, after) == {VOLUME}
     assert changed_sessions(plan, after) == (AdjustedSession(thursday, after.sessions[THU]),)
     assert _edited(SessionEdit(2, MILE_M))[1].sessions[THU].distance_m == MILE_M
+    # A hard session keeps its work: the warm-up and cool-down take the lost mile.
+    interval = plan.sessions[6]
+    shorter = _edited(SessionEdit(7, 5 * MILE_M))[1].sessions[6]
+    warm, work, cool = shorter.steps
+    assert work == interval.steps[1]
+    assert (warm.distance_m, cool.distance_m) == pytest.approx((0.6 * MILE_M, 0.15 * MILE_M))
+    assert step_problem(shorter) is None
 
 
 def test_a_shorter_long_run_sets_the_long_run_of_its_week() -> None:
@@ -698,7 +706,7 @@ def test_a_hard_session_made_easy_keeps_its_stored_distance_at_the_same_tenth() 
     interval = plan.sessions[6]
 
     assert after.sessions[6] == replace(
-        interval, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description=""
+        interval, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description="", steps=()
     )
     assert after.weeks == plan.weeks
     assert major_rules(plan, after) == {GOAL}

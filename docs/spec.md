@@ -36,7 +36,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 ### Sessions
 
-15. As the runner, I see each run session with its type, distance and pace zone.
+15. As the runner, I see each run session with its type, distance and pace zone, and each hard session with its steps: how far and in which pace zone I run from start to finish.
 16. As the runner, I see each lifting session with its exercises, sets and repetitions.
 17. As the runner, I get lifting sessions that put legs and core first and include a small amount of upper body work.
 18. As the runner, I select the gym profile for one lifting session when I go to a commercial gym.
@@ -113,6 +113,8 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Claude returns a plan as a structured proposal. Code validates it. See [ADR 3](adr/0003-claude-proposes-code-validates.md).
 - If a proposal fails a guardrail, the app sends the failure to Claude and asks again. After repeated failures, the app keeps the current plan and shows an error.
 - Code calculates the pace zones from the most recent result (Daniels VDOT). Claude does not set paces.
+- Claude gives each hard session its steps, in order: a warm-up, work steps and a cool-down. Code sets the pace zone of each step: a work step runs in the zone of the session, and the warm-up, the cool-down and the recoveries between reps run easy. A guardrail checks that the steps are in that order and add up to the session's distance, and that no other run has steps. A run with steps lasts the time of each step at the slow end of its zone.
+- A shorter hard session keeps its work steps: its warm-up and cool-down take the change. When they cannot, every step scales. A hard session that becomes easy loses its steps. A copied week scales the steps of each run with its distance.
 - The predicted range of the event is the Daniels VDOT equivalent time of the most recent result, ±2%. A longest run in the baseline that is short for the distance makes it up to 8% slower. A goal faster than the predicted range gets a warning, and the runner can keep it.
 - The guardrails are:
   - a limit on the increase in weekly volume from one week to the next

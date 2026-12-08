@@ -63,6 +63,7 @@ from run_app.niggles import (
 )
 from run_app.plan import plan_weeks, week_count, week_of, window_end
 from run_app.sick import ramp_runs, week_before
+from run_app.steps import step_problem, steps_minutes
 
 HARD_RUNS = frozenset({RunType.THRESHOLD, RunType.INTERVAL, RunType.REPETITION})
 """The run types of a hard session. A long run is not a hard session."""
@@ -82,7 +83,10 @@ def _minutes(distance_m: float, zone_name: PaceZoneName, zones: PaceZones) -> fl
 
 
 def session_minutes(session: RunSession, zones: PaceZones) -> float | None:
-    """The minutes of a run session at the slow end of its pace zone. None with no such zone."""
+    """The minutes of a run session at the slow end of its pace zone, or of each step's zone for a
+    session with steps. None with no such zone."""
+    if session.steps:
+        return steps_minutes(session, zones, slow=True)
     return _minutes(session.distance_m, session.pace_zone, zones)
 
 
@@ -661,6 +665,20 @@ def _session_length(proposal: Proposal, context: GuardrailContext) -> list[Guard
     return failures
 
 
+def _steps(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
+    """Each hard session's steps are in order and add up to its distance; no other run has
+    steps."""
+    return [
+        GuardrailFailure(
+            Guardrail.STEPS,
+            f"The {session.run_type} run on {session.on}: {problem}",
+            week_of(context.starts_on, session.on),
+        )
+        for session in proposal.sessions
+        if _open(session.on, context) and (problem := step_problem(session)) is not None
+    ]
+
+
 def _off_by(value: float, target: float, share: float) -> bool:
     return not within(abs(value - target), target * share)
 
@@ -930,6 +948,7 @@ STRUCTURE_RULES: dict[Guardrail, Rule] = {
     Guardrail.LIFTING_DAYS: _lifting_days,
     Guardrail.LONG_RUN_DAY: _long_run_day,
     Guardrail.SESSION_LENGTH: _session_length,
+    Guardrail.STEPS: _steps,
     Guardrail.VOLUME_MATCH: _volume_match,
 }
 """The rules on the shape of a plan: its weeks, its detail window and the weekly template.

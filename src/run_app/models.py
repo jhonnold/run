@@ -1090,6 +1090,7 @@ class Guardrail(StrEnum):
     LIFTING_DAYS = "lifting_days"
     LONG_RUN_DAY = "long_run_day"
     SESSION_LENGTH = "session_length"
+    STEPS = "steps"
     VOLUME_MATCH = "volume_match"
     LIFTING_SESSIONS = "lifting_sessions"
     PROPOSAL_SHAPE = "proposal_shape"
