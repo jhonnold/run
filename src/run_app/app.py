@@ -92,12 +92,14 @@ from run_app.managers.poller import (
     poll_garmin,
     poll_hevy,
     review_weekly,
+    run_once,
 )
 from run_app.managers.predictions import PredictionManager
 from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
 from run_app.managers.sick import SickManager
+from run_app.managers.steps import StepsManager
 from run_app.managers.suggestions import SuggestionManager
 from run_app.managers.sync import SyncManager
 from run_app.managers.weekly_review import WeeklyReviewManager
@@ -279,6 +281,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         now=now,
         disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
+    steps_manager = StepsManager(
+        proposer, SqlPlanStore(engine), settings=settings_manager, today=date.today
+    )
+    # Once at startup, in the background: the planned hard sessions from before steps get them.
+    filler = (
+        asyncio.create_task(run_once(steps_manager.fill, "steps job"))
+        if config.steps_job()
+        else None
+    )
     app.state.lift_manager = LiftManager(
         proposer,
         SqlPlanStore(engine),
@@ -430,6 +441,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         else None
     )
     yield
+    await _cancel(filler)
     await _cancel(reviewer)
     await _cancel(adjuster)
     if linker is not None:

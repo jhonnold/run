@@ -45,6 +45,7 @@ from run_app.models import (
     SessionMove,
     SkeletonWeek,
     StepKind,
+    StepsRequest,
     Trigger,
     TriggerKind,
     TuneUpRace,
@@ -252,6 +253,10 @@ class GeneratedProposer:
             return AdjustmentProposal((SessionMove(number, day),), reason)
         msg = "No easy run can move inside its week."
         raise InvalidProposalError(msg)
+
+    def propose_steps(self, request: StepsRequest) -> tuple[RunSession, ...]:
+        """A quarter warm-up, half work and a quarter cool-down for each session."""
+        return tuple(replace(s, steps=threshold_steps(s.distance_m)) for s in request.sessions)
 
     def propose_window(self, request: WindowRequest) -> WindowProposal:
         """The sessions of the weeks that enter the detail window, as the build would have given

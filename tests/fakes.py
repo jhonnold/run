@@ -746,6 +746,22 @@ class FakePlanStore:
         self.plans[self.plans.index(plan)] = replace(plan, lifts=lifts)
         return saved
 
+    def save_steps(self, plan_id: int, sessions: Sequence[RunSession]) -> int:
+        """Like the database: only a run of the plan that is as the session that asked."""
+        plan = next((p for p in self.plans if p.id == plan_id), None)
+        if plan is None:
+            return 0
+        wanted = {s.id: s for s in sessions}
+        saved = [
+            wanted[old.id]
+            for old in plan.sessions
+            if old.id in wanted and replace(wanted[old.id], steps=()) == old
+        ]
+        done = {s.id: s for s in saved}
+        runs = tuple(done.get(old.id, old) for old in plan.sessions)
+        self.plans[self.plans.index(plan)] = replace(plan, sessions=runs)
+        return len(saved)
+
     def save_links(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,

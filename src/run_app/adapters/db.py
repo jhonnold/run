@@ -869,6 +869,26 @@ class SqlPlanStore:
             raise DatabaseUnavailableError from error
         return saved
 
+    def save_steps(self, plan_id: int, sessions: Sequence[RunSession]) -> int:
+        """Store the steps of each run of the plan that is still planned with no steps, as the
+        session that asked for them. Return how many runs took steps."""
+        saved = 0
+        try:
+            with Session(self._engine) as session, session.begin():
+                for run in sessions:
+                    row = None if run.id is None else session.get(PlanSessionRow, run.id)
+                    if (
+                        row is None
+                        or row.plan_id != plan_id
+                        or _stored(session, row) != replace(run, steps=(), manual_link=False)
+                    ):
+                        continue
+                    _write_steps(session, row, run)
+                    saved += 1
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return saved
+
     def save_links(  # noqa: PLR0913 - the rule changes are a keyword
         self,
         plan_id: int,
