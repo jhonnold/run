@@ -221,7 +221,7 @@ def _check_facts(session: RunSession, check: SessionCheck, unit: DistanceUnit) -
     if heart is not None:
         facts.append(
             f"Average heart rate {heart.average_bpm} bpm, {heart.over_bpm} over the top of heart "
-            f"rate zone 2 ({heart.ceiling_bpm}; limit {heart.limit_bpm})."
+            f"rate zone 3 ({heart.ceiling_bpm}; limit {heart.limit_bpm})."
         )
     return facts
 

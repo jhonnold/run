@@ -167,7 +167,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 - Code checks the triggers. Claude runs only after a trigger. The triggers are:
   - a missed or partial hard session or long run. A missed session counts from 06:00 on the morning after its day, so a late upload can still complete it.
-  - a pace or heart rate that is far from the target: an easy run or long run more than 15 s/km faster than the easy zone, or more than 5 bpm over the top of heart rate zone 2; the reps of a hard session together more than 10 s/km off their zone
+  - a pace or heart rate that is far from the target: an easy run or long run more than 15 s/km faster than the easy zone, or more than 5 bpm over the top of heart rate zone 3; the reps of a hard session together more than 10 s/km off their zone
   - a new or changed disruption (its dates or mode). A sick entry and a niggle entry change the plan by rule, with no Claude call.
   - the weekly review, each Sunday at 20:00
   - a request from you

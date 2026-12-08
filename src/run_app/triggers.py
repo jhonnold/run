@@ -49,8 +49,8 @@ def missed_due(on: date, local_now: datetime) -> bool:
 
 
 def easy_ceiling_bpm(floors_bpm: Sequence[int]) -> int:
-    """The top of heart rate zone 2: the floor of zone 3."""
-    return floors_bpm[2]
+    """The top of heart rate zone 3: the floor of zone 4."""
+    return floors_bpm[3]
 
 
 def session_check(

@@ -1650,7 +1650,7 @@ export interface PaceFacts {
   fired: boolean;
 }
 
-/** The average heart rate of a run against the top of heart rate zone 2. */
+/** The average heart rate of a run against the top of heart rate zone 3. */
 export interface HeartRateFacts {
   averageBpm: number;
   ceilingBpm: number;

@@ -63,8 +63,8 @@ function paceLine(pace: PaceFacts, unit: DistanceUnit): string {
 function heartRateLine(hr: HeartRateFacts): string {
   const at = `Average heart rate ${String(hr.averageBpm)} bpm`;
   return hr.overBpm > 0
-    ? `${at} was ${String(hr.overBpm)} bpm over the top of zone 2 (${String(hr.ceilingBpm)}; limit ${String(hr.limitBpm)}).`
-    : `${at} was at or under the top of zone 2 (${String(hr.ceilingBpm)}).`;
+    ? `${at} was ${String(hr.overBpm)} bpm over the top of zone 3 (${String(hr.ceilingBpm)}; limit ${String(hr.limitBpm)}).`
+    : `${at} was at or under the top of zone 3 (${String(hr.ceilingBpm)}).`;
 }
 
 /** The title and the lines of the check, in the runner's unit. */
