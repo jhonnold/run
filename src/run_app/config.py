@@ -108,3 +108,9 @@ def weekly_review_job() -> bool:
     """Whether the app runs the weekly review each Sunday at 20:00 and at the next start. Tests
     turn it off with `0`."""
     return os.environ.get("RUN_WEEKLY_REVIEW_JOB", "1") != "0"
+
+
+def steps_job() -> bool:
+    """Whether the app gives steps, at startup, to the planned hard sessions that have none. Tests
+    turn it off with `0`."""
+    return os.environ.get("RUN_STEPS_JOB", "1") != "0"

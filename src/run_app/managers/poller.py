@@ -116,6 +116,14 @@ async def poll_hevy(
         await sleep(seconds)
 
 
+async def run_once(job: Callable[[], object], name: str) -> None:
+    """Call `job` once in a worker thread. Any error is logged, so no other task depends on it."""
+    try:
+        await asyncio.to_thread(job)
+    except Exception:
+        logger.exception("The %s failed", name)
+
+
 ADJUST_SECONDS = 60
 """How often the adjustment job asks whether a trigger check is due."""
 

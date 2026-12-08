@@ -1,26 +1,44 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import Engine
 
+from run_app.adapters.claude_fake import GeneratedProposer
+from run_app.adapters.claude_steps_prompt import parse_steps, steps_schema, steps_user_prompt
+from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore
+from run_app.errors import ClaudeUnavailableError, InvalidProposalError
 from run_app.guardrails import check, session_minutes
+from run_app.managers.settings import SettingsManager
+from run_app.managers.steps import StepsManager, StepsProposer, StepsStore
 from run_app.models import (
     BodyPart,
     DistanceUnit,
     Guardrail,
     Niggle,
     PaceZoneName,
+    Plan,
+    Proposal,
     RunSession,
     RunStep,
     RunType,
+    SessionState,
     Side,
     StepKind,
+    StepsRequest,
+    Units,
+    WeightUnit,
 )
 from run_app.niggles import niggled
 from run_app.plan import ZONE_OF
-from run_app.steps import fit_steps, step_problem, step_zone, steps_minutes
-from tests.plans import MILE_M, ZONES, context, day, design_plan
+from run_app.steps import STEP_RUNS, fit_steps, step_problem, step_zone, steps_minutes
+from tests.fakes import FakePlanBuildStore, FakePlanStore, FakeSettingsStore
+from tests.plans import HALF, MILE_M, STARTS_ON, ZONES, active, context, day, design_plan
+
+if TYPE_CHECKING:
+    from pydantic import JsonValue
 
 MILES = DistanceUnit.MILES
 AT = datetime(2026, 12, 4, 18, tzinfo=UTC)
@@ -143,3 +161,142 @@ def test_a_severe_niggle_makes_a_hard_session_easy_with_no_steps() -> None:
     after = niggled(_tempo(), (severe,), ZONES, MILES)
 
     assert (after.run_type, after.steps) == (RunType.EASY, ())
+
+
+def _request(*sessions: RunSession) -> StepsRequest:
+    return StepsRequest(sessions, MILES)
+
+
+def test_a_steps_answer_turns_into_meters_for_each_numbered_session() -> None:
+    bare = replace(_tempo(), steps=())
+    answer = {
+        "sessions": [
+            {
+                "number": 1,
+                "steps": [
+                    {"kind": "warmup", "distance": 1, "reps": 1, "recovery": 0},
+                    {"kind": "work", "distance": 1.5, "reps": 1, "recovery": 0},
+                    {"kind": "cooldown", "distance": 0.5, "reps": 1, "recovery": 0},
+                ],
+            }
+        ]
+    }
+
+    (session,) = parse_steps(answer, _request(bare))
+
+    assert session == _tempo()
+
+
+def test_a_steps_answer_must_number_each_session_once() -> None:
+    bare = replace(_tempo(), steps=())
+    step: JsonValue = {"kind": "work", "distance": 3, "reps": 1, "recovery": 0}
+    empty: list[JsonValue] = []
+
+    with pytest.raises(InvalidProposalError, match="from 1 to 2"):
+        parse_steps(
+            {"sessions": [{"number": 1, "steps": [step]}, {"number": 1, "steps": [step]}]},
+            _request(bare, bare),
+        )
+    with pytest.raises(InvalidProposalError):
+        parse_steps({"sessions": [{"number": 1, "steps": empty}]}, _request(bare))
+
+
+def test_the_steps_prompt_lists_each_run_with_its_description() -> None:
+    bare = replace(_tempo(), steps=())
+
+    prompt = steps_user_prompt(StepsRequest((bare,), MILES, ("Run 1: wrong",)))
+
+    assert '1. Wednesday 2026-12-09: threshold run, 3.00 mi, "3 mi pace run' in prompt
+    assert "- Run 1: wrong" in prompt
+    assert steps_schema(1)["required"] == ["sessions"]
+
+
+class _Answers:
+    """Give the answers in order: sessions, or an error to raise."""
+
+    def __init__(self, *answers: tuple[RunSession, ...] | Exception) -> None:
+        self._answers = list(answers)
+        self.requests: list[StepsRequest] = []
+
+    def propose_steps(self, request: StepsRequest) -> tuple[RunSession, ...]:
+        self.requests.append(request)
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _bare_plan() -> Plan:
+    """The design plan active, from before steps."""
+    plan = active(design_plan())
+    return replace(plan, sessions=tuple(replace(s, steps=()) for s in plan.sessions))
+
+
+def _manager(proposer: StepsProposer, plans: StepsStore) -> StepsManager:
+    settings = FakeSettingsStore()
+    settings.units = Units(MILES, WeightUnit.POUNDS)
+    return StepsManager(
+        proposer,
+        plans,
+        settings=SettingsManager(settings),
+        today=lambda: STARTS_ON,
+    )
+
+
+def test_the_planned_hard_sessions_with_no_steps_get_them_once() -> None:
+    plans = FakePlanStore(FakePlanBuildStore(), _bare_plan())
+    manager = _manager(GeneratedProposer(), plans)
+
+    assert manager.fill() == 2
+    hard = [
+        s for s in plans.plans[0].sessions if s.run_type in {RunType.THRESHOLD, RunType.INTERVAL}
+    ]
+    assert all(s.steps and step_problem(s) is None for s in hard)
+    assert manager.fill() == 0
+
+
+def test_steps_that_fail_are_asked_again_then_nothing_changes() -> None:
+    plan = _bare_plan()
+    hard = tuple(s for s in plan.sessions if s.run_type in STEP_RUNS)
+    short = tuple(replace(s, steps=(RunStep(StepKind.WORK, MILE_M),)) for s in hard)
+    proposer = _Answers(short, InvalidProposalError("off the schema"))
+    plans = FakePlanStore(FakePlanBuildStore(), plan)
+
+    assert _manager(proposer, plans).fill() == 0
+    assert [r.failures for r in proposer.requests][1][0].startswith("Run 1: The steps add up")
+    assert plans.plans[0] == plan
+
+
+def test_a_claude_error_stops_the_steps_at_once() -> None:
+    proposer = _Answers(ClaudeUnavailableError())
+    plans = FakePlanStore(FakePlanBuildStore(), _bare_plan())
+
+    assert _manager(proposer, plans).fill() == 0
+    assert len(proposer.requests) == 1
+
+
+def test_the_database_stores_the_steps_of_a_plan_from_before_steps(
+    migrated_engine: Engine,
+) -> None:
+    builds, plans = SqlPlanBuildStore(migrated_engine), SqlPlanStore(migrated_engine)
+    build = builds.start(HALF, AT)
+    bare = Proposal(
+        design_plan().weeks,
+        tuple(replace(s, steps=()) for s in design_plan().sessions),
+        design_plan().lifts,
+    )
+    pending = plans.add_pending(build.id, bare, STARTS_ON, 24 * MILE_M, AT)
+    plans.approve(pending.id, AT)
+    linked = next(s for s in pending.sessions if s.run_type is RunType.INTERVAL)
+    # A run that changed since the request keeps no steps.
+    stale = replace(linked, state=SessionState.SKIPPED)
+
+    assert _manager(GeneratedProposer(), plans).fill() == 2
+    stored = plans.active()
+    assert stored is not None
+    assert [s.steps for s in stored.sessions if s.steps] == [
+        GeneratedProposer().propose_steps(_request(s))[0].steps
+        for s in pending.sessions
+        if s.run_type in STEP_RUNS
+    ]
+    assert plans.save_steps(pending.id, (stale,)) == 0

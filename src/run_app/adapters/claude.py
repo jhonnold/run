@@ -47,6 +47,12 @@ from run_app.adapters.claude_prompt import (
     window_system_prompt,
     window_user_prompt,
 )
+from run_app.adapters.claude_steps_prompt import (
+    parse_steps,
+    steps_schema,
+    steps_system_prompt,
+    steps_user_prompt,
+)
 from run_app.errors import ClaudeNotLoggedInError, ClaudeUnavailableError, InvalidProposalError
 from run_app.models import (
     AdjustmentProposal,
@@ -56,6 +62,8 @@ from run_app.models import (
     LiftRequest,
     Proposal,
     ProposalRequest,
+    RunSession,
+    StepsRequest,
 )
 from run_app.plan import window_end
 from run_app.weekly_review import WindowProposal, WindowRequest
@@ -109,6 +117,13 @@ class ClaudeProposer:
         prompt = adjust_user_prompt(request)
         answer = self._ask(prompt, adjust_system_prompt(), adjustment_schema(count))
         return parse_adjustment(answer, count, request.unit)
+
+    def propose_steps(self, request: StepsRequest) -> tuple[RunSession, ...]:
+        """Ask for the steps of the hard sessions of the request, in order."""
+        count = len(request.sessions)
+        prompt = steps_user_prompt(request)
+        answer = self._ask(prompt, steps_system_prompt(), steps_schema(count))
+        return parse_steps(answer, request)
 
     def propose_window(self, request: WindowRequest) -> WindowProposal:
         """Ask for the sessions of the weeks that enter the detail window, and nothing else."""

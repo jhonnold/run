@@ -37,6 +37,8 @@ function server(
       // The Hevy workout read is off unless a server turns it on.
       RUN_HEVY_READ: "off",
       RUN_RECOVERY_JOB: "0",
+      // The steps job is off, so it never changes a seeded session while a spec runs.
+      RUN_STEPS_JOB: "0",
       // The weekly review job is off unless a server turns it on.
       RUN_WEEKLY_REVIEW_JOB: "0",
       ...env,

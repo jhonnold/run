@@ -1237,6 +1237,16 @@ class ProposalRequest:
 
 
 @dataclass(frozen=True)
+class StepsRequest:
+    """What Claude needs to give steps to planned hard sessions that have none: the sessions, in
+    order, and the runner's unit. A retry holds the failures of the previous answer."""
+
+    sessions: tuple[RunSession, ...]
+    unit: DistanceUnit
+    failures: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class LiftRequest:
     """What Claude needs to rebuild one lifting session for an equipment profile.
 
