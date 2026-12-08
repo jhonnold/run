@@ -49,9 +49,11 @@ from run_app.models import (
     ProposalRequest,
     RestTimers,
     RunSession,
+    RunStep,
     RunType,
     SessionState,
     SkeletonWeek,
+    StepKind,
     TuneUpRace,
     Weekday,
     WeightUnit,
@@ -68,6 +70,7 @@ from run_app.plan import (
     window_end,
 )
 from run_app.plan_types import PLAN_TYPES
+from run_app.steps import STEP_RUNS
 from run_app.units import METERS_PER_KM, kg_per, meters_per
 from run_app.weekly_review import WindowProposal, WindowRequest
 
@@ -78,6 +81,9 @@ MAX_REPS = 120
 MAX_LOAD = 500
 """The most load per dumbbell, kettlebell or bar, in the runner's unit (kg or lb)."""
 MAX_EXERCISES = 8
+MAX_STEPS = 5
+"""The most steps of a hard session: warm-up, up to 3 work steps, cool-down."""
+MAX_STEP_REPS = 30
 
 _POSITIVE: dict[str, JsonValue] = {"type": "number", "exclusiveMinimum": 0}
 _WEEKDAY: dict[str, JsonValue] = {"enum": [weekday.value for weekday in Weekday]}
@@ -103,19 +109,38 @@ LIFT_EXERCISES_SCHEMA: dict[str, JsonValue] = {
 """The exercises of a lifting session, in order. Loads are in the runner's weight unit."""
 
 
+STEPS_SCHEMA: dict[str, JsonValue] = {
+    "type": "array",
+    "maxItems": MAX_STEPS,
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["kind", "distance", "reps", "recovery"],
+        "properties": {
+            "kind": {"enum": [kind.value for kind in StepKind]},
+            "distance": _POSITIVE,
+            "reps": {"type": "integer", "minimum": 1, "maximum": MAX_STEP_REPS},
+            "recovery": {"type": "number", "minimum": 0},
+        },
+    },
+}
+"""The steps of a hard session, in order, in the runner's unit; none for any other run."""
+
+
 def _sessions_schema(weeks: list[JsonValue]) -> dict[str, JsonValue]:
     return {
         "type": "array",
         "items": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["week", "weekday", "run_type", "distance", "description"],
+            "required": ["week", "weekday", "run_type", "distance", "description", "steps"],
             "properties": {
                 "week": {"enum": weeks},
                 "weekday": _WEEKDAY,
                 "run_type": {"enum": [run_type.value for run_type in CLAUDE_RUN_TYPES]},
                 "distance": _POSITIVE,
                 "description": _DESCRIPTION,
+                "steps": STEPS_SCHEMA,
             },
         },
     }
@@ -203,6 +228,17 @@ class WeekBody(BaseModel):
     lift_sets: int = Field(ge=0, le=MAX_LIFT_SETS)
 
 
+class StepBody(BaseModel):
+    """One step of a hard session, in the runner's unit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: StepKind
+    distance: float = Field(gt=0, allow_inf_nan=False)
+    reps: int = Field(ge=1, le=MAX_STEP_REPS)
+    recovery: float = Field(ge=0, allow_inf_nan=False)
+
+
 class SessionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -211,6 +247,7 @@ class SessionBody(BaseModel):
     run_type: RunType
     distance: float = Field(gt=0)
     description: str = Field(max_length=DESCRIPTION_MAX)
+    steps: list[StepBody] = Field(max_length=MAX_STEPS)
 
     @field_validator("run_type")
     @classmethod
@@ -355,6 +392,14 @@ def _check_first_day(
 def _runs(
     bodies: Sequence[SessionBody], starts_on: date, unit: DistanceUnit
 ) -> tuple[RunSession, ...]:
+    """The run sessions, with dates and pace zones from code. Refuse a hard session with no steps
+    and any other run with steps."""
+    for s in bodies:
+        hard = s.run_type in STEP_RUNS
+        if hard != bool(s.steps):
+            day = f"The {s.run_type} run on {s.weekday} of week {s.week}"
+            msg = f"{day} needs steps." if hard else f"{day} has no steps: give []."
+            raise InvalidProposalError(msg)
     meters = meters_per(unit)
     return tuple(
         RunSession(
@@ -363,9 +408,30 @@ def _runs(
             distance_m=s.distance * meters,
             pace_zone=ZONE_OF[s.run_type],
             description=s.description,
+            steps=steps_from(s.steps, unit),
         )
         for s in bodies
     )
+
+
+def steps_from(bodies: Sequence[StepBody], unit: DistanceUnit) -> tuple[RunStep, ...]:
+    """The steps in meters."""
+    meters = meters_per(unit)
+    return tuple(RunStep(b.kind, b.distance * meters, b.reps, b.recovery * meters) for b in bodies)
+
+
+def step_bodies(steps: Sequence[RunStep], unit: DistanceUnit) -> list[StepBody]:
+    """The steps as Claude gives them, in the runner's unit."""
+    meters = meters_per(unit)
+    return [
+        StepBody(
+            kind=t.kind,
+            distance=round(t.distance_m / meters, 2),
+            reps=t.reps,
+            recovery=round(t.recovery_m / meters, 2),
+        )
+        for t in steps
+    ]
 
 
 def _lifts(
@@ -425,6 +491,7 @@ def _session_bodies[S: SessionBody](
             run_type=s.run_type,
             distance=round(s.distance_m / meters, 2),
             description=s.description,
+            steps=step_bodies(s.steps, unit),
         )
         for s in proposal.sessions
     ]
@@ -474,6 +541,14 @@ exercise's group, and change it only when the exercise calls for a shorter or lo
 _JSON_ONLY = """\
 Answer only with JSON that fits the schema. Do not set paces or dates: code sets the pace \
 zone of each run from its run type, and its date from its week and weekday."""
+STEPS_RULE = """\
+Give each threshold, interval and repetition run its steps, in order, in the runner's unit, so \
+that the runner knows how far and in which pace zone to run from start to finish: a warm-up \
+first, one or more work steps, a cool-down last. Code sets the pace zones: a work step runs in \
+the zone of the run type, the warm-up, the cool-down and the recovery between reps run easy. A \
+work step that repeats gives reps above 1 and the recovery distance between its reps; otherwise \
+reps is 1 and recovery 0. The steps add up to the run's distance, recoveries included: 1 + 3 x \
+1 with 0.25 recovery + 1 is 5.5. Easy and long runs have no steps: give []."""
 _EXERCISE_LIST = f"""\
 from the exercise list only: legs and core first, a small amount of upper body (at \
 most a third of the sets). The repetitions of a timed exercise are seconds. The load is per \
@@ -496,7 +571,8 @@ _TEMPLATE_DAYS = """\
 - Lifting days: lifting sessions only on the lifting days of the weekly template, one a day at \
 most."""
 _SESSION_LENGTH = """\
-- Session length: each run, at the slow end of its pace zone, lasts at most the maximum \
+- Session length: each run, at the slow end of its pace zone or of each step's pace zone, lasts \
+at most the maximum \
 session length. The long run lasts at most the maximum long run length. Each lifting session \
 lasts at most the maximum session length."""
 
@@ -510,6 +586,8 @@ def system_prompt() -> str:
     return f"""You are a running coach. You plan the training of one runner for a goal event.
 
 {_JSON_ONLY}
+
+{STEPS_RULE}
 
 Give a skeleton week for every week from the first week asked for to the event week: its \
 phase (base, build, peak or taper), its volume, its long run and its lifting load (lift_sets: the \
@@ -563,6 +641,8 @@ def maintenance_system_prompt() -> str:
 goal event: a maintenance plan that holds a weekly volume target.
 
 {_JSON_ONLY} Do not give weeks, phases or volumes: code adds up each week from its sessions.
+
+{STEPS_RULE}
 
 Give the run sessions of each week that the runner asks for: easy runs, one long run and one \
 light quality session, each with a short description. The light quality session is one threshold \
@@ -907,6 +987,8 @@ of an event plan that enter its detail window. The skeleton is fixed: the volume
 lifting load of each week stay as they are, and so do the sessions of the other weeks.
 
 {_JSON_ONLY}
+
+{STEPS_RULE}
 
 Give the run sessions and the lifting sessions of the weeks that the user prompt names, and \
 nothing for other weeks. Give each run a short description such as "6 x 800 m". Distances are in \

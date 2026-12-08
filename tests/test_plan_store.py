@@ -1376,9 +1376,17 @@ def _rows(engine: Engine, stores: Stores) -> object:
     if isinstance(stores[1], FakePlanStore):
         return stores[1].plans
     with engine.connect() as connection:
+        # A step's id changes when its session's steps are written again: its place stays.
+        steps = text(
+            "SELECT session_id, position, kind, distance_m, reps, recovery_m FROM plan_step "
+            "ORDER BY session_id, position"
+        )
         return [
-            connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
-            for table in ("plan", "plan_week", "plan_session", "plan_exercise")
+            *(
+                connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all()  # noqa: S608
+                for table in ("plan", "plan_week", "plan_session", "plan_exercise")
+            ),
+            connection.execute(steps).all(),
         ]
 
 

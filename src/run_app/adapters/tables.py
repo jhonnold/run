@@ -354,6 +354,23 @@ class PlanExerciseRow(Base):
     rest_s: Mapped[int] = mapped_column(server_default="60")
 
 
+class PlanStepRow(Base):
+    """One step of a hard session, at its position. Distances are in meters."""
+
+    __tablename__ = "plan_step"
+    __table_args__ = (
+        UniqueConstraint("session_id", "position", name="uq_plan_step_session_id_position"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("plan_session.id"))
+    position: Mapped[int]
+    kind: Mapped[str] = mapped_column(Text)
+    distance_m: Mapped[float]
+    reps: Mapped[int]
+    recovery_m: Mapped[float]
+
+
 class UnplannedActivityRow(Base):
     """An activity whose link the runner removed: it takes no automatic link. `at` is UTC."""
 

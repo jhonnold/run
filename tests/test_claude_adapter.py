@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from claude_agent_sdk import (
@@ -58,6 +59,9 @@ from tests.plans import (
     design_plan,
     maintenance_plan,
 )
+
+if TYPE_CHECKING:
+    from pydantic import JsonValue
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MILES = DistanceUnit.MILES
@@ -232,7 +236,14 @@ def test_a_window_answer_turns_into_the_sessions_of_the_entering_weeks(tmp_path:
     plan = replace(active(design_plan()), detail_through=2)
     score = WeekScore(2, day(2, 0), 5, 5, 28 * MILE_M, 28 * MILE_M)
     request = WindowRequest(REQUEST, plan, (3, 4), score)
-    run = {"week": 3, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
+    run: dict[str, JsonValue] = {
+        "week": 3,
+        "weekday": "tuesday",
+        "run_type": "easy",
+        "distance": 5,
+        "description": "",
+        "steps": [],
+    }
     query = FakeQuery(_result(output={"sessions": [run], "lifts": [], "reason": "Week 3."}))
 
     proposal = _proposer(query, tmp_path).propose_window(request)

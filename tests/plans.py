@@ -23,8 +23,10 @@ from run_app.models import (
     Proposal,
     Result,
     RunSession,
+    RunStep,
     RunType,
     SkeletonWeek,
+    StepKind,
     TuneUpRace,
     Weekday,
     WeeklyTemplate,
@@ -68,6 +70,19 @@ _SESSIONS = [
     (2, 6, RunType.LONG, 9, ""),
 ]
 """(week, day after Monday, run type, miles, description). No run on Monday or Friday."""
+_STEPS_MI = {
+    (1, 2): (
+        (StepKind.WARMUP, 0.5, 1, 0),
+        (StepKind.WORK, 2, 2, 0.25),
+        (StepKind.COOLDOWN, 0.25, 1, 0),
+    ),
+    (2, 2): (
+        (StepKind.WARMUP, 1.5, 1, 0),
+        (StepKind.WORK, 0.5, 6, 0.25),
+        (StepKind.COOLDOWN, 0.25, 1, 0),
+    ),
+}
+"""The steps of the hard sessions of `_SESSIONS`: (kind, miles, reps, recovery miles)."""
 _X = ExerciseKey
 _LIFTS = [
     (
@@ -99,8 +114,22 @@ def day(week: int, weekday: int) -> date:
     return STARTS_ON + timedelta(weeks=week - 1, days=weekday)
 
 
-def run(on: date, run_type: RunType, miles: float, description: str = "") -> RunSession:
-    return RunSession(on, run_type, miles * MILE_M, ZONE_OF[run_type], description)
+def run(
+    on: date,
+    run_type: RunType,
+    miles: float,
+    description: str = "",
+    steps: Sequence[tuple[StepKind, float, int, float]] = (),
+) -> RunSession:
+    """A run session; its steps are (kind, miles, reps, recovery miles)."""
+    return RunSession(
+        on,
+        run_type,
+        miles * MILE_M,
+        ZONE_OF[run_type],
+        description,
+        steps=tuple(RunStep(k, mi * MILE_M, reps, rec * MILE_M) for k, mi, reps, rec in steps),
+    )
 
 
 def lift(
@@ -126,7 +155,9 @@ def design_plan() -> Proposal:
             zip(_PHASES, _VOLUMES_MI, _LONG_RUNS_MI, _LIFT_SETS, strict=True), start=1
         )
     )
-    sessions = tuple(run(day(w, d), t, mi, text) for w, d, t, mi, text in _SESSIONS)
+    sessions = tuple(
+        run(day(w, d), t, mi, text, _STEPS_MI.get((w, d), ())) for w, d, t, mi, text in _SESSIONS
+    )
     lifts = tuple(lift(day(1, d), text, exercises) for d, text, exercises in _LIFTS)
     return Proposal(weeks, sessions, lifts)
 
@@ -248,10 +279,23 @@ def maintenance(proposal: Proposal) -> Proposal:
     return replace(proposal, weeks=weeks)
 
 
+def _quality_steps(
+    run_type: RunType, miles: float
+) -> tuple[tuple[StepKind, float, int, float], ...]:
+    """1 mi warm-up, the rest at threshold less a 1 mi cool-down; none for any other run."""
+    if run_type is not RunType.THRESHOLD:
+        return ()
+    return (
+        (StepKind.WARMUP, 1, 1, 0),
+        (StepKind.WORK, miles - 2, 1, 0),
+        (StepKind.COOLDOWN, 1, 1, 0),
+    )
+
+
 def maintenance_plan(volumes_mi: Sequence[float] = (24, 24, 24, 24)) -> Proposal:
     """4 full weeks: each run scaled to its week's volume, and lifts on Tuesday and Thursday."""
     sessions = tuple(
-        run(day(w, d), t, mi * volume / 24)
+        run(day(w, d), t, mi * volume / 24, steps=_quality_steps(t, mi * volume / 24))
         for w, volume in enumerate(volumes_mi, start=1)
         for d, t, mi in _MAINTENANCE_WEEK
     )

@@ -794,6 +794,31 @@ class SkeletonWeek:
     """The lifting load: the working sets of the lifting sessions of the week."""
 
 
+class StepKind(StrEnum):
+    """The kind of a step of a hard session: warm-up, work or cool-down."""
+
+    WARMUP = "warmup"
+    WORK = "work"
+    COOLDOWN = "cooldown"
+
+
+@dataclass(frozen=True)
+class RunStep:
+    """One step of a hard session. A work step may repeat `reps` times, with `recovery_m` of
+    easy running between the reps. Code sets the pace zone: the session's zone for a work step,
+    easy for the rest."""
+
+    kind: StepKind
+    distance_m: float
+    reps: int = 1
+    recovery_m: float = 0.0
+
+    @property
+    def length_m(self) -> float:
+        """The distance of the step, the recoveries between its reps included."""
+        return self.reps * self.distance_m + (self.reps - 1) * self.recovery_m
+
+
 @dataclass(frozen=True)
 class RunSession:
     """A run session on one date. Code sets the pace zone from the run type."""
@@ -814,6 +839,8 @@ class RunSession:
     code fills it: the guardrails read it again against the open niggles."""
     uncapped_zone: PaceZoneName | None = None
     """The pace zone of the run before a niggle capped it, with `uncapped_m`."""
+    steps: tuple[RunStep, ...] = ()
+    """The steps of a hard session, in order; none for any other run."""
 
 
 DEFAULT_REST_S = 60
