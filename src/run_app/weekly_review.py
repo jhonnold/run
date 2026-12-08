@@ -38,6 +38,7 @@ from run_app.plan import (
     week_of,
     window_end,
 )
+from run_app.steps import scale_steps, steps_minutes
 
 REVIEW_HOUR = 20
 """The weekly review runs each Sunday at 20:00 local time."""
@@ -177,6 +178,9 @@ def _longest_m(session: RunSession, template: WeeklyTemplate, zones: PaceZones) 
     minutes = (
         template.max_long_run_min if session.run_type is RunType.LONG else template.max_session_min
     )
+    took = steps_minutes(session, zones, slow=True)
+    if took is not None and took > 0:
+        return session.distance_m * minutes / took
     slow = next(z.slow_s_per_km for z in zones.zones if z.name == session.pace_zone)
     return minutes * 60 / slow * 1000
 
@@ -254,7 +258,14 @@ def next_week(  # noqa: PLR0913 - the plan so far and the values of the guardrai
         ]
     )
     runs = [
-        RunSession(s.on + week, s.run_type, s.distance_m * scale, s.pace_zone, s.description)
+        RunSession(
+            s.on + week,
+            s.run_type,
+            s.distance_m * scale,
+            s.pace_zone,
+            s.description,
+            steps=scale_steps(s.steps, scale),
+        )
         for s in sources
     ]
     for index, source in enumerate(sources):

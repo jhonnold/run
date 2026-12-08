@@ -1407,7 +1407,13 @@ def test_an_approved_adjustment_writes_exactly_its_stored_change_in_place(
     interval = plan.sessions[6]
     assert interval.run_type is RunType.INTERVAL
     assert interval.description
-    easy = replace(interval, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description="")
+    easy = replace(
+        interval,
+        run_type=RunType.EASY,
+        pace_zone=ZONE_OF[RunType.EASY],
+        description="",
+        steps=(),
+    )
     assert tuple(change.after for change in waiting.changes) == (friday, saturday, shorter, easy)
     assert _active(plans) == replace(
         plan,

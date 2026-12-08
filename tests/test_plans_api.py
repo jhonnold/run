@@ -1517,7 +1517,8 @@ def test_the_generated_rebuild_of_the_links_plan_passes() -> None:
 
 def _capacity_m(template: WeeklyTemplate) -> float:
     """The most volume that a week of the template holds by the guardrails, with one run a day:
-    a long run of a third at most, a threshold run of 20% at most, each run within its length."""
+    a long run of a third at most, a threshold run of 20% at most, each run within its length.
+    The threshold run's steps run half easy and half at threshold."""
 
     def limit_m(minutes: int, zone: PaceZoneName) -> float:
         slow = next(z.slow_s_per_km for z in ZONES.zones if z.name == zone)
@@ -1525,7 +1526,7 @@ def _capacity_m(template: WeeklyTemplate) -> float:
 
     longest = limit_m(template.max_long_run_min, PaceZoneName.EASY)
     session = limit_m(template.max_session_min, PaceZoneName.EASY)
-    quality = limit_m(template.max_session_min, PaceZoneName.THRESHOLD)
+    quality = 2 / (1 / session + 1 / limit_m(template.max_session_min, PaceZoneName.THRESHOLD))
     easy_runs = len(template.run_days) - 2
     low, high = 0.0, 1e6
     for _ in range(100):

@@ -38,6 +38,7 @@ from run_app.models import (
     Side,
 )
 from run_app.plan import ZONE_OF
+from run_app.steps import fit_steps
 from run_app.units import METERS_PER_MILE
 
 SEVERITY = f"Pick a severity from 1 to {NIGGLE_SEVERITY_MAX}."
@@ -272,7 +273,9 @@ def niggled[S: RunSession | LiftingSession](
     after = session
     if severe(limits) and after.run_type in _HARD:
         easy = RunType.EASY
-        after = replace(after, run_type=easy, pace_zone=ZONE_OF[easy], description=NIGGLE_RUN)
+        after = replace(
+            after, run_type=easy, pace_zone=ZONE_OF[easy], description=NIGGLE_RUN, steps=()
+        )
     if _WORDS.search(after.description):
         after = replace(after, description=NIGGLE_RUN)
     cap = _cap_min(after, limits)
@@ -281,7 +284,13 @@ def niggled[S: RunSession | LiftingSession](
         kept = session.distance_m if first else session.uncapped_m
         zone = session.pace_zone if first else session.uncapped_zone
         shorter = min(after.distance_m, easy_m(cap, zones, unit))
-        after = replace(after, distance_m=shorter, uncapped_m=kept, uncapped_zone=zone)
+        after = replace(
+            after,
+            distance_m=shorter,
+            uncapped_m=kept,
+            uncapped_zone=zone,
+            steps=fit_steps(after.steps, shorter, unit),
+        )
     return after
 
 

@@ -168,7 +168,11 @@ def ramp_changes(  # noqa: PLR0913 - the ramp reads each of them
         after = s
         if s.run_type in _HARD:
             after = replace(
-                s, run_type=RunType.EASY, pace_zone=ZONE_OF[RunType.EASY], description=RAMP_RUN
+                s,
+                run_type=RunType.EASY,
+                pace_zone=ZONE_OF[RunType.EASY],
+                description=RAMP_RUN,
+                steps=(),
             )
         tenths = floor(s.distance_m * share / per * 10 + 1e-9)
         after = replace(after, distance_m=tenths / 10 * per)

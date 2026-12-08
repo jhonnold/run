@@ -53,6 +53,7 @@ from run_app.models import (
     Weekday,
 )
 from run_app.plan import ZONE_OF, stays, week_of
+from run_app.steps import fit_steps
 from run_app.units import meters_per
 
 DAYS = list(Weekday)
@@ -255,9 +256,11 @@ def _edit(
         raise InvalidProposalError(msg)
     distance = session.distance_m if new == old else edit.distance_m
     if not edit.easy:
-        return replace(now, distance_m=distance)
+        return replace(now, distance_m=distance, steps=fit_steps(now.steps, distance, unit))
     easy = RunType.EASY
-    return replace(now, distance_m=distance, run_type=easy, pace_zone=ZONE_OF[easy], description="")
+    return replace(
+        now, distance_m=distance, run_type=easy, pace_zone=ZONE_OF[easy], description="", steps=()
+    )
 
 
 def follow_weeks(plan: Plan, after: Proposal) -> Proposal:

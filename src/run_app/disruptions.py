@@ -270,6 +270,7 @@ def ruled[S: RunSession | LiftingSession](
         pace_zone=ZONE_OF[easy],
         description=REDUCED_RUN,
         distance_m=min(session.distance_m, most),
+        steps=(),
     )
 
 

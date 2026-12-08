@@ -573,7 +573,9 @@ def _maintenance(request: ProposalRequest, *, broken: bool) -> Proposal:
     # Each limit in full: the guardrails allow a little more, so the plan passes on the limit.
     longest = _longest(request, 1)
     session = _meters(request, template.max_session_min, PaceZoneName.EASY, 1)
-    quality = _meters(request, template.max_session_min, PaceZoneName.THRESHOLD, 1)
+    # The threshold run's steps run half easy and half at threshold (`threshold_steps`).
+    threshold = _meters(request, template.max_session_min, PaceZoneName.THRESHOLD, 1)
+    quality = 2 / (1 / session + 1 / threshold)
     most = _most(request, longest, session, quality)
     weeks = [
         SkeletonWeek(n, request.starts_on + timedelta(weeks=n - 1), Phase.BASE, 0, 0)

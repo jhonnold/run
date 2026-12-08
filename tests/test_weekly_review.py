@@ -77,6 +77,7 @@ from run_app.plan import (
     week_of,
     with_tune_ups,
 )
+from run_app.steps import scale_steps
 from run_app.weekly_review import (
     RolledPlan,
     WeekScore,
@@ -556,7 +557,9 @@ def test_a_kept_week_below_its_aim_still_rolls() -> None:
     volumes, so it is no more than 10% above the highest week."""
     plan, context = _built(MAINTENANCE_TEMPLATE, ZONES, 18, 30)
     low = tuple(
-        replace(s, distance_m=s.distance_m * 0.92) if week_of(STARTS_ON, s.on) == 4 else s
+        replace(s, distance_m=s.distance_m * 0.92, steps=scale_steps(s.steps, 0.92))
+        if week_of(STARTS_ON, s.on) == 4
+        else s
         for s in plan.sessions
     )
     weeks = maintenance_weeks(STARTS_ON, range(1, 5), low, plan.lifts)
