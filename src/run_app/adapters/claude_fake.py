@@ -39,10 +39,12 @@ from run_app.models import (
     Proposal,
     ProposalRequest,
     RunSession,
+    RunStep,
     RunType,
     SessionEdit,
     SessionMove,
     SkeletonWeek,
+    StepKind,
     Trigger,
     TriggerKind,
     TuneUpRace,
@@ -533,7 +535,8 @@ def _sessions(
         threshold = day == hard and on_day(day) + timedelta(days=1) not in race_days
         run_type = RunType.THRESHOLD if threshold else RunType.EASY
         description = "Threshold run" if threshold else ""
-        return RunSession(on_day(day), run_type, each, ZONE_OF[run_type], description)
+        steps = threshold_steps(each) if threshold else ()
+        return RunSession(on_day(day), run_type, each, ZONE_OF[run_type], description, steps=steps)
 
     runs = list(map(on, days))
     if long_m:
@@ -609,6 +612,15 @@ def _most(request: ProposalRequest, longest: float, session: float, quality: flo
     )
 
 
+def threshold_steps(distance_m: float) -> tuple[RunStep, ...]:
+    """A quarter warm-up, half at threshold and a quarter cool-down."""
+    return (
+        RunStep(StepKind.WARMUP, distance_m / 4),
+        RunStep(StepKind.WORK, distance_m / 2),
+        RunStep(StepKind.COOLDOWN, distance_m / 4),
+    )
+
+
 def _maintenance_runs(
     request: ProposalRequest, monday: date, volume: float, longest: float, quality: float
 ) -> list[RunSession]:
@@ -627,7 +639,12 @@ def _maintenance_runs(
     if hard is not None:
         runs.append(
             RunSession(
-                on(hard), RunType.THRESHOLD, threshold, ZONE_OF[RunType.THRESHOLD], "Threshold run"
+                on(hard),
+                RunType.THRESHOLD,
+                threshold,
+                ZONE_OF[RunType.THRESHOLD],
+                "Threshold run",
+                steps=threshold_steps(threshold),
             )
         )
     long_day = on(request.template.long_run_day)

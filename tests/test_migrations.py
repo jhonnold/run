@@ -677,6 +677,28 @@ def test_a_downgrade_to_0032_drops_the_rest_timers_and_keeps_the_exercises(
     engine.dispose()
 
 
+def test_a_downgrade_to_0033_drops_the_steps_and_keeps_the_sessions(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(
+        engine,
+        "0034",
+        """
+        INSERT INTO plan_step VALUES (1, (SELECT MIN(id) FROM plan_session), 0, 'work', 1000, 1, 0);
+        """,
+    )
+    config = migration_config()
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0033")
+        sessions = connection.execute(text("SELECT COUNT(*) FROM plan_session")).scalar_one()
+
+    assert sessions >= 1
+    assert "plan_step" not in inspect(engine).get_table_names()
+    engine.dispose()
+
+
 def test_a_downgrade_to_0030_drops_the_long_run_limits_and_keeps_the_template(
     database_path: Path,
 ) -> None:

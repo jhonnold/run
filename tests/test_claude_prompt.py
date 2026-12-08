@@ -32,7 +32,7 @@ from run_app.adapters.claude_prompt import (
 from run_app.adjustments import movable_sessions
 from run_app.errors import InvalidProposalError
 from run_app.guardrail_limits import MAX_HARD_DAYS_IN_A_ROW
-from run_app.guardrails import check
+from run_app.guardrails import HARD_RUNS, check
 from run_app.lifting import FULL_GYM, suggest
 from run_app.models import (
     Activity,
@@ -97,7 +97,20 @@ MILES = DistanceUnit.MILES
 LB = WeightUnit.POUNDS
 IN_ZONE, FAST = RepVerdict.IN_ZONE, RepVerdict.FAST
 WEEK = {"week": 1, "phase": "base", "volume": 40, "long_run": 12, "lift_sets": 4}
-SESSION = {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""}
+SESSION: dict[str, JsonValue] = {
+    "week": 1,
+    "weekday": "tuesday",
+    "run_type": "easy",
+    "distance": 5,
+    "description": "",
+    "steps": [],
+}
+STEPS: list[JsonValue] = [
+    {"kind": "warmup", "distance": 1, "reps": 1, "recovery": 0},
+    {"kind": "work", "distance": 3, "reps": 1, "recovery": 0},
+    {"kind": "cooldown", "distance": 1, "reps": 1, "recovery": 0},
+]
+"""The steps of a 5 mi hard session."""
 EXERCISE = {"exercise": "goblet_squat", "sets": 3, "reps": 8, "load": 25, "rest_s": 90}
 LIFT = {"week": 1, "weekday": "monday", "description": "", "exercises": [EXERCISE]}
 
@@ -155,7 +168,12 @@ def test_the_valid_proposal_gets_dates_pace_zones_and_meters_from_code() -> None
 
 def test_code_sets_the_pace_zone_of_each_run_type() -> None:
     sessions = [
-        {**SESSION, "weekday": list(Weekday)[i], "run_type": t}
+        {
+            **SESSION,
+            "weekday": list(Weekday)[i],
+            "run_type": t,
+            "steps": STEPS if t in HARD_RUNS else [],
+        }
         for i, t in enumerate(CLAUDE_RUN_TYPES)
     ]
 
@@ -215,6 +233,20 @@ def test_pounds_turn_into_kilograms_and_timed_reps_stay_seconds() -> None:
         {"weeks": [], "sessions": [{**SESSION, "description": "x" * 61}], "lifts": []},
         {"weeks": [], "sessions": [{**SESSION, "pace": "8:00"}], "lifts": []},
         {"weeks": [], "sessions": [{**SESSION, "run_type": "race"}], "lifts": []},
+        # A hard session with no steps, an easy run with steps, and a step with no distance.
+        {"weeks": [], "sessions": [{**SESSION, "run_type": "threshold"}], "lifts": []},
+        {"weeks": [], "sessions": [{**SESSION, "steps": STEPS}], "lifts": []},
+        {
+            "weeks": [],
+            "sessions": [
+                {
+                    **SESSION,
+                    "run_type": "interval",
+                    "steps": [{"kind": "work", "distance": 0, "reps": 1, "recovery": 0}],
+                }
+            ],
+            "lifts": [],
+        },
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "week": 3}]},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "exercises": []}]},
         {"weeks": [], "sessions": [], "lifts": [{**LIFT, "minutes": 40}]},
@@ -878,7 +910,10 @@ def test_the_window_schema_asks_for_the_sessions_of_the_entering_weeks_only() ->
 
 def test_a_window_answer_gets_dates_and_pace_zones_from_the_plan() -> None:
     answer = {
-        "sessions": [{**SESSION, "week": 3}, {**SESSION, "week": 4, "run_type": "threshold"}],
+        "sessions": [
+            {**SESSION, "week": 3},
+            {**SESSION, "week": 4, "run_type": "threshold", "steps": STEPS},
+        ],
         "lifts": [{**LIFT, "week": 4}],
         "reason": "Week 3 builds on week 2.",
     }

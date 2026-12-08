@@ -18,16 +18,16 @@
     {"week": 16, "phase": "taper", "volume": 18, "long_run": 13.1, "lift_sets": 12}
   ],
   "sessions": [
-    {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""},
-    {"week": 1, "weekday": "wednesday", "run_type": "threshold", "distance": 5, "description": "2 x 2 mi at threshold"},
-    {"week": 1, "weekday": "thursday", "run_type": "easy", "distance": 4, "description": ""},
-    {"week": 1, "weekday": "saturday", "run_type": "easy", "distance": 4, "description": ""},
-    {"week": 1, "weekday": "sunday", "run_type": "long", "distance": 8, "description": ""},
-    {"week": 2, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": ""},
-    {"week": 2, "weekday": "wednesday", "run_type": "interval", "distance": 6, "description": "6 x 800 m"},
-    {"week": 2, "weekday": "thursday", "run_type": "easy", "distance": 5.5, "description": ""},
-    {"week": 2, "weekday": "saturday", "run_type": "easy", "distance": 2.5, "description": ""},
-    {"week": 2, "weekday": "sunday", "run_type": "long", "distance": 9, "description": ""}
+    {"week": 1, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": "", "steps": []},
+    {"week": 1, "weekday": "wednesday", "run_type": "threshold", "distance": 5, "description": "2 x 2 mi at threshold", "steps": [{"kind": "warmup", "distance": 0.5, "reps": 1, "recovery": 0}, {"kind": "work", "distance": 2, "reps": 2, "recovery": 0.25}, {"kind": "cooldown", "distance": 0.25, "reps": 1, "recovery": 0}]},
+    {"week": 1, "weekday": "thursday", "run_type": "easy", "distance": 4, "description": "", "steps": []},
+    {"week": 1, "weekday": "saturday", "run_type": "easy", "distance": 4, "description": "", "steps": []},
+    {"week": 1, "weekday": "sunday", "run_type": "long", "distance": 8, "description": "", "steps": []},
+    {"week": 2, "weekday": "tuesday", "run_type": "easy", "distance": 5, "description": "", "steps": []},
+    {"week": 2, "weekday": "wednesday", "run_type": "interval", "distance": 6, "description": "6 x 800 m", "steps": [{"kind": "warmup", "distance": 1.5, "reps": 1, "recovery": 0}, {"kind": "work", "distance": 0.5, "reps": 6, "recovery": 0.25}, {"kind": "cooldown", "distance": 0.25, "reps": 1, "recovery": 0}]},
+    {"week": 2, "weekday": "thursday", "run_type": "easy", "distance": 5.5, "description": "", "steps": []},
+    {"week": 2, "weekday": "saturday", "run_type": "easy", "distance": 2.5, "description": "", "steps": []},
+    {"week": 2, "weekday": "sunday", "run_type": "long", "distance": 9, "description": "", "steps": []}
   ],
   "lifts": [
     {"week": 1, "weekday": "monday", "description": "Legs + core", "exercises": [

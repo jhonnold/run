@@ -46,6 +46,7 @@ from run_app.adapters.tables import (
     PlanExerciseRow,
     PlanRow,
     PlanSessionRow,
+    PlanStepRow,
     PlanWeekRow,
     RecoveryLengthRow,
     RestTimersRow,
@@ -129,12 +130,14 @@ from run_app.models import (
     RestTimers,
     Result,
     RunSession,
+    RunStep,
     RunType,
     SavedDisruption,
     SavedNiggle,
     SessionState,
     Side,
     SkeletonWeek,
+    StepKind,
     StoredGarminKey,
     SyncAttempt,
     SyncHistory,
@@ -811,6 +814,7 @@ class SqlPlanStore:
                     session.execute(
                         delete(PlanExerciseRow).where(PlanExerciseRow.session_id.in_(sessions))
                     )
+                    session.execute(delete(PlanStepRow).where(PlanStepRow.session_id.in_(sessions)))
                     session.execute(delete(PlanSessionRow).where(PlanSessionRow.plan_id == plan_id))
                     session.execute(delete(PlanWeekRow).where(PlanWeekRow.plan_id == plan_id))
                     _add_weeks(session, plan_id, row.starts_on, proposal)
@@ -1004,9 +1008,10 @@ class SqlPlanStore:
                 ).all()
                 ids = [row.id for row in rows if row.kind == "lift"]
                 exercises = _exercises(session, PlanSessionRow.id.in_(ids))
+                steps = _steps(session, PlanSessionRow.id.in_([row.id for row in rows]))
                 linked = _linked(session, rows)
                 return {
-                    row.garmin_id: _run(row, linked)
+                    row.garmin_id: _run(row, linked, steps.get(row.id, ()))
                     if row.kind == "run"
                     else _lift(row, exercises.get(row.id, ()), linked)
                     for row in rows
@@ -1301,14 +1306,14 @@ def _add_sessions(
             manual_link=s.manual_link,
         )
 
-    for run in proposal.sessions:
-        row = session_row("run", run)
+    runs = [(session_row("run", run), run) for run in proposal.sessions]
+    for row, run in runs:
         row.run_type = run.run_type.value
         row.distance_m = run.distance_m
         row.uncapped_m = run.uncapped_m
         row.uncapped_zone = run.uncapped_zone
         row.pace_zone = run.pace_zone.value
-        session.add(row)
+    session.add_all(row for row, _ in runs)
     lifts = [(session_row("lift", lift), lift) for lift in proposal.lifts]
     for row, lift in lifts:
         _fill_lift_row(row, lift)
@@ -1317,6 +1322,7 @@ def _add_sessions(
     session.add_all(row for row, _ in lifts)
     session.flush()
     session.add_all(e for row, lift in lifts for e in _exercise_rows(row.id, lift))
+    session.add_all(step for row, run in runs for step in _step_rows(row.id, run))
     for m in proposal.mobility:
         week = weeks[week_of(starts_on, m.on)]
         row = PlanSessionRow(
@@ -1355,6 +1361,41 @@ def _exercise_rows(session_id: int, lift: LiftingSession) -> list[PlanExerciseRo
         )
         for position, exercise in enumerate(lift.exercises)
     ]
+
+
+def _step_rows(session_id: int, run: RunSession) -> list[PlanStepRow]:
+    return [
+        PlanStepRow(
+            session_id=session_id,
+            position=position,
+            kind=step.kind.value,
+            distance_m=step.distance_m,
+            reps=step.reps,
+            recovery_m=step.recovery_m,
+        )
+        for position, step in enumerate(run.steps)
+    ]
+
+
+def _steps(session: Session, where: ColumnElement[bool]) -> dict[int, tuple[RunStep, ...]]:
+    """The steps of the run sessions that match `where`, in order, by session id."""
+    steps: dict[int, list[RunStep]] = {}
+    query = select(PlanStepRow).join(PlanSessionRow, PlanStepRow.session_id == PlanSessionRow.id)
+    for step in session.scalars(
+        query.where(where).order_by(PlanStepRow.session_id, PlanStepRow.position)
+    ):
+        steps.setdefault(step.session_id, []).append(
+            RunStep(StepKind(step.kind), step.distance_m, step.reps, step.recovery_m)
+        )
+    return {session_id: tuple(found) for session_id, found in steps.items()}
+
+
+def _write_steps(session: Session, row: PlanSessionRow, run: RunSession) -> None:
+    """Store the run's steps in place of the row's. The new rows take the positions of the old
+    ones, so the old ones go first."""
+    session.execute(delete(PlanStepRow).where(PlanStepRow.session_id == row.id))
+    session.flush()
+    session.add_all(_step_rows(row.id, run))
 
 
 def _exercises(session: Session, where: ColumnElement[bool]) -> dict[int, list[LiftExercise]]:
@@ -1412,7 +1453,9 @@ def _lift(
     )
 
 
-def _run(row: PlanSessionRow, linked: dict[int, Activity]) -> RunSession:
+def _run(
+    row: PlanSessionRow, linked: dict[int, Activity], steps: tuple[RunStep, ...] = ()
+) -> RunSession:
     if row.run_type is None or row.distance_m is None or row.pace_zone is None:
         raise DatabaseUnavailableError
     return RunSession(
@@ -1427,6 +1470,7 @@ def _run(row: PlanSessionRow, linked: dict[int, Activity]) -> RunSession:
         manual_link=row.manual_link,
         uncapped_m=row.uncapped_m,
         uncapped_zone=None if row.uncapped_zone is None else PaceZoneName(row.uncapped_zone),
+        steps=steps,
     )
 
 
@@ -1453,6 +1497,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
         .order_by(PlanSessionRow.on_date, PlanSessionRow.id)
     ).all()
     exercises = _exercises(session, PlanSessionRow.plan_id == row.id)
+    steps = _steps(session, PlanSessionRow.plan_id == row.id)
     linked = _linked(session, sessions)
     # A recovery block keeps the event of its event plan for its result, but has no event.
     has_event = row.event_id is not None and row.kind != PlanKind.RECOVERY.value
@@ -1470,7 +1515,7 @@ def _plan(session: Session, row: PlanRow) -> Plan:
             )
             for w in weeks
         ),
-        sessions=tuple(_run(s, linked) for s in sessions if s.kind == "run"),
+        sessions=tuple(_run(s, linked, steps.get(s.id, ())) for s in sessions if s.kind == "run"),
         created_at=_from_db(row.created_at),
         approved_at=None if row.approved_at is None else _from_db(row.approved_at),
         lifts=tuple(
@@ -1906,6 +1951,7 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
         row.uncapped_zone = after.uncapped_zone
         row.pace_zone = after.pace_zone.value
         row.description = after.description
+        _write_steps(session, row, after)
     elif isinstance(before, LiftingSession) and after.exercises != before.exercises:
         # A niggle removes exercises and says so in the description. The new rows take the
         # positions of the old ones, as in `save_lift`, so the old ones go first.
@@ -2892,12 +2938,14 @@ def _write_change(
         row.uncapped_zone = after.uncapped_zone
         row.pace_zone = after.pace_zone.value
         row.description = after.description
+        _write_steps(session, row, after)
 
 
 def _stored(session: Session, row: PlanSessionRow) -> PlanSession:
     """The session of the row as the log keeps it: no link."""
     if row.kind == "run":
-        return replace(_run(row, {}), manual_link=False)
+        steps = _steps(session, PlanSessionRow.id == row.id).get(row.id, ())
+        return replace(_run(row, {}, steps), manual_link=False)
     exercises = _exercises(session, PlanSessionRow.id == row.id).get(row.id, [])
     return replace(_lift(row, exercises, {}), manual_link=False)
 
@@ -3160,6 +3208,18 @@ def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
                 )
                 for e in exercises
             )
+            steps = session.scalars(select(PlanStepRow).where(PlanStepRow.session_id == s.id)).all()
+            session.add_all(
+                PlanStepRow(
+                    session_id=new.id,
+                    position=step.position,
+                    kind=step.kind,
+                    distance_m=step.distance_m,
+                    reps=step.reps,
+                    recovery_m=step.recovery_m,
+                )
+                for step in steps
+            )
 
 
 _FACTS = TypeAdapter(TriggerFacts)
@@ -3176,6 +3236,13 @@ class _ExerciseJson(BaseModel):
     """Stored before rest timers: the default."""
 
 
+class _StepJson(BaseModel):
+    kind: StepKind
+    distance_m: float
+    reps: int = 1
+    recovery_m: float = 0.0
+
+
 class _RunJson(BaseModel):
     kind: Literal["run"] = "run"
     id: int | None = None
@@ -3187,6 +3254,8 @@ class _RunJson(BaseModel):
     description: str
     uncapped_m: float | None = None
     uncapped_zone: PaceZoneName | None = None
+    steps: list[_StepJson] = []
+    """Stored before steps: none."""
 
 
 class _LiftJson(BaseModel):
@@ -3220,6 +3289,12 @@ def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
             description=s.description,
             uncapped_m=s.uncapped_m,
             uncapped_zone=s.uncapped_zone,
+            steps=[
+                _StepJson(
+                    kind=t.kind, distance_m=t.distance_m, reps=t.reps, recovery_m=t.recovery_m
+                )
+                for t in s.steps
+            ],
         )
     if s is None:
         return None
@@ -3266,6 +3341,7 @@ def _session(snap: _RunJson | _LiftJson | None) -> PlanSession | None:
             snap.state,
             uncapped_m=snap.uncapped_m,
             uncapped_zone=snap.uncapped_zone,
+            steps=tuple(RunStep(t.kind, t.distance_m, t.reps, t.recovery_m) for t in snap.steps),
         )
     if snap is None:
         return None
