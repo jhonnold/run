@@ -51,10 +51,12 @@ from run_app.models import (
     RebuildOutcome,
     RunType,
     SessionState,
+    StepKind,
     TuneUpRace,
 )
 from run_app.plan import window_end
 from run_app.plan_types import PLAN_TYPES, plan_limits
+from run_app.steps import step_zone
 
 router = APIRouter()
 
@@ -189,6 +191,17 @@ class SessionActivityBody(BaseModel):
     duration_s: float
 
 
+class RunStepBody(BaseModel):
+    """One step of a hard session. A work step runs `reps` times, with `recovery_m` of easy
+    running between the reps. Code sets the pace zone."""
+
+    kind: StepKind
+    distance_m: float
+    reps: int
+    recovery_m: float
+    pace_zone: PaceZoneName
+
+
 class RunSessionBody(BaseModel):
     """A run session. The paces of its zone come from `GET /api/pace-zones`."""
 
@@ -201,6 +214,8 @@ class RunSessionBody(BaseModel):
     state: SessionState
     activity: SessionActivityBody | None
     """The activity linked to the session. None: no link."""
+    steps: list[RunStepBody]
+    """The steps of a hard session, in order; none for any other run."""
 
 
 class LiftExerciseBody(BaseModel):
@@ -472,6 +487,16 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
                 description=s.description,
                 state=s.state,
                 activity=_activity_body(s.activity),
+                steps=[
+                    RunStepBody(
+                        kind=t.kind,
+                        distance_m=t.distance_m,
+                        reps=t.reps,
+                        recovery_m=t.recovery_m,
+                        pace_zone=step_zone(t, s),
+                    )
+                    for t in s.steps
+                ],
             )
             for s in plan.sessions
         ],

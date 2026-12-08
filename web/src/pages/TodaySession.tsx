@@ -17,6 +17,7 @@ import type { SessionKey } from "./DetailWindow";
 import { Icon } from "../shell/Icon";
 import { setsText } from "./LiftingCard";
 import { NextUpCard, upcoming } from "./NextUpCard";
+import { TodaySteps, stepsText } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 import type { ZonesState } from "./PaceZonesPanel";
@@ -40,7 +41,8 @@ const DONE: readonly SessionState[] = ["completed", "partial"];
 
 /**
  * Today's run, lifting and mobility sessions, with the pace range of each run's zone now; each
- * opens its details. A lifting session that is today's alone lists its exercises. Once today's
+ * opens its details. A planned hard session lists its steps, and a lifting session that is
+ * today's alone lists its exercises. Once today's
  * sessions are done, a row says so, and the next session leads.
  */
 export function TodaySession({
@@ -122,12 +124,15 @@ export function TodaySession({
       {runs.map((session, index) => {
         const range = paceRange(session, current, unit);
         const detail = stateDetail(session, unit);
+        const steps = session.state === "planned" && session.steps.length > 0;
         return (
           <button
             key={index}
             type="button"
             className="today-session__item"
-            aria-label={`Today: ${runName(session)} ${inUnit(session.distanceM, unit)}. Open details`}
+            aria-label={`Today: ${runName(session)} ${inUnit(session.distanceM, unit)}${
+              steps ? `: ${stepsText(session, unit)}` : ""
+            }. Open details`}
             onClick={() => {
               onOpen({ kind: "run", id: session.id, on: session.on });
             }}
@@ -153,6 +158,9 @@ export function TodaySession({
             </span>
             {detail !== null && <span>{detail}</span>}
             <SessionChip state={session.state} labels="plan" />
+            {steps && (
+              <TodaySteps session={session} zones={current} unit={unit} />
+            )}
             {session.state === "planned" && then !== undefined && (
               <span className="today-session__then">
                 Then {formatDay(then.key.on).slice(0, 3)} · {then.name}{" "}

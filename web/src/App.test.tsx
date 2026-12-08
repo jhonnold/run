@@ -454,6 +454,7 @@ function run(
     description,
     state: "planned",
     activity: null,
+    steps: [],
   };
 }
 
@@ -1790,6 +1791,71 @@ describe("Today", () => {
     });
     expect(await within(card).findByText("5:12–6:14 /km")).toBeInTheDocument();
     expect(card).toHaveTextContent("12.9 km");
+  });
+
+  it("lists the steps of today's hard session with the pace of each, and so does its dialog", async () => {
+    const mile = METERS_PER_MILE;
+    const steps: RunSession["steps"] = [
+      {
+        kind: "warmup",
+        distanceM: mile,
+        reps: 1,
+        recoveryM: 0,
+        paceZone: "easy",
+      },
+      {
+        kind: "work",
+        distanceM: 2 * mile,
+        reps: 2,
+        recoveryM: 0.25 * mile,
+        paceZone: "threshold",
+      },
+      {
+        kind: "cooldown",
+        distanceM: 0.75 * mile,
+        reps: 1,
+        recoveryM: 0,
+        paceZone: "easy",
+      },
+    ];
+    const active = PLAN_PLANS.active ?? PLAN;
+    const plans: Plans = {
+      active: {
+        ...active,
+        sessions: active.sessions.map((session) =>
+          session.description === "2 x 2 mi" ? { ...session, steps } : session,
+        ),
+      },
+      pending: null,
+    };
+    renderAt("/", {
+      plans: plansWith(plans),
+      paceZones: paceZonesWith(ZONES_10K),
+      now: new Date(2026, 11, 2, 7),
+    });
+    const card = await screen.findByRole("region", { name: "Today's session" });
+
+    expect(await within(card).findByText("2 × 2.0 mi")).toBeInTheDocument();
+    expect(card).toHaveTextContent(
+      "1.0 miWarm-upE 8:23–10:02 /mi2 × 2.0 miThresholdT 7:17–7:38 /mi0.25 mi easy between0.75 miCool-downE 8:23–10:02 /mi",
+    );
+
+    const dialog = await openSession(
+      "Today: 2 x 2 mi 6.0 mi: 1.0 mi warm-up E, 2 × 2.0 mi threshold T, 0.75 mi cool-down E. Open details",
+    );
+    expect(dialog).toHaveTextContent(
+      "Distance6.0 miPace zoneT 7:17–7:38 /miAbout48 min",
+    );
+    const list = within(dialog).getByRole("region", { name: "Steps" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "1.0 miWarm-upE 8:23–10:02 /mi",
+      "2 × 2.0 miThresholdT 7:17–7:38 /mi0.25 mi easy between",
+      "0.75 miCool-downE 8:23–10:02 /mi",
+    ]);
   });
 
   it("shows a tune-up race today and this week with no pace, and a week with a race alone as not planned yet", async () => {

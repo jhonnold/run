@@ -275,6 +275,7 @@ def test_the_tune_up_races_rebuild_the_active_event_plan(
             "description": "Winter Half",
             "state": "planned",
             "activity": None,
+            "steps": [],
         }
     ]
 
@@ -388,6 +389,13 @@ def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(
     assert (active["id"], active["state"], approved.json()["pending"]) == (first, "active", None)
     assert (len(active["weeks"]), active["weeks"][0]["phase"]) == (16, "base")
     assert active["sessions"][0]["pace_zone"] == "easy"
+    assert active["sessions"][0]["steps"] == []
+    threshold = next(s for s in active["sessions"] if s["run_type"] == "threshold")
+    assert [(t["kind"], t["pace_zone"]) for t in threshold["steps"]] == [
+        ("warmup", "easy"),
+        ("work", "threshold"),
+        ("cooldown", "easy"),
+    ]
     assert [w["lift_sets"] for w in active["weeks"][:3]] == [20, 0, 20]
     monday, friday = active["lifts"]
     assert {k: v for k, v in monday.items() if k not in {"id", "exercises"}} == {
