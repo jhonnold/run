@@ -5597,7 +5597,7 @@ describe("Adjustments", () => {
       "Dec 1 · 6:30 PM" + "Heart rate off target · Mon Nov 30",
     );
     expect(failed).toHaveTextContent(
-      "Average heart rate 158 bpm, 7 over the top of zone 2 (151; limit 5)",
+      "Average heart rate 158 bpm, 7 over the top of zone 3 (151; limit 5)",
     );
     expect(within(failed).getByText("No change")).toBeInTheDocument();
     expect(within(failed).getByText("Failed")).toBeInTheDocument();
@@ -6434,7 +6434,7 @@ describe("Adjustments", () => {
       "Partial hard session or long rununder 80% of the planned distance",
       "Easy run or long run pacemore than 24 s/mi faster than the easy zone",
       "Reps of a hard sessiontogether more than 16 s/mi off their zone, either way",
-      "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 2",
+      "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 3",
       "Sessions that countthe last 7 days",
       "Disruption of 4 days or moreClaude proposes the weeks near it (1 week each side)",
       "Health suggestionHRV under, or resting heart rate over, its normal range 3 days in a row, before a hard session tomorrow",
@@ -8843,7 +8843,7 @@ describe("Run review", () => {
       [
         "Adjustment check · a trigger fired · Pace off target",
         "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
-        "Average heart rate 158 bpm was 7 bpm over the top of zone 2 (151; limit 5).",
+        "Average heart rate 158 bpm was 7 bpm over the top of zone 3 (151; limit 5).",
         "Code adjusts the plan at its next check, after a sync or in the morning.",
       ],
     ],
@@ -8853,7 +8853,7 @@ describe("Run review", () => {
       [
         "Adjustment check · a trigger fired · Pace off target",
         "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
-        "Average heart rate 150 bpm was at or under the top of zone 2 (151).",
+        "Average heart rate 150 bpm was at or under the top of zone 3 (151).",
         "Trigger checks are off.",
       ],
     ],

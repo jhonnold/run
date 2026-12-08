@@ -40,8 +40,8 @@ ZONES = PaceZones(
     50.0,
     (PaceZone(Z.EASY, 400, 340), PaceZone(Z.THRESHOLD, 280, 270), PaceZone(Z.INTERVAL, 255, 250)),
 )
-FLOORS = (100, 130, 151, 165, 178)
-"""The top of zone 2 is 151 bpm."""
+FLOORS = (100, 120, 135, 151, 178)
+"""The top of zone 3 is 151 bpm."""
 WED = STARTS_ON + timedelta(days=2)
 NOW = datetime.combine(WED + timedelta(days=1), time(7))
 """Thursday 07:00, the morning after Wednesday."""

@@ -153,7 +153,7 @@ export function factsText(
     case "heart_rate":
       return heartRate === null
         ? null
-        : `Average heart rate ${String(heartRate.averageBpm)} bpm, ${String(heartRate.overBpm)} over the top of zone 2 (${String(heartRate.ceilingBpm)}; limit ${String(heartRate.limitBpm)})`;
+        : `Average heart rate ${String(heartRate.averageBpm)} bpm, ${String(heartRate.overBpm)} over the top of zone 3 (${String(heartRate.ceilingBpm)}; limit ${String(heartRate.limitBpm)})`;
     case "weekly_review":
       return facts.sessions === null || facts.completed === null
         ? null
@@ -376,7 +376,7 @@ function TriggerLimitsCard({
     ],
     [
       "Heart rate on an easy run or long run",
-      `more than ${String(limits.hrLimitBpm)} bpm over the top of zone 2`,
+      `more than ${String(limits.hrLimitBpm)} bpm over the top of zone 3`,
     ],
     ["Sessions that count", `the last ${String(limits.lookbackDays)} days`],
     [

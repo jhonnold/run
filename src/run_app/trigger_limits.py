@@ -14,7 +14,7 @@ REP_LIMIT_S_PER_KM = 10
 """A hard session fires when its reps together are more than this off their zone, either way."""
 HR_LIMIT_BPM = 5
 """An easy run or long run fires when its average heart rate is more than this over the top of
-heart rate zone 2."""
+heart rate zone 3."""
 SUGGESTION_DAYS = 3
 """A health signal causes a suggestion when it is outside its normal range, on its poor side, on
 this many days in a row, today last."""

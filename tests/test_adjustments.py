@@ -1206,7 +1206,7 @@ VALID = AdjustmentProposal((SessionMove(1, FRI),), REASON)
 OFF_DAY = AdjustmentProposal((SessionMove(1, Weekday.TUESDAY),), "-")
 """A run on Tuesday, not a run day: it adds a `run_days` failure."""
 ON_A_RUN = AdjustmentProposal((SessionMove(1, Weekday.WEDNESDAY),), "-")
-FLOORS = (100, 130, 151, 165, 178)
+FLOORS = (100, 120, 135, 151, 178)
 UNLINKED_RUN = Activity(8, ActivityType.RUN, "Run", SEED_NOW, SEED_NOW, 1800.0, 5000.0, 140)
 STRENGTH = Activity(9, ActivityType.STRENGTH, "Strength", SEED_NOW, SEED_NOW, 2400.0)
 
@@ -1280,7 +1280,7 @@ def _zone(name: PaceZoneName) -> PaceZone:
 
 def _linked_plan(long_run_s_per_km: float) -> FakePlanStore:
     """Only the easy run is missed. The threshold run is linked, and the long run ran at 150 bpm,
-    under the top of zone 2."""
+    under the top of zone 3."""
     easy, threshold, long_run, *rest = _seed_plan().sessions
     done = (_linked(threshold, 1, 300, 170), _linked(long_run, 2, long_run_s_per_km, 150))
     plan = replace(_seed_plan(), sessions=(easy, *done, *rest))

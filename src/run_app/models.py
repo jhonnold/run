@@ -626,7 +626,7 @@ class PaceCheck:
 
 @dataclass(frozen=True)
 class HeartRateCheck:
-    """The average heart rate of a run against the top of heart rate zone 2. `over_bpm` is
+    """The average heart rate of a run against the top of heart rate zone 3. `over_bpm` is
     negative under the top."""
 
     average_bpm: int

@@ -743,7 +743,7 @@ def test_the_adjustment_prompt_states_the_facts_of_a_linked_run_in_the_runners_u
 
     assert "Trigger: long run on Sunday 2026-12-13. Partial long run: 6.5 mi of 8.0 mi." in prompt
     assert "Long run averaged 9:30 /mi, in the easy zone (limit 24 s/mi)." in prompt
-    assert "Average heart rate 158 bpm, 7 over the top of heart rate zone 2 (151; limit 5)." in (
+    assert "Average heart rate 158 bpm, 7 over the top of heart rate zone 3 (151; limit 5)." in (
         prompt
     )
     assert "777777" not in prompt
