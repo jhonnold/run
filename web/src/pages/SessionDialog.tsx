@@ -33,6 +33,7 @@ import {
 import type { SessionKey } from "./DetailWindow";
 import { LiftDetails } from "./LiftingCard";
 import { MoveSection, moveSession } from "./MoveDialog";
+import { RunSteps, stepsMinutes } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 
@@ -57,11 +58,15 @@ function find(plan: Plan, key: SessionKey): Found | null {
   return session === undefined ? null : { kind: "mobility", session };
 }
 
-/** The minutes of a run at the middle of its zone now, or null with no zones or for a race. */
+/**
+ * The minutes of a run at the middle of its zone now, or of each step's zone for a run with
+ * steps; null with no zones or for a race.
+ */
 export function aboutMinutes(
   session: RunSession,
   zones: PaceZones | null,
 ): number | null {
+  if (session.steps.length > 0) return stepsMinutes(session, zones);
   const zone = zones?.zones.find((item) => item.name === session.paceZone);
   if (zone === undefined || session.runType === "race") return null;
   const perKm = (zone.slowSPerKm + zone.fastSPerKm) / 2;
@@ -256,7 +261,7 @@ function Details({
   );
 }
 
-/** A run: its distance, pace zone and time, and the activity that it links to. */
+/** A run: its distance, pace zone and time, its steps, and the activity that it links to. */
 function RunBody({
   session,
   zones,
@@ -295,6 +300,7 @@ function RunBody({
           <b>{minutes === null ? "—" : `${String(minutes)} min`}</b>
         </div>
       </div>
+      <RunSteps session={session} zones={zones} unit={unit} />
       {session.activity !== null && (
         <Link
           to={`/activities/${String(session.activity.garminId)}`}

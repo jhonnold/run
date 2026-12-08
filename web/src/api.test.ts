@@ -2076,6 +2076,29 @@ describe("the plans client", () => {
     description: "2 x 2 mi",
     state: "planned",
     activity: null,
+    steps: [
+      {
+        kind: "warmup",
+        distance_m: 1609,
+        reps: 1,
+        recovery_m: 0,
+        pace_zone: "easy",
+      },
+      {
+        kind: "work",
+        distance_m: 3219,
+        reps: 2,
+        recovery_m: 402,
+        pace_zone: "threshold",
+      },
+      {
+        kind: "cooldown",
+        distance_m: 1207,
+        reps: 1,
+        recovery_m: 0,
+        pace_zone: "easy",
+      },
+    ],
   };
   const lift = {
     id: 8,
@@ -2182,6 +2205,29 @@ describe("the plans client", () => {
             description: "2 x 2 mi",
             state: "planned",
             activity: null,
+            steps: [
+              {
+                kind: "warmup",
+                distanceM: 1609,
+                reps: 1,
+                recoveryM: 0,
+                paceZone: "easy",
+              },
+              {
+                kind: "work",
+                distanceM: 3219,
+                reps: 2,
+                recoveryM: 402,
+                paceZone: "threshold",
+              },
+              {
+                kind: "cooldown",
+                distanceM: 1207,
+                reps: 1,
+                recoveryM: 0,
+                paceZone: "easy",
+              },
+            ],
           },
         ],
         lifts: [
@@ -2415,7 +2461,7 @@ describe("the plans client", () => {
     );
   });
 
-  it("reads a tune-up race, and fails on a run type or an exercise group it does not know", async () => {
+  it("reads a tune-up race, and fails on a run type, a step kind or an exercise group it does not know", async () => {
     const race = { ...session, run_type: "race", description: "City 10K" };
     stubFetch(() =>
       Promise.resolve(
@@ -2433,6 +2479,14 @@ describe("the plans client", () => {
     const odd = { ...plan, sessions: [{ ...session, run_type: "tempo" }] };
     stubFetch(() =>
       Promise.resolve(Response.json({ active: odd, pending: null })),
+    );
+
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
+
+    const step = { ...session.steps[0], kind: "strides" };
+    const oddStep = { ...plan, sessions: [{ ...session, steps: [step] }] };
+    stubFetch(() =>
+      Promise.resolve(Response.json({ active: oddStep, pending: null })),
     );
 
     await expect(plansClient.get()).rejects.toThrow("invalid response");

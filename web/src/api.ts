@@ -2383,6 +2383,21 @@ export interface SessionActivity {
   durationS: number;
 }
 
+const STEP_KINDS = ["warmup", "work", "cooldown"] as const;
+export type StepKind = (typeof STEP_KINDS)[number];
+
+/**
+ * One step of a hard session. A work step runs `reps` times, with `recoveryM` of easy running
+ * between the reps. Code sets its pace zone: the session's for work, easy for the rest.
+ */
+export interface RunStep {
+  kind: StepKind;
+  distanceM: number;
+  reps: number;
+  recoveryM: number;
+  paceZone: PaceZoneName;
+}
+
 /** A run session of the detail window. Its paces come from the pace zones. */
 export interface RunSession {
   id: number | null;
@@ -2395,6 +2410,8 @@ export interface RunSession {
   state: SessionState;
   /** The activity linked to the session; null with no link. */
   activity: SessionActivity | null;
+  /** The steps of a hard session, in order; none for any other run. */
+  steps: RunStep[];
 }
 
 /** One exercise of a lifting session. The repetitions of a timed exercise are seconds. */
@@ -2726,7 +2743,9 @@ function parseRunSession(item: unknown): RunSession {
     typeof item.description === "string" &&
     "state" in item &&
     isOneOf(SESSION_STATES, item.state) &&
-    "activity" in item
+    "activity" in item &&
+    "steps" in item &&
+    Array.isArray(item.steps)
   ) {
     return {
       id: item.id,
@@ -2737,6 +2756,33 @@ function parseRunSession(item: unknown): RunSession {
       description: item.description,
       state: item.state,
       activity: parseSessionActivity(item.activity),
+      steps: item.steps.map(parseRunStep),
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseRunStep(item: unknown): RunStep {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "kind" in item &&
+    isOneOf(STEP_KINDS, item.kind) &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "reps" in item &&
+    typeof item.reps === "number" &&
+    "recovery_m" in item &&
+    typeof item.recovery_m === "number" &&
+    "pace_zone" in item &&
+    isPaceZoneName(item.pace_zone)
+  ) {
+    return {
+      kind: item.kind,
+      distanceM: item.distance_m,
+      reps: item.reps,
+      recoveryM: item.recovery_m,
+      paceZone: item.pace_zone,
     };
   }
   throw new PlansError(INVALID);
