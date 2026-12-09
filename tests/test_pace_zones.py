@@ -6,12 +6,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from run_app.adapters.db import SqlActivityStore, SqlResultStore
+from run_app.adapters.db import SqlActivityStore, SqlHeartRateZoneStore, SqlResultStore
 from run_app.api.pace_zones import pace_zone_manager
 from run_app.app import build_app
 from run_app.errors import ActivityNotFoundError, InvalidResultError
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.models import Activity, ActivityType, BaselineValues, PaceZoneName, Result
+from run_app.models import (
+    Activity,
+    ActivityType,
+    BaselineValues,
+    HeartRateZones,
+    PaceZoneName,
+    Result,
+)
 from run_app.pace_zones import equivalent_time, latest, pace_zones, predict, vdot
 from tests.fakes import FakeActivityLookup, FakeResultStore, a_run
 
@@ -246,9 +253,27 @@ def test_the_api_logs_a_result_and_gives_its_zones(client: TestClient) -> None:
         "name": "threshold",
         "slow_s_per_km": pytest.approx(284.89, abs=0.01),
         "fast_s_per_km": pytest.approx(271.75, abs=0.01),
+        "heart_rate": None,
     }
     assert [zone["name"] for zone in body["zones"]] == list(PaceZoneName)
     assert client.get("/api/pace-zones").json() == body
+
+
+def test_each_zone_gets_its_heart_rate_target_once_garmin_gives_the_zones(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    client.post("/api/results", json=TEN_K_BODY)
+    floors = (100, 128, 142, 156, 170)
+    SqlHeartRateZoneStore(migrated_engine).upsert([HeartRateZones("RUNNING", floors, NOW)])
+
+    zones = client.get("/api/pace-zones").json()["zones"]
+
+    assert [zone["heart_rate"] for zone in zones] == [
+        {"low_zone": 1, "high_zone": 3, "low_bpm": None, "high_bpm": 155},
+        {"low_zone": 4, "high_zone": 4, "low_bpm": 156, "high_bpm": 169},
+        {"low_zone": 5, "high_zone": 5, "low_bpm": 170, "high_bpm": None},
+        None,
+    ]
 
 
 def test_a_faster_log_gives_faster_zones(client: TestClient) -> None:

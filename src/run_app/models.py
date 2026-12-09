@@ -342,6 +342,22 @@ class HeartRateZones:
 
 
 @dataclass(frozen=True)
+class HeartRateTarget:
+    """The heart rate zones that a pace zone aims at, and their range in bpm.
+
+    The range runs from the floor of `low_zone` to below the floor of the zone after `high_zone`.
+    `low_bpm` is None from zone 1, which has no floor, and `high_bpm` is None to zone 5, which has
+    no top.
+    """
+
+    pace_zone: PaceZoneName
+    low_zone: int
+    high_zone: int
+    low_bpm: int | None
+    high_bpm: int | None
+
+
+@dataclass(frozen=True)
 class HeartRateZoneFetch:
     """The heart rate zones of each sport, and the raw response that held them."""
 

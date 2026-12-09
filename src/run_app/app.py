@@ -73,6 +73,7 @@ from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.health_signals import HealthSignalsManager
+from run_app.managers.heart_rate_zones import HeartRateZoneManager
 from run_app.managers.hevy import HevyManager
 from run_app.managers.hevy_workouts import HevyWorkoutManager
 from run_app.managers.lifts import LiftManager
@@ -223,6 +224,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.baseline_manager = baseline_manager
     pace_zone_manager = PaceZoneManager(SqlResultStore(engine), activities, date.today, now)
     app.state.pace_zone_manager = pace_zone_manager
+    app.state.heart_rate_zone_manager = HeartRateZoneManager(SqlHeartRateZoneStore(engine))
     app.state.prediction_manager = PredictionManager(pace_zone_manager, baseline_manager)
     builds = SqlPlanBuildStore(engine)
     app.state.claude_manager = ClaudeManager(_login_probe(), builds, now)
