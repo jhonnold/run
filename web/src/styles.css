@@ -47,13 +47,49 @@ button {
   font-family: inherit;
 }
 
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.logo__mark {
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
+
 .wordmark {
   font-family: var(--font-display);
-  font-size: 26px;
+  font-size: 24px;
   font-style: italic;
   font-weight: 800;
   line-height: 1;
   color: var(--accent);
+  white-space: nowrap;
+}
+
+.logo--desk {
+  padding: 0 4px 16px;
+}
+
+.logo--desk .logo__mark {
+  width: 24px;
+  height: 24px;
+}
+
+.logo--desk .wordmark {
+  font-size: 22px;
+}
+
+.logo--setup .logo__mark {
+  width: 30px;
+  height: 30px;
+}
+
+.logo--setup .wordmark {
+  font-size: 28px;
 }
 
 .icon-button {
@@ -168,11 +204,6 @@ button {
   height: 100vh;
   padding: 20px 14px;
   border-right: 1px solid var(--line);
-}
-
-.desk-nav__wordmark {
-  padding: 0 12px 16px;
-  font-size: 32px;
 }
 
 .desk-nav__link {

@@ -6,6 +6,7 @@ import { NAV_ENTRIES } from "../nav";
 import { syncSummary, useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { Icon } from "./Icon";
+import { Logo } from "./Logo";
 
 export const PHONE_MENU_ID = "phone-menu";
 
@@ -22,7 +23,7 @@ export function PhoneHeader({
   return (
     <header className="phone-header">
       <div className="phone-bar">
-        <span className="wordmark">RUN</span>
+        <Logo />
         <div className="phone-bar__end">
           <SyncStamp />
           <button

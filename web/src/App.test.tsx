@@ -1333,6 +1333,8 @@ describe("App", () => {
         .getAllByRole("link")
         .map((link) => link.textContent),
     ).toEqual(["Today", "Activities", "Plan", "Health"]);
+    expect(within(nav("Main")).getByText("HOMESTRETCH")).toBeInTheDocument();
+    expect(document.title).toBe("Today · Homestretch");
   });
 
   it("marks the current page in the navigation", () => {
@@ -1349,6 +1351,7 @@ describe("App", () => {
         "aria-current",
       );
     }
+    expect(document.title).toBe("Plan · Homestretch");
   });
 
   it("opens the menu and closes it when an entry opens its page", () => {
@@ -7346,6 +7349,7 @@ describe("Setup", () => {
       await screen.findByRole("heading", { level: 1, name: "Connect Garmin" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Setup · step 1 of 7")).toBeInTheDocument();
+    expect(document.title).toBe("Setup · Homestretch");
     expect(
       screen.queryByRole("navigation", { name: "Main" }),
     ).not.toBeInTheDocument();
