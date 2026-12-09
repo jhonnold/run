@@ -1,7 +1,14 @@
 import type { ReactElement } from "react";
 
-import type { DistanceUnit, PaceZones, RunSession, RunStep } from "../api";
+import type {
+  DistanceUnit,
+  HeartRateTarget,
+  PaceZones,
+  RunSession,
+  RunStep,
+} from "../api";
 import { metersPer } from "../format";
+import { HeartRateChip } from "./HeartRateZone";
 import { ZONE_LABELS, ZoneCode, formatZone } from "./PaceZone";
 
 /** The word of a step: Warm-up, Cool-down, or the zone's name for a work step. */
@@ -26,6 +33,8 @@ interface StepRow {
   range: string | null;
   /** "0.25 mi easy between" for a repeated step with a recovery, else null. */
   between: string | null;
+  /** The heart rate zones of the step's zone, or null with none. */
+  heartRate: HeartRateTarget | null;
 }
 
 function rows(
@@ -42,6 +51,7 @@ function rows(
       word: stepWord(step),
       step,
       range: zone === undefined ? null : `${formatZone(zone, unit)} /${unit}`,
+      heartRate: zone?.heartRate ?? null,
       between:
         repeated && step.recoveryM > 0
           ? `${stepDistance(step.recoveryM, unit)} easy between`
@@ -84,7 +94,10 @@ export function stepsMinutes(
   return Math.round(seconds / 60);
 }
 
-/** The steps of a hard session in its dialog: distance, kind, and zone with its pace range. */
+/**
+ * The steps of a hard session in its dialog: distance, kind, zone with its pace range, and the
+ * heart rate zones of that zone.
+ */
 export function RunSteps({
   session,
   zones,
@@ -109,6 +122,11 @@ export function RunSteps({
               <ZoneCode name={row.step.paceZone} />
               {row.range !== null && (
                 <span className="steps__range"> {row.range}</span>
+              )}
+            </span>
+            <span className="steps__hr">
+              {row.heartRate !== null && (
+                <HeartRateChip target={row.heartRate} />
               )}
             </span>
             {row.between !== null && (

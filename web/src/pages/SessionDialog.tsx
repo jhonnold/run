@@ -31,6 +31,7 @@ import {
   stateDetail,
 } from "./DetailWindow";
 import type { SessionKey } from "./DetailWindow";
+import { HeartRateChip } from "./HeartRateZone";
 import { LiftDetails } from "./LiftingCard";
 import { MoveSection, moveSession } from "./MoveDialog";
 import { RunSteps, stepsMinutes } from "./RunSteps";
@@ -275,6 +276,9 @@ function RunBody({
   const range = paceRange(session, zones, unit);
   const minutes = aboutMinutes(session, zones);
   const race = session.runType === "race";
+  const heartRate =
+    zones?.zones.find((item) => item.name === session.paceZone)?.heartRate ??
+    null;
   return (
     <>
       <div className="session-stats">
@@ -293,6 +297,11 @@ function RunBody({
               </span>
               {range !== null && <small> {range}</small>}
             </b>
+          )}
+          {!race && heartRate !== null && (
+            <span className="session-stats__hr">
+              <HeartRateChip target={heartRate} heart />
+            </span>
           )}
         </div>
         <div>
