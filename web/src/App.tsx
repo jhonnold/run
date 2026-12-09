@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import type { ReactElement } from "react";
-import { Navigate, Outlet, Route, Routes } from "react-router";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router";
 
 import {
   buildsClient,
@@ -73,6 +73,7 @@ import { ExpiryBanner } from "./shell/ExpiryBanner";
 import { PhoneHeader } from "./shell/PhoneHeader";
 import { PhoneMenu } from "./shell/PhoneMenu";
 import { SyncProvider } from "./sync";
+import { useDocumentTitle } from "./title";
 import { WaitingProvider } from "./waiting";
 
 interface AppProps {
@@ -258,6 +259,10 @@ export function App({
 /** The navigation around every page but setup. With no Garmin key, it sends the runner to setup. */
 function Shell({ hevy }: { hevy: HevyClient }): ReactElement {
   const { state } = useGarmin();
+  const { pathname } = useLocation();
+  useDocumentTitle(
+    NAV_ENTRIES.find((entry) => entry.path === pathname)?.label ?? null,
+  );
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => {
     setMenuOpen(false);

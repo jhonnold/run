@@ -7,6 +7,7 @@ import { NAV_ENTRIES } from "../nav";
 import { syncSummary, useSync } from "../sync";
 import { WaitingBadge } from "../waiting";
 import { Icon } from "./Icon";
+import { Logo } from "./Logo";
 
 export function DeskNav(): ReactElement {
   const { state, now } = useSync();
@@ -16,7 +17,7 @@ export function DeskNav(): ReactElement {
     garmin.kind === "ready" ? garmin.connection.expiresOn : null;
   return (
     <nav className="desk-nav" aria-label="Main">
-      <span className="wordmark desk-nav__wordmark">RUN</span>
+      <Logo className="logo--desk" />
       {NAV_ENTRIES.map((entry) => (
         <NavLink
           key={entry.path}

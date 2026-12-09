@@ -6,6 +6,7 @@ import { useEscape } from "../pages/DecisionDialogs";
 import { useSick } from "../sick";
 import { WaitingBadge } from "../waiting";
 import { Icon } from "./Icon";
+import { Logo } from "./Logo";
 import { PHONE_MENU_ID } from "./PhoneHeader";
 
 interface PhoneMenuProps {
@@ -20,7 +21,7 @@ export function PhoneMenu({ onClose }: PhoneMenuProps): ReactElement {
   return (
     <div id={PHONE_MENU_ID} className="phone-menu">
       <div className="phone-bar">
-        <span className="wordmark">RUN</span>
+        <Logo />
         <button
           type="button"
           className="icon-button"

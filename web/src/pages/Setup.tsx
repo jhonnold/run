@@ -12,6 +12,8 @@ import {
 import type { BaselineEdits } from "../fields/BaselineFields";
 import { EMPTY_EVENT } from "../fields/EventFields";
 import { GarminKeyForm } from "../shell/GarminKeyForm";
+import { Logo } from "../shell/Logo";
+import { useDocumentTitle } from "../title";
 import {
   BaselineStep,
   ExercisesStep,
@@ -47,6 +49,7 @@ export function Setup({
 }: {
   clients: EventStepClients;
 }): ReactElement {
+  useDocumentTitle("Setup");
   const { state } = useGarmin();
   const settings = useSettings();
   const [unitsDraft, setUnitsDraft] = useState<Units | null>(null);
@@ -83,7 +86,7 @@ export function Setup({
   return (
     <div className="setup">
       <header className="setup__header">
-        <span className="wordmark">RUN</span>
+        <Logo className="logo--setup" />
         <span className="muted">
           Setup · step {step} of {STEPS.length}
         </span>
