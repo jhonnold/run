@@ -1881,6 +1881,11 @@ describe("Today", () => {
     fireEvent.click(chip);
     expect(chip).toHaveAttribute("aria-expanded", "true");
     expect(chip).toHaveAccessibleDescription("Heart rate zone 4 · 156–169 bpm");
+
+    // Escape hides the tooltip first, and the dialog stays open.
+    fireEvent.keyDown(chip, { key: "Escape" });
+    expect(chip).toHaveAttribute("aria-expanded", "false");
+    expect(dialog).toBeInTheDocument();
   });
 
   it("shows a tune-up race today and this week with no pace, and a week with a race alone as not planned yet", async () => {

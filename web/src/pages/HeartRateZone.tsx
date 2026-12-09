@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactElement } from "react";
 
 import type { HeartRateTarget } from "../api";
@@ -41,11 +41,35 @@ export function HeartRateChip({
   heart?: boolean;
 }): ReactElement {
   const [open, setOpen] = useState(false);
+  // Escape hides a tooltip that a hover or a focus shows, until the next tap or focus.
+  const [hidden, setHidden] = useState(false);
   const tipId = useId();
+  const chip = useRef<HTMLSpanElement>(null);
+  // Safari does not focus a tapped button, so no blur closes a tapped tooltip: a tap anywhere
+  // else does.
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (event: PointerEvent) => {
+      if (!(
+        event.target instanceof Node && chip.current?.contains(event.target)
+      )) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, [open]);
   const name = heartRateName(target);
   const range = heartRateRange(target);
   return (
-    <span className="hr-chip" data-open={open ? "" : undefined}>
+    <span
+      ref={chip}
+      className="hr-chip"
+      data-open={open ? "" : undefined}
+      data-hidden={hidden ? "" : undefined}
+    >
       <button
         type="button"
         className="hr-chip__button"
@@ -54,9 +78,20 @@ export function HeartRateChip({
         aria-expanded={open}
         onClick={() => {
           setOpen(!open);
+          setHidden(false);
+        }}
+        onFocus={() => {
+          setHidden(false);
         }}
         onBlur={() => {
           setOpen(false);
+        }}
+        onKeyDown={(event) => {
+          // Escape hides a shown tooltip before it closes the dialog.
+          if (event.key !== "Escape" || hidden) return;
+          event.stopPropagation();
+          setOpen(false);
+          setHidden(true);
         }}
       >
         {heart && (

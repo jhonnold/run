@@ -2471,15 +2471,29 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   white-space: nowrap;
 }
 
+/* In the middle tile on a phone, the tooltip wraps rather than leave the sheet. */
 .session-stats .hr-chip__tip {
+  width: max-content;
+  max-width: min(240px, 60vw);
+  white-space: normal;
   right: auto;
   left: 0;
 }
 
-.hr-chip:hover .hr-chip__tip,
 .hr-chip:focus-within .hr-chip__tip,
 .hr-chip[data-open] .hr-chip__tip {
   display: block;
+}
+
+/* A tap leaves :hover stuck on a touch screen, so only a real pointer shows on hover. */
+@media (hover: hover) {
+  .hr-chip:hover .hr-chip__tip {
+    display: block;
+  }
+}
+
+.hr-chip[data-hidden] .hr-chip__tip {
+  display: none;
 }
 
 .session-link {
