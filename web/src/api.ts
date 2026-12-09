@@ -1345,10 +1345,20 @@ const PACE_ZONE_NAMES = [
 
 export type PaceZoneName = (typeof PACE_ZONE_NAMES)[number];
 
+/** The heart rate zones that a pace zone aims at. A null bpm has no bound on that side. */
+export interface HeartRateTarget {
+  lowZone: number;
+  highZone: number;
+  lowBpm: number | null;
+  highBpm: number | null;
+}
+
 export interface PaceZone {
   name: PaceZoneName;
   slowSPerKm: number;
   fastSPerKm: number;
+  /** None for repetition, or before Garmin gives the heart rate zones. */
+  heartRate?: HeartRateTarget | null;
 }
 
 /** A race or time trial that the runner logged. */
@@ -1389,6 +1399,32 @@ function isPaceZoneName(value: unknown): value is PaceZoneName {
   return PACE_ZONE_NAMES.some((name) => name === value);
 }
 
+function parseHeartRateTarget(
+  item: unknown,
+  Failure: new (message: string) => Error,
+): HeartRateTarget | null {
+  if (item === null || item === undefined) return null;
+  if (
+    typeof item === "object" &&
+    "low_zone" in item &&
+    typeof item.low_zone === "number" &&
+    "high_zone" in item &&
+    typeof item.high_zone === "number" &&
+    "low_bpm" in item &&
+    isNumberOrNull(item.low_bpm) &&
+    "high_bpm" in item &&
+    isNumberOrNull(item.high_bpm)
+  ) {
+    return {
+      lowZone: item.low_zone,
+      highZone: item.high_zone,
+      lowBpm: item.low_bpm,
+      highBpm: item.high_bpm,
+    };
+  }
+  throw new Failure(INVALID);
+}
+
 function parsePaceZone(
   item: unknown,
   Failure: new (message: string) => Error = PaceZonesError,
@@ -1407,6 +1443,10 @@ function parsePaceZone(
       name: item.name,
       slowSPerKm: item.slow_s_per_km,
       fastSPerKm: item.fast_s_per_km,
+      heartRate: parseHeartRateTarget(
+        "heart_rate" in item ? item.heart_rate : null,
+        Failure,
+      ),
     };
   }
   throw new Failure(INVALID);

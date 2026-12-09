@@ -678,6 +678,7 @@ describe("fetchRunReview", () => {
       name: "threshold",
       slowSPerKm: 280,
       fastSPerKm: 270,
+      heartRate: null,
     });
   });
 
@@ -1220,7 +1221,18 @@ describe("the pace zones client", () => {
       garmin_id: null,
     },
     zones: [
-      { name: "threshold", slow_s_per_km: 284.89, fast_s_per_km: 271.75 },
+      {
+        name: "threshold",
+        slow_s_per_km: 284.89,
+        fast_s_per_km: 271.75,
+        heart_rate: { low_zone: 4, high_zone: 4, low_bpm: 156, high_bpm: 169 },
+      },
+      {
+        name: "repetition",
+        slow_s_per_km: 230,
+        fast_s_per_km: 220,
+        heart_rate: null,
+      },
     ],
   };
 
@@ -1234,7 +1246,20 @@ describe("the pace zones client", () => {
         runOn: "2026-10-31",
         garminId: null,
       },
-      zones: [{ name: "threshold", slowSPerKm: 284.89, fastSPerKm: 271.75 }],
+      zones: [
+        {
+          name: "threshold",
+          slowSPerKm: 284.89,
+          fastSPerKm: 271.75,
+          heartRate: { lowZone: 4, highZone: 4, lowBpm: 156, highBpm: 169 },
+        },
+        {
+          name: "repetition",
+          slowSPerKm: 230,
+          fastSPerKm: 220,
+          heartRate: null,
+        },
+      ],
     });
 
     stubFetch(() => Promise.resolve(Response.json(null)));

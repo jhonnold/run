@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, model_validator
 
 from run_app.errors import ActivityNotFoundError, DatabaseUnavailableError, InvalidResultError
+from run_app.managers.heart_rate_zones import HeartRateZoneManager
 from run_app.managers.pace_zones import PaceZoneManager
-from run_app.models import PaceZoneName, PaceZones, Result
+from run_app.models import HeartRateTarget, PaceZoneName, PaceZones, Result
 from run_app.pace_zones import METHOD
 
 router = APIRouter()
@@ -44,10 +45,23 @@ class ResultResponse(BaseModel):
     garmin_id: int | None
 
 
+class HeartRateTargetBody(BaseModel):
+    """The heart rate zones that a pace zone aims at. A null bpm has no bound on that side."""
+
+    low_zone: int
+    high_zone: int
+    low_bpm: int | None
+    high_bpm: int | None
+
+
 class PaceZoneBody(BaseModel):
+    """A pace zone, with its heart rate target: null for repetition, or with no heart rate zones
+    from Garmin."""
+
     name: PaceZoneName
     slow_s_per_km: float
     fast_s_per_km: float
+    heart_rate: HeartRateTargetBody | None = None
 
 
 class PaceZonesBody(BaseModel):
@@ -70,6 +84,17 @@ def pace_zone_manager(request: Request) -> PaceZoneManager:
 PaceZoneManagerDep = Annotated[PaceZoneManager, Depends(pace_zone_manager)]
 
 
+def heart_rate_zone_manager(request: Request) -> HeartRateZoneManager:
+    manager = request.app.state.heart_rate_zone_manager
+    if not isinstance(manager, HeartRateZoneManager):
+        msg = "HeartRateZoneManager is not configured"
+        raise TypeError(msg)
+    return manager
+
+
+HeartRateZoneManagerDep = Annotated[HeartRateZoneManager, Depends(heart_rate_zone_manager)]
+
+
 def _hand_result(body: ResultBody) -> Result | None:
     if body.distance_m is None or body.duration_s is None or body.run_on is None or not body.name:
         return None
@@ -86,7 +111,19 @@ def _result(body: ResultBody, manager: PaceZoneManager) -> Result:
     return result
 
 
-def _zones_body(zones: PaceZones) -> PaceZonesBody:
+def _target_body(target: HeartRateTarget | None) -> HeartRateTargetBody | None:
+    if target is None:
+        return None
+    return HeartRateTargetBody(
+        low_zone=target.low_zone,
+        high_zone=target.high_zone,
+        low_bpm=target.low_bpm,
+        high_bpm=target.high_bpm,
+    )
+
+
+def _zones_body(zones: PaceZones, hr: HeartRateZoneManager) -> PaceZonesBody:
+    targets = {t.pace_zone: t for t in hr.targets() or ()}
     result = zones.result
     return PaceZonesBody(
         method=METHOD,
@@ -103,6 +140,7 @@ def _zones_body(zones: PaceZones) -> PaceZonesBody:
                 name=zone.name,
                 slow_s_per_km=zone.slow_s_per_km,
                 fast_s_per_km=zone.fast_s_per_km,
+                heart_rate=_target_body(targets.get(zone.name)),
             )
             for zone in zones.zones
         ],
@@ -131,22 +169,28 @@ def _http_errors() -> Generator[None]:
 
 
 @router.get("/pace-zones")
-def get_pace_zones(manager: PaceZoneManagerDep) -> PaceZonesBody | None:
+def get_pace_zones(
+    manager: PaceZoneManagerDep, hr: HeartRateZoneManagerDep
+) -> PaceZonesBody | None:
     """The pace zones from the most recent result, or null before the first result."""
     with _http_errors():
         zones = manager.current()
-    return _zones_body(zones) if zones is not None else None
+        return _zones_body(zones, hr) if zones is not None else None
 
 
 @router.post("/pace-zones/preview")
-def post_preview(body: ResultBody, manager: PaceZoneManagerDep) -> PaceZonesBody:
+def post_preview(
+    body: ResultBody, manager: PaceZoneManagerDep, hr: HeartRateZoneManagerDep
+) -> PaceZonesBody:
     """The pace zones as they would be after the result is logged. Nothing is saved."""
     with _http_errors():
-        return _zones_body(manager.preview(_result(body, manager)))
+        return _zones_body(manager.preview(_result(body, manager)), hr)
 
 
 @router.post("/results", status_code=status.HTTP_201_CREATED)
-def post_result(body: ResultBody, manager: PaceZoneManagerDep) -> PaceZonesBody:
+def post_result(
+    body: ResultBody, manager: PaceZoneManagerDep, hr: HeartRateZoneManagerDep
+) -> PaceZonesBody:
     """Log the result and return the pace zones, which come from the most recent result."""
     with _http_errors():
-        return _zones_body(manager.log(_result(body, manager)))
+        return _zones_body(manager.log(_result(body, manager)), hr)
