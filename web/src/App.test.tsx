@@ -1831,9 +1831,21 @@ describe("Today", () => {
       },
       pending: null,
     };
+    const hr = [
+      { lowZone: 1, highZone: 3, lowBpm: null, highBpm: 155 },
+      { lowZone: 4, highZone: 4, lowBpm: 156, highBpm: 169 },
+      { lowZone: 5, highZone: 5, lowBpm: 170, highBpm: null },
+      null,
+    ];
     renderAt("/", {
       plans: plansWith(plans),
-      paceZones: paceZonesWith(ZONES_10K),
+      paceZones: paceZonesWith({
+        ...ZONES_10K,
+        zones: ZONES_10K.zones.map((zone, i) => ({
+          ...zone,
+          heartRate: hr[i] ?? null,
+        })),
+      }),
       now: new Date(2026, 11, 2, 7),
     });
     const card = await screen.findByRole("region", { name: "Today's session" });
@@ -1847,18 +1859,33 @@ describe("Today", () => {
       "Today: 2 x 2 mi 6.0 mi: 1.0 mi warm-up E, 2 × 2.0 mi threshold T, 0.75 mi cool-down E. Open details",
     );
     expect(dialog).toHaveTextContent(
-      "Distance6.0 miPace zoneT 7:17–7:38 /miAbout48 min",
+      "Distance6.0 miPace zoneT 7:17–7:38 /miZ4Heart rate zone 4 · 156–169 bpmAbout48 min",
     );
     const list = within(dialog).getByRole("region", { name: "Steps" });
+    const easy = "Z1–3Heart rate zones 1–3 · under 156 bpm";
     expect(
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual([
-      "1.0 miWarm-upE 8:23–10:02 /mi",
-      "2 × 2.0 miThresholdT 7:17–7:38 /mi0.25 mi easy between",
-      "0.75 miCool-downE 8:23–10:02 /mi",
+      `1.0 miWarm-upE 8:23–10:02 /mi${easy}`,
+      "2 × 2.0 miThresholdT 7:17–7:38 /miZ4Heart rate zone 4 · 156–169 bpm0.25 mi easy between",
+      `0.75 miCool-downE 8:23–10:02 /mi${easy}`,
     ]);
+
+    // A tap on a heart rate zone shows its range in bpm, for a phone with no hover.
+    const chip = within(list).getByRole("button", {
+      name: "Heart rate zone 4, 156–169 bpm",
+    });
+    expect(chip).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(chip);
+    expect(chip).toHaveAttribute("aria-expanded", "true");
+    expect(chip).toHaveAccessibleDescription("Heart rate zone 4 · 156–169 bpm");
+
+    // Escape hides the tooltip first, and the dialog stays open.
+    fireEvent.keyDown(chip, { key: "Escape" });
+    expect(chip).toHaveAttribute("aria-expanded", "false");
+    expect(dialog).toBeInTheDocument();
   });
 
   it("shows a tune-up race today and this week with no pace, and a week with a race alone as not planned yet", async () => {

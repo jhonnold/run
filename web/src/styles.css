@@ -2299,9 +2299,21 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
 .session-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
+}
+
+/* No overflow clip, so that a heart rate tooltip can leave the box: the tiles round instead. */
+.session-stats > div:first-child {
+  border-radius: 11px 0 0 11px;
+}
+
+.session-stats > div:last-child {
+  border-radius: 0 11px 11px 0;
+}
+
+.session-stats__hr {
+  margin-top: 4px;
 }
 
 .session-stats > div {
@@ -2338,7 +2350,6 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
 
 /* The steps of a hard session: distance, kind and zone line up across the rows. */
 .steps {
-  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
 }
@@ -2346,12 +2357,13 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
 .steps__head {
   margin: 0;
   padding: 8px 12px;
+  border-radius: 11px 11px 0 0;
   background: var(--surface-2);
 }
 
 .steps__list {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2361,7 +2373,7 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
-  align-items: baseline;
+  align-items: center;
   column-gap: 14px;
   padding: 9px 12px;
   border-top: 1px solid var(--line);
@@ -2389,6 +2401,10 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   color: var(--text-2);
 }
 
+.steps__hr {
+  text-align: right;
+}
+
 .steps__between {
   grid-column: 2 / -1;
   color: var(--muted);
@@ -2397,6 +2413,7 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
 
 @media (width < 1024px) {
   .steps__row {
+    column-gap: 8px;
     padding: 8px 10px;
     font-size: 13px;
   }
@@ -2405,6 +2422,78 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   .steps .zone__code {
     font-size: 16px;
   }
+}
+
+/* A heart rate zone label: a hover, a focus or a tap shows its range in bpm. */
+.hr-chip {
+  position: relative;
+  display: inline-flex;
+}
+
+.hr-chip__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: 600 12px/1 var(--font-body);
+  white-space: nowrap;
+  cursor: help;
+}
+
+.hr-chip__button svg {
+  color: var(--muted);
+}
+
+.hr-chip__button:hover,
+.hr-chip__button:focus-visible {
+  border-color: var(--muted);
+}
+
+.hr-chip__tip {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 6px);
+  right: 0;
+  display: none;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 50%);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+/* In the middle tile on a phone, the tooltip wraps rather than leave the sheet. */
+.session-stats .hr-chip__tip {
+  width: max-content;
+  max-width: min(240px, 60vw);
+  white-space: normal;
+  right: auto;
+  left: 0;
+}
+
+.hr-chip:focus-within .hr-chip__tip,
+.hr-chip[data-open] .hr-chip__tip {
+  display: block;
+}
+
+/* A tap leaves :hover stuck on a touch screen, so only a real pointer shows on hover. */
+@media (hover: hover) {
+  .hr-chip:hover .hr-chip__tip {
+    display: block;
+  }
+}
+
+.hr-chip[data-hidden] .hr-chip__tip {
+  display: none;
 }
 
 .session-link {
