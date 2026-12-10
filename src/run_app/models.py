@@ -510,6 +510,71 @@ class RepScore:
     """0 in the zone."""
 
 
+class LegKind(StrEnum):
+    """The kind of a leg of a hard session."""
+
+    WARMUP = "warmup"
+    REP = "rep"
+    RECOVERY = "recovery"
+    COOLDOWN = "cooldown"
+
+
+@dataclass(frozen=True)
+class StepLeg:
+    """One stretch of a hard session that the laps match to, in order: the warm-up, each rep of
+    a work step, each recovery between its reps, and the cool-down."""
+
+    kind: LegKind
+    distance_m: float
+    zone: PaceZoneName
+
+
+@dataclass(frozen=True)
+class LapMatching:
+    """The leg of each lap, in lap order, from the split whose laps best fit the legs."""
+
+    legs: tuple[int, ...]
+    fits: bool
+    """False when the laps clearly do not fit the legs: the split is only the nearest one."""
+
+
+class StepMatch(StrEnum):
+    """How the laps of a run review match the steps of its hard session."""
+
+    AUTOMATIC = "automatic"
+    NONE = "none"
+    """The laps clearly do not fit the steps, so code matched none."""
+
+
+@dataclass(frozen=True)
+class ReviewStep:
+    """One leg of a hard session in the run review, with the laps matched to it."""
+
+    kind: LegKind
+    name: str
+    planned_m: float
+    zone: PaceZoneName
+    laps: tuple[int, ...] = ()
+    """The positions of its laps in the review's laps, from 0."""
+    distance_m: float = 0.0
+    timer_s: float = 0.0
+    average_hr: int | None = None
+    score: RepScore | None = None
+    """Only for a rep, with pace zones."""
+
+
+@dataclass(frozen=True)
+class LapSteps:
+    """The laps of a run review matched to the steps of its hard session."""
+
+    match: StepMatch
+    steps: tuple[ReviewStep, ...]
+    """Every leg, in order. With no match, each has no laps."""
+    matching: tuple[int, ...] = ()
+    """The leg of each lap from the split nearest the steps, also with no match; empty with
+    fewer laps than legs."""
+
+
 @dataclass(frozen=True)
 class ReviewLap:
     name: str
@@ -599,6 +664,9 @@ class RunReview:
     """The pace zone that the reps are scored against. None when no lap has a score."""
     linkable: bool = False
     """The activity is in a week of the active plan, so the runner can change its link."""
+    lap_steps: LapSteps | None = None
+    """None unless the run links to a hard session with steps and its laps are not from a
+    workout on the watch."""
 
 
 class TriggerKind(StrEnum):
@@ -833,34 +901,6 @@ class RunStep:
     def length_m(self) -> float:
         """The distance of the step, the recoveries between its reps included."""
         return self.reps * self.distance_m + (self.reps - 1) * self.recovery_m
-
-
-class LegKind(StrEnum):
-    """The kind of a leg of a hard session."""
-
-    WARMUP = "warmup"
-    REP = "rep"
-    RECOVERY = "recovery"
-    COOLDOWN = "cooldown"
-
-
-@dataclass(frozen=True)
-class StepLeg:
-    """One stretch of a hard session that the laps match to, in order: the warm-up, each rep of
-    a work step, each recovery between its reps, and the cool-down."""
-
-    kind: LegKind
-    distance_m: float
-    zone: PaceZoneName
-
-
-@dataclass(frozen=True)
-class LapMatching:
-    """The leg of each lap, in lap order, from the split whose laps best fit the legs."""
-
-    legs: tuple[int, ...]
-    fits: bool
-    """False when the laps clearly do not fit the legs: the split is only the nearest one."""
 
 
 @dataclass(frozen=True)

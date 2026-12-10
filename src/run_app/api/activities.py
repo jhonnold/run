@@ -17,8 +17,10 @@ from run_app.models import (
     Activity,
     ChartPoint,
     HrZoneTime,
+    LapSteps,
     LiftingSession,
     ListedActivity,
+    PaceZoneName,
     RepScore,
     Route,
     RunReview,
@@ -114,6 +116,29 @@ class HrZoneResponse(BaseModel):
     time_s: int
 
 
+class ReviewStepBody(BaseModel):
+    kind: Literal["warmup", "rep", "recovery", "cooldown"]
+    name: str
+    planned_m: float
+    zone: PaceZoneName
+    laps: list[int]
+    """The positions of its laps in `laps`, from 0."""
+    distance_m: float
+    timer_s: float
+    average_hr: int | None
+    score: RepScoreBody | None
+    """Only for a rep, with pace zones."""
+
+
+class LapStepsBody(BaseModel):
+    match: Literal["automatic", "none"]
+    """None: the laps clearly do not fit the steps, and no step has laps."""
+    steps: list[ReviewStepBody]
+    matching: list[int]
+    """The step of each lap from the split nearest the steps, also with no match. Empty with
+    fewer laps than steps."""
+
+
 class RunReviewResponse(BaseModel):
     activity: ActivityResponse
     file: Literal["read", "none", "unavailable"]
@@ -136,6 +161,9 @@ class RunReviewResponse(BaseModel):
     """The pace zone that the reps are scored against. None when no lap has a score."""
     linkable: bool
     """The activity is in a week of the active plan, so the runner can change its link."""
+    lap_steps: LapStepsBody | None
+    """The laps matched to the steps of a linked hard session. None for a run with no steps, or
+    laps from a workout on the watch."""
 
 
 class SyncStatusResponse(BaseModel):
@@ -254,6 +282,30 @@ def _review(review: RunReview) -> RunReviewResponse:
         )
         if (zone := review.rep_zone) is not None
         else None,
+        lap_steps=_lap_steps(review.lap_steps),
+    )
+
+
+def _lap_steps(lap_steps: LapSteps | None) -> LapStepsBody | None:
+    if lap_steps is None:
+        return None
+    return LapStepsBody(
+        match=lap_steps.match.value,
+        steps=[
+            ReviewStepBody(
+                kind=step.kind.value,
+                name=step.name,
+                planned_m=step.planned_m,
+                zone=step.zone,
+                laps=list(step.laps),
+                distance_m=step.distance_m,
+                timer_s=step.timer_s,
+                average_hr=step.average_hr,
+                score=_score(step.score),
+            )
+            for step in lap_steps.steps
+        ],
+        matching=list(lap_steps.matching),
     )
 
 

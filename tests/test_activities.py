@@ -239,6 +239,7 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     ]
     assert (body["session"], body["unplanned"], body["rep_zone"]) == (None, False, None)
     assert body["linkable"] is False
+    assert body["lap_steps"] is None
     assert len(body["splits"]) == 5
     assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
     assert sum(split["timer_s"] for split in body["splits"]) == 2227.0

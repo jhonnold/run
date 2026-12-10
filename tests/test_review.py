@@ -20,6 +20,7 @@ from run_app.models import (
     Lap,
     LapIntensity,
     LatLon,
+    LegKind,
     PaceBand,
     PaceZoneName,
     Phase,
@@ -36,6 +37,8 @@ from run_app.models import (
     Sample,
     SessionTotals,
     SkeletonWeek,
+    StepKind,
+    StepMatch,
     StoredGarminKey,
 )
 from run_app.units import METERS_PER_KM, METERS_PER_MILE
@@ -53,7 +56,7 @@ from tests.fakes import (
     FakeResultStore,
     a_run,
 )
-from tests.plans import HALF, ZONES, lift, run
+from tests.plans import HALF, MILE_M, ZONES, lift, run
 
 KEY = StoredGarminKey(api_key="key", expires_on=date(2027, 10, 3))
 TOTALS = SessionTotals(max_hr=175, ascent_m=26, cadence_spm=162)
@@ -308,12 +311,26 @@ def test_laps_are_named_by_workout_step_or_by_number(
     assert review.rep_zone is None
 
 
+TEMPO_STEPS = (
+    (StepKind.WARMUP, 0.75, 1, 0.0),
+    (StepKind.WORK, 1.5, 1, 0.0),
+    (StepKind.COOLDOWN, 0.75, 1, 0.0),
+)
+
+
 def plan_with(
-    run_type: RunType | None = None, *, strength: Activity | None = None
+    run_type: RunType | None = None,
+    *,
+    strength: Activity | None = None,
+    steps: tuple[tuple[StepKind, float, int, float], ...] = (),
 ) -> FakePlanStore:
-    """An active plan from November 16 whose session on the day of RUN links to it, and whose
-    lift links to `strength`."""
-    runs = () if run_type is None else (replace(run(RUN_DAY, run_type, 6), id=1, activity=RUN),)
+    """An active plan from November 16 whose session on the day of RUN, with `steps`, links to
+    it, and whose lift links to `strength`."""
+    runs = (
+        ()
+        if run_type is None
+        else (replace(run(RUN_DAY, run_type, 6, steps=steps), id=1, activity=RUN),)
+    )
     lifts = (
         () if strength is None else (replace(lift(RUN_DAY, "Lift A", []), id=2, activity=strength),)
     )
@@ -376,6 +393,86 @@ def test_each_rep_of_a_hard_session_is_scored_against_its_pace_zone(run_type: Ru
     assert offs == pytest.approx([0.0, 5.0, 6.0])
     assert review.rep_zone == next(z for z in ZONES.zones if z.name == name)
     assert review.session == plan_with(run_type).sessions_of([1])[1]
+
+
+def plain_laps(*laps: tuple[float, PaceZoneName, float]) -> Recording:
+    """Laps with no workout step, from miles, a pace zone and seconds per km faster than the
+    middle of the zone."""
+    out: list[Lap] = []
+    for miles, name, faster in laps:
+        slow, fast = zone_of(name)
+        meters = miles * MILE_M
+        out.append(
+            Lap(meters / 1000 * ((slow + fast) / 2 - faster), meters, 150, LapIntensity.ACTIVE)
+        )
+    return Recording(tuple(out), (), SessionTotals())
+
+
+def test_plain_laps_of_a_hard_session_are_matched_to_its_steps() -> None:
+    """A short warm-up, the tempo over a mile auto-lap, and a cool-down that ran long."""
+    easy, threshold = PaceZoneName.EASY, PaceZoneName.THRESHOLD
+    recording = plain_laps(
+        (0.5, easy, 0), (1.0, threshold, 0), (0.51, threshold, 0), (1.0, easy, 0), (0.04, easy, 0)
+    )
+    manager = manager_with(
+        FakeActivityFileSource(),
+        recording=recording,
+        sessions=plan_with(RunType.THRESHOLD, steps=TEMPO_STEPS),
+        results=(ZONES.result,),
+    )
+
+    review = manager.review(1)
+
+    assert [lap.name for lap in review.laps] == ["Lap 1", "Lap 2", "Lap 3", "Lap 4", "Lap 5"]
+    lap_steps = review.lap_steps
+    assert lap_steps is not None
+    assert lap_steps.match is StepMatch.AUTOMATIC
+    assert lap_steps.matching == (0, 1, 1, 2, 2)
+    assert [(s.kind, s.name, s.laps) for s in lap_steps.steps] == [
+        (LegKind.WARMUP, "Warm-up", (0,)),
+        (LegKind.REP, "Threshold", (1, 2)),
+        (LegKind.COOLDOWN, "Cool-down", (3, 4)),
+    ]
+    tempo = lap_steps.steps[1]
+    assert tempo.distance_m == pytest.approx(1.51 * MILE_M)
+    assert tempo.average_hr == 150
+    assert tempo.score is not None
+    assert tempo.score.verdict is RepVerdict.IN_ZONE
+    assert [s.score for s in lap_steps.steps if s.kind is not LegKind.REP] == [None, None]
+    assert review.rep_zone == next(z for z in ZONES.zones if z.name == threshold)
+
+
+def test_laps_that_do_not_fit_the_steps_match_none() -> None:
+    """The tempo ran at an easy pace, far outside the threshold zone."""
+    easy = PaceZoneName.EASY
+    manager = manager_with(
+        FakeActivityFileSource(),
+        recording=plain_laps((0.75, easy, 0), (1.5, easy, 0), (0.75, easy, 0)),
+        sessions=plan_with(RunType.THRESHOLD, steps=TEMPO_STEPS),
+        results=(ZONES.result,),
+    )
+
+    review = manager.review(1)
+
+    assert review.lap_steps is not None
+    assert review.lap_steps.match is StepMatch.NONE
+    assert review.lap_steps.matching == (0, 1, 2)
+    assert {s.laps for s in review.lap_steps.steps} == {()}
+    assert review.rep_zone is None
+
+
+def test_laps_from_a_workout_on_the_watch_keep_their_own_steps() -> None:
+    manager = manager_with(
+        FakeActivityFileSource(),
+        recording=workout(PaceZoneName.THRESHOLD),
+        sessions=plan_with(RunType.THRESHOLD, steps=TEMPO_STEPS),
+        results=(ZONES.result,),
+    )
+
+    review = manager.review(1)
+
+    assert review.lap_steps is None
+    assert review.laps[1].name == "Rep 1"
 
 
 @pytest.mark.parametrize(
