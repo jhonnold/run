@@ -7,7 +7,6 @@ import type {
   DistanceUnit,
   LinkClient,
   PaceZone,
-  RepScore,
   ReviewLap,
   RunReview,
   RunReviewClient,
@@ -22,6 +21,7 @@ import {
   formatDuration,
   formatPace,
   formatStart,
+  formatVerdict,
   metersPer,
 } from "../format";
 import { HrZones } from "../charts/HrZones";
@@ -30,6 +30,7 @@ import { RunCharts } from "../charts/RunCharts";
 import type { MapViewComponent } from "../map/MapView";
 import { useSettings } from "../settings";
 import { ChangeLinkDialog } from "./ChangeLinkDialog";
+import { LapStepsCard } from "./LapSteps";
 import { RUN_TYPES, inUnit } from "./DetailWindow";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { RouteMap } from "./RouteMap";
@@ -171,7 +172,7 @@ export function RunReviewPage({
  * map; on a phone the heart rate zones follow the charts.
  */
 function ReviewBody({
-  review: { laps, splits, kmSplits, route, chart, hrZones, repZone },
+  review: { laps, splits, kmSplits, route, chart, hrZones, repZone, lapSteps },
   MapView,
   unit,
 }: {
@@ -195,7 +196,15 @@ function ReviewBody({
         {side && (
           <div className="review-side">
             {repZone !== null && (
-              <Reps laps={laps} zone={repZone} unit={unit} />
+              <Reps
+                laps={
+                  lapSteps !== null && lapSteps.match !== "none"
+                    ? lapSteps.steps
+                    : laps
+                }
+                zone={repZone}
+                unit={unit}
+              />
             )}
             {hrZones !== null && <HrZones zones={hrZones} />}
           </div>
@@ -210,7 +219,12 @@ function ReviewBody({
             Laps &amp; splits
           </h2>
           <div className="review-grid">
-            {laps.length > 0 && <LapTable laps={laps} unit={unit} />}
+            {laps.length > 0 &&
+              (lapSteps === null ? (
+                <LapTable laps={laps} unit={unit} />
+              ) : (
+                <LapStepsCard lapSteps={lapSteps} laps={laps} unit={unit} />
+              ))}
             {unitSplits.length > 0 && (
               <Splits splits={unitSplits} unit={unit} />
             )}
@@ -292,22 +306,13 @@ function LinkedSession({
   );
 }
 
-/**
- * "In zone", or how far off the zone a rep was in the runner's unit, such as "6 s slow". Under
- * half a second off is "<1 s slow".
- */
-function verdict(score: RepScore, unit: DistanceUnit): string {
-  if (score.verdict === "in_zone") return "In zone";
-  const seconds = Math.round((score.offSPerKm * metersPer(unit)) / 1000);
-  return `${seconds < 1 ? "<1" : String(seconds)} s ${score.verdict}`;
-}
-
 function Reps({
   laps,
   zone,
   unit,
 }: {
-  laps: ReviewLap[];
+  /** The laps of a workout on the watch, or the steps that laps are matched to. */
+  laps: Pick<ReviewLap, "name" | "timerS" | "distanceM" | "score">[];
   zone: PaceZone;
   unit: DistanceUnit;
 }): ReactElement {
@@ -335,7 +340,7 @@ function Reps({
                 <span
                   className={`rep__verdict rep__verdict--${lap.score.verdict}`}
                 >
-                  {verdict(lap.score, unit)}
+                  {formatVerdict(lap.score, unit)}
                 </span>
               </li>
             ),
@@ -431,7 +436,9 @@ function LapTable({
               </td>
               <td>{lap.averageHr ?? "—"}</td>
               {scored && (
-                <td>{lap.score === null ? "—" : verdict(lap.score, unit)}</td>
+                <td>
+                  {lap.score === null ? "—" : formatVerdict(lap.score, unit)}
+                </td>
               )}
             </tr>
           ))}
