@@ -172,7 +172,17 @@ export function RunReviewPage({
  * map; on a phone the heart rate zones follow the charts.
  */
 function ReviewBody({
-  review: { laps, splits, kmSplits, route, chart, hrZones, repZone, lapSteps },
+  review: {
+    activity,
+    laps,
+    splits,
+    kmSplits,
+    route,
+    chart,
+    hrZones,
+    repZone,
+    lapSteps,
+  },
   MapView,
   unit,
 }: {
@@ -223,7 +233,25 @@ function ReviewBody({
               (lapSteps === null ? (
                 <LapTable laps={laps} unit={unit} />
               ) : (
-                <LapStepsCard lapSteps={lapSteps} laps={laps} unit={unit} />
+                <LapStepsCard
+                  lapSteps={lapSteps}
+                  laps={laps}
+                  unit={unit}
+                  action={
+                    <Link
+                      to={`/activities/${String(activity.garminId)}/lap-steps`}
+                      className={
+                        lapSteps.match === "none"
+                          ? "button button--primary"
+                          : "button"
+                      }
+                    >
+                      {lapSteps.match === "none"
+                        ? "Match laps to steps"
+                        : "Change laps of steps"}
+                    </Link>
+                  }
+                />
               ))}
             {unitSplits.length > 0 && (
               <Splits splits={unitSplits} unit={unit} />

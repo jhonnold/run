@@ -11,6 +11,7 @@ import {
   fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
+  lapStepsClient,
   fetchWeeklyReview,
   garminClient,
   linkClient,
@@ -36,6 +37,7 @@ import type {
   PaceZonesClient,
   PlansClient,
   PredictionsClient,
+  LapStepsClient,
   RunReviewClient,
   SettingsClient,
   SickClient,
@@ -62,6 +64,7 @@ import { LiftPage } from "./pages/LiftPage";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
+import { ChangeLapSteps } from "./pages/ChangeLapSteps";
 import { RunReviewPage } from "./pages/RunReview";
 import { Settings } from "./pages/Settings";
 import { Setup } from "./pages/Setup";
@@ -81,6 +84,7 @@ interface AppProps {
   sync?: SyncClient;
   activities?: ActivitiesClient;
   review?: RunReviewClient;
+  lapSteps?: LapStepsClient;
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
   plans?: PlansClient;
@@ -121,6 +125,7 @@ export function App({
   sync = syncClient,
   activities = fetchActivities,
   review = fetchRunReview,
+  lapSteps = lapStepsClient,
   settings = settingsClient,
   paceZones = paceZonesClient,
   plans = plansClient,
@@ -196,6 +201,15 @@ export function App({
                     links={links}
                     MapView={mapView}
                     getCheck={adjustmentCheck}
+                  />
+                }
+              />
+              <Route
+                path="/activities/:garminId/lap-steps"
+                element={
+                  <ChangeLapSteps
+                    getReview={review}
+                    lapStepsClient={lapSteps}
                   />
                 }
               />

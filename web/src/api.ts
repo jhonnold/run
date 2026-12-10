@@ -764,10 +764,40 @@ function parseHrZone(item: unknown): HrZoneTime {
 }
 
 export async function fetchRunReview(garminId: number): Promise<RunReview> {
-  const body = await requestJson(
-    `/api/activities/${String(garminId)}`,
-    RunReviewError,
+  return parseRunReview(
+    await requestJson(`/api/activities/${String(garminId)}`, RunReviewError),
   );
+}
+
+/** Saves or drops the runner's matching of the laps of a run to the steps of its session. */
+export interface LapStepsClient {
+  /** `matching` is the step of each lap, by its position in the review's steps. */
+  save: (garminId: number, matching: number[]) => Promise<RunReview>;
+  reset: (garminId: number) => Promise<RunReview>;
+}
+
+function lapStepsPath(garminId: number): string {
+  return `/api/activities/${String(garminId)}/lap-steps`;
+}
+
+export const lapStepsClient: LapStepsClient = {
+  save: async (garminId, matching) =>
+    parseRunReview(
+      await requestJson(
+        lapStepsPath(garminId),
+        RunReviewError,
+        sendJson("PUT", { matching }),
+      ),
+    ),
+  reset: async (garminId) =>
+    parseRunReview(
+      await requestJson(lapStepsPath(garminId), RunReviewError, {
+        method: "DELETE",
+      }),
+    ),
+};
+
+function parseRunReview(body: unknown): RunReview {
   if (
     typeof body === "object" &&
     body !== null &&
