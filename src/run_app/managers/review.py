@@ -22,15 +22,21 @@ from run_app.models import (
     HrZoneTime,
     Lap,
     LapIntensity,
+    LapSteps,
+    LegKind,
     LiftingSession,
     PaceZone,
     PaceZones,
     Recording,
     ReviewLap,
+    ReviewStep,
     RunReview,
     RunSession,
     Sample,
+    StepLeg,
+    StepMatch,
 )
+from run_app.steps import match_laps, step_legs
 from run_app.units import METERS_PER_KM, METERS_PER_MILE
 
 WORKOUT_LAP_NAMES = {
@@ -139,11 +145,16 @@ class ReviewManager:
         distance_m = activity.distance_m or 0.0
         zone = self._rep_zone(session)
         laps = _named_laps(recording.laps, zone)
+        lap_steps = self._lap_steps(recording.laps, session, zone)
+        scored = any(lap.score is not None for lap in laps) or (
+            lap_steps is not None and any(step.score is not None for step in lap_steps.steps)
+        )
         return replace(
             summary,
             file=FileState.READ,
             laps=laps,
-            rep_zone=zone if any(lap.score is not None for lap in laps) else None,
+            lap_steps=lap_steps,
+            rep_zone=zone if scored else None,
             splits=distance_splits(
                 recording.samples, distance_m, activity.duration_s, METERS_PER_MILE
             ),
@@ -167,6 +178,29 @@ class ReviewManager:
             return None
         laps = _named_laps(recording.laps, self._rep_zone(session))
         return tuple(lap for lap in laps if lap.score is not None)
+
+    def _lap_steps(
+        self,
+        laps: Sequence[Lap],
+        session: RunSession | LiftingSession | None,
+        zone: PaceZone | None,
+    ) -> LapSteps | None:
+        """The laps matched to the steps of a linked hard session. None for a run with no steps,
+        or laps from a workout on the watch, which name their own steps."""
+        if (
+            not isinstance(session, RunSession)
+            or session.run_type not in HARD_RUNS
+            or not session.steps
+            or not laps
+            or _is_workout(laps)
+        ):
+            return None
+        legs = step_legs(session)
+        matching = match_laps(laps, legs, self._zones.current())
+        if matching is None or not matching.fits:
+            steps = tuple(_review_step(leg, name, laps, (), zone) for leg, name in _named(legs))
+            return LapSteps(StepMatch.NONE, steps, matching.legs if matching else ())
+        return LapSteps(StepMatch.AUTOMATIC, _steps(legs, laps, matching.legs, zone), matching.legs)
 
     def _rep_zone(self, session: RunSession | LiftingSession | None) -> PaceZone | None:
         """The pace zone of a linked hard session, not a race, from the current pace zones."""
@@ -224,12 +258,80 @@ class ReviewManager:
         self._routes.upsert(ActivityRoute(garmin_id, self._now(), points))
 
 
+def _is_workout(laps: Sequence[Lap]) -> bool:
+    """Whether the laps come from a workout on the watch, which tags its warm-up, recoveries and
+    cool-down."""
+    return any(lap.intensity in WORKOUT_LAP_NAMES for lap in laps)
+
+
+def _named(legs: Sequence[StepLeg]) -> list[tuple[StepLeg, str]]:
+    """Each leg with its name: a single rep is named by its pace zone, more are numbered."""
+    reps = sum(leg.kind is LegKind.REP for leg in legs)
+    recoveries = sum(leg.kind is LegKind.RECOVERY for leg in legs)
+    named: list[tuple[StepLeg, str]] = []
+    counts = {LegKind.REP: 0, LegKind.RECOVERY: 0}
+    for leg in legs:
+        if leg.kind is LegKind.WARMUP:
+            name = "Warm-up"
+        elif leg.kind is LegKind.COOLDOWN:
+            name = "Cool-down"
+        else:
+            counts[leg.kind] += 1
+            many = (reps if leg.kind is LegKind.REP else recoveries) > 1
+            base = "Recovery" if leg.kind is LegKind.RECOVERY else "Rep"
+            if leg.kind is LegKind.REP and not many:
+                name = leg.zone.value.capitalize()
+            else:
+                name = f"{base} {counts[leg.kind]}" if many else base
+        named.append((leg, name))
+    return named
+
+
+def _steps(
+    legs: Sequence[StepLeg], laps: Sequence[Lap], matching: Sequence[int], zone: PaceZone | None
+) -> tuple[ReviewStep, ...]:
+    """Each leg with the laps that `matching` gives it."""
+    return tuple(
+        _review_step(
+            leg, name, laps, tuple(i for i, leg_of in enumerate(matching) if leg_of == index), zone
+        )
+        for index, (leg, name) in enumerate(_named(legs))
+    )
+
+
+def _review_step(
+    leg: StepLeg,
+    name: str,
+    laps: Sequence[Lap],
+    positions: tuple[int, ...],
+    zone: PaceZone | None,
+) -> ReviewStep:
+    """A leg with its laps added up. A rep with laps is scored against the zone."""
+    own = [laps[i] for i in positions]
+    total = Lap(sum(lap.timer_s for lap in own), sum(lap.distance_m for lap in own))
+    timed = [(lap.average_hr, lap.timer_s) for lap in own if lap.average_hr is not None]
+    timed_s = sum(seconds for _, seconds in timed)
+    hr = round(sum(hr * seconds for hr, seconds in timed) / timed_s) if timed_s > 0 else None
+    score = rep_score(total, zone) if zone is not None and leg.kind is LegKind.REP else None
+    return ReviewStep(
+        leg.kind,
+        name,
+        leg.distance_m,
+        leg.zone,
+        positions,
+        total.distance_m,
+        total.timer_s,
+        hr,
+        score,
+    )
+
+
 def _named_laps(laps: Sequence[Lap], zone: PaceZone | None) -> tuple[ReviewLap, ...]:
     """Name the laps of a workout by their step, and other laps by their number.
 
     With a zone, each rep of the workout gets its score.
     """
-    workout = any(lap.intensity in WORKOUT_LAP_NAMES for lap in laps)
+    workout = _is_workout(laps)
     named: list[ReviewLap] = []
     reps = 0
     for number, lap in enumerate(laps, start=1):
