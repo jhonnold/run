@@ -161,6 +161,10 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Every session of week 1 of a recovery block is optional: with no activity or hand mark, it becomes skipped, not missed, after its day.
 - After each sync, and every minute, code links the activities of the active plan again from the start, so links and states survive a restart and a late upload. Completed sessions and their links stay when the plan is rebuilt.
 - Code scores each rep of a hard session against the pace zone of the session: in zone, fast or slow.
+- Code matches the laps of an activity linked to a hard session with steps to those steps, in order. A step may take several laps, and a lap is never split. Code picks the matching whose laps best fit the distance and the pace zone of each step. The laps of a workout on the watch keep the steps that the watch gives them.
+- When the laps clearly do not fit the steps, code does not match them, and the review says so. They do not fit when, in the best matching, a step has no lap, misses its distance by more than 50%, or runs more than 20 s/km outside its pace zone.
+- You can change the laps of the steps by hand, or reset them to the automatic matching. A lap can move to the step before or after it, so the steps stay in order. Your matching takes priority over the automatic one. It is dropped when the activity links to another session or the steps of the session change.
+- For now, the triggers score only the reps of a workout on the watch, not the laps matched to steps.
 - You can link an activity by hand to another session of its type in the same week of the active plan, or remove its link. A manual link takes priority over an automatic link: later syncs and plan rebuilds keep it. An activity whose link you removed stays unplanned until you link it by hand. The session that it leaves can link to another activity of its day. Before you confirm, the app shows what the change does to each session and activity.
 - The Activities page can show only unplanned activities, or only partial and missed sessions. A missed session shows as a row with no activity, and it does not count toward load.
 
