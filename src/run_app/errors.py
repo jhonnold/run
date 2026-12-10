@@ -43,6 +43,11 @@ class ActivityNotFoundError(Exception):
     """No activity has the Garmin id."""
 
 
+class LapMatchingError(Exception):
+    """The laps of the activity cannot be matched by hand: it has no steps to match, or the
+    matching does not give each lap a step in order."""
+
+
 class InvalidWeeklyTemplateError(Exception):
     """A weekly template breaks a rule. The message says which one, for the runner."""
 

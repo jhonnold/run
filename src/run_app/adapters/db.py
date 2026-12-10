@@ -39,6 +39,7 @@ from run_app.adapters.tables import (
     HeartRateZonesRow,
     HevyWorkoutRow,
     HomeGymRow,
+    LapMatchingRow,
     LiftRebuildRow,
     MaintenanceTargetRow,
     NiggleRow,
@@ -133,6 +134,7 @@ from run_app.models import (
     RunStep,
     RunType,
     SavedDisruption,
+    SavedLapMatching,
     SavedNiggle,
     SessionState,
     Side,
@@ -541,6 +543,45 @@ def _attempt(row: GarminSyncRow | None) -> SyncAttempt | None:
         finished_at=_from_db(row.finished_at),
         error=row.error,
     )
+
+
+class SqlLapMatchingStore:
+    """Keep the laps of each activity as the runner matched them to steps by hand."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def get(self, garmin_id: int) -> SavedLapMatching | None:
+        query = select(LapMatchingRow).where(LapMatchingRow.garmin_id == garmin_id)
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(query).first()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        if row is None:
+            return None
+        return SavedLapMatching(row.garmin_id, row.session_id, row.steps_key, tuple(row.legs))
+
+    def save(self, matching: SavedLapMatching) -> None:
+        query = select(LapMatchingRow).where(LapMatchingRow.garmin_id == matching.garmin_id)
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.scalars(query).first()
+                if row is None:
+                    row = LapMatchingRow(garmin_id=matching.garmin_id)
+                    session.add(row)
+                row.session_id = matching.session_id
+                row.steps_key = matching.steps_key
+                row.legs = list(matching.legs)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def delete(self, garmin_id: int) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.execute(delete(LapMatchingRow).where(LapMatchingRow.garmin_id == garmin_id))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
 
 
 class SqlActivityFileStore:

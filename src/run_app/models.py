@@ -538,10 +538,24 @@ class LapMatching:
     """False when the laps clearly do not fit the legs: the split is only the nearest one."""
 
 
+@dataclass(frozen=True)
+class SavedLapMatching:
+    """The leg of each lap of an activity, as the runner matched them by hand. It holds only for
+    the session and the steps that it was made for."""
+
+    garmin_id: int
+    session_id: int
+    steps_key: str
+    """The steps of the session when the runner saved it, as `steps_key` writes them."""
+    legs: tuple[int, ...]
+
+
 class StepMatch(StrEnum):
     """How the laps of a run review match the steps of its hard session."""
 
     AUTOMATIC = "automatic"
+    MANUAL = "manual"
+    """The runner matched the laps by hand."""
     NONE = "none"
     """The laps clearly do not fit the steps, so code matched none."""
 
