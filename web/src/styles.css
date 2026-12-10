@@ -1811,7 +1811,7 @@ heart rate zones after the charts; on a desk the reps and the zones sit beside t
 }
 
 .dialog__hand summary {
-  min-height: 28px;
+  padding-block: 4px;
   font-weight: 600;
   cursor: pointer;
 }
