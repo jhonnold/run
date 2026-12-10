@@ -427,6 +427,30 @@ export interface ReviewLap {
   score: RepScore | null;
 }
 
+/** One leg of a hard session in the run review, with the laps matched to it. */
+export interface ReviewStep {
+  kind: "warmup" | "rep" | "recovery" | "cooldown";
+  name: string;
+  plannedM: number;
+  zone: PaceZoneName;
+  /** The positions of its laps in the review's laps, from 0. */
+  laps: number[];
+  distanceM: number;
+  timerS: number;
+  averageHr: number | null;
+  /** Only for a rep, with pace zones. */
+  score: RepScore | null;
+}
+
+/** The laps of a run matched to the steps of its hard session. */
+export interface LapSteps {
+  /** None: the laps clearly do not fit the steps, and no step has laps. */
+  match: "automatic" | "manual" | "none";
+  steps: ReviewStep[];
+  /** The step of each lap from the split nearest the steps. Empty with fewer laps than steps. */
+  matching: number[];
+}
+
 /** One mile or kilometer of a run, or the part at the end. */
 export interface Split {
   distanceM: number;
@@ -492,6 +516,8 @@ export interface RunReview {
   repZone: PaceZone | null;
   /** The activity is in a week of the active plan, so the runner may change its link. */
   linkable: boolean;
+  /** Null for a run with no steps, or laps from a workout on the watch. */
+  lapSteps: LapSteps | null;
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -524,6 +550,76 @@ function parseLap(item: unknown): ReviewLap {
       timerS: item.timer_s,
       averageHr: item.average_hr,
       score: item.score === null ? null : parseRepScore(item.score),
+    };
+  }
+  throw new RunReviewError(INVALID);
+}
+
+const LEG_KINDS = ["warmup", "rep", "recovery", "cooldown"] as const;
+
+function isNumberList(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "number")
+  );
+}
+
+function parseReviewStep(item: unknown): ReviewStep {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "kind" in item &&
+    LEG_KINDS.some((kind) => kind === item.kind) &&
+    "name" in item &&
+    typeof item.name === "string" &&
+    "planned_m" in item &&
+    typeof item.planned_m === "number" &&
+    "zone" in item &&
+    "laps" in item &&
+    isNumberList(item.laps) &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "timer_s" in item &&
+    typeof item.timer_s === "number" &&
+    "average_hr" in item &&
+    isNumberOrNull(item.average_hr) &&
+    "score" in item
+  ) {
+    const kind = LEG_KINDS.find((known) => known === item.kind);
+    const zone = PACE_ZONE_NAMES.find((name) => name === item.zone);
+    if (kind !== undefined && zone !== undefined) {
+      return {
+        kind,
+        name: item.name,
+        plannedM: item.planned_m,
+        zone,
+        laps: item.laps,
+        distanceM: item.distance_m,
+        timerS: item.timer_s,
+        averageHr: item.average_hr,
+        score: item.score === null ? null : parseRepScore(item.score),
+      };
+    }
+  }
+  throw new RunReviewError(INVALID);
+}
+
+function parseLapSteps(item: unknown): LapSteps | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "match" in item &&
+    (item.match === "automatic" ||
+      item.match === "manual" ||
+      item.match === "none") &&
+    "steps" in item &&
+    Array.isArray(item.steps) &&
+    "matching" in item &&
+    isNumberList(item.matching)
+  ) {
+    return {
+      match: item.match,
+      steps: item.steps.map(parseReviewStep),
+      matching: item.matching,
     };
   }
   throw new RunReviewError(INVALID);
@@ -697,7 +793,8 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
     typeof body.unplanned === "boolean" &&
     "rep_zone" in body &&
     "linkable" in body &&
-    typeof body.linkable === "boolean"
+    typeof body.linkable === "boolean" &&
+    "lap_steps" in body
   ) {
     return {
       activity: parseActivity(body.activity),
@@ -716,6 +813,7 @@ export async function fetchRunReview(garminId: number): Promise<RunReview> {
           ? null
           : parsePaceZone(body.rep_zone, RunReviewError),
       linkable: body.linkable,
+      lapSteps: parseLapSteps(body.lap_steps),
     };
   }
   throw new RunReviewError(INVALID);

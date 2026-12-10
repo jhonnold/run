@@ -446,6 +446,7 @@ describe("fetchRunReview", () => {
     unplanned: false,
     rep_zone: null,
     linkable: false,
+    lap_steps: null,
   };
   const totals = { max_hr: 173, ascent_m: 20, cadence_spm: 160 };
   const split = {
@@ -655,7 +656,48 @@ describe("fetchRunReview", () => {
     unplanned: false,
     rep_zone: { name: "threshold", slow_s_per_km: 280, fast_s_per_km: 270 },
     linkable: true,
+    lap_steps: null,
   };
+
+  const step = {
+    kind: "rep",
+    name: "Threshold",
+    planned_m: 2414,
+    zone: "threshold",
+    laps: [0],
+    distance_m: 1609.34,
+    timer_s: 560,
+    average_hr: 136,
+    score: { verdict: "in_zone", off_s_per_km: 0 },
+  };
+
+  it("reads the laps matched to the steps of the session", async () => {
+    const body = {
+      ...scored,
+      lap_steps: { match: "manual", steps: [step], matching: [0] },
+    };
+    stubFetch(() => Promise.resolve(Response.json(body)));
+
+    const review = await fetchRunReview(1);
+
+    expect(review.lapSteps).toEqual({
+      match: "manual",
+      matching: [0],
+      steps: [
+        {
+          kind: "rep",
+          name: "Threshold",
+          plannedM: 2414,
+          zone: "threshold",
+          laps: [0],
+          distanceM: 1609.34,
+          timerS: 560,
+          averageHr: 136,
+          score: { verdict: "in_zone", offSPerKm: 0 },
+        },
+      ],
+    });
+  });
 
   it("reads the linked session, the zone and the score of each rep", async () => {
     stubFetch(() => Promise.resolve(Response.json(scored)));
@@ -687,6 +729,21 @@ describe("fetchRunReview", () => {
     ["an unknown zone", { rep_zone: { name: "z2" } }],
     ["no linked session key", { session: undefined }],
     ["no linkable flag", { linkable: undefined }],
+    ["no laps by step key", { lap_steps: undefined }],
+    [
+      "an unknown match",
+      { lap_steps: { match: "maybe", steps: [], matching: [] } },
+    ],
+    [
+      "a step of an unknown kind",
+      {
+        lap_steps: {
+          match: "automatic",
+          steps: [{ ...step, kind: "jog" }],
+          matching: [0],
+        },
+      },
+    ],
     ["a linkable flag that is not a boolean", { linkable: "yes" }],
     [
       "a manual link that is not a boolean",
