@@ -405,6 +405,14 @@ select.input {
   cursor: pointer;
 }
 
+/* A link that looks like a button: its text centered in the box, with no underline. */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .button:disabled {
   color: var(--muted);
   cursor: progress;
