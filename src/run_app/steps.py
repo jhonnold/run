@@ -226,3 +226,10 @@ def matching_fits(matching: Sequence[int], laps: int, legs: int) -> bool:
         and all(0 <= leg < legs for leg in matching)
         and all(a <= b for a, b in pairwise(matching))
     )
+
+
+def steps_key(steps: Sequence[RunStep]) -> str:
+    """The steps as text, to tell whether they changed: kind, meters, reps and recovery."""
+    return ";".join(
+        f"{s.kind.value},{round(s.distance_m)},{s.reps},{round(s.recovery_m)}" for s in steps
+    )

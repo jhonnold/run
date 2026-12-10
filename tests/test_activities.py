@@ -13,6 +13,7 @@ from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlHeartRateZoneStore,
+    SqlLapMatchingStore,
     SqlPlanBuildStore,
     SqlPlanStore,
     SqlResultStore,
@@ -37,6 +38,7 @@ from run_app.models import (
     Proposal,
     Result,
     RunType,
+    SavedLapMatching,
     SessionState,
     StoredGarminKey,
 )
@@ -207,6 +209,7 @@ def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestCli
         zones=PaceZoneManager(
             SqlResultStore(engine), activities, lambda: date(2026, 11, 25), FakeClock().now
         ),
+        matchings=SqlLapMatchingStore(engine),
         now=FakeClock().now,
     )
     app = build_app()
@@ -520,3 +523,26 @@ def test_a_removal_after_a_rebuild_does_not_show_the_link_of_the_replaced_plan(
         client.put("/api/activities/5/link", json={"session_id": None})
 
         assert _listed(client)[5] == (None, True)
+
+
+def test_the_database_keeps_one_lap_matching_for_each_activity(migrated_engine: Engine) -> None:
+    store = SqlLapMatchingStore(migrated_engine)
+    store.save(SavedLapMatching(1, 7, "warmup,1207,1,0", (0, 1, 1)))
+    store.save(SavedLapMatching(1, 8, "warmup,1207,1,0", (0, 0, 1)))
+
+    assert store.get(1) == SavedLapMatching(1, 8, "warmup,1207,1,0", (0, 0, 1))
+    store.delete(1)
+    assert store.get(1) is None
+
+
+def test_laps_of_a_run_with_no_steps_cannot_be_matched_by_hand(migrated_engine: Engine) -> None:
+    files = FakeActivityFileSource(RUN_FILE)
+    with review_client_with(migrated_engine, files) as client:
+        put = client.put("/api/activities/1/lap-steps", json={"matching": [0, 0]})
+        reset = client.delete("/api/activities/1/lap-steps")
+        missing = client.delete("/api/activities/9/lap-steps")
+
+    assert put.status_code == 422
+    assert reset.status_code == 200
+    assert reset.json()["lap_steps"] is None
+    assert missing.status_code == 404

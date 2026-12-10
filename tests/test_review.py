@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from run_app.errors import ActivityNotFoundError, GarminUnavailableError
+from run_app.errors import ActivityNotFoundError, GarminUnavailableError, LapMatchingError
 from run_app.managers.charts import STOPPED_S_PER_M, chart_points, time_in_hr_zones
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.review import ReviewManager
@@ -50,6 +50,7 @@ from tests.fakes import (
     FakeClock,
     FakeGarminKeyStore,
     FakeHeartRateZoneStore,
+    FakeLapMatchingStore,
     FakePlanBuildStore,
     FakePlanStore,
     FakeRecordingReader,
@@ -87,6 +88,7 @@ def manager_with(  # noqa: PLR0913
     hr_zones: FakeHeartRateZoneStore | None = None,
     sessions: FakePlanStore | None = None,
     results: tuple[Result, ...] = (),
+    matchings: FakeLapMatchingStore | None = None,
 ) -> ReviewManager:
     return ReviewManager(
         FakeActivityLookup(RUN, LIFT),
@@ -100,6 +102,7 @@ def manager_with(  # noqa: PLR0913
         zones=PaceZoneManager(
             FakeResultStore(*results), FakeActivityLookup(), lambda: RUN_DAY, FakeClock().now
         ),
+        matchings=matchings if matchings is not None else FakeLapMatchingStore(),
         now=FakeClock().now,
     )
 
@@ -440,6 +443,46 @@ def test_plain_laps_of_a_hard_session_are_matched_to_its_steps() -> None:
     assert tempo.score.verdict is RepVerdict.IN_ZONE
     assert [s.score for s in lap_steps.steps if s.kind is not LegKind.REP] == [None, None]
     assert review.rep_zone == next(z for z in ZONES.zones if z.name == threshold)
+
+
+DEC_9 = (
+    (0.5, PaceZoneName.EASY, 0),
+    (1.0, PaceZoneName.THRESHOLD, 0),
+    (0.51, PaceZoneName.THRESHOLD, 0),
+    (1.0, PaceZoneName.EASY, 0),
+    (0.04, PaceZoneName.EASY, 0),
+)
+
+
+def test_the_runner_matches_the_laps_by_hand_until_the_steps_change() -> None:
+    matchings = FakeLapMatchingStore()
+    plans = plan_with(RunType.THRESHOLD, steps=TEMPO_STEPS)
+    manager = manager_with(
+        FakeActivityFileSource(),
+        recording=plain_laps(*DEC_9),
+        sessions=plans,
+        results=(ZONES.result,),
+        matchings=matchings,
+    )
+
+    review = manager.match_laps(1, [0, 0, 1, 2, 2])
+
+    assert review.lap_steps is not None
+    assert review.lap_steps.match is StepMatch.MANUAL
+    assert [s.laps for s in review.lap_steps.steps] == [(0, 1), (2,), (3, 4)]
+    with pytest.raises(LapMatchingError):
+        manager.match_laps(1, [0, 2, 1, 2, 2])
+    # Other steps for the session: the saved matching no longer holds.
+    saved = matchings.matchings[1]
+    matchings.save(replace(saved, steps_key="warmup,1207,1,0"))
+    stale = manager.review(1).lap_steps
+    assert stale is not None
+    assert stale.match is StepMatch.AUTOMATIC
+    matchings.save(saved)
+    reset = manager.reset_laps(1).lap_steps
+    assert reset is not None
+    assert reset.match is StepMatch.AUTOMATIC
+    assert matchings.matchings == {}
 
 
 def test_laps_that_do_not_fit_the_steps_match_none() -> None:

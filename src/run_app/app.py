@@ -20,6 +20,7 @@ from run_app.adapters.db import (
     SqlDisruptionStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
+    SqlLapMatchingStore,
     SqlNiggleStore,
     SqlPlanBuildStore,
     SqlPlanStore,
@@ -311,6 +312,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         hr_zones=SqlHeartRateZoneStore(engine),
         sessions=SqlPlanStore(engine),
         zones=pace_zone_manager,
+        matchings=SqlLapMatchingStore(engine),
         now=now,
     )
     link_manager = LinkManager(

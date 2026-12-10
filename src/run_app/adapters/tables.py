@@ -177,6 +177,18 @@ class ActivityFileRow(Base):
     content: Mapped[bytes | None] = mapped_column(LargeBinary)
 
 
+class LapMatchingRow(Base):
+    """The leg of each lap of one activity, as the runner matched them by hand."""
+
+    __tablename__ = "lap_matching"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    session_id: Mapped[int]
+    steps_key: Mapped[str] = mapped_column(Text)
+    legs: Mapped[list[int]] = mapped_column(JSON)
+
+
 class ActivityRouteRow(Base):
     """The route thumbnail of one run activity, as [latitude, longitude] pairs. Times are UTC.
 

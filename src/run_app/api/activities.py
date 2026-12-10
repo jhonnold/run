@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import Annotated, Literal
 
@@ -9,6 +10,7 @@ from run_app.errors import (
     ActivityNotFoundError,
     DatabaseUnavailableError,
     GarminNotConnectedError,
+    LapMatchingError,
     SyncInProgressError,
 )
 from run_app.managers.review import ReviewManager
@@ -131,8 +133,9 @@ class ReviewStepBody(BaseModel):
 
 
 class LapStepsBody(BaseModel):
-    match: Literal["automatic", "none"]
-    """None: the laps clearly do not fit the steps, and no step has laps."""
+    match: Literal["automatic", "manual", "none"]
+    """Manual: the runner matched the laps. None: the laps clearly do not fit the steps, and no
+    step has laps."""
     steps: list[ReviewStepBody]
     matching: list[int]
     """The step of each lap from the split nearest the steps, also with no match. Empty with
@@ -388,6 +391,40 @@ def get_run_review(reviews: Reviews, garmin_id: int) -> RunReviewResponse:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No such activity.",
+        ) from error
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+class LapMatchingBody(BaseModel):
+    matching: list[int]
+    """The step of each lap, by its position in the review's steps, in lap order."""
+
+
+@router.put("/activities/{garmin_id}/lap-steps")
+def put_lap_steps(reviews: Reviews, garmin_id: int, body: LapMatchingBody) -> RunReviewResponse:
+    """Match the laps of a run to the steps of its hard session by hand."""
+    return _lap_change(lambda: reviews.match_laps(garmin_id, body.matching))
+
+
+@router.delete("/activities/{garmin_id}/lap-steps")
+def delete_lap_steps(reviews: Reviews, garmin_id: int) -> RunReviewResponse:
+    """Drop the matching by hand, so that the laps match the steps automatically."""
+    return _lap_change(lambda: reviews.reset_laps(garmin_id))
+
+
+def _lap_change(change: Callable[[], RunReview]) -> RunReviewResponse:
+    try:
+        return _review(change())
+    except ActivityNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No such activity.",
+        ) from error
+    except LapMatchingError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Give each lap a step, with the steps in order.",
         ) from error
     except DatabaseUnavailableError as error:
         raise _database_unavailable() from error

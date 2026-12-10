@@ -4,7 +4,12 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
 
-from run_app.errors import ActivityNotFoundError, GarminKeyRejectedError, GarminUnavailableError
+from run_app.errors import (
+    ActivityNotFoundError,
+    GarminKeyRejectedError,
+    GarminUnavailableError,
+    LapMatchingError,
+)
 from run_app.guardrails import HARD_RUNS
 from run_app.links import rep_score, shows_unplanned
 from run_app.managers.charts import chart_points, time_in_hr_zones
@@ -33,10 +38,11 @@ from run_app.models import (
     RunReview,
     RunSession,
     Sample,
+    SavedLapMatching,
     StepLeg,
     StepMatch,
 )
-from run_app.steps import match_laps, step_legs
+from run_app.steps import match_laps, matching_fits, step_legs, steps_key
 from run_app.units import METERS_PER_KM, METERS_PER_MILE
 
 WORKOUT_LAP_NAMES = {
@@ -86,6 +92,14 @@ class PaceZoneSource(Protocol):
     def current(self) -> PaceZones | None: ...
 
 
+class LapMatchingStore(Protocol):
+    def get(self, garmin_id: int) -> SavedLapMatching | None: ...
+
+    def save(self, matching: SavedLapMatching) -> None: ...
+
+    def delete(self, garmin_id: int) -> None: ...
+
+
 class RecordingReader(Protocol):
     def read(self, content: bytes) -> Recording | None:
         """Return None when the file holds nothing that can be read."""
@@ -105,6 +119,7 @@ class ReviewManager:
         hr_zones: HeartRateZoneLookup,
         sessions: SessionLookup,
         zones: PaceZoneSource,
+        matchings: LapMatchingStore,
         now: Callable[[], datetime],
     ) -> None:
         self._activities = activities
@@ -115,6 +130,7 @@ class ReviewManager:
         self._hr_zones = hr_zones
         self._sessions = sessions
         self._zones = zones
+        self._matchings = matchings
         self._keys = keys
         self._now = now
         self._lock = threading.Lock()
@@ -145,7 +161,7 @@ class ReviewManager:
         distance_m = activity.distance_m or 0.0
         zone = self._rep_zone(session)
         laps = _named_laps(recording.laps, zone)
-        lap_steps = self._lap_steps(recording.laps, session, zone)
+        lap_steps = self._lap_steps(garmin_id, recording.laps, session, zone)
         scored = any(lap.score is not None for lap in laps) or (
             lap_steps is not None and any(step.score is not None for step in lap_steps.steps)
         )
@@ -179,14 +195,36 @@ class ReviewManager:
         laps = _named_laps(recording.laps, self._rep_zone(session))
         return tuple(lap for lap in laps if lap.score is not None)
 
+    def match_laps(self, garmin_id: int, legs: Sequence[int]) -> RunReview:
+        """Save the runner's matching of the laps to the steps: the step of each lap, in order.
+
+        Raise LapMatchingError when the run has no steps to match or the matching does not fit.
+        """
+        review = self.review(garmin_id)
+        session = review.session
+        if review.lap_steps is None or not isinstance(session, RunSession) or session.id is None:
+            raise LapMatchingError
+        if not matching_fits(legs, len(review.laps), len(review.lap_steps.steps)):
+            raise LapMatchingError
+        key = steps_key(session.steps)
+        self._matchings.save(SavedLapMatching(garmin_id, session.id, key, tuple(legs)))
+        return self.review(garmin_id)
+
+    def reset_laps(self, garmin_id: int) -> RunReview:
+        """Drop the runner's matching, so that the laps match the steps automatically."""
+        self._matchings.delete(garmin_id)
+        return self.review(garmin_id)
+
     def _lap_steps(
         self,
+        garmin_id: int,
         laps: Sequence[Lap],
         session: RunSession | LiftingSession | None,
         zone: PaceZone | None,
     ) -> LapSteps | None:
-        """The laps matched to the steps of a linked hard session. None for a run with no steps,
-        or laps from a workout on the watch, which name their own steps."""
+        """The laps matched to the steps of a linked hard session: the runner's matching while it
+        fits the session and its steps, else the automatic one. None for a run with no steps, or
+        laps from a workout on the watch, which name their own steps."""
         if (
             not isinstance(session, RunSession)
             or session.run_type not in HARD_RUNS
@@ -196,6 +234,14 @@ class ReviewManager:
         ):
             return None
         legs = step_legs(session)
+        saved = self._matchings.get(garmin_id)
+        if (
+            saved is not None
+            and saved.session_id == session.id
+            and saved.steps_key == steps_key(session.steps)
+            and matching_fits(saved.legs, len(laps), len(legs))
+        ):
+            return LapSteps(StepMatch.MANUAL, _steps(legs, laps, saved.legs, zone), saved.legs)
         matching = match_laps(laps, legs, self._zones.current())
         if matching is None or not matching.fits:
             steps = tuple(_review_step(leg, name, laps, (), zone) for leg, name in _named(legs))

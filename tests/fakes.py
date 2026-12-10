@@ -95,6 +95,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SavedDisruption,
+    SavedLapMatching,
     SavedNiggle,
     SessionState,
     StoredGarminKey,
@@ -289,6 +290,20 @@ class FakeActivityFileStore:
 
     def add(self, file: ActivityFile) -> None:
         self.files[file.garmin_id] = file
+
+
+class FakeLapMatchingStore:
+    def __init__(self) -> None:
+        self.matchings: dict[int, SavedLapMatching] = {}
+
+    def get(self, garmin_id: int) -> SavedLapMatching | None:
+        return self.matchings.get(garmin_id)
+
+    def save(self, matching: SavedLapMatching) -> None:
+        self.matchings[matching.garmin_id] = matching
+
+    def delete(self, garmin_id: int) -> None:
+        self.matchings.pop(garmin_id, None)
 
 
 class FakeActivityRouteStore:
