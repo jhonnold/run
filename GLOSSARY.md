@@ -80,7 +80,7 @@ _Avoid:_ quality session.
 
 ## Rep
 
-One hard lap of a workout on the watch. The review scores each rep of a hard session against its pace zone: in zone, fast or slow.
+One run of a work step of a hard session. It is one lap of a workout on the watch, or the laps that code or you match to the step. The review scores each rep against its pace zone: in zone, fast or slow.
 
 _Avoid:_ repetition (that is a run type).
 
@@ -89,6 +89,10 @@ _Avoid:_ repetition (that is a run type).
 One part of a hard session, in order: a warm-up, a work step or a cool-down, each with a distance and a pace zone. A work step runs in the zone of the session and may repeat, with an easy recovery between the reps. The warm-up, the cool-down and the recoveries run easy. Claude proposes the steps and code sets their pace zones. Easy runs, long runs and races have no steps.
 
 _Avoid:_ segment, interval (that is a run type).
+
+## Lap
+
+A part of an activity from its activity file, ended by a lap press or by the watch's auto-lap at each mile. The review matches the laps of a hard session to its steps: a step may take several laps, and a lap belongs to one step.
 
 ## Heavy legs
 
