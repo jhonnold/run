@@ -8302,6 +8302,7 @@ describe("Run review", () => {
     unplanned: false,
     repZone: null,
     linkable: false,
+    lapSteps: null,
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -8487,6 +8488,7 @@ describe("Run review", () => {
         unplanned: false,
         repZone: null,
         linkable: false,
+        lapSteps: null,
       }),
     });
 
@@ -8523,6 +8525,7 @@ describe("Run review", () => {
           unplanned: false,
           repZone: null,
           linkable: false,
+          lapSteps: null,
         }),
       });
 
