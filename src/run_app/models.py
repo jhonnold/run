@@ -835,6 +835,34 @@ class RunStep:
         return self.reps * self.distance_m + (self.reps - 1) * self.recovery_m
 
 
+class LegKind(StrEnum):
+    """The kind of a leg of a hard session."""
+
+    WARMUP = "warmup"
+    REP = "rep"
+    RECOVERY = "recovery"
+    COOLDOWN = "cooldown"
+
+
+@dataclass(frozen=True)
+class StepLeg:
+    """One stretch of a hard session that the laps match to, in order: the warm-up, each rep of
+    a work step, each recovery between its reps, and the cool-down."""
+
+    kind: LegKind
+    distance_m: float
+    zone: PaceZoneName
+
+
+@dataclass(frozen=True)
+class LapMatching:
+    """The leg of each lap, in lap order, from the split whose laps best fit the legs."""
+
+    legs: tuple[int, ...]
+    fits: bool
+    """False when the laps clearly do not fit the legs: the split is only the nearest one."""
+
+
 @dataclass(frozen=True)
 class RunSession:
     """A run session on one date. Code sets the pace zone from the run type."""

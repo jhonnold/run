@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,10 +17,16 @@ from run_app.models import (
     BodyPart,
     DistanceUnit,
     Guardrail,
+    Lap,
+    LapMatching,
+    LegKind,
     Niggle,
+    PaceZone,
     PaceZoneName,
+    PaceZones,
     Plan,
     Proposal,
+    Result,
     RunSession,
     RunStep,
     RunType,
@@ -33,7 +39,16 @@ from run_app.models import (
 )
 from run_app.niggles import niggled
 from run_app.plan import ZONE_OF
-from run_app.steps import STEP_RUNS, fit_steps, step_problem, step_zone, steps_minutes
+from run_app.steps import (
+    STEP_RUNS,
+    fit_steps,
+    match_laps,
+    matching_fits,
+    step_legs,
+    step_problem,
+    step_zone,
+    steps_minutes,
+)
 from tests.fakes import FakePlanBuildStore, FakePlanStore, FakeSettingsStore
 from tests.plans import HALF, MILE_M, STARTS_ON, ZONES, active, context, day, design_plan
 
@@ -300,3 +315,157 @@ def test_the_database_stores_the_steps_of_a_plan_from_before_steps(
         if s.run_type in STEP_RUNS
     ]
     assert plans.save_steps(pending.id, (stale,)) == 0
+
+
+def _per_km(per_mile: str) -> float:
+    minutes, seconds = per_mile.split(":")
+    return (int(minutes) * 60 + int(seconds)) * 1000 / MILE_M
+
+
+DEC_9_ZONES = PaceZones(
+    Result(5000, 1300, date(2026, 11, 1), "5K"),
+    48.0,
+    (
+        PaceZone(PaceZoneName.EASY, _per_km("11:05"), _per_km("9:16")),
+        PaceZone(PaceZoneName.THRESHOLD, _per_km("8:27"), _per_km("8:04")),
+    ),
+)
+"""The zones of the Dec 9 tempo run: easy 9:16 to 11:05 and threshold 8:04 to 8:27 per mile."""
+
+
+def _laps(*laps: tuple[float, str]) -> tuple[Lap, ...]:
+    """Laps from miles and a time in minutes and seconds."""
+    out: list[Lap] = []
+    for miles, time in laps:
+        minutes, seconds = time.split(":")
+        out.append(Lap(timer_s=int(minutes) * 60 + int(seconds), distance_m=miles * MILE_M))
+    return tuple(out)
+
+
+def _hard(*steps: RunStep) -> RunSession:
+    return RunSession(
+        STARTS_ON,
+        RunType.THRESHOLD,
+        sum(s.length_m for s in steps),
+        PaceZoneName.THRESHOLD,
+        steps=steps,
+    )
+
+
+TEMPO = _hard(
+    RunStep(StepKind.WARMUP, 0.75 * MILE_M),
+    RunStep(StepKind.WORK, 1.5 * MILE_M),
+    RunStep(StepKind.COOLDOWN, 0.75 * MILE_M),
+)
+CRUISE = _hard(
+    RunStep(StepKind.WARMUP, 1.5 * MILE_M),
+    RunStep(StepKind.WORK, 1.5 * MILE_M, reps=3, recovery_m=0.25 * MILE_M),
+    RunStep(StepKind.COOLDOWN, 1.0 * MILE_M),
+)
+CRUISE_ZONES = PaceZones(
+    DEC_9_ZONES.result,
+    50.0,
+    (
+        PaceZone(PaceZoneName.EASY, _per_km("10:30"), _per_km("8:30")),
+        PaceZone(PaceZoneName.THRESHOLD, _per_km("7:15"), _per_km("7:05")),
+    ),
+)
+
+
+def test_a_work_step_with_reps_gives_a_leg_for_each_rep_and_recovery() -> None:
+    legs = step_legs(CRUISE)
+
+    assert [leg.kind for leg in legs] == [
+        LegKind.WARMUP,
+        LegKind.REP,
+        LegKind.RECOVERY,
+        LegKind.REP,
+        LegKind.RECOVERY,
+        LegKind.REP,
+        LegKind.COOLDOWN,
+    ]
+    assert [leg.zone for leg in legs] == [
+        PaceZoneName.EASY,
+        PaceZoneName.THRESHOLD,
+        PaceZoneName.EASY,
+        PaceZoneName.THRESHOLD,
+        PaceZoneName.EASY,
+        PaceZoneName.THRESHOLD,
+        PaceZoneName.EASY,
+    ]
+    assert legs[2].distance_m == pytest.approx(0.25 * MILE_M)
+
+
+def test_laps_match_steps_by_distance_and_pace() -> None:
+    """Dec 9: a short warm-up, the tempo over a mile auto-lap, and a cool-down that ran long."""
+    laps = _laps((0.50, "4:32"), (1.00, "7:52"), (0.51, "4:00"), (1.00, "9:26"), (0.04, "0:21"))
+
+    assert match_laps(laps, step_legs(TEMPO), DEC_9_ZONES) == LapMatching(
+        (0, 1, 1, 2, 2), fits=True
+    )
+
+
+def test_each_rep_takes_the_laps_that_a_mile_auto_lap_cut() -> None:
+    laps = _laps(
+        (1.00, "9:04"),
+        (0.50, "4:23"),
+        (1.00, "7:08"),
+        (0.50, "3:36"),
+        (0.25, "2:25"),
+        (1.00, "7:11"),
+        (0.50, "3:37"),
+        (0.25, "2:22"),
+        (1.00, "7:18"),
+        (0.50, "3:44"),
+        (0.92, "7:53"),
+    )
+
+    matching = match_laps(laps, step_legs(CRUISE), CRUISE_ZONES)
+
+    assert matching == LapMatching((0, 0, 1, 1, 2, 3, 3, 4, 5, 5, 6), fits=True)
+
+
+def test_laps_with_no_press_at_the_step_changes_do_not_fit() -> None:
+    laps = _laps(
+        (1.00, "8:58"),
+        (1.00, "7:46"),
+        (1.00, "7:10"),
+        (1.00, "7:42"),
+        (1.00, "7:22"),
+        (1.00, "7:18"),
+        (1.00, "8:04"),
+        (0.42, "3:43"),
+    )
+
+    matching = match_laps(laps, step_legs(CRUISE), CRUISE_ZONES)
+
+    assert matching is not None
+    assert not matching.fits
+    assert len(matching.legs) == len(laps)
+
+
+def test_fewer_laps_than_legs_do_not_fit() -> None:
+    laps = _laps((1.50, "13:00"), (1.50, "12:00"))
+
+    assert match_laps(laps, step_legs(TEMPO), DEC_9_ZONES) is None
+
+
+def test_a_step_far_outside_its_zone_does_not_fit() -> None:
+    """The tempo ran at an easy pace: 9:30 per mile is 40 s/km off the threshold zone."""
+    laps = _laps((0.75, "7:30"), (1.50, "14:15"), (0.75, "7:30"))
+
+    assert match_laps(laps, step_legs(TEMPO), DEC_9_ZONES) == LapMatching((0, 1, 2), fits=False)
+
+
+def test_with_no_pace_zones_only_the_distances_count() -> None:
+    laps = _laps((0.75, "7:30"), (1.00, "8:00"), (0.50, "4:00"), (0.75, "7:30"))
+
+    assert match_laps(laps, step_legs(TEMPO), None) == LapMatching((0, 1, 1, 2), fits=True)
+
+
+def test_a_matching_fits_when_each_lap_has_a_leg_in_order() -> None:
+    assert matching_fits((0, 1, 1, 2), laps=4, legs=3)
+    assert matching_fits((0, 0, 2, 2), laps=4, legs=3)
+    assert not matching_fits((0, 2, 1, 2), laps=4, legs=3)
+    assert not matching_fits((0, 1, 3), laps=3, legs=3)
+    assert not matching_fits((0, 1), laps=3, legs=3)
