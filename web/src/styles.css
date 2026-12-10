@@ -4425,3 +4425,70 @@ button.today-session__item {
   margin: 4px 0 8px;
   padding-left: 18px;
 }
+
+/* Change laps of steps: each step with its laps, a step picker on each lap. */
+.change-laps {
+  margin-top: 12px;
+}
+
+.change-laps__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  background: var(--line);
+}
+
+.change-laps__name {
+  margin: 0;
+  font-size: 14px;
+}
+
+.change-laps__pace {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.change-laps__lap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px 48px;
+  gap: 8px;
+  align-items: center;
+  min-height: 48px;
+  padding: 4px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-laps__lap label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.change-laps__lap label span {
+  flex: none;
+  width: 48px;
+}
+
+.change-laps__lap select {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
+  min-height: 40px;
+}
+
+.change-laps__lap > span {
+  text-align: right;
+}
+
+.change-laps__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}

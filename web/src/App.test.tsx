@@ -74,6 +74,7 @@ import type {
   RejectOutcome,
   ResultEntry,
   RunReview,
+  LapStepsClient,
   ReviewLap,
   ReviewStep,
   ActivitySession,
@@ -906,6 +907,7 @@ interface Clients {
   sync?: SyncClient;
   activities?: ActivitiesClient;
   review?: RunReviewClient;
+  lapSteps?: LapStepsClient;
   settings?: SettingsClient;
   paceZones?: PaceZonesClient;
   plans?: PlansClient;
@@ -1240,6 +1242,10 @@ function renderAt(
     sync = syncWith(NEVER_SYNCED),
     activities = () => Promise.resolve([]),
     review = () => Promise.reject(new Error("No such activity.")),
+    lapSteps = {
+      save: () => new Promise<RunReview>(() => undefined),
+      reset: () => new Promise<RunReview>(() => undefined),
+    },
     settings = settingsWith(),
     paceZones = paceZonesWith(null),
     plans = plansWith(NO_PLANS),
@@ -1270,6 +1276,7 @@ function renderAt(
         sync={sync}
         activities={activities}
         review={review}
+        lapSteps={lapSteps}
         settings={settings}
         paceZones={paceZones}
         plans={plans}
@@ -8866,6 +8873,74 @@ describe("Run review", () => {
       "Lap 4",
       "Lap 5",
     ]);
+  });
+
+  it("changes the laps of a step by hand and goes back to the review", async () => {
+    const saved: number[][] = [];
+    const lapSteps: LapStepsClient = {
+      save: (_garminId, matching) => {
+        saved.push(matching);
+        return Promise.resolve(tempo);
+      },
+      reset: () => Promise.resolve(tempo),
+    };
+    renderAt("/activities/1", { review: reviewOf(tempo), lapSteps });
+
+    fireEvent.click(
+      await screen.findByRole("link", { name: "Change laps of steps" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Change laps of steps" }),
+    ).toBeInTheDocument();
+    const lap2 = screen.getByRole("combobox", { name: "Step of Lap 2" });
+    expect(
+      within(lap2)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Warm-up", "Threshold"]);
+    expect(
+      screen.queryByRole("button", { name: "Reset to automatic" }),
+    ).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Step of Lap 3" }), {
+      target: { value: "2" },
+    });
+    expect(screen.getByRole("region", { name: "Threshold" })).toHaveTextContent(
+      "1.00 of 0.75 mi · Lap 2",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByRole("region", { name: "Laps by step" }),
+    ).toBeInTheDocument();
+    expect(saved).toEqual([[0, 1, 2, 2, 2]]);
+  });
+
+  it("resets a matching by hand to the automatic one", async () => {
+    const lapSteps = tempo.lapSteps;
+    if (lapSteps === null) throw new Error("tempo has steps");
+    const resets: number[] = [];
+    renderAt("/activities/1/lap-steps", {
+      review: reviewOf({
+        ...tempo,
+        lapSteps: { ...lapSteps, match: "manual" },
+      }),
+      lapSteps: {
+        save: () => Promise.resolve(tempo),
+        reset: (garminId) => {
+          resets.push(garminId);
+          return Promise.resolve(tempo);
+        },
+      },
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reset to automatic" }),
+    );
+
+    expect(
+      await screen.findByRole("region", { name: "Laps by step" }),
+    ).toBeInTheDocument();
+    expect(resets).toEqual([1]);
   });
 
   const inZone: PaceFacts = {
