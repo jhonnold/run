@@ -1163,6 +1163,83 @@ heart rate zones after the charts; on a desk the reps and the zones sit beside t
   font-weight: 700;
 }
 
+/* The laps of a hard session grouped by its steps. On a phone only the steps show, each with its
+laps named; on a desk the laps follow each step. */
+.lap-steps__head {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lap-steps__head .label {
+  margin-right: auto;
+}
+
+.chip--muted {
+  background: var(--line);
+  color: var(--text-2);
+}
+
+.lap-steps__notice {
+  margin: 4px 14px 12px;
+  padding: 12px;
+  border: 1px solid var(--warn-soft);
+  border-radius: 10px;
+  background: var(--warn-soft);
+  font-size: 13px;
+}
+
+.lap-steps__notice p {
+  margin: 4px 0 0;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.lap-steps__table tbody.lap-steps__group {
+  border-top: 1px solid var(--input-border);
+}
+
+.lap-steps__step {
+  background: var(--line);
+}
+
+.lap-steps__group--rep .lap-steps__step {
+  background: var(--accent-soft);
+}
+
+.lap-steps__laps {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.lap-table .lap-steps__lap :is(th, td) {
+  padding-block: 7px;
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.lap-table .lap-steps__lap th {
+  padding-left: 28px;
+}
+
+.lap-steps__lap,
+.lap-steps__plan {
+  display: none;
+}
+
+@media (width >= 1024px) {
+  .lap-steps__lap {
+    display: table-row;
+  }
+
+  .lap-steps__plan {
+    display: table-cell;
+    color: var(--muted);
+  }
+}
+
 .activity-table th:is(:nth-child(1), :nth-child(2)) {
   width: 1%;
 }

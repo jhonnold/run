@@ -75,6 +75,7 @@ import type {
   ResultEntry,
   RunReview,
   ReviewLap,
+  ReviewStep,
   ActivitySession,
   RunSession,
   Route,
@@ -8778,6 +8779,93 @@ describe("Run review", () => {
         .slice(1)
         .map((row) => row.lastChild?.textContent),
     ).toEqual(["—", "In zone", "—", "5 s fast", "6 s slow", "<1 s fast"]);
+  });
+
+  const tempoLaps: ReviewLap[] = [
+    lap("Lap 1", 804.67, 272),
+    lap("Lap 2", 1609.34, 472),
+    lap("Lap 3", 820.76, 240),
+    lap("Lap 4", 1609.34, 566),
+    lap("Lap 5", 64.37, 21),
+  ];
+  const tempoStep = (
+    name: string,
+    laps: number[],
+    kind: ReviewStep["kind"],
+  ): ReviewStep => ({
+    kind,
+    name,
+    plannedM: 1207,
+    zone: kind === "rep" ? "threshold" : "easy",
+    laps,
+    distanceM: laps.reduce((sum, i) => sum + (tempoLaps[i]?.distanceM ?? 0), 0),
+    timerS: laps.reduce((sum, i) => sum + (tempoLaps[i]?.timerS ?? 0), 0),
+    averageHr: 150,
+    score: kind === "rep" ? { verdict: "in_zone", offSPerKm: 0 } : null,
+  });
+  const tempo: RunReview = {
+    ...intervals,
+    laps: tempoLaps,
+    session: cruise,
+    repZone: { name: "threshold", slowSPerKm: 315, fastSPerKm: 300 },
+    lapSteps: {
+      match: "automatic",
+      steps: [
+        tempoStep("Warm-up", [0], "warmup"),
+        tempoStep("Threshold", [1, 2], "rep"),
+        tempoStep("Cool-down", [3, 4], "cooldown"),
+      ],
+      matching: [0, 1, 1, 2, 2],
+    },
+  };
+
+  function rowHeaders(region: HTMLElement): string[] {
+    return within(region)
+      .getAllByRole("rowheader")
+      .map((cell) => cell.textContent);
+  }
+
+  it("shows the laps grouped by the steps they match and scores each rep", async () => {
+    renderAt("/activities/1", { review: reviewOf(tempo) });
+
+    const card = await screen.findByRole("region", { name: "Laps by step" });
+    expect(card).toHaveTextContent("Matched automatically");
+    expect(rowHeaders(card)).toEqual([
+      "Warm-upLap 1 · E",
+      "Lap 1",
+      "ThresholdLaps 2–3 · T",
+      "Lap 2",
+      "Lap 3",
+      "Cool-downLaps 4–5 · E",
+      "Lap 4",
+      "Lap 5",
+    ]);
+    expect(reps()).toEqual(["Threshold7:52In zone"]);
+  });
+
+  it("shows the plain laps and says so when they do not fit the steps", async () => {
+    const lapSteps = tempo.lapSteps;
+    if (lapSteps === null) throw new Error("tempo has steps");
+    renderAt("/activities/1", {
+      review: reviewOf({
+        ...tempo,
+        repZone: null,
+        lapSteps: { ...lapSteps, match: "none" },
+      }),
+    });
+
+    const card = await screen.findByRole("region", { name: "Laps by step" });
+    expect(card).toHaveTextContent("Not matched");
+    expect(within(card).getByRole("note")).toHaveTextContent(
+      "These laps don't fit the steps",
+    );
+    expect(rowHeaders(card)).toEqual([
+      "Lap 1",
+      "Lap 2",
+      "Lap 3",
+      "Lap 4",
+      "Lap 5",
+    ]);
   });
 
   const inZone: PaceFacts = {
