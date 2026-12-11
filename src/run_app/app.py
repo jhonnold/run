@@ -71,6 +71,7 @@ from run_app.managers.adjustments import AdjustmentManager
 from run_app.managers.baseline import BaselineManager
 from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.disruptions import DisruptionManager
+from run_app.managers.fitness_trend import FitnessTrendManager
 from run_app.managers.garmin import GarminConnectionManager
 from run_app.managers.health import HealthManager
 from run_app.managers.health_signals import HealthSignalsManager
@@ -173,15 +174,19 @@ def _weekly_review_manager(  # noqa: PLR0913 - a review reads from each of them
     baseline: BaselineManager,
     zones: PaceZoneManager,
     settings: SettingsManager,
+    reps: ReviewManager,
 ) -> WeeklyReviewManager:
-    """The weekly review. The plan manager builds and approves a maintenance plan that ran out."""
+    """The weekly review. The plan manager builds and approves a maintenance plan that ran out.
+    The fitness trend reads the reps of threshold sessions from their stored files."""
+    activities = SqlActivityStore(engine)
+    trend = FitnessTrendManager(activities, SqlPlanStore(engine), zones, reps)
     return WeeklyReviewManager(
         proposer,
         proposer,
         SqlWeeklyReviewStore(engine),
         SqlPlanStore(engine),
         builds=SqlPlanBuildStore(engine),
-        activities=SqlActivityStore(engine),
+        activities=activities,
         baseline=baseline,
         zones=zones,
         settings=settings,
@@ -189,6 +194,7 @@ def _weekly_review_manager(  # noqa: PLR0913 - a review reads from each of them
         local_now=datetime.now,
         now=partial(datetime.now, UTC),
         disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
+        trend=trend,
     )
 
 
@@ -219,7 +225,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     activities = SqlActivityStore(engine)
     baseline_manager = BaselineManager(activities, SqlSettingsStore(engine), date.today)
     app.state.baseline_manager = baseline_manager
-    pace_zone_manager = PaceZoneManager(SqlResultStore(engine), activities, date.today, now)
+    pace_zone_manager = PaceZoneManager(
+        SqlResultStore(engine), activities, date.today, now, SqlWeeklyReviewStore(engine)
+    )
     app.state.pace_zone_manager = pace_zone_manager
     app.state.heart_rate_zone_manager = HeartRateZoneManager(SqlHeartRateZoneStore(engine))
     app.state.prediction_manager = PredictionManager(pace_zone_manager, baseline_manager)
@@ -350,6 +358,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         baseline=baseline_manager,
         zones=pace_zone_manager,
         settings=settings_manager,
+        reps=review_manager,
     )
     app.state.review_manager = review_manager
     hevy_api, hevy_lock = _hevy_api(), threading.Lock()

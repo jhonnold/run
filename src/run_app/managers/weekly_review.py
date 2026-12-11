@@ -1,7 +1,7 @@
 import logging
 import threading
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
@@ -14,6 +14,8 @@ from run_app.errors import (
     InvalidProposalError,
     InvalidTargetError,
     MissingPlanInputError,
+    NextWeekNotFoundError,
+    NextWeekNotWaitingError,
     PlanChangedError,
 )
 from run_app.managers.plans import (
@@ -36,8 +38,12 @@ from run_app.models import (
     AdjustmentStatus,
     BuildState,
     Disruption,
+    FitnessTrend,
     Guardrail,
     GuardrailFailure,
+    NextWeek,
+    NextWeekChange,
+    NextWeekStatus,
     Niggle,
     PaceZones,
     Plan,
@@ -59,9 +65,12 @@ from run_app.weekly_review import (
     reviewed_monday,
     roll_failures,
     rolled,
+    sunday_done,
     week_score,
+    week_started,
 )
 
+_SUNDAY = 6
 FIRST_WEEK = "The plan already starts with this week."
 RAN_OUT = (
     "The maintenance plan ended while the app was off. Code builds a new one from next Monday."
@@ -74,6 +83,11 @@ NO_BASELINE = "Enter your baseline first."
 NO_VALID_WINDOW = f"No valid detail window after {MAX_TRIES} tries. The plan did not change."
 PLAN_CHANGED = "The plan changed during the weekly review. Nothing changed."
 UNEXPECTED = "Something went wrong during the weekly review. Nothing changed."
+TREND_ONLY = "Your fitness trend moves the pace zones and predicted ranges."
+KEPT = "You kept the current plan."
+EXPIRED = "The week started before an approval. The plan stayed as it was."
+OTHER_PLAN = "Another plan became active before an approval. Nothing changed."
+CHANGED_SINCE = "The plan changed since the weekly review. Nothing changed."
 
 logger = logging.getLogger(__name__)
 
@@ -135,9 +149,11 @@ class ReviewStore(Protocol):
         added: Proposal,
         reason: str,
         first_week: int | None = None,
+        at: datetime | None = None,
     ) -> None:
         """Add the sessions to the active event plan in place, move its window, and log the
-        review as applied. Raise `PlanChangedError`, and write nothing, when the plan changed."""
+        review as applied, with its next week proposal approved. Raise `PlanChangedError`, and
+        write nothing, when the plan changed."""
         ...
 
     def roll(  # noqa: PLR0913 - the row, the plan, the weeks it drops, and the new plan's values
@@ -152,8 +168,28 @@ class ReviewStore(Protocol):
         at: datetime,
     ) -> Plan:
         """Replace the active maintenance plan with its weeks after week `by` and the added
-        weeks, and log the review as applied. Raise `PlanChangedError`, and write nothing, when
-        the plan changed."""
+        weeks, and log the review as applied, with its next week proposal approved. Raise
+        `PlanChangedError`, and write nothing, when the plan changed."""
+        ...
+
+    def stage(self, next_week: NextWeek) -> None:
+        """Log the running review as proposed, and keep its next week proposal, waiting."""
+        ...
+
+    def next_weeks(self) -> tuple[NextWeek, ...]:
+        """The next week proposals, the newest first."""
+        ...
+
+    def approve_step(self, adjustment_id: int, at: datetime) -> None:
+        """Approve a next week proposal that changes no session. Raise `PlanChangedError` when
+        it does not wait."""
+        ...
+
+    def end_next_week(
+        self, adjustment_id: int, status: NextWeekStatus, reason: str, at: datetime
+    ) -> bool:
+        """End a waiting next week proposal as declined or expired. False when it did not
+        wait."""
         ...
 
 
@@ -181,9 +217,25 @@ class ActivityList(Protocol):
         ...
 
 
+class TrendSource(Protocol):
+    def trend(self, sunday: date) -> FitnessTrend | None:
+        """The fitness trend of the weeks up to `sunday`, None when it cannot be read."""
+        ...
+
+
+class _NoTrend:
+    def trend(self, sunday: date) -> FitnessTrend | None:
+        del sunday
+
+
+NO_TREND = _NoTrend()
+
+
 class WeeklyReviewManager:
-    """Review the active plan once a week, after Sunday 20:00: score the week, then extend an
-    event plan's detail window or roll a maintenance plan forward.
+    """Review the active plan once a week, on Sunday once its runs are completed and at 20:00
+    at the latest: score the week, read the fitness trend, then propose the next week: the
+    weeks entering an event plan's detail window or the roll of a maintenance plan, and the
+    trend step. Nothing applies until the runner approves it.
 
     The review's row is stored with the week's key before any call to Claude, so a week is
     reviewed one time, also after a restart. After downtime, only the latest week is reviewed.
@@ -205,7 +257,9 @@ class WeeklyReviewManager:
         local_now: Callable[[], datetime],
         now: Callable[[], datetime],
         disruptions: DisruptionSource = NO_DISRUPTIONS,
+        trend: TrendSource = NO_TREND,
     ) -> None:
+        self._trend = trend
         self._window = window
         self._proposer = proposer
         self._restart = restart
@@ -232,7 +286,7 @@ class WeeklyReviewManager:
     def waiting_for_plan(self) -> bool:
         """The review of the latest week is due, but waits until the runner approves or rejects
         the plan that waits, or until the build that runs ends."""
-        monday = reviewed_monday(self._local_now())
+        monday = self._reviewed_monday()
         plan = self._plans.active()
         if not _reviewable(plan, monday) or self._store.taken([review_key(monday)]):
             return False
@@ -248,7 +302,8 @@ class WeeklyReviewManager:
         build runs, and while there are no pace zones.
         """
         with self._lock:
-            monday = reviewed_monday(self._local_now())
+            self._expire()
+            monday = self._reviewed_monday()
             key = review_key(monday)
             if self._store.taken([key]):
                 return
@@ -272,22 +327,71 @@ class WeeklyReviewManager:
                 # Another review of this week stored its row first.
                 return
             try:
-                self._review(review_id, plan, zones, score)
+                trend = self._trend.trend(sunday)
+                self._review(review_id, plan, zones, score, trend)
             except Exception:
                 logger.exception("The weekly review %s stopped on an unexpected error", review_id)
                 self._store.finish(review_id, AdjustmentStatus.FAILED, UNEXPECTED)
 
-    def _review(self, review_id: int, plan: Plan, zones: PaceZones, score: WeekScore) -> None:
-        if plan.event is None:
-            self._roll(review_id, plan, zones, score.week - 1)
-            return
-        self._extend(review_id, plan, zones, score)
+    def _reviewed_monday(self) -> date:
+        """The week of the latest Sunday 20:00, or this week from Sunday once each of its runs
+        is completed."""
+        local_now = self._local_now()
+        monday = reviewed_monday(local_now)
+        today = local_now.date()
+        plan = self._plans.active()
+        if today.weekday() == _SUNDAY and plan is not None and sunday_done(plan, today):
+            return today - timedelta(days=_SUNDAY)
+        return monday
 
-    def _roll(self, review_id: int, plan: Plan, zones: PaceZones, by: int) -> None:
+    def _review(
+        self,
+        review_id: int,
+        plan: Plan,
+        zones: PaceZones,
+        score: WeekScore,
+        trend: FitnessTrend | None,
+    ) -> None:
+        starts_on = max(score.monday + timedelta(weeks=1), self._local_now().date())
+        proposed = _Proposed(review_id, plan, starts_on, zones, trend)
+        if plan.event is None:
+            self._roll(proposed, score.week - 1)
+            return
+        self._extend(proposed, score)
+
+    def _stage(self, proposed: "_Proposed", change: NextWeekChange, reason: str) -> None:
+        """Keep the next week proposal, waiting for the runner. A review whose plan is no longer
+        active fails."""
+        active = self._plans.active()
+        if active is None or active.id != proposed.plan.id:
+            self._store.finish(proposed.review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+            return
+        result = None if proposed.trend is None else proposed.zones.result
+        self._store.stage(
+            NextWeek(
+                proposed.review_id,
+                proposed.plan.id,
+                proposed.starts_on,
+                change,
+                reason,
+                trend=proposed.trend,
+                result=result,
+            )
+        )
+
+    def _skip(self, proposed: "_Proposed", reason: str) -> None:
+        """A review with no week to add proposes the trend step alone, else skips."""
+        if proposed.trend is not None and proposed.trend.step != 0:
+            self._stage(proposed, NextWeekChange(), TREND_ONLY)
+            return
+        self._store.finish(proposed.review_id, AdjustmentStatus.SKIPPED, reason)
+
+    def _roll(self, proposed: "_Proposed", by: int) -> None:
         """Code adds a week for each week that passed, as a copy of the last week at its aim. When
         the copy fails the guardrails, Claude gives the new weeks, 3 tries at most."""
+        review_id, plan, zones = proposed.review_id, proposed.plan, proposed.zones
         if by == 0:
-            self._store.finish(review_id, AdjustmentStatus.SKIPPED, FIRST_WEEK)
+            self._skip(proposed, FIRST_WEEK)
             return
         template = self._settings.weekly_template()
         # The copy of a session that the runner moved by hand goes back to the template's days.
@@ -322,7 +426,7 @@ class WeeklyReviewManager:
             niggles=niggles,
         )
         if not roll_failures(roll, context):
-            self._apply_roll(review_id, plan, by, roll, ROLLED, disruptions=(disruptions, niggles))
+            self._apply_roll(proposed, by, roll, ROLLED, disruptions=(disruptions, niggles))
             return
         values = effective_values(self._baseline.baseline())
         if values is None:
@@ -350,12 +454,7 @@ class WeeklyReviewManager:
                 if not failures:
                     self._store.add_try(review_id, ())
                     self._apply_roll(
-                        review_id,
-                        plan,
-                        by,
-                        added,
-                        ROLLED_BY_CLAUDE,
-                        disruptions=(disruptions, niggles),
+                        proposed, by, added, ROLLED_BY_CLAUDE, disruptions=(disruptions, niggles)
                     )
                     return
                 request = replace(request, previous=answer)
@@ -363,10 +462,9 @@ class WeeklyReviewManager:
             request = replace(request, failures=failures)
         self._store.finish(review_id, AdjustmentStatus.FAILED, NO_VALID_WEEK)
 
-    def _apply_roll(  # noqa: PLR0913 - the review, its plan and roll, and the ranges it read
+    def _apply_roll(
         self,
-        review_id: int,
-        plan: Plan,
+        proposed: "_Proposed",
         by: int,
         roll: RolledPlan,
         reason: str,
@@ -374,20 +472,10 @@ class WeeklyReviewManager:
         disruptions: _Read,
     ) -> None:
         if self._changed(disruptions):
-            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+            self._store.finish(proposed.review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
             return
-        try:
-            self._store.roll(
-                review_id,
-                plan.id,
-                by,
-                added=roll.added,
-                baseline_m=roll.baseline_m,
-                reason=reason,
-                at=self._now(),
-            )
-        except PlanChangedError:
-            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+        change = NextWeekChange(roll.added, roll_by=by, baseline_m=roll.baseline_m)
+        self._stage(proposed, change, reason)
 
     def _ran_out(self, review_id: int, plan: Plan) -> None:
         """Build a new maintenance plan at the plan's target, and approve it, with no runner. A
@@ -409,14 +497,15 @@ class WeeklyReviewManager:
         except Exception:
             logger.exception("No maintenance plan follows the plan %s", plan.id)
 
-    def _extend(self, review_id: int, plan: Plan, zones: PaceZones, score: WeekScore) -> None:
+    def _extend(self, proposed: "_Proposed", score: WeekScore) -> None:
         """Claude gives the sessions of the weeks that enter the detail window, 3 tries at most.
-        Only the guardrail failures that they add count. A result that passes applies in place,
-        with no approval."""
+        Only the guardrail failures that they add count. A result that passes waits for the
+        runner's approval."""
+        review_id, plan, zones = proposed.review_id, proposed.plan, proposed.zones
         weeks = tuple(entering_weeks(plan, score.week))
         values = effective_values(self._baseline.baseline())
         if not weeks:
-            self._store.finish(review_id, AdjustmentStatus.SKIPPED, NOTHING_ENTERS)
+            self._skip(proposed, NOTHING_ENTERS)
             return
         if values is None:
             self._store.finish(review_id, AdjustmentStatus.FAILED, NO_BASELINE)
@@ -459,7 +548,7 @@ class WeeklyReviewManager:
                 if not failures:
                     self._store.add_try(review_id, ())
                     ruled_answer = replace(answer, sessions=done.sessions, lifts=done.lifts)
-                    self._apply(review_id, plan, weeks, ruled_answer, (disruptions, niggles))
+                    self._apply(proposed, weeks, ruled_answer, (disruptions, niggles))
                     return
                 request = replace(request, previous=answer)
             self._store.add_try(review_id, failures)
@@ -468,34 +557,120 @@ class WeeklyReviewManager:
 
     def _apply(
         self,
-        review_id: int,
-        plan: Plan,
+        proposed: "_Proposed",
         weeks: tuple[int, ...],
         answer: WindowProposal,
         disruptions: _Read,
     ) -> None:
         if self._changed(disruptions):
-            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+            self._store.finish(proposed.review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
             return
         added = Proposal((), answer.sessions, answer.lifts)
-        try:
-            self._store.extend(
-                review_id,
-                plan.id,
-                plan.detail_through,
-                weeks[-1],
-                added=added,
-                reason=answer.reason,
-                first_week=weeks[0],
+        detail_through = proposed.plan.detail_through
+        change = NextWeekChange(added, detail_through, weeks[-1], weeks[0])
+        self._stage(proposed, change, answer.reason)
+
+    def waiting(self) -> NextWeek | None:
+        """The next week proposal that waits for the runner, after the ones whose week started
+        expire."""
+        with self._lock:
+            self._expire()
+            return next(
+                (w for w in self._store.next_weeks() if w.status is NextWeekStatus.WAITING), None
             )
-        except PlanChangedError:
-            self._store.finish(review_id, AdjustmentStatus.FAILED, PLAN_CHANGED)
+
+    def approve(self, adjustment_id: int) -> NextWeek:
+        """Write the next week proposal to the plan as the review gave it, and take its trend
+        step. When the plan changed since, nothing changes, the proposal expires, and
+        `PlanChangedError` is raised."""
+        with self._lock:
+            next_week = self._waiting(adjustment_id)
+            change, now = next_week.change, self._now()
+            try:
+                if change.detail_through is not None:
+                    self._store.extend(
+                        adjustment_id,
+                        next_week.plan_id,
+                        change.detail_through_before,
+                        change.detail_through,
+                        added=change.added,
+                        reason=next_week.reason,
+                        first_week=change.first_week,
+                        at=now,
+                    )
+                elif change.roll_by is not None:
+                    self._store.roll(
+                        adjustment_id,
+                        next_week.plan_id,
+                        change.roll_by,
+                        added=change.added,
+                        baseline_m=change.baseline_m or 0.0,
+                        reason=next_week.reason,
+                        at=now,
+                    )
+                else:
+                    self._store.approve_step(adjustment_id, now)
+            except PlanChangedError:
+                self._store.end_next_week(adjustment_id, NextWeekStatus.EXPIRED, CHANGED_SINCE, now)
+                raise
+            return self._get(adjustment_id)
+
+    def decline(self, adjustment_id: int) -> NextWeek:
+        """Keep the current plan: the proposal ends, and nothing changes."""
+        with self._lock:
+            self._waiting(adjustment_id)
+            self._store.end_next_week(adjustment_id, NextWeekStatus.DECLINED, KEPT, self._now())
+            return self._get(adjustment_id)
+
+    def _get(self, adjustment_id: int) -> NextWeek:
+        found = next(
+            (w for w in self._store.next_weeks() if w.adjustment_id == adjustment_id), None
+        )
+        if found is None:
+            raise NextWeekNotFoundError
+        return found
+
+    def _waiting(self, adjustment_id: int) -> NextWeek:
+        self._expire()
+        found = self._get(adjustment_id)
+        if found.status is not NextWeekStatus.WAITING:
+            raise NextWeekNotWaitingError
+        return found
+
+    def _expire(self) -> None:
+        """End each waiting proposal whose week started, or whose plan is no longer active."""
+        plan = self._plans.active()
+        today = self._local_now().date()
+        for next_week in self._store.next_weeks():
+            if next_week.status is not NextWeekStatus.WAITING:
+                continue
+            if plan is None or plan.id != next_week.plan_id:
+                reason = OTHER_PLAN
+            elif week_started(plan, next_week.starts_on, today, next_week.change.added):
+                reason = EXPIRED
+            else:
+                continue
+            self._store.end_next_week(
+                next_week.adjustment_id, NextWeekStatus.EXPIRED, reason, self._now()
+            )
 
     def _changed(self, read: _Read) -> bool:
         """Whether a disruption or a niggle was saved, edited or deleted since the review read
         them, as while Claude answered. Its rules would then be missing from the weeks the review
         adds. The short window between this read and the store's write is accepted."""
         return (self._disruptions.disruptions(), self._disruptions.niggles()) != read
+
+
+@dataclass(frozen=True)
+class _Proposed:
+    """What a review proposes for: its row, its plan, the day from which the proposal holds, the
+    pace zones and the fitness trend."""
+
+    review_id: int
+    plan: Plan
+    starts_on: date
+    zones: PaceZones
+    trend: FitnessTrend | None
 
 
 def _reviewable(plan: Plan | None, monday: date) -> bool:

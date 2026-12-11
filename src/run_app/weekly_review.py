@@ -98,6 +98,31 @@ def reviewed_monday(local_now: datetime) -> date:
     return monday if local_now >= _review_on(monday) else monday - timedelta(weeks=1)
 
 
+def sunday_done(plan: Plan, sunday: date) -> bool:
+    """Whether each run session of `sunday` that is not skipped is completed, with at least one:
+    the review of its week can run before 20:00."""
+    runs = [s for s in plan.sessions if s.on == sunday and s.state is not SessionState.SKIPPED]
+    return bool(runs) and all(s.state is SessionState.COMPLETED for s in runs)
+
+
+def week_started(plan: Plan, starts_on: date, today: date, added: Proposal) -> bool:
+    """Whether the week of a next week proposal that holds from `starts_on` has started: its
+    first session from that day that is not skipped, in the plan or among the sessions that the
+    proposal adds, is completed, or its day has passed. With no session, once the week has
+    passed."""
+    end = starts_on - timedelta(days=starts_on.weekday()) + timedelta(weeks=1)
+    week = [
+        s
+        for s in (*plan.sessions, *plan.lifts, *added.sessions, *added.lifts)
+        if starts_on <= s.on < end and s.state is not SessionState.SKIPPED
+    ]
+    if not week:
+        return today >= end
+    first = min(s.on for s in week)
+    done = any(s.on == first and s.state is SessionState.COMPLETED for s in week)
+    return done or today > first
+
+
 def next_review(local_now: datetime) -> datetime:
     """The first Sunday 20:00 after `local_now`."""
     review = _review_on(local_now.date() - timedelta(days=local_now.weekday()))
