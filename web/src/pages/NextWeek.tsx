@@ -8,6 +8,7 @@ import type { NextWeek, NextWeekClient } from "../nextWeekApi";
 import { useSettings } from "../settings";
 import { fromIsoDate, isoDate } from "../weeks";
 import { RUN_TYPES, inUnit } from "./DetailWindow";
+import { Changes, TrendSection, signed } from "./NextWeekTrend";
 import { ZONE_LABELS } from "./PaceZone";
 
 /** Where the next week page lives. */
@@ -200,6 +201,10 @@ export function NextWeekPage({
           </div>
         </dl>
       )}
+      <TrendSection nextWeek={nextWeek} unit={unit} />
+      {nextWeek.nextVdot !== nextWeek.vdot && (
+        <Changes nextWeek={nextWeek} unit={unit} />
+      )}
       <Sessions nextWeek={nextWeek} unit={unit} />
       {failure !== null && <p role="alert">{failure}</p>}
       {nextWeek.status === "waiting" && (
@@ -231,5 +236,49 @@ export function NextWeekPage({
         </div>
       )}
     </div>
+  );
+}
+
+/** A banner on Today and Plan while a next week proposal waits. */
+export function NextWeekBanner({
+  client,
+}: {
+  client: NextWeekClient;
+}): ReactElement | null {
+  const [nextWeek, setNextWeek] = useState<NextWeek | null>(null);
+  useEffect(() => {
+    let active = true;
+    client.get().then(
+      (loaded) => {
+        if (active) setNextWeek(loaded);
+      },
+      () => {
+        // The banner stays away. The next week page shows the error.
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client]);
+  if (nextWeek?.status !== "waiting") return null;
+  const step = nextWeek.nextVdot - nextWeek.vdot;
+  const why =
+    step === 0
+      ? "Next week's sessions are ready."
+      : `${step > 0 ? "Faster" : "Slower"} paces from your fitness trend (${signed(step)} VDOT).`;
+  return (
+    <section
+      role="status"
+      aria-label="Next week waiting"
+      className="banner next-week__banner"
+    >
+      <span className="label">Next week is ready</span>
+      <span>
+        {why} Approve before {deadline(nextWeek)} or the plan stays as it is.
+      </span>
+      <Link to={NEXT_WEEK_PATH} className="button button--primary">
+        Review next week
+      </Link>
+    </section>
   );
 }

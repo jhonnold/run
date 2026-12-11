@@ -13787,7 +13787,38 @@ describe("Next week proposal", () => {
     ],
   };
 
-  it("shows the week and approves it", async () => {
+  it("shows a banner on Today that leads to the proposal", async () => {
+    renderAt("/", { nextWeek: nextWeekWith(PROPOSAL) });
+
+    const banner = await screen.findByRole("status", {
+      name: "Next week waiting",
+    });
+    expect(banner).toHaveTextContent(
+      "Faster paces from your fitness trend (+0.6 VDOT). Approve before Tue Dec 15 or the plan stays as it is.",
+    );
+    fireEvent.click(
+      within(banner).getByRole("link", { name: "Review next week" }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Next week · Dec 14–20",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no banner without a waiting proposal", async () => {
+    renderAt("/plan", {
+      nextWeek: nextWeekWith({ ...PROPOSAL, status: "expired" }),
+    });
+
+    await screen.findByRole("heading", { level: 1, name: "Plan" });
+    expect(
+      screen.queryByRole("status", { name: "Next week waiting" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the trend, the changes and the week, and approves it", async () => {
     const nextWeek = nextWeekWith(PROPOSAL);
     renderAt("/plan/next-week", { nextWeek });
 
@@ -13798,6 +13829,17 @@ describe("Next week proposal", () => {
     expect(screen.getByLabelText("Last week")).toHaveTextContent(
       "Last week31.2 miof 32.0 mi plannedSessions5 / 5completed",
     );
+    const trend = screen.getByRole("region", { name: "Fitness trend" });
+    expect(trend).toHaveTextContent("47.2 → 47.8 +0.6");
+    expect(trend).toHaveTextContent(
+      "From 14 runs over 5 weeks: easy and long runs 7 s/mi faster at the same heart rate (zones 1–3), and threshold reps 4 s/mi slower while holding zone 4. The trend says +1.2; the plan takes half, capped at 1 a week.",
+    );
+    expect(
+      screen.getByRole("region", { name: "Pace zones · /mi" }),
+    ).toHaveTextContent("Easy8:59–9:30 → 8:53–9:23");
+    expect(
+      screen.getByRole("region", { name: "Predicted race times" }),
+    ).toHaveTextContent("Half marathon1:36:15 → 1:35:09");
     const sessions = screen.getByRole("region", { name: "Sessions" });
     expect(sessions).toHaveTextContent("Week 7 · Dec 14–20");
     expect(sessions).toHaveTextContent("Threshold run · 8.0 mi · Threshold");
@@ -13817,11 +13859,28 @@ describe("Next week proposal", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps the current plan", async () => {
-    const nextWeek = nextWeekWith(PROPOSAL);
+  it("keeps the current plan, and says why a short trend moves nothing", async () => {
+    const nextWeek = nextWeekWith({
+      ...PROPOSAL,
+      nextVdot: 47.2,
+      trend: {
+        ...TREND,
+        vdot: null,
+        step: 0,
+        runs: 4,
+        runWeeks: 2,
+      },
+    });
     renderAt("/plan/next-week", { nextWeek });
 
-    await screen.findByRole("status", { name: "Waiting for approval" });
+    const trend = await screen.findByRole("region", { name: "Fitness trend" });
+    expect(trend).toHaveTextContent("47.2 unchanged");
+    expect(trend).toHaveTextContent(
+      "Not enough of a trend yet: 4 of 6 qualifying runs, over 2 of 3 weeks.",
+    );
+    expect(
+      screen.queryByRole("region", { name: "Pace zones · /mi" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Keep current plan" }));
 
