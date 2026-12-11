@@ -620,3 +620,21 @@ class HevyWorkoutRow(Base):
     unplanned_at: Mapped[datetime | None]
     body: Mapped[str] = mapped_column(Text)
     read_at: Mapped[datetime]
+
+
+class NextWeekRow(Base):
+    """The next week proposal of a weekly review, by its adjustment row. `change` holds what an
+    approval writes to the plan, `trend` the fitness trend, and `result` the result whose VDOT
+    the step moves. `decided_at` is UTC with no offset."""
+
+    __tablename__ = "next_week"
+
+    adjustment_id: Mapped[int] = mapped_column(ForeignKey("adjustment.id"), primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plan.id"))
+    starts_on: Mapped[date]
+    status: Mapped[str] = mapped_column(Text)
+    step: Mapped[float]
+    change: Mapped[dict[str, JsonValue]] = mapped_column(JSON)
+    trend: Mapped[dict[str, JsonValue] | None] = mapped_column(JSON)
+    result: Mapped[dict[str, JsonValue] | None] = mapped_column(JSON)
+    decided_at: Mapped[datetime | None]

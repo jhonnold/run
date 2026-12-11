@@ -79,6 +79,8 @@ from run_app.models import (
     LiftRequest,
     MajorRule,
     MobilitySession,
+    NextWeek,
+    NextWeekStatus,
     Niggle,
     Plan,
     PlanBuild,
@@ -1898,7 +1900,12 @@ class FakeStaleAdjustmentStore(FakeAdjustmentStore):
 
 
 class FakeWeeklyReviewStore(FakeAdjustmentStore):
-    """The adjustment log of the weekly review, with the same checks as the database."""
+    """The adjustment log of the weekly review, with the same checks as the database, and its
+    next week proposals by the id of their row."""
+
+    def __init__(self, plans: FakePlanStore) -> None:
+        super().__init__(plans)
+        self.weeks: dict[int, NextWeek] = {}
 
     def open(  # noqa: PLR0913 - as the database store
         self,
@@ -1930,7 +1937,9 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
         added: Proposal,
         reason: str,
         first_week: int | None = None,
+        at: datetime | None = None,
     ) -> None:
+        del at
         plan = self._plans.get(plan_id)
         row = self.rows.get(adjustment_id)
         if (
@@ -1939,7 +1948,7 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             or plan.kind is not PlanKind.EVENT
             or (plan.detail_through or DETAIL_WEEKS) != (detail_through_before or DETAIL_WEEKS)
             or row is None
-            or row.status is not AdjustmentStatus.RUNNING
+            or row.status not in _REVIEWING
         ):
             raise PlanChangedError
         first = max(first_week or 0, (plan.detail_through or DETAIL_WEEKS) + 1)
@@ -1955,6 +1964,7 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             or not all(map(entered, (*added.sessions, *added.lifts)))
         ):
             raise PlanChangedError
+        self._approve_next_week(adjustment_id)
         ids = count(max((s.id or 0 for s in (*plan.sessions, *plan.lifts)), default=0) + 1)
         runs = tuple(replace(s, id=next(ids)) for s in added.sessions)
         lifts = tuple(replace(s, id=next(ids)) for s in added.lifts)
@@ -1997,10 +2007,11 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             or plan.kind is not PlanKind.MAINTENANCE
             or self._plans.pending() is not None
             or row is None
-            or row.status is not AdjustmentStatus.RUNNING
+            or row.status not in _REVIEWING
             or any(week_of(starts_on, s.on) not in numbers for s in (*added.sessions, *added.lifts))
         ):
             raise PlanChangedError
+        self._approve_next_week(adjustment_id)
         kept = shifted(plan, by)
         old = [s.id or 0 for p in self._plans.plans for s in (*p.sessions, *p.lifts)]
         ids = count(max(old, default=0) + 1)
@@ -2030,6 +2041,70 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             changes=changes,
         )
         return new
+
+    def stage(self, next_week: NextWeek) -> None:
+        row = self.rows.get(next_week.adjustment_id)
+        if row is None or row.status is not AdjustmentStatus.RUNNING:
+            raise PlanChangedError
+        added = next_week.change.added
+        self.rows[row.id] = replace(
+            row,
+            status=AdjustmentStatus.PROPOSED,
+            kind=AdjustmentKind.MINOR,
+            reason=next_week.reason,
+            changes=tuple(
+                AdjustedSession(None, _content(s)) for s in (*added.sessions, *added.lifts)
+            ),
+        )
+        self.weeks[row.id] = replace(next_week, status=NextWeekStatus.WAITING)
+
+    def next_weeks(self) -> tuple[NextWeek, ...]:
+        return tuple(self.weeks[key] for key in sorted(self.weeks, reverse=True))
+
+    def approved_step(self, result: Result) -> float:
+        return sum(
+            week.step
+            for week in self.weeks.values()
+            if week.status is NextWeekStatus.APPROVED and week.result == result
+        )
+
+    def approve_step(self, adjustment_id: int, at: datetime) -> None:
+        del at
+        row = self.rows.get(adjustment_id)
+        if row is None or row.status is not AdjustmentStatus.PROPOSED:
+            raise PlanChangedError
+        self._approve_next_week(adjustment_id)
+        self.rows[adjustment_id] = replace(row, status=AdjustmentStatus.APPLIED)
+
+    def end_next_week(
+        self, adjustment_id: int, status: NextWeekStatus, reason: str, at: datetime
+    ) -> bool:
+        del at
+        week = self.weeks.get(adjustment_id)
+        row = self.rows.get(adjustment_id)
+        if (
+            week is None
+            or row is None
+            or week.status is not NextWeekStatus.WAITING
+            or row.status is not AdjustmentStatus.PROPOSED
+        ):
+            return False
+        self.weeks[adjustment_id] = replace(week, status=status, reason=reason)
+        declined = status is NextWeekStatus.DECLINED
+        ended = AdjustmentStatus.REJECTED if declined else AdjustmentStatus.FAILED
+        self.rows[adjustment_id] = replace(row, status=ended, reason=reason)
+        return True
+
+    def _approve_next_week(self, adjustment_id: int) -> None:
+        week = self.weeks.get(adjustment_id)
+        if week is None:
+            return
+        if week.status is not NextWeekStatus.WAITING:
+            raise PlanChangedError
+        self.weeks[adjustment_id] = replace(week, status=NextWeekStatus.APPROVED)
+
+
+_REVIEWING = (AdjustmentStatus.RUNNING, AdjustmentStatus.PROPOSED)
 
 
 class FakeStaleWeeklyReviewStore(FakeWeeklyReviewStore):

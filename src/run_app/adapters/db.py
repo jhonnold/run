@@ -2,7 +2,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from alembic import command
 from alembic.config import Config
@@ -42,6 +42,7 @@ from run_app.adapters.tables import (
     LapMatchingRow,
     LiftRebuildRow,
     MaintenanceTargetRow,
+    NextWeekRow,
     NiggleRow,
     PlanBuildRow,
     PlanExerciseRow,
@@ -105,6 +106,7 @@ from run_app.models import (
     Event,
     EventResult,
     ExerciseKey,
+    FitnessTrend,
     GarminResponse,
     GearKey,
     Guardrail,
@@ -117,6 +119,9 @@ from run_app.models import (
     LiftingSession,
     MajorRule,
     MobilitySession,
+    NextWeek,
+    NextWeekChange,
+    NextWeekStatus,
     Niggle,
     PaceZoneName,
     Phase,
@@ -3063,17 +3068,19 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         added: Proposal,
         reason: str,
         first_week: int | None = None,
+        at: datetime | None = None,
     ) -> None:
         """Add the sessions of the weeks that enter the detail window to the active event plan in
         place, move its window to `detail_through`, and log the review as applied and minor, in
-        one transaction. The sessions of the other weeks stay as they are, with their ids. The
+        one transaction, with its next week proposal approved at `at`.
+        The sessions of the other weeks stay as they are, with their ids. The
         entering weeks start after the window, or at `first_week` when it is later: a week
         between may hold the sessions that a rebuild kept.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active event plan,
         its window is not `detail_through_before` any more, a build runs, the review is not
-        running, a session is not in an entering week or is a race, or an entering week has a
-        session that code did not place.
+        running or proposed, a session is not in an entering week or is a race, or an entering
+        week has a session that code did not place.
         """
         try:
             with Session(self._engine) as session, session.begin():
@@ -3094,7 +3101,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     or (plan.detail_through or DETAIL_WEEKS)
                     != (detail_through_before or DETAIL_WEEKS)
                     or review is None
-                    or review.status != AdjustmentStatus.RUNNING.value
+                    or review.status not in _REVIEWING
                 ):
                     raise PlanChangedError
                 first = max(first_week or 0, (plan.detail_through or DETAIL_WEEKS) + 1)
@@ -3123,6 +3130,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     raise PlanChangedError
                 _add_sessions(session, plan_id, plan.starts_on, weeks, added)
                 plan.detail_through = detail_through
+                _approve_next_week(session, adjustment_id, at)
                 review.status = AdjustmentStatus.APPLIED.value
                 review.kind = AdjustmentKind.MINOR.value
                 review.reason = reason
@@ -3144,14 +3152,15 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         at: datetime,
     ) -> Plan:
         """Replace the active maintenance plan with a new active plan from `by` weeks later, and
-        log the review as applied and minor, in one transaction. The new plan holds the old
-        plan's weeks after week `by`, copied inside the transaction with their links, manual
-        flags, states and hand marks, and then the `added` weeks. The dropped weeks stay on the
+        log the review as applied and minor, with its next week proposal approved, in one
+        transaction. The new plan holds the old plan's weeks after week `by`, copied inside the
+        transaction with their links, manual flags, states and hand marks, and then the `added`
+        weeks. The dropped weeks stay on the
         replaced plan.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active maintenance
-        plan, a plan waits for approval, a build runs, the review is not running, or a session of
-        `added` is not in one of its weeks.
+        plan, a plan waits for approval, a build runs, the review is not running or proposed,
+        or a session of `added` is not in one of its weeks.
         """
         try:
             with Session(self._engine) as session, session.begin():
@@ -3172,7 +3181,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     or session.scalars(pending).first() is not None
                     or build == BuildState.RUNNING.value
                     or review is None
-                    or review.status != AdjustmentStatus.RUNNING.value
+                    or review.status not in _REVIEWING
                 ):
                     raise PlanChangedError
                 starts_on = old.starts_on + timedelta(weeks=by)
@@ -3196,6 +3205,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                 session.flush()
                 _copy_weeks(session, plan_id, row.id, by)
                 _add_weeks(session, row.id, starts_on, added)
+                _approve_next_week(session, adjustment_id, at)
                 review.status = AdjustmentStatus.APPLIED.value
                 review.kind = AdjustmentKind.MINOR.value
                 review.reason = reason
@@ -3206,6 +3216,165 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                 return _plan(session, row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+    def stage(self, next_week: NextWeek) -> None:
+        """Log the running review as proposed, with the sessions that its approval adds, and
+        store its next week proposal, waiting. Raise `PlanChangedError`, and write nothing, when
+        the review is not running."""
+        added = next_week.change.added
+        try:
+            with Session(self._engine) as session, session.begin():
+                review = session.get(AdjustmentRow, next_week.adjustment_id)
+                if review is None or review.status != AdjustmentStatus.RUNNING.value:
+                    raise PlanChangedError
+                review.status = AdjustmentStatus.PROPOSED.value
+                review.kind = AdjustmentKind.MINOR.value
+                review.reason = next_week.reason
+                review.changes = [
+                    _change_json(AdjustedSession(None, s)) for s in (*added.sessions, *added.lifts)
+                ]
+                session.add(
+                    NextWeekRow(
+                        adjustment_id=next_week.adjustment_id,
+                        plan_id=next_week.plan_id,
+                        starts_on=next_week.starts_on,
+                        status=NextWeekStatus.WAITING.value,
+                        step=next_week.step,
+                        change=_next_week_change_json(next_week.change),
+                        trend=None
+                        if next_week.trend is None
+                        else _TREND.dump_python(next_week.trend, mode="json"),
+                        result=None
+                        if next_week.result is None
+                        else _RESULT.dump_python(next_week.result, mode="json"),
+                    )
+                )
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def next_weeks(self) -> tuple[NextWeek, ...]:
+        """The next week proposals, the newest first."""
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(
+                    select(NextWeekRow).order_by(NextWeekRow.adjustment_id.desc())
+                ).all()
+                return tuple(_next_week(session, row) for row in rows)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def approved_step(self, result: Result) -> float:
+        """The sum of the trend steps approved for `result`."""
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(
+                    select(NextWeekRow).where(
+                        NextWeekRow.status == NextWeekStatus.APPROVED.value,
+                        NextWeekRow.result.is_not(None),
+                    )
+                ).all()
+                return sum(
+                    row.step for row in rows if _RESULT.validate_python(row.result) == result
+                )
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def approve_step(self, adjustment_id: int, at: datetime) -> None:
+        """Approve a next week proposal that changes no session: log its review as applied.
+        Raise `PlanChangedError`, and write nothing, when it is not waiting."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                review = session.get(AdjustmentRow, adjustment_id)
+                if review is None or review.status != AdjustmentStatus.PROPOSED.value:
+                    raise PlanChangedError
+                _approve_next_week(session, adjustment_id, at)
+                review.status = AdjustmentStatus.APPLIED.value
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def end_next_week(
+        self, adjustment_id: int, status: NextWeekStatus, reason: str, at: datetime
+    ) -> bool:
+        """End a waiting next week proposal as declined or expired, and log its review as
+        rejected or failed with `reason`. False when it was not waiting."""
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.get(NextWeekRow, adjustment_id)
+                review = session.get(AdjustmentRow, adjustment_id)
+                if (
+                    row is None
+                    or review is None
+                    or row.status != NextWeekStatus.WAITING.value
+                    or review.status != AdjustmentStatus.PROPOSED.value
+                ):
+                    return False
+                row.status = status.value
+                row.decided_at = _to_db(at)
+                declined = status is NextWeekStatus.DECLINED
+                review.status = (
+                    AdjustmentStatus.REJECTED if declined else AdjustmentStatus.FAILED
+                ).value
+                review.reason = reason
+                return True
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+
+_REVIEWING = (AdjustmentStatus.RUNNING.value, AdjustmentStatus.PROPOSED.value)
+
+
+def _approve_next_week(session: Session, adjustment_id: int, at: datetime | None) -> None:
+    """Mark the next week proposal of the review approved, when it has one. Raise
+    `PlanChangedError` when it is not waiting."""
+    row = session.get(NextWeekRow, adjustment_id)
+    if row is None:
+        return
+    if row.status != NextWeekStatus.WAITING.value:
+        raise PlanChangedError
+    row.status = NextWeekStatus.APPROVED.value
+    row.decided_at = None if at is None else _to_db(at)
+
+
+def _next_week_change_json(change: NextWeekChange) -> dict[str, JsonValue]:
+    added = change.added
+    snaps = [_snap(s) for s in (*added.sessions, *added.lifts)]
+    return _NextWeekChangeJson(
+        weeks=list(added.weeks),
+        sessions=[snap for snap in snaps if snap is not None],
+        detail_through_before=change.detail_through_before,
+        detail_through=change.detail_through,
+        first_week=change.first_week,
+        roll_by=change.roll_by,
+        baseline_m=change.baseline_m,
+    ).model_dump(mode="json")
+
+
+def _next_week(session: Session, row: NextWeekRow) -> NextWeek:
+    change = _NextWeekChangeJson.model_validate(row.change)
+    sessions = [_session(snap) for snap in change.sessions]
+    added = Proposal(
+        tuple(change.weeks),
+        tuple(s for s in sessions if isinstance(s, RunSession)),
+        tuple(s for s in sessions if isinstance(s, LiftingSession)),
+    )
+    review = session.get(AdjustmentRow, row.adjustment_id)
+    return NextWeek(
+        row.adjustment_id,
+        row.plan_id,
+        row.starts_on,
+        NextWeekChange(
+            added,
+            change.detail_through_before,
+            change.detail_through,
+            change.first_week,
+            change.roll_by,
+            change.baseline_m,
+        ),
+        "" if review is None else review.reason,
+        NextWeekStatus(row.status),
+        None if row.trend is None else _TREND.validate_python(row.trend),
+        None if row.result is None else _RESULT.validate_python(row.result),
+    )
 
 
 def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
@@ -3284,6 +3453,8 @@ def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
 
 
 _FACTS = TypeAdapter(TriggerFacts)
+_TREND = TypeAdapter(FitnessTrend)
+_RESULT = TypeAdapter(Result)
 _WEEKS = TypeAdapter(list[WeekChange])
 _RULES = TypeAdapter(list[MajorRule])
 
@@ -3479,3 +3650,13 @@ def _build(session: Session, row: PlanBuildRow) -> PlanBuild:
 
 def _optional_int(value: int | str | None) -> int | None:
     return None if value is None else int(value)
+
+
+class _NextWeekChangeJson(BaseModel):
+    weeks: list[SkeletonWeek] = []
+    sessions: list[Annotated[_RunJson | _LiftJson, Field(discriminator="kind")]] = []
+    detail_through_before: int | None = None
+    detail_through: int | None = None
+    first_week: int | None = None
+    roll_by: int | None = None
+    baseline_m: float | None = None
