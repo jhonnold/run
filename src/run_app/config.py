@@ -93,8 +93,8 @@ def hevy_read_seconds() -> float:
 
 
 def adjust_job() -> bool:
-    """Whether the app checks the triggers after each sync and each morning. Tests turn it off
-    with `0`."""
+    """Whether the app ends expired proposals and checks for health suggestions after each sync
+    and each morning. Tests turn it off with `0`."""
     return os.environ.get("RUN_ADJUST_JOB", "1") != "0"
 
 

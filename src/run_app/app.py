@@ -143,7 +143,6 @@ def _hevy_api() -> HevyApi | FakeHevyApi:
 def _adjustment_manager(
     engine: Engine,
     proposer: ClaudeProposer | GeneratedProposer,
-    reviews: ReviewManager,
     zones: PaceZoneManager,
     settings: SettingsManager,
 ) -> AdjustmentManager:
@@ -155,9 +154,6 @@ def _adjustment_manager(
         SqlPlanStore(engine),
         builds=builds,
         syncs=SqlSyncLog(engine),
-        reps=reviews,
-        activities=SqlActivityStore(engine),
-        hr_zones=SqlHeartRateZoneStore(engine),
         zones=zones,
         settings=settings,
         calls=builds,
@@ -344,7 +340,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     app.state.sync_manager = sync_manager
     app.state.adjustment_manager = adjustment_manager = _adjustment_manager(
-        engine, proposer, review_manager, pace_zone_manager, settings_manager
+        engine, proposer, pace_zone_manager, settings_manager
     )
     # After the adjustment manager, which fails a review that a restart stopped.
     app.state.weekly_review_manager = weekly_review_manager = _weekly_review_manager(
@@ -426,7 +422,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
     # After the first link, so that the states are fresh. The first check runs in the background.
-    # Each tick checks the triggers, then whether the health signals call for a suggestion.
+    # Each tick ends the waiting proposals that can no longer apply, then checks whether the
+    # health signals call for a suggestion.
     check = adjust_each(adjustment_manager.check_if_due, suggestion_manager.suggest_if_due)
     app.state.adjust_job_on = job_on = config.adjust_job()
     adjuster = asyncio.create_task(adjust_plan(check)) if job_on else None

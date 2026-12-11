@@ -5,12 +5,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from run_app import guardrail_limits, links, trigger_limits
+from run_app import guardrail_limits, trigger_limits
 from run_app.adjustments import undoable
 from run_app.api.activities import ActivitySessionBody, session_body
 from run_app.api.plans import BuildTryBody, FailureBody, PlanManagerDep, PlansBody, plans_body
 from run_app.errors import (
-    ActivityNotFoundError,
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
@@ -32,7 +31,6 @@ from run_app.managers.adjustments import (
     first_changed_day,
 )
 from run_app.models import (
-    ActivityCheck,
     AdjustedSession,
     Adjustment,
     AdjustmentKind,
@@ -40,7 +38,6 @@ from run_app.models import (
     DisruptionMode,
     HeartRateCheck,
     MajorRule,
-    NoCheck,
     PaceCheck,
     PaceZoneName,
     RepVerdict,
@@ -144,14 +141,8 @@ class AdjustmentBody(BaseModel):
 
 
 class TriggerLimitsBody(BaseModel):
-    """The limits of the triggers. A pace limit is in seconds per kilometer."""
+    """The limits of the triggers that the Adjustments page shows."""
 
-    late_upload_hour: int
-    lookback_days: int
-    partial_share: float
-    easy_fast_limit_s_per_km: float
-    rep_limit_s_per_km: float
-    hr_limit_bpm: int
     disruption_proposal_min_days: int
     disruption_nearby_weeks: int
     suggestion_days: int
@@ -162,7 +153,7 @@ class TriggerLimitsBody(BaseModel):
 
 class AdjustmentsResponse(BaseModel):
     """The last 100 adjustments, newest first, the calls to Claude in the last 7 days (the
-    number that Settings shows), the limits of the triggers, and whether the job checks them."""
+    number that Settings shows), the limits of the triggers, and whether the job runs."""
 
     adjustments: list[AdjustmentBody]
     calls_7_days: int
@@ -176,31 +167,7 @@ class AdjustmentRefBody(BaseModel):
     kind: AdjustmentKind | None
 
 
-class ActivityCheckBody(BaseModel):
-    """The trigger check of one activity, with the trigger job's code and limits. `not_checked`
-    says why there is no check; `over_limit` lists what is over its limit; `fired` is the trigger
-    that fires now, null outside the last 7 days; `adjustment` is the adjustment of the
-    activity, once code has handled it. `job_on` says whether the job checks the triggers."""
-
-    not_checked: NoCheck | None
-    partial: bool
-    pace: PaceFactsBody | None
-    pace_not_checked: NoCheck | None
-    heart_rate: HeartRateFactsBody | None
-    heart_rate_not_checked: NoCheck | None
-    over_limit: list[TriggerKind]
-    fired: TriggerKind | None
-    adjustment: AdjustmentRefBody | None
-    job_on: bool
-
-
 LIMITS = TriggerLimitsBody(
-    late_upload_hour=trigger_limits.LATE_UPLOAD_HOUR,
-    lookback_days=trigger_limits.LOOKBACK_DAYS,
-    partial_share=links.PARTIAL_SHARE,
-    easy_fast_limit_s_per_km=trigger_limits.EASY_FAST_LIMIT_S_PER_KM,
-    rep_limit_s_per_km=trigger_limits.REP_LIMIT_S_PER_KM,
-    hr_limit_bpm=trigger_limits.HR_LIMIT_BPM,
     disruption_proposal_min_days=guardrail_limits.DISRUPTION_PROPOSAL_MIN_DAYS,
     suggestion_days=trigger_limits.SUGGESTION_DAYS,
     suggestion_shorter_share=trigger_limits.SUGGESTION_SHORTER_SHARE,
@@ -240,44 +207,6 @@ def get_adjustments(
         ],
         calls_7_days=log.calls_7_days,
         limits=LIMITS,
-        job_on=job_on,
-    )
-
-
-@router.get("/adjustments/activities/{garmin_id}")
-def get_activity_check(
-    manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
-    job_on: Annotated[bool, Depends(adjust_job_on)],
-    garmin_id: int,
-) -> ActivityCheckBody:
-    """Whether a trigger fired for the activity, and why or why not. It never calls Claude."""
-    try:
-        found = manager.activity_check(garmin_id)
-    except ActivityNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="No such activity."
-        ) from error
-    except DatabaseUnavailableError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
-        ) from error
-    return _activity_check(found, job_on=job_on)
-
-
-def _activity_check(found: ActivityCheck, *, job_on: bool) -> ActivityCheckBody:
-    check, adjustment = found.check, found.adjustment
-    return ActivityCheckBody(
-        not_checked=found.not_checked,
-        partial=check is not None and check.partial,
-        pace=None if check is None else _pace(check.pace),
-        pace_not_checked=found.pace_not_checked,
-        heart_rate=None if check is None else _heart_rate(check.heart_rate),
-        heart_rate_not_checked=found.heart_rate_not_checked,
-        over_limit=[] if check is None else list(check.fired),
-        fired=found.fired,
-        adjustment=None
-        if adjustment is None
-        else AdjustmentRefBody(id=adjustment.id, status=adjustment.status, kind=adjustment.kind),
         job_on=job_on,
     )
 
