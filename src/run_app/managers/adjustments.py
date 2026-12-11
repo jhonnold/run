@@ -3,7 +3,7 @@ import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import NoReturn, Protocol
 
 from run_app.adjustments import (
@@ -29,7 +29,6 @@ from run_app.adjustments import (
 )
 from run_app.disruptions import disrupted_day, nearby, proposal_key
 from run_app.errors import (
-    ActivityNotFoundError,
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
@@ -56,10 +55,7 @@ from run_app.managers.plans import (
     SettingsSource,
     plan_context,
 )
-from run_app.managers.review import RUN_SPORTS, ActivityLookup, HeartRateZoneLookup
 from run_app.models import (
-    ActivityCheck,
-    ActivityType,
     AdjustedSession,
     Adjustment,
     AdjustmentKind,
@@ -76,7 +72,6 @@ from run_app.models import (
     MajorRule,
     MoveProblem,
     Niggle,
-    NoCheck,
     PaceZones,
     Plan,
     PlanBuild,
@@ -84,9 +79,6 @@ from run_app.models import (
     PlanSession,
     Proposal,
     RejectOutcome,
-    ReviewLap,
-    RunSession,
-    RunType,
     SessionCheck,
     SyncHistory,
     Trigger,
@@ -96,14 +88,7 @@ from run_app.models import (
     WeekChange,
 )
 from run_app.plan import MAX_TRIES
-from run_app.trigger_limits import LATE_UPLOAD_HOUR, LOOKBACK_DAYS
-from run_app.triggers import (
-    AVERAGE_RUNS,
-    activity_key,
-    fired_triggers,
-    not_measured,
-    session_check,
-)
+from run_app.trigger_limits import MORNING_HOUR
 
 NOTHING_MOVES = "No session can move or change after today."
 HELD = "A waiting proposal holds the sessions that could change."
@@ -295,24 +280,18 @@ class SyncHistorySource(Protocol):
     def history(self) -> SyncHistory: ...
 
 
-class RepSource(Protocol):
-    def stored_reps(self, session: RunSession) -> tuple[ReviewLap, ...] | None:
-        """The scored reps of the session's stored activity file. None with no stored file. It
-        never downloads."""
-        ...
-
-
 class AdjustmentManager:
-    """Check the triggers of the active plan, and adjust it when one fires.
+    """Adjust the active plan for a request from the runner or a disruption, decide waiting
+    proposals, undo and move by hand. A run starts no adjustment.
 
-    Each cause starts one adjustment at most: its row is stored before the first call to Claude,
-    and a cause with a row never fires again. Claude proposes moves and edits, 3 tries at most. A
+    Each adjustment's row is stored before the first call to Claude. Claude proposes moves and
+    edits, 3 tries at most. A
     minor result that adds no guardrail failure applies at once, with no approval. A major one
     waits for the runner, and no other adjustment changes its sessions meanwhile. Any failure
     leaves the plan as it was, and the log shows why.
     """
 
-    def __init__(  # noqa: PLR0913 - a check reads from each of them
+    def __init__(  # noqa: PLR0913 - an adjustment reads from each of them
         self,
         proposer: AdjustmentProposer,
         store: AdjustmentStore,
@@ -320,9 +299,6 @@ class AdjustmentManager:
         *,
         builds: BuildSource,
         syncs: SyncHistorySource,
-        reps: RepSource,
-        activities: ActivityLookup,
-        hr_zones: HeartRateZoneLookup,
         zones: PaceZoneSource,
         settings: SettingsSource,
         calls: CallCounter,
@@ -335,9 +311,6 @@ class AdjustmentManager:
         self._plans = plans
         self._builds = builds
         self._syncs = syncs
-        self._reps = reps
-        self._activities = activities
-        self._hr_zones = hr_zones
         self._zones = zones
         self._settings = settings
         self._calls = calls
@@ -742,51 +715,22 @@ class AdjustmentManager:
         self._store.abandon_running(RESTARTED)
 
     def check_if_due(self) -> None:
-        """Check the triggers at the first call, after each new successful sync, and at the first
-        call from 06:00 each day. The job calls it every minute."""
+        """End the waiting proposals that can no longer apply, at the first call, after each new
+        successful sync, and at the first call from 06:00 each day. The job calls it every
+        minute. A run starts no adjustment: only the runner, a disruption and the weekly review
+        do."""
         with self._lock:
             local_now = self._local_now()
             last = self._syncs.history().last_success
             synced = None if last is None else last.finished_at
-            morning = local_now.time() >= time(LATE_UPLOAD_HOUR)
+            morning = local_now.time() >= time(MORNING_HOUR)
             day_due = morning and self._day_checked != local_now.date()
             if self._started and synced == self._synced and not day_due:
                 return
             self._started, self._synced = True, synced
             if morning:
                 self._day_checked = local_now.date()
-            self._check(local_now)
-
-    def check(self) -> None:
-        """Find the triggers that fire now, and adjust the plan for each new cause, in order."""
-        with self._lock:
-            self._check(self._local_now())
-
-    def _check(self, local_now: datetime) -> None:
-        """Wait, with no cause taken, while a plan waits for approval, a build runs, or there are
-        no pace zones: a later check handles the causes. A recovery block gets no adjustment."""
-        self._sweep(local_now.date())
-        plan, zones = self._plans.active(), self._zones.current()
-        build = self._builds.latest()
-        if plan is None or zones is None or self._plans.pending() is not None:
-            return
-        if plan.kind is PlanKind.RECOVERY:
-            return
-        if build is not None and build.state is BuildState.RUNNING:
-            return
-        checks = self._checks(plan, zones, local_now.date())
-        triggers = fired_triggers(plan, local_now, checks)
-        taken = self._store.taken([t.key for t in triggers])
-        for trigger in triggers:
-            if trigger.key in taken:
-                continue
-            # The adjustment before may have moved sessions.
-            plan = self._plans.active()
-            if plan is None:
-                return
-            if not self._adjust(plan, trigger, zones, local_now.date()):
-                # Claude is out: the other causes wait, with no row and no call, for a later check.
-                return
+            self._sweep(local_now.date())
 
     def _sweep(self, today: date) -> None:
         """End each waiting proposal that can no longer apply: another plan is active, or its
@@ -801,70 +745,6 @@ class AdjustmentManager:
     def _held(self, plan: Plan) -> frozenset[int]:
         """The ids of the sessions that a waiting proposal of the plan changes."""
         return held_ids(self._store.waiting(), plan.id)
-
-    def activity_check(self, garmin_id: int) -> ActivityCheck:
-        """Whether a trigger fires for the activity, and why or why not, with the job's code and
-        limits. It never calls Claude, never starts an adjustment and never downloads a file."""
-        activity = self._activities.get(garmin_id)
-        if activity is None:
-            raise ActivityNotFoundError
-        adjustment = self._store.by_key(activity_key(garmin_id))
-        plan, zones = self._plans.active(), self._zones.current()
-        sessions = () if plan is None else plan.sessions
-        session = next(
-            (s for s in sessions if s.activity and s.activity.garmin_id == garmin_id), None
-        )
-        reason = None
-        if activity.type is not ActivityType.RUN:
-            reason = NoCheck.STRENGTH
-        elif session is None:
-            reason = NoCheck.UNLINKED
-        elif plan is not None and plan.kind is PlanKind.RECOVERY:
-            reason = NoCheck.RECOVERY
-        elif session.run_type is RunType.RACE:
-            reason = NoCheck.RACE
-        elif zones is None:
-            reason = NoCheck.NO_PACE_ZONES
-        if reason is not None or plan is None or session is None or zones is None:
-            return ActivityCheck(reason, adjustment=adjustment)
-        floors, reps = self._floors(), self._stored_reps(session)
-        check = session_check(session, reps, zones, floors)
-        pace, heart_rate = not_measured(session, reps, zones, floors, check)
-        triggers = fired_triggers(plan, self._local_now(), {garmin_id: check})
-        fired = next((t.kind for t in triggers if t.key == activity_key(garmin_id)), None)
-        return ActivityCheck(None, check, pace, heart_rate, fired, adjustment)
-
-    def _floors(self) -> tuple[int, ...] | None:
-        """The heart rate zone floors of a run."""
-        return next(
-            (z.floors_bpm for sport in RUN_SPORTS if (z := self._hr_zones.get(sport))), None
-        )
-
-    def _stored_reps(self, session: RunSession) -> tuple[ReviewLap, ...] | None:
-        """Only a hard session reads its stored reps."""
-        return None if session.run_type in AVERAGE_RUNS else self._reps.stored_reps(session)
-
-    def _checks(self, plan: Plan, zones: PaceZones, today: date) -> dict[int, SessionCheck]:
-        """The check of each linked run of the last 7 days."""
-        since = today - timedelta(days=LOOKBACK_DAYS)
-        floors = self._floors()
-        checks: dict[int, SessionCheck] = {}
-        for s in plan.sessions:
-            if s.activity is not None and s.on >= since:
-                checks[s.activity.garmin_id] = session_check(s, self._stored_reps(s), zones, floors)
-        return checks
-
-    def _adjust(self, plan: Plan, trigger: Trigger, zones: PaceZones, today: date) -> bool:
-        """Adjust the plan for the trigger. False when Claude could not answer."""
-        adjustment_id = self._store.start(trigger, plan.id, self._now())
-        if adjustment_id is None:
-            return True
-        try:
-            return self._propose(adjustment_id, plan, trigger, zones, today)
-        except Exception:
-            logger.exception("The adjustment %s stopped on an unexpected error", adjustment_id)
-            self._store.finish(adjustment_id, AdjustmentStatus.FAILED, UNEXPECTED)
-            return True
 
     def _propose(  # noqa: PLR0913 - a follow-up proposal adds the note and the rejected changes
         self,

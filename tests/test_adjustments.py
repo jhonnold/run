@@ -46,7 +46,6 @@ from run_app.api.adjustments import (
 )
 from run_app.app import build_app
 from run_app.errors import (
-    ActivityNotFoundError,
     AdjustmentNotFoundError,
     AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
@@ -93,7 +92,6 @@ from run_app.managers.adjustments import (
     NO_VALID,
     NO_ZONES,
     NOT_A_REQUEST,
-    NOTHING_MOVES,
     PENDING,
     PLAN_CHANGED,
     RECOVERY,
@@ -140,13 +138,10 @@ from run_app.models import (
     GuardrailContext,
     GuardrailFailure,
     HandMark,
-    HeartRateCheck,
-    HeartRateZones,
     MajorRule,
     MobilitySession,
     MoveProblem,
     Niggle,
-    NoCheck,
     PaceZone,
     PaceZoneName,
     PaceZones,
@@ -155,10 +150,7 @@ from run_app.models import (
     PlanKind,
     PlanState,
     Proposal,
-    RepScore,
-    RepVerdict,
     Result,
-    ReviewLap,
     RunSession,
     RunType,
     SavedDisruption,
@@ -191,13 +183,10 @@ from tests.fakes import (
     FakeAdjustmentStore,
     FakeFailingWaitStore,
     FakeHealthValues,
-    FakeHeartRateZoneStore,
     FakeNiggles,
     FakePlanBuildStore,
     FakePlanStore,
-    FakeRacingAdjustmentStore,
     FakeReplacedMeanwhilePlanStore,
-    FakeRepSource,
     FakeResultStore,
     FakeSettingsStore,
     FakeSickStore,
@@ -1206,9 +1195,6 @@ VALID = AdjustmentProposal((SessionMove(1, FRI),), REASON)
 OFF_DAY = AdjustmentProposal((SessionMove(1, Weekday.TUESDAY),), "-")
 """A run on Tuesday, not a run day: it adds a `run_days` failure."""
 ON_A_RUN = AdjustmentProposal((SessionMove(1, Weekday.WEDNESDAY),), "-")
-FLOORS = (100, 120, 135, 151, 178)
-UNLINKED_RUN = Activity(8, ActivityType.RUN, "Run", SEED_NOW, SEED_NOW, 1800.0, 5000.0, 140)
-STRENGTH = Activity(9, ActivityType.STRENGTH, "Strength", SEED_NOW, SEED_NOW, 2400.0)
 
 
 class Adjust:
@@ -1218,7 +1204,6 @@ class Adjust:
         self,
         *answers: AdjustmentProposal | Exception | Callable[[], AdjustmentProposal],
         plans: FakePlanStore | None = None,
-        reps: tuple[ReviewLap, ...] | None = None,
         local_now: datetime = SEED_NOW,
         store: Callable[[FakePlanStore], FakeAdjustmentStore] = FakeAdjustmentStore,
         now: datetime = AT,
@@ -1229,7 +1214,6 @@ class Adjust:
         self.store = store(self.plans)
         self.disruptions = FakeSickStore(self.plans, self.store)
         self.niggles = FakeNiggles()
-        self.reps = FakeRepSource(reps)
         self.builds, self.syncs = FakePlanBuildStore(), FakeSyncHistory()
         self.local_now = local_now
         settings = FakeSettingsStore()
@@ -1237,8 +1221,6 @@ class Adjust:
         self.settings_store = settings
         self.settings = SettingsManager(settings)
         self.results = FakeResultStore(Result(21_097.5, 6300, date(2026, 11, 1), "Half"))
-        self.hr_zones = FakeHeartRateZoneStore(HeartRateZones("RUNNING", FLOORS, AT))
-        linked = [s.activity for p in self.plans.plans for s in p.sessions if s.activity]
         today = local_now.date
         self.manager = AdjustmentManager(
             self.proposer,
@@ -1246,9 +1228,6 @@ class Adjust:
             self.plans,
             builds=self.builds,
             syncs=self.syncs,
-            reps=self.reps,
-            activities=FakeActivityLookup(*linked, UNLINKED_RUN, STRENGTH),
-            hr_zones=self.hr_zones,
             zones=PaceZoneManager(self.results, FakeActivityLookup(), today, lambda: AT),
             settings=self.settings,
             calls=self.store,
@@ -1263,6 +1242,12 @@ class Adjust:
     def row(self) -> Adjustment:
         [row] = self.store.list()
         return row
+
+    def ask(self, text: str = "Move a run") -> int:
+        """Ask for an adjustment and run it, as the endpoint's background task does."""
+        adjustment_id = self.manager.ask(text)
+        self.manager.run_request(adjustment_id)
+        return adjustment_id
 
 
 def _linked(session: RunSession, garmin_id: int, s_per_km: float, hr: int) -> RunSession:
@@ -1294,83 +1279,17 @@ def _recovery(plans: FakePlanStore) -> FakePlanStore:
 
 
 THRESHOLD = _zone(PaceZoneName.THRESHOLD)
-IN_ZONE_REP = ReviewLap(
-    "Rep 1", 1000, THRESHOLD.slow_s_per_km, score=RepScore(RepVerdict.IN_ZONE, 0)
-)
 EASY_FAST = _zone(PaceZoneName.EASY).fast_s_per_km
-WEEK_1_ONLY = replace(_seed_plan(), sessions=_seed_plan().sessions[:3])
-EASY_MISSED = replace(
-    _seed_plan(),
-    sessions=tuple(
-        replace(x, state=SessionState.SKIPPED) if x.run_type is RunType.THRESHOLD else x
-        for x in _seed_plan().sessions
-    ),
-)
-"""Only week 1's easy run is missed; the threshold runs are skipped or planned."""
 
 
-@pytest.mark.parametrize(
-    ("setup", "statuses"),
-    [
-        pytest.param(lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore())), [], id="no plan"),
-        pytest.param(
-            lambda: Adjust(plans=_linked_plan(EASY_FAST + 1), reps=(IN_ZONE_REP,)),
-            [],
-            id="linked runs on target",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=_recovery(_linked_plan(EASY_FAST - 16)), reps=(IN_ZONE_REP,)),
-            [],
-            id="recovery block, a run too fast",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), EASY_MISSED)),
-            [],
-            id="missed easy run",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=FakePlanStore(FakePlanBuildStore(), WEEK_1_ONLY)),
-            [(AdjustmentStatus.SKIPPED, NOTHING_MOVES)],
-            id="nothing can move",
-        ),
-    ],
-)
-def test_with_no_trigger_or_no_room_the_app_makes_no_claude_call(
-    setup: Callable[[], Adjust], statuses: list[tuple[AdjustmentStatus, str]]
-) -> None:
-    adjust = setup()
-
-    adjust.manager.check()
-    adjust.manager.check()
-
-    assert adjust.proposer.requests == []
-    assert adjust.store.calls == 0
-    assert [(row.status, row.reason) for row in adjust.store.list()] == statuses
-    assert adjust.plans.plans == adjust.before
-
-
-def test_with_no_pace_zones_the_check_waits_and_takes_no_cause() -> None:
-    adjust = Adjust(VALID)
-    adjust.results.results.clear()
-
-    adjust.manager.check()
-    assert (adjust.proposer.requests, adjust.store.list()) == ([], ())
-
-    adjust.results.save(Result(21_097.5, 6300, date(2026, 11, 1), "Half"), AT)
-    adjust.manager.check()
-    assert adjust.row().status is AdjustmentStatus.APPLIED
-
-
-def test_a_minor_adjustment_applies_at_once_and_its_cause_never_calls_again() -> None:
+def test_a_minor_adjustment_applies_at_once() -> None:
     adjust = Adjust(VALID)
     monday = adjust.before[0].sessions[3]
 
-    adjust.manager.check()
-    adjust.manager.check()
+    adjust.ask()
 
     [request] = adjust.proposer.requests
-    assert request.trigger is not None
-    assert (request.trigger.kind, request.trigger.session.on) == (TriggerKind.MISSED, day(1, 2))
+    assert (request.trigger, request.ask) == (None, "Move a run")
     assert request.movable[0] == monday
     [plan] = adjust.plans.plans
     assert plan.state is PlanState.ACTIVE
@@ -1383,7 +1302,7 @@ def test_a_minor_adjustment_applies_at_once_and_its_cause_never_calls_again() ->
     assert (row.status, row.kind, row.trigger, row.reason, row.tries, len(row.changes)) == (
         AdjustmentStatus.APPLIED,
         AdjustmentKind.MINOR,
-        TriggerKind.MISSED,
+        TriggerKind.REQUEST,
         REASON,
         1,
         1,
@@ -1418,8 +1337,7 @@ def test_no_valid_result_fails_and_the_plan_stays(
 ) -> None:
     adjust = Adjust(*answers)
 
-    adjust.manager.check()
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.kind, row.tries, row.reason) == (
@@ -1436,7 +1354,7 @@ def test_no_valid_result_fails_and_the_plan_stays(
 def test_a_refused_move_is_a_failed_try_and_the_retry_shows_why() -> None:
     adjust = Adjust(ON_A_RUN, VALID)
 
-    adjust.manager.check()
+    adjust.ask()
 
     first, second = adjust.proposer.requests
     assert (second.previous, first.failures) == (ON_A_RUN, ())
@@ -1449,7 +1367,7 @@ def test_a_plan_changed_while_claude_answered_stays_and_fails() -> None:
     replaced = replace(_seed_plan(), state=PlanState.REPLACED)
     adjust = Adjust(VALID, plans=FakeReplacedMeanwhilePlanStore(FakePlanBuildStore(), replaced))
 
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
@@ -1474,7 +1392,7 @@ def test_a_move_keeps_the_rules_of_the_detail_window_that_the_plan_stores(
     if asked:
         adjust.manager.run_request(adjust.manager.ask(SWAP))
     else:
-        adjust.manager.check()
+        adjust.ask()
 
     row = adjust.row()
     assert row.status is status
@@ -1491,7 +1409,7 @@ def test_a_move_into_another_plan_week_waits_for_approval() -> None:
     plan = replace(seed, starts_on=STARTS_ON + timedelta(days=3), sessions=sessions)
     adjust = Adjust(VALID, plans=FakePlanStore(FakePlanBuildStore(), plan))
 
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.kind, row.reason, row.rules) == (
@@ -1518,12 +1436,10 @@ def _partial_only() -> Plan:
 def test_a_major_result_waits_with_its_change_and_never_changes_the_plan() -> None:
     adjust = Adjust(HOLD, plans=FakePlanStore(FakePlanBuildStore(), _partial_only()))
 
-    adjust.manager.check()
-    adjust.manager.check()
+    adjust.ask()
 
     [request] = adjust.proposer.requests
-    assert request.trigger is not None
-    assert request.trigger.kind is TriggerKind.PARTIAL
+    assert request.trigger is None
     assert adjust.plans.plans == adjust.before
     row = adjust.row()
     saturday, week = adjust.before[0].sessions[6], adjust.before[0].weeks[2]
@@ -1560,10 +1476,10 @@ def _sql(engine: Engine, answer: AdjustmentProposal) -> tuple[Adjust, Adjustment
     linked = replace(partial, state=SessionState.PARTIAL, activity=done)
     plans.save_links(plan.id, [linked, replace(threshold, state=SessionState.SKIPPED)], [])
     adjust = Adjust(answer)
-    return adjust, _sql_manager(engine, adjust, done)
+    return adjust, _sql_manager(engine, adjust)
 
 
-def _sql_manager(engine: Engine, adjust: Adjust, *done: Activity) -> AdjustmentManager:
+def _sql_manager(engine: Engine, adjust: Adjust) -> AdjustmentManager:
     builds = SqlPlanBuildStore(engine)
     return AdjustmentManager(
         adjust.proposer,
@@ -1571,9 +1487,6 @@ def _sql_manager(engine: Engine, adjust: Adjust, *done: Activity) -> AdjustmentM
         SqlPlanStore(engine),
         builds=builds,
         syncs=adjust.syncs,
-        reps=adjust.reps,
-        activities=FakeActivityLookup(*done),
-        hr_zones=adjust.hr_zones,
         zones=PaceZoneManager(adjust.results, FakeActivityLookup(), SEED_NOW.date, lambda: AT),
         settings=adjust.settings,
         calls=builds,
@@ -1596,7 +1509,7 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
     assert plan is not None
     before = _stored(migrated_engine)
 
-    manager.check()
+    manager.run_request(manager.ask("Move a run"))
 
     assert _stored(migrated_engine) == before
     [row] = manager.waiting()
@@ -1611,7 +1524,7 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
     assert review is not None
     reviews.roll(review, plan.id, 1, added=Proposal((), ()), baseline_m=0, reason="-", at=AT)
     calls = len(adjust.proposer.requests)
-    manager.check()
+    manager.check_if_due()
     ended = store.get(row.id)
     assert ended is not None
     assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, REPLACED)
@@ -1623,14 +1536,15 @@ def test_a_waiting_proposal_leaves_the_stored_plan_as_it_was(migrated_engine: En
 
 
 def test_no_other_adjustment_changes_the_sessions_of_a_waiting_proposal() -> None:
-    """The missed threshold run fires first and its answer waits; the partial long run then sees
-    Saturday's long run of week 3 held, with no number."""
+    """The first request's answer waits; the second request then sees Saturday's long run of
+    week 3 held, with no number."""
     adjust = Adjust(
         HOLD, VALID, plans=FakePlanStore(FakePlanBuildStore(), _seed_plan_with_partial())
     )
     saturday = adjust.before[0].sessions[6]
 
-    adjust.manager.check()
+    adjust.ask()
+    adjust.ask()
 
     first, second = adjust.proposer.requests
     assert saturday in first.movable
@@ -1651,7 +1565,7 @@ def test_a_trigger_with_only_held_sessions_to_change_makes_no_call() -> None:
     assert held is not None
     adjust.store.wait(held, [AdjustedSession(s, s) for s in later], (), (), "Held.")
 
-    adjust.manager.check()
+    adjust.ask()
 
     assert adjust.proposer.requests == []
     row = next(r for r in adjust.store.list() if r.id != held)
@@ -1675,10 +1589,10 @@ def test_a_waiting_proposal_ends_when_its_first_day_comes_or_another_plan_is_act
     adjust.store.wait(kept, [AdjustedSession(monday, replace(monday, on=day(3, 4)))], (), (), "-")
     adjust.store.wait(replaced, [today], (), (), "-")
     adjust.store.rows[replaced] = replace(adjust.store.rows[replaced], plan_id=2)
-    # A pending plan stops the check, not the sweep.
+    # A pending plan does not stop the sweep.
     adjust.plans.plans.append(replace(plan, id=3, state=PlanState.PENDING))
 
-    adjust.manager.check()
+    adjust.manager.check_if_due()
 
     rows = {r.id: (r.status, r.reason) for r in adjust.store.list()}
     assert rows == {
@@ -1968,7 +1882,24 @@ def _waiting(*answers: AdjustmentProposal | Exception) -> tuple[Adjust, Adjustme
     """The partial long run of the seed plan, with mobility, and a major answer that waits."""
     plan = replace(_partial_only(), mobility=MOBILITY)
     adjust = Adjust(*answers, plans=FakePlanStore(FakePlanBuildStore(), plan))
-    adjust.manager.check()
+    adjust.ask()
+    [row] = adjust.manager.waiting()
+    return adjust, row
+
+
+def _trigger_waiting(*answers: AdjustmentProposal | Exception) -> tuple[Adjust, Adjustment]:
+    """The same waiting proposal as `_waiting`, made by the partial long run's trigger before a run
+    stopped starting adjustments: a follow-up still rebuilds its trigger from the row."""
+    _, made = _waiting(HOLD)
+    plan = replace(_partial_only(), mobility=MOBILITY)
+    adjust = Adjust(*answers, plans=FakePlanStore(FakePlanBuildStore(), plan))
+    partial = plan.sessions[3]
+    assert partial.state is SessionState.PARTIAL
+    check = SessionCheck(partial=True, pace=None, heart_rate=None)
+    trigger = Trigger(TriggerKind.PARTIAL, "activity:9001", partial, check)
+    row_id = adjust.store.start(trigger, plan.id, AT)
+    assert row_id is not None
+    adjust.store.wait(row_id, made.changes, made.weeks, made.rules, made.reason)
     [row] = adjust.manager.waiting()
     return adjust, row
 
@@ -2070,7 +2001,7 @@ def test_approve_of_a_plan_that_changes_in_the_store_transaction_applies_nothing
         plans=FakePlanStore(FakePlanBuildStore(), _partial_only()),
         store=FakeStaleAdjustmentStore,
     )
-    adjust.manager.check()
+    adjust.ask()
     [row] = adjust.manager.waiting()
 
     with pytest.raises(ProposalNotAppliedError, match=STALE):
@@ -2124,7 +2055,7 @@ def test_a_reject_leaves_the_plan_and_the_log_shows_rejected() -> None:
 
 def test_a_reject_with_a_note_starts_one_new_proposal_that_reads_the_note() -> None:
     again = replace(HOLD, edits=(SessionEdit(3, 15_000),), reason="Cut it less.")
-    adjust, row = _waiting(HOLD, again, HOLD)
+    adjust, row = _trigger_waiting(again, HOLD)
 
     outcome = adjust.manager.reject(row.id, "  Keep\nthe long run\u200b\x07 ")
     with pytest.raises(AdjustmentNotWaitingError):
@@ -2136,12 +2067,10 @@ def test_a_reject_with_a_note_starts_one_new_proposal_that_reads_the_note() -> N
 
     note = "Keep the long run"
     assert outcome.rejected.reject_note == note
-    first, request = adjust.proposer.requests
+    [request] = adjust.proposer.requests
     assert (request.note, request.rejected) == (note, row.changes)
     assert request.trigger is not None
-    assert first.trigger is not None
-    assert request.trigger.session == first.trigger.session
-    assert request.trigger.check == first.trigger.check
+    assert request.trigger.session == adjust.before[0].sessions[3]
     assert request.trigger.check is not None
     assert request.trigger.check.partial
     assert f'The runner\'s note, quoted: "{note}"' in adjust_user_prompt(request)
@@ -2207,15 +2136,14 @@ def test_a_reject_of_a_proposal_that_can_no_longer_apply_starts_nothing(
     assert len(adjust.proposer.requests) == 1
 
 
-def test_a_recovery_block_ends_a_waiting_proposal_and_gets_no_adjustment() -> None:
+def test_a_recovery_block_ends_a_waiting_proposal() -> None:
     adjust, row = _waiting(HOLD, HOLD)
     plan = adjust.plans.plans[0]
     adjust.plans.plans[0] = replace(plan, state=PlanState.REPLACED)
-    # A plan whose missed threshold run would fire, as a recovery block with mobility.
     recovery = replace(_seed_plan(), id=2, kind=PlanKind.RECOVERY, event=None, mobility=MOBILITY)
     adjust.plans.plans.append(recovery)
 
-    adjust.manager.check()
+    adjust.manager.check_if_due()
 
     assert adjust.store.list() == (replace(row, status=AdjustmentStatus.FAILED, reason=REPLACED),)
     assert len(adjust.proposer.requests) == 1
@@ -2464,7 +2392,7 @@ def test_a_request_skips_with_no_call_while_a_waiting_proposal_holds_every_sessi
     hold = AdjustmentProposal((), "Hold the long run.", (SessionEdit(1, 14_400),))
     adjust = Adjust(hold, AdjustmentProposal((), "No."))
     adjust.plans.plans[0] = replace(partial, sessions=sessions)
-    adjust.manager.check()
+    adjust.ask()
     [waiting] = adjust.manager.waiting()
 
     row = _asked(adjust, LESS)
@@ -2482,16 +2410,21 @@ def test_a_request_skips_with_no_call_while_a_waiting_proposal_holds_every_sessi
 
 
 def test_a_note_runs_once_the_sweep_ends_an_expired_proposal_that_holds_its_sessions() -> None:
-    """The request's proposal is rejected with a note; a check then holds the long run again."""
+    """The request's proposal is rejected with a note; another proposal then holds the long
+    run."""
     partial = _partial_only()
     sessions = tuple(s for s in partial.sessions if s.on <= SEED_TODAY or s.on == day(3, 5))
     hold = AdjustmentProposal((), "Hold the long run.", (SessionEdit(1, 14_400),))
-    adjust = Adjust(hold, hold, AdjustmentProposal((), "No."))
+    adjust = Adjust(hold, AdjustmentProposal((), "No."))
     adjust.plans.plans[0] = replace(partial, sessions=sessions)
     row = _asked(adjust, LESS)
     follow_up = adjust.manager.reject(row.id, "Not Saturday").follow_up_id
     assert follow_up is not None
-    adjust.manager.check()
+    saturday = adjust.plans.plans[0].sessions[-1]
+    held = adjust.store.start(Trigger(TriggerKind.PACE, "activity:7", saturday), 1, AT)
+    assert held is not None
+    cut = AdjustedSession(saturday, replace(saturday, distance_m=14_400))
+    adjust.store.wait(held, [cut], (), (), "-")
     [waiting] = adjust.manager.waiting()
 
     adjust.local_now = datetime.combine(day(3, 5), time(7))
@@ -2643,7 +2576,7 @@ def test_a_refused_undo_writes_no_row_of_the_database(
     migrated_engine: Engine, meanwhile: Callable[[Adjust, Engine], None], sentence: str
 ) -> None:
     adjust, manager = _sql(migrated_engine, MOVE_AND_HOLD)
-    manager.check()
+    manager.run_request(manager.ask("Move a run"))
     [row] = manager.waiting()
     manager.approve(row.id)
     meanwhile(adjust, migrated_engine)
@@ -2661,7 +2594,7 @@ def test_the_store_lands_no_run_of_an_approve_or_undo_on_a_day_with_another_run(
 ) -> None:
     """The transaction checks again, after the manager's checks: it raises and writes nothing."""
     _, manager = _sql(migrated_engine, MOVE_AND_HOLD)
-    manager.check()
+    manager.run_request(manager.ask("Move a run"))
     [row] = manager.waiting()
     store, plans = SqlAdjustmentStore(migrated_engine), SqlPlanStore(migrated_engine)
 
@@ -2928,10 +2861,12 @@ def test_a_request_cancelled_while_it_waits_to_run_makes_no_call() -> None:
 
 
 def test_only_a_running_request_can_be_cancelled() -> None:
-    adjust = Adjust(VALID, VALID)
+    adjust = Adjust(VALID)
     row = _asked(adjust, SWAP)
-    adjust.manager.check()
-    trigger = next(r for r in adjust.store.list() if r.trigger is not TriggerKind.REQUEST)
+    missed = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", _seed_plan().sessions[1])
+    trigger_id = adjust.store.start(missed, 1, AT)
+    assert trigger_id is not None
+    trigger = adjust.store.rows[trigger_id]
 
     with pytest.raises(AdjustmentNotRunningError):
         adjust.manager.cancel(row.id)
@@ -2960,10 +2895,6 @@ def test_a_restart_fails_a_running_request_and_the_next_one_starts() -> None:
     assert row is not None
     assert (row.status, row.reason) == (AdjustmentStatus.FAILED, RESTARTED)
     assert adjust.manager.ask(SWAP) != adjustment_id
-
-
-def _linked_activities() -> list[Activity]:
-    return [s.activity for s in _partial_only().sessions if s.activity is not None]
 
 
 def _logged(engine: Engine, adjustment_id: int) -> Adjustment:
@@ -3003,9 +2934,9 @@ def test_a_roll_ends_a_waiting_request_proposal_and_approve_says_why(
 ) -> None:
     adjust, _ = _sql(migrated_engine, HOLD)
     adjust.proposer = FakeAdjustmentProposer(ClaudeUnavailableError("Busy."), HOLD)
-    manager = _sql_manager(migrated_engine, adjust, *_linked_activities())
-    # The partial long run's cause is taken first, so that no trigger calls after the roll.
-    manager.check()
+    manager = _sql_manager(migrated_engine, adjust)
+    # The first request finds Claude busy.
+    manager.run_request(manager.ask("Move a run"))
     asked = manager.ask(LESS)
     manager.run_request(asked)
     assert _logged(migrated_engine, asked).status is AdjustmentStatus.WAITING
@@ -3014,7 +2945,7 @@ def test_a_roll_ends_a_waiting_request_proposal_and_approve_says_why(
     _rolled(adjust, migrated_engine)
     rolled = _stored(migrated_engine)
 
-    manager.check()
+    manager.check_if_due()
 
     ended = _logged(migrated_engine, asked)
     assert (ended.status, ended.reason) == (AdjustmentStatus.FAILED, REPLACED)
@@ -3245,10 +3176,10 @@ def test_after_a_move_by_hand_off_the_template_claude_and_the_runner_still_adjus
     run days in both, so it adds nothing."""
     adjust = Adjust(VALID)
     adjust.manager.move(MONDAY_4, day(4, 0), day(4, 3))
-    adjust.manager.check()
+    adjust.ask()
     assert {r.trigger: r.status for r in adjust.store.list()} == {
         TriggerKind.HAND_MOVE: AdjustmentStatus.APPLIED,
-        TriggerKind.MISSED: AdjustmentStatus.APPLIED,
+        TriggerKind.REQUEST: AdjustmentStatus.APPLIED,
     }
     assert adjust.plans.plans[0].sessions[3].on == day(3, 4)
 
@@ -3359,7 +3290,11 @@ def test_the_api_lists_a_waiting_proposal_and_applies_its_approval_once() -> Non
             }
         ],
     }
-    assert (waiting["note"], waiting["follows_id"], waiting["reject_note"]) == (None, None, None)
+    assert (waiting["note"], waiting["follows_id"], waiting["reject_note"]) == (
+        "Move a run",
+        None,
+        None,
+    )
     assert waiting["expires_on"] == saturday
     assert approved.status_code == 200
     assert (approved.json()["status"], approved.json()["expires_on"]) == ("approved", None)
@@ -3618,10 +3553,12 @@ def test_the_api_refuses_a_blank_or_long_request_and_never_echoes_it() -> None:
 
 
 def test_the_api_cancels_a_running_request_and_claude_is_not_called() -> None:
-    adjust = Adjust(VALID, VALID)
+    adjust = Adjust(VALID)
     adjustment_id = adjust.manager.ask(SWAP)
-    adjust.manager.check()
-    trigger = next(r for r in adjust.store.list() if r.trigger is not TriggerKind.REQUEST)
+    missed = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", _seed_plan().sessions[1])
+    trigger_id = adjust.store.start(missed, 1, AT)
+    assert trigger_id is not None
+    trigger = adjust.store.rows[trigger_id]
 
     with _client(adjust) as client:
         cancelled = client.post(f"/api/adjustments/{adjustment_id}/cancel")
@@ -3639,7 +3576,7 @@ def test_the_api_cancels_a_running_request_and_claude_is_not_called() -> None:
     assert (not_a_request.status_code, not_a_request.json()) == (409, {"detail": NOT_A_REQUEST})
     # The queued run finds the request cancelled, and calls no one.
     adjust.manager.run_request(adjustment_id)
-    assert len(adjust.proposer.requests) == 1
+    assert adjust.proposer.requests == []
 
 
 def _partial_gone(adjust: Adjust) -> None:
@@ -3663,7 +3600,7 @@ def test_a_new_proposal_after_a_reject_fails_plainly(
     answer: AdjustmentProposal | Exception,
     reason: str,
 ) -> None:
-    adjust, row = _waiting(HOLD, answer)
+    adjust, row = _trigger_waiting(answer)
     follow_up = adjust.manager.reject(row.id, "Less").follow_up_id
     assert follow_up is not None
     meanwhile(adjust)
@@ -3673,7 +3610,7 @@ def test_a_new_proposal_after_a_reject_fails_plainly(
     new = adjust.store.get(follow_up)
     assert new is not None
     assert (new.status, new.reason) == (AdjustmentStatus.FAILED, reason)
-    assert len(adjust.proposer.requests) == (2 if reason == UNEXPECTED else 1)
+    assert len(adjust.proposer.requests) == (1 if reason == UNEXPECTED else 0)
 
 
 def test_a_run_after_today_that_cannot_move_can_still_change() -> None:
@@ -3693,315 +3630,44 @@ def test_a_run_after_today_that_cannot_move_can_still_change() -> None:
         local_now=datetime.combine(day(4, 5), time(20)),
     )
 
-    adjust.manager.check()
+    adjust.ask()
 
     [request] = adjust.proposer.requests
     assert [s.id for s in request.movable] == [99]
     assert adjust.row().status is not AdjustmentStatus.SKIPPED
 
 
-def test_two_triggers_adjust_in_order_and_the_second_sees_the_first_move() -> None:
-    seed = _seed_plan()
-    long_run = replace(seed.sessions[2], state=SessionState.MISSED)
-    plan = replace(seed, sessions=(*seed.sessions[:2], long_run, *seed.sessions[3:]))
-    week_4 = AdjustmentProposal((SessionMove(4, FRI),), "Week 4 too.")
-    adjust = Adjust(VALID, week_4, plans=FakePlanStore(FakePlanBuildStore(), plan))
-
-    adjust.manager.check()
-
-    first, second = adjust.proposer.requests
-    assert first.trigger is not None
-    assert second.trigger is not None
-    assert (first.trigger.session.on, second.trigger.session.on) == (day(1, 2), day(1, 5))
-    assert second.plan.sessions[3].on == day(3, 4)
-    assert [s.on for s in adjust.plans.plans[0].sessions[3::3]] == [day(3, 4), day(4, 4)]
-    assert [r.status for r in adjust.store.list()] == [AdjustmentStatus.APPLIED] * 2
-
-
-@pytest.mark.parametrize("taken_first", [True, False], ids=["taken", "started elsewhere"])
-def test_a_cause_that_another_run_took_makes_no_request(*, taken_first: bool) -> None:
-    adjust = Adjust(
-        VALID, store=lambda plans: FakeRacingAdjustmentStore(plans, taken_first=taken_first)
-    )
-
-    adjust.manager.check()
-
-    assert adjust.proposer.requests == []
-
-
-def test_an_outage_stops_the_check_and_the_other_causes_wait_for_the_next() -> None:
-    """Three missed causes on Monday of week 2: week 1's easy run, made a long run, its threshold
-    run and its long run."""
-    seed = _seed_plan()
-    easy, threshold, long_run, *rest = seed.sessions
-    long_runs = (replace(easy, run_type=RunType.LONG), replace(long_run, state=SessionState.MISSED))
-    plan = replace(seed, sessions=(long_runs[0], threshold, long_runs[1], *rest))
-    week_4 = AdjustmentProposal((SessionMove(4, FRI),), "Week 4 too.")
-    down = ClaudeUnavailableError("Claude is down.")
-    adjust = Adjust(
-        down,
-        VALID,
-        week_4,
-        plans=FakePlanStore(FakePlanBuildStore(), plan),
-        local_now=SEED_NOW - timedelta(days=2),
-    )
-
-    adjust.manager.check()
-    assert (len(adjust.proposer.requests), len(adjust.store.list())) == (1, 1)
-
-    adjust.manager.check()
-    assert len(adjust.proposer.requests) == 3
-    assert sorted(r.status for r in adjust.store.list()) == [
-        AdjustmentStatus.APPLIED,
-        AdjustmentStatus.APPLIED,
-        AdjustmentStatus.FAILED,
-    ]
-
-
-def test_a_linked_run_far_from_target_fires_and_only_a_hard_session_reads_its_reps() -> None:
-    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=(IN_ZONE_REP,))
-
-    adjust.manager.check()
-
-    [request] = adjust.proposer.requests
-    trigger = request.trigger
-    assert trigger is not None
-    assert (trigger.kind, trigger.key, trigger.session.on) == (
-        TriggerKind.PACE,
-        "activity:2",
-        day(1, 5),
-    )
-    assert trigger.check is not None
-    assert trigger.check.pace is not None
-    assert trigger.check.pace.fired
-    assert trigger.check.heart_rate == HeartRateCheck(150, 151, -1, 5, fired=False)
-    assert [s.run_type for s in adjust.reps.sessions] == [RunType.THRESHOLD]
-    assert adjust.row().status is AdjustmentStatus.APPLIED
-
-
-def test_a_linked_hard_session_older_than_the_last_7_days_is_not_read() -> None:
-    a_day_late = SEED_NOW + timedelta(days=1)
-    adjust = Adjust(plans=_linked_plan(EASY_FAST + 1), reps=(IN_ZONE_REP,), local_now=a_day_late)
-
-    adjust.manager.check()
-
-    assert adjust.reps.sessions == []
-
-
-def test_a_row_running_at_a_restart_fails_and_its_cause_never_calls_again() -> None:
+def test_a_row_running_at_a_restart_fails_and_never_calls_again() -> None:
     adjust = Adjust(VALID)
     trigger = Trigger(TriggerKind.MISSED, "missed:2026-12-09:threshold", _seed_plan().sessions[1])
     assert adjust.store.start(trigger, 1, AT) is not None
 
     adjust.manager.abandon_running()
-    adjust.manager.check()
+    adjust.manager.check_if_due()
 
     assert (adjust.row().status, adjust.row().reason) == (AdjustmentStatus.FAILED, RESTARTED)
     assert adjust.proposer.requests == []
 
 
-def test_a_pending_plan_or_a_running_build_waits_and_takes_no_cause() -> None:
-    adjust = Adjust(VALID)
-    pending = replace(_seed_plan(), id=2, state=PlanState.PENDING)
-    adjust.plans.plans.append(pending)
+def test_a_run_never_starts_an_adjustment() -> None:
+    """A missed threshold run, a linked long run far too fast and a hard session's reps: the job
+    checks at the start, after each sync and each morning, and never calls Claude."""
+    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), local_now=SEED_NOW)
+    adjust.plans.plans[0] = replace(
+        adjust.plans.plans[0],
+        sessions=(
+            replace(adjust.plans.plans[0].sessions[0], state=SessionState.MISSED),
+            *adjust.plans.plans[0].sessions[1:],
+        ),
+    )
 
-    adjust.manager.check()
-    adjust.plans.plans.remove(pending)
-    adjust.builds.start(HALF, AT)
-    adjust.manager.check()
-    assert (adjust.proposer.requests, adjust.store.list()) == ([], ())
-
-    adjust.builds.finish(1, BuildState.FAILED, AT)
-    adjust.manager.check()
-    assert adjust.row().status is AdjustmentStatus.APPLIED
-
-
-def test_the_job_checks_at_start_after_each_sync_and_from_six_each_morning() -> None:
-    """Each check reads the reps of the linked threshold run, while it is 7 days old at most."""
-    plans = _linked_plan(EASY_FAST + 1)
-    adjust = Adjust(plans=plans, reps=(), local_now=datetime.combine(day(2, 1), time(5)))
-
-    def check(hour: int, minute: int = 0) -> int:
-        adjust.local_now = datetime.combine(adjust.local_now.date(), time(hour, minute))
-        adjust.manager.check_if_due()
-        return len(adjust.reps.sessions)
-
-    assert check(5) == 1
-    assert check(5, 30) == 1
+    adjust.manager.check_if_due()
     adjust.syncs.last_success = SyncAttempt(AT, AT)
-    assert check(5, 31) == 2
-    assert check(5, 59) == 2
-    assert check(6) == 3
-    assert check(23) == 3
+    adjust.manager.check_if_due()
     adjust.local_now += timedelta(days=1)
-    assert check(5) == 3
-    assert check(6, 1) == 4
-    assert adjust.proposer.requests == []
-    # A start after 6:00 is that day's check.
-    adjust = Adjust(plans=plans, reps=(), local_now=datetime.combine(SEED_TODAY, time(7)))
-    assert (check(7), check(8)) == (1, 1)
+    adjust.manager.check_if_due()
 
-
-def _with_long_run(plans: FakePlanStore, **changes: object) -> FakePlanStore:
-    """The linked long run (activity 2) with other values of its session or its activity."""
-    plan = plans.plans[0]
-    easy, threshold, long_run, *rest = plan.sessions
-    assert long_run.activity is not None
-    activity = {k: v for k, v in changes.items() if k in {"average_hr", "distance_m"}}
-    session = {k: v for k, v in changes.items() if k not in activity}
-    long_run = replace(long_run, activity=replace(long_run.activity, **activity), **session)
-    plans.plans[0] = replace(plan, sessions=(easy, threshold, long_run, *rest))
-    return plans
-
-
-def _cleared(adjust: Adjust, *, zones: bool = False, hr_zones: bool = False) -> Adjust:
-    if zones:
-        adjust.results.results = []
-    if hr_zones:
-        adjust.hr_zones.zones = {}
-    return adjust
-
-
-ON_TARGET = EASY_FAST + 1
-
-
-def _on_target_beside_a_missed_threshold_run() -> Adjust:
-    easy, threshold, long_run, *rest = _seed_plan().sessions
-    done = _linked(long_run, 2, ON_TARGET, 150)
-    plan = replace(_seed_plan(), sessions=(easy, threshold, done, *rest))
-    return Adjust(plans=FakePlanStore(FakePlanBuildStore(), plan))
-
-
-@pytest.mark.parametrize(
-    ("setup", "garmin_id", "reasons"),
-    [
-        pytest.param(Adjust, 9, (NoCheck.STRENGTH, None, None), id="strength"),
-        pytest.param(Adjust, 8, (NoCheck.UNLINKED, None, None), id="unlinked run"),
-        pytest.param(
-            lambda: Adjust(plans=_recovery(_linked_plan(EASY_FAST - 16))),
-            2,
-            (NoCheck.RECOVERY, None, None),
-            id="recovery block",
-        ),
-        pytest.param(
-            _on_target_beside_a_missed_threshold_run,
-            2,
-            (None, None, None),
-            id="on target, beside another trigger",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=_with_long_run(_linked_plan(ON_TARGET), run_type=RunType.RACE)),
-            2,
-            (NoCheck.RACE, None, None),
-            id="race",
-        ),
-        pytest.param(
-            lambda: _cleared(Adjust(plans=_linked_plan(ON_TARGET)), zones=True),
-            2,
-            (NoCheck.NO_PACE_ZONES, None, None),
-            id="no pace zones",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=_linked_plan(ON_TARGET), reps=None),
-            1,
-            (None, NoCheck.NO_FILE, NoCheck.HARD_SESSION),
-            id="hard session, no stored file",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=_linked_plan(ON_TARGET), reps=()),
-            1,
-            (None, NoCheck.NO_REPS, NoCheck.HARD_SESSION),
-            id="hard session, no reps",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=_with_long_run(_linked_plan(ON_TARGET), distance_m=None)),
-            2,
-            (None, NoCheck.NO_PACE, None),
-            id="no distance",
-        ),
-        pytest.param(
-            lambda: _cleared(Adjust(plans=_linked_plan(ON_TARGET)), hr_zones=True),
-            2,
-            (None, None, NoCheck.NO_HR_ZONES),
-            id="no heart rate zones",
-        ),
-        pytest.param(
-            lambda: Adjust(plans=_with_long_run(_linked_plan(ON_TARGET), average_hr=None)),
-            2,
-            (None, None, NoCheck.NO_HEART_RATE),
-            id="no heart rate",
-        ),
-    ],
-)
-def test_the_review_check_says_why_code_did_not_check_a_trigger(
-    setup: Callable[[], Adjust], garmin_id: int, reasons: tuple[NoCheck | None, ...]
-) -> None:
-    found = setup().manager.activity_check(garmin_id)
-
-    assert (found.not_checked, found.pace_not_checked, found.heart_rate_not_checked) == reasons
-    assert found.fired is None
-
-
-def test_the_review_check_says_what_fired_and_points_to_its_adjustment() -> None:
-    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=(IN_ZONE_REP,))
-
-    threshold, fast = adjust.manager.activity_check(1), adjust.manager.activity_check(2)
-    adjust.local_now += timedelta(days=8)
-    old = adjust.manager.activity_check(2)
-    adjust.local_now = SEED_NOW
-    calls_before = (list(adjust.proposer.requests), adjust.store.list())
-    adjust.manager.check()
-    handled = adjust.manager.activity_check(2)
-
-    assert threshold.check is not None
-    assert threshold.check.pace is not None
-    assert (threshold.check.pace.basis, threshold.check.pace.fired) == ("reps", False)
-    assert threshold.fired is None
-    assert fast.check is not None
-    assert fast.check.heart_rate == HeartRateCheck(150, 151, -1, 5, fired=False)
-    assert (fast.fired, fast.adjustment) == (TriggerKind.PACE, None)
-    # Older than the last 7 days: over its limit, but the job fires no trigger.
-    assert (old.check, old.fired) == (fast.check, None)
-    assert calls_before == ([], ())
-    assert handled.adjustment == adjust.row()
-    assert adjust.row().status is AdjustmentStatus.APPLIED
-    with pytest.raises(ActivityNotFoundError):
-        adjust.manager.activity_check(99)
-
-
-def test_the_api_sends_the_check_of_an_activity() -> None:
-    adjust = Adjust(VALID, plans=_linked_plan(EASY_FAST - 16), reps=())
-    adjust.manager.check()
-    app = build_app()
-    app.dependency_overrides[adjustment_manager] = lambda: adjust.manager
-
-    with TestClient(app) as client:
-        long_run = client.get("/api/adjustments/activities/2").json()
-        threshold = client.get("/api/adjustments/activities/1").json()
-        missing = client.get("/api/adjustments/activities/99")
-
-    assert long_run["pace"]["basis"] == "average"
-    assert long_run["pace"]["fired"] is True
-    assert {k: v for k, v in long_run.items() if k != "pace"} == {
-        "not_checked": None,
-        "partial": False,
-        "pace_not_checked": None,
-        "heart_rate": {
-            "average_bpm": 150,
-            "ceiling_bpm": 151,
-            "over_bpm": -1,
-            "limit_bpm": 5,
-            "fired": False,
-        },
-        "heart_rate_not_checked": None,
-        "over_limit": ["pace"],
-        "fired": "pace",
-        "adjustment": {"id": 1, "status": "applied", "kind": "minor"},
-        "job_on": False,
-    }
-    assert (threshold["pace"], threshold["pace_not_checked"]) == (None, "no_reps")
-    assert threshold["heart_rate_not_checked"] == "hard_session"
-    assert missing.status_code == 404
+    assert (adjust.proposer.requests, adjust.store.list()) == ([], ())
 
 
 OFF_FRIDAY = Disruption(day(3, 4), day(3, 4), DisruptionMode.OFF, 1, "Travel")
@@ -4044,11 +3710,11 @@ def test_a_trigger_cannot_move_a_session_into_a_disruption(
     plans: Callable[[], FakePlanStore] | None,
 ) -> None:
     free = Adjust(*[answer] * 3, plans=None if plans is None else plans())
-    free.manager.check()
+    free.ask()
     adjust = Adjust(*[answer] * 3, plans=None if plans is None else plans())
     adjust = _with_range(adjust, replace(OFF_FRIDAY, mode=mode))
 
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, NO_VALID, 3)
@@ -4060,7 +3726,7 @@ def test_a_session_in_a_disruption_is_never_movable() -> None:
     wednesday = replace(OFF_FRIDAY, starts_on=day(3, 2), ends_on=day(3, 2))
     adjust = _with_range(Adjust(VALID), wednesday)
 
-    adjust.manager.check()
+    adjust.ask()
 
     [request] = adjust.proposer.requests
     threshold = adjust.before[0].sessions[4]
@@ -4224,7 +3890,7 @@ def test_a_disruption_saved_while_claude_answers_fails_the_adjustment() -> None:
 
     adjust = Adjust(saved_meanwhile)
 
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
@@ -4250,10 +3916,10 @@ def _niggle_details(row: Adjustment) -> set[str]:
 
 def test_a_trigger_cannot_put_a_hard_session_on_a_day_that_an_open_niggle_rules() -> None:
     free = Adjust(*[THRESHOLD_TO_FRIDAY] * 3)
-    free.manager.check()
+    free.ask()
     adjust = _niggled(Adjust(*[THRESHOLD_TO_FRIDAY] * 3))
 
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, NO_VALID, 3)
@@ -4326,7 +3992,7 @@ def test_a_niggle_saved_while_claude_answers_fails_the_adjustment() -> None:
 
     adjust = Adjust(saved_meanwhile)
 
-    adjust.manager.check()
+    adjust.ask()
 
     row = adjust.row()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
@@ -4554,16 +4220,16 @@ def _no_planned_sick_day(adjust: Adjust, starts_on: date) -> None:
     assert {s.state for s in sick_days} == {SessionState.SKIPPED}
 
 
-def test_while_sick_a_trigger_moves_no_session_of_a_sick_day_and_later_days_stay_movable() -> None:
+def test_while_sick_a_request_moves_no_session_of_a_sick_day_and_later_days_stay_movable() -> None:
     adjust = Adjust(VALID)
     # Sick since Saturday of week 1, open on Wednesday of week 2: its long run is skipped.
     _sick_from(adjust, day(1, 5))
 
-    adjust.manager.check()
+    adjust.ask()
 
     [row] = [r for r in adjust.store.list() if _not_sick(r)]
     [request] = adjust.proposer.requests
-    assert (row.trigger, row.status) == (TriggerKind.MISSED, AdjustmentStatus.APPLIED)
+    assert (row.trigger, row.status) == (TriggerKind.REQUEST, AdjustmentStatus.APPLIED)
     assert not [s for s in request.movable if s.on <= SEED_TODAY]
     # Read up to today only, the open entry leaves the later days movable.
     [plan] = adjust.plans.plans
@@ -5027,7 +4693,7 @@ def test_a_suggestion_not_accepted_before_its_day_ends_with_its_own_sentence() -
     other, refused = _suggested()
     suggest.local_now = other.local_now = datetime.combine(INTERVAL_DAY, time(7))
 
-    suggest.manager.check()
+    suggest.ask()
     with pytest.raises(ProposalNotAppliedError, match=SUGGESTION_EXPIRED):
         other.manager.approve(refused)
 

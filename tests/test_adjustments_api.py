@@ -184,12 +184,6 @@ def test_the_log_names_the_trigger_the_reason_and_the_sessions_changed(
     # The calls of the last 7 days, the build's included: the number that Settings shows.
     assert body["calls_7_days"] == 5
     assert body["limits"] == {
-        "late_upload_hour": 6,
-        "lookback_days": 7,
-        "partial_share": 0.8,
-        "easy_fast_limit_s_per_km": 15,
-        "rep_limit_s_per_km": 10,
-        "hr_limit_bpm": 5,
         "disruption_proposal_min_days": 4,
         "disruption_nearby_weeks": 1,
         "suggestion_days": 3,
@@ -208,9 +202,7 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
     with TestClient(build_app()) as client:
         with migrated_engine.begin() as connection:
             connection.execute(text("DROP TABLE adjustment"))
-            connection.execute(text("DROP TABLE activity"))
         response = client.get("/api/adjustments")
-        check = client.get("/api/adjustments/activities/1")
         waiting = client.get("/api/adjustments/waiting")
         approve = client.post("/api/adjustments/1/approve")
         reject = client.post("/api/adjustments/1/reject", json={})
@@ -219,15 +211,13 @@ def test_a_log_that_cannot_be_read_is_unavailable(migrated_engine: Engine) -> No
         cancel = client.post("/api/adjustments/1/cancel")
 
     unavailable = {"detail": "Database unavailable"}
-    for answer in (response, check, waiting, approve, reject, undo, one, cancel):
+    for answer in (response, waiting, approve, reject, undo, one, cancel):
         assert (answer.status_code, answer.json()) == (503, unavailable)
 
 
 @pytest.mark.usefixtures("migrated_engine")
 @pytest.mark.parametrize("job", ["0", "1"], ids=["off", "on"])
-def test_the_log_says_whether_the_job_checks_the_triggers(
-    monkeypatch: pytest.MonkeyPatch, job: str
-) -> None:
+def test_the_log_says_whether_the_job_runs(monkeypatch: pytest.MonkeyPatch, job: str) -> None:
     """No plan, so the job has nothing to check."""
     monkeypatch.setenv("RUN_ADJUST_JOB", job)
     with TestClient(build_app()) as client:
