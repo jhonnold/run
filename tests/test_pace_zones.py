@@ -135,6 +135,19 @@ def test_a_faster_result_gives_faster_zones() -> None:
         assert new.fast_s_per_km < old.fast_s_per_km
 
 
+def test_a_trend_step_moves_the_zones_and_the_prediction_from_the_result() -> None:
+    value = vdot(TEN_K.distance_m, TEN_K.duration_s)
+    stepped = pace_zones(TEN_K, value + 1)
+
+    assert pace_zones(TEN_K, value) == pace_zones(TEN_K)
+    assert stepped.result == TEN_K
+    assert stepped.vdot == value + 1
+    for old, new in zip(pace_zones(TEN_K).zones, stepped.zones, strict=True):
+        assert new.fast_s_per_km < old.fast_s_per_km
+    assert predict(TEN_K, _baseline(16_000), HALF, value) == predict(TEN_K, _baseline(16_000), HALF)
+    assert predict(TEN_K, _baseline(16_000), HALF, value + 1).time_s < 5872
+
+
 def test_latest_picks_the_latest_date_and_a_tie_goes_to_the_last_logged() -> None:
     same_day = Result(5000, 1180, FIVE_K.run_on, "Parkrun")
 

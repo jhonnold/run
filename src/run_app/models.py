@@ -1785,3 +1785,62 @@ class NigglePreview:
     changes: tuple[AdjustedSession, ...]
     kept: tuple[PlanSession, ...]
     empty: bool
+
+
+class TrendKind(StrEnum):
+    """The kinds of run that the fitness trend reads, by the pace zone that they run in."""
+
+    EASY = "easy"
+    THRESHOLD = "threshold"
+
+
+@dataclass(frozen=True)
+class TrendRun:
+    """One run that counts in the fitness trend. `value` is the speed in meters per minute per
+    beat for an easy run, and the speed in meters per minute for a threshold session."""
+
+    on: date
+    kind: TrendKind
+    value: float
+
+
+@dataclass(frozen=True)
+class Rep:
+    """One rep of a threshold session, as its activity file gives it."""
+
+    distance_m: float
+    timer_s: float
+    average_hr: int | None
+
+
+@dataclass(frozen=True)
+class TrendWeek:
+    """The median VDOT of the runs of one week of the trend, None with no run."""
+
+    monday: date
+    vdot: float | None
+    runs: int
+
+
+@dataclass(frozen=True)
+class FitnessTrend:
+    """The fitness trend at a weekly review.
+
+    `vdot` is the trend, None with too few runs. `step` is the change that the review proposes
+    to `current_vdot`, 0 with none. `easy_faster_s_per_km` and `threshold_faster_s_per_km` say
+    how much faster, or slower when below 0, the middle of the zone runs at the median of the
+    runs of each kind than at the result, None with no run of that kind.
+    """
+
+    current_vdot: float
+    vdot: float | None
+    step: float
+    runs: int
+    weeks: tuple[TrendWeek, ...]
+    easy_faster_s_per_km: float | None = None
+    threshold_faster_s_per_km: float | None = None
+
+    @property
+    def run_weeks(self) -> int:
+        """The weeks of the trend that hold a run."""
+        return sum(week.runs > 0 for week in self.weeks)
