@@ -252,7 +252,7 @@ _Avoid:_ workout alone, for a session.
 
 ## Trigger
 
-A condition in code that starts an adjustment. Code checks the triggers before it calls Claude. A trigger fires once for its cause: a missed session, or an activity. A request from you is a trigger too: each request starts one adjustment.
+A condition in code that starts an adjustment: a disruption, the weekly review, a change to the event or the goal, or a request from you. Code checks the triggers before it calls Claude. A trigger fires once for its cause: each request starts one adjustment. A run never fires a trigger by itself.
 
 ## Weekly review
 

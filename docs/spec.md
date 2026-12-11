@@ -164,20 +164,17 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Code matches the laps of an activity linked to a hard session with steps to those steps, in order. A step may take several laps, and a lap is never split. Code picks the matching whose laps best fit the distance and the pace zone of each step. The laps of a workout on the watch keep the steps that the watch gives them.
 - When the laps clearly do not fit the steps, code does not match them, and the review says so. They do not fit when, in the best matching, a step has no lap, misses its distance by more than 50%, or runs more than 20 s/km outside its pace zone.
 - You can change the laps of the steps by hand, or reset them to the automatic matching. A lap can move to the step before or after it, so the steps stay in order. Your matching takes priority over the automatic one. It is dropped when the activity links to another session or the steps of the session change.
-- For now, the triggers score only the reps of a workout on the watch, not the laps matched to steps.
 - You can link an activity by hand to another session of its type in the same week of the active plan, or remove its link. A manual link takes priority over an automatic link: later syncs and plan rebuilds keep it. An activity whose link you removed stays unplanned until you link it by hand. The session that it leaves can link to another activity of its day. Before you confirm, the app shows what the change does to each session and activity.
 - The Activities page can show only unplanned activities, or only partial and missed sessions. A missed session shows as a row with no activity, and it does not count toward load.
 
 ### Adjustments
 
 - Code checks the triggers. Claude runs only after a trigger. The triggers are:
-  - a missed or partial hard session or long run. A missed session counts from 06:00 on the morning after its day, so a late upload can still complete it.
-  - a pace or heart rate that is far from the target: an easy run or long run more than 15 s/km faster than the easy zone, or more than 5 bpm over the top of heart rate zone 3; the reps of a hard session together more than 10 s/km off their zone
   - a new or changed disruption (its dates or mode). A sick entry and a niggle entry change the plan by rule, with no Claude call.
   - the weekly review, each Sunday at 20:00
   - a request from you
   - a change to the event or the goal
-- Code checks the triggers after each sync and each morning at 06:00. Each cause, a missed session or an activity, starts one adjustment at most, with 3 tries at most. Only sessions of the last 7 days count.
+- A run does not start an adjustment by itself: a missed or partial session, or a pace or heart rate far from the target, changes no plan. One run is too sudden a cause; a change after a trend may come later.
 - A minor adjustment moves sessions to other days of their own week. It keeps each session's type and distance, and it applies at once. Pace targets follow the pace zones, which code updates from the most recent result with no adjustment. When you approve a pending rebuild, the weeks that have started come from the active plan as it is then, so a move in the current week stays, and the rebuild replaces a move in a later week.
 - You can move a session by hand to another day of its own week, from today on: drag it on the desktop Plan page, or use its Move action on the phone. Only a planned session can move. A tune-up race, a session before today, a session that a waiting proposal holds, a session on a day in a disruption and the sessions of a recovery block cannot. A move into a disruption follows its rules: no lift or hard session into a reduced range, and no session into an off range. Your move may put the session on a day that the weekly template does not use. Every guardrail still checks the result, and a move may not break a guardrail in a week where the plan kept it before. A valid move applies at once, with no approval and no Claude call. The log shows it as a minor adjustment with the trigger "Your change", a trigger in the log only, and you can undo it. A move that breaks a guardrail does not apply, and the page names the guardrail. When the weekly review copies a week of a maintenance plan, the copies of the sessions that you moved go back to the days of the weekly template.
 - Claude may also shorten a run session after today, or make a hard session an easy run. It never makes a session longer or harder, and it does not remove or add sessions. Code sets the pace zone. The volume and long run of that week's skeleton follow the sessions. When Claude makes no change, the log points to Change plan, which changes the shape of the plan, for example longer long runs.
@@ -196,7 +193,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - The weekly review runs one time for each week, also after a restart. When the app was down on Sunday evening, it runs at the next start, one time, for the latest week. It scores the week: the sessions completed, and the run distance done against the distance planned. A review that fails leaves the plan as it was, and the log shows it. It is not tried again: the next review adds every week that has not entered. A recovery block has no weekly review.
 - The Adjustments page shows the time of the next weekly review.
 - Every proposal passes the guardrails. An adjustment may not break a rule in a week where the plan kept that rule before. With no valid proposal after 3 tries, the plan stays as it was and the log shows the failure.
-- The trigger values live in one module in code. The Adjustments page shows them, and the review of a run says whether a trigger fired and why.
+- The trigger values live in one module in code, and the Adjustments page shows them.
 
 ### Disruptions and health
 
@@ -246,12 +243,11 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 
 ## Testing decisions
 
-Tests use four seams. Each test uses recorded or fixed data and makes no network call.
+Tests use three seams. Each test uses recorded or fixed data and makes no network call.
 
 1. The guardrail validator. Input: a plan or a proposal. Output: accept, or a list of failures.
 2. The link function. Input: sessions and activities. Output: links and session states.
-3. The trigger function. Input: plan state and new data. Output: the triggers that fire.
-4. The Garmin, Hevy and Claude adapters. Each has a fake that replays recorded responses. The Hevy adapter tests use bodies made from Hevy's OpenAPI document until real responses are recorded.
+3. The Garmin, Hevy and Claude adapters. Each has a fake that replays recorded responses. The Hevy adapter tests use bodies made from Hevy's OpenAPI document until real responses are recorded.
 
 Tests for the plan flow use the fake Claude adapter with fixed proposals, valid and invalid.
 
