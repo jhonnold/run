@@ -14,6 +14,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
+import type { FitnessTrend, NextWeek, NextWeekClient } from "./nextWeekApi";
 import {
   ActivitiesError,
   AdjustmentsError,
@@ -923,6 +924,24 @@ interface Clients {
   healthSignals?: HealthSignalsClient;
   sick?: SickClient;
   niggles?: NigglesClient;
+  nextWeek?: NextWeekClient;
+}
+
+/** A next week client that shows `nextWeek` and records the decisions. */
+function nextWeekWith(nextWeek: NextWeek | null): NextWeekClient & {
+  decided: string[];
+} {
+  const decided: string[] = [];
+  const decide = (status: "approved" | "declined") => (id: number) => {
+    decided.push(`${status} ${String(id)}`);
+    return Promise.resolve(nextWeek && { ...nextWeek, status });
+  };
+  return {
+    get: () => Promise.resolve(nextWeek),
+    approve: decide("approved"),
+    decline: decide("declined"),
+    decided,
+  };
 }
 
 /** A link client whose calls answer from the given functions, and fail by default. */
@@ -1255,6 +1274,7 @@ function renderAt(
     healthSignals = () => new Promise<HealthSignals>(() => undefined),
     sick = sickWith(),
     niggles = nigglesWith(),
+    nextWeek = nextWeekWith(null),
   }: Clients = {},
 ): void {
   render(
@@ -1283,6 +1303,7 @@ function renderAt(
         healthSignals={healthSignals}
         sick={sick}
         niggles={niggles}
+        nextWeek={nextWeek}
       />
     </MemoryRouter>,
   );
@@ -13706,6 +13727,117 @@ describe("Niggles on the Disruptions page", () => {
     );
     expect(
       await screen.findByRole("dialog", { name: "Log a niggle" }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("Next week proposal", () => {
+  const TREND: FitnessTrend = {
+    currentVdot: 47.2,
+    vdot: 48.4,
+    step: 0.6,
+    runs: 14,
+    runWeeks: 5,
+    weeks: [
+      { monday: "2026-11-30", vdot: 48.2, runs: 3 },
+      { monday: "2026-12-07", vdot: 48.4, runs: 3 },
+    ],
+    easyFasterSPerKm: 4.4,
+    thresholdFasterSPerKm: -2.5,
+  };
+
+  const PROPOSAL: NextWeek = {
+    id: 12,
+    status: "waiting",
+    startsOn: "2026-12-14",
+    reason: "Week 7 as planned, with paces from the fitness trend.",
+    sessions: 6,
+    weeks: [7, 8],
+    vdot: 47.2,
+    nextVdot: 47.8,
+    trend: TREND,
+    zones: [
+      {
+        name: "easy",
+        slowSPerKm: 354,
+        fastSPerKm: 335,
+        nextSlowSPerKm: 350,
+        nextFastSPerKm: 331,
+      },
+    ],
+    predictions: [{ distanceM: 21_097.5, timeS: 5775, nextTimeS: 5709 }],
+    lastWeek: { plannedM: 51_500, doneM: 50_200, sessions: 5, completed: 5 },
+    week: [
+      {
+        on: "2026-12-15",
+        kind: "run",
+        runType: "threshold",
+        distanceM: 12_875,
+        paceZone: "threshold",
+        description: "",
+      },
+      {
+        on: "2026-12-16",
+        kind: "lift",
+        runType: null,
+        distanceM: null,
+        paceZone: null,
+        description: "",
+      },
+    ],
+  };
+
+  it("shows the week and approves it", async () => {
+    const nextWeek = nextWeekWith(PROPOSAL);
+    renderAt("/plan/next-week", { nextWeek });
+
+    const waiting = await screen.findByRole("status", {
+      name: "Waiting for approval",
+    });
+    expect(waiting).toHaveTextContent("first session (Tue Dec 15)");
+    expect(screen.getByLabelText("Last week")).toHaveTextContent(
+      "Last week31.2 miof 32.0 mi plannedSessions5 / 5completed",
+    );
+    const sessions = screen.getByRole("region", { name: "Sessions" });
+    expect(sessions).toHaveTextContent("Week 7 · Dec 14–20");
+    expect(sessions).toHaveTextContent("Threshold run · 8.0 mi · Threshold");
+    expect(sessions).toHaveTextContent("Lifting");
+    expect(sessions).toHaveTextContent("Approving also applies week 8");
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve next week" }));
+
+    expect(
+      await screen.findByText("Approved. Next week is in your plan.", {
+        exact: false,
+      }),
+    ).toHaveRole("status");
+    expect(nextWeek.decided).toEqual(["approved 12"]);
+    expect(
+      screen.queryByRole("button", { name: "Keep current plan" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the current plan", async () => {
+    const nextWeek = nextWeekWith(PROPOSAL);
+    renderAt("/plan/next-week", { nextWeek });
+
+    await screen.findByRole("status", { name: "Waiting for approval" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep current plan" }));
+
+    expect(
+      await screen.findByText("Kept the current plan.", { exact: false }),
+    ).toHaveRole("status");
+    expect(nextWeek.decided).toEqual(["declined 12"]);
+  });
+
+  it("says when no proposal waits", async () => {
+    renderAt("/plan/next-week");
+
+    expect(
+      await screen.findByText(
+        "No next week proposal waits. The weekly review makes one each Sunday.",
+      ),
     ).toBeInTheDocument();
   });
 });

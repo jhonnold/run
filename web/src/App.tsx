@@ -49,6 +49,8 @@ import { healthSignalsClient } from "./healthSignalsApi";
 import type { HealthSignalsClient } from "./healthSignalsApi";
 import { HevyProvider } from "./hevy";
 import { hevyClient } from "./hevyApi";
+import { nextWeekClient } from "./nextWeekApi";
+import type { NextWeekClient } from "./nextWeekApi";
 import type { HevyClient } from "./hevyApi";
 import { MapView } from "./map/MapView";
 import type { MapViewComponent } from "./map/MapView";
@@ -56,6 +58,7 @@ import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { Adjustments } from "./pages/Adjustments";
 import { Disruptions } from "./pages/Disruptions";
+import { NEXT_WEEK_PATH, NextWeekPage } from "./pages/NextWeek";
 import { Health } from "./pages/Health";
 import { SickDialog } from "./pages/EntryDialog";
 import { LiftPage } from "./pages/LiftPage";
@@ -102,6 +105,7 @@ interface AppProps {
   disruptions?: DisruptionsClient;
   sick?: SickClient;
   niggles?: NigglesClient;
+  nextWeek?: NextWeekClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -141,6 +145,7 @@ export function App({
   disruptions = disruptionsClient,
   sick = sickClient,
   niggles = nigglesClient,
+  nextWeek = nextWeekClient,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -223,6 +228,10 @@ export function App({
                     predictions={predictions}
                   />
                 }
+              />
+              <Route
+                path={NEXT_WEEK_PATH}
+                element={<NextWeekPage client={nextWeek} />}
               />
               <Route
                 path="/settings"
