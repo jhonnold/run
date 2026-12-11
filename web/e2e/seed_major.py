@@ -1,14 +1,12 @@
 """Seed the major spec after `seed.py`: a maintenance plan that started last Monday, with a long
-run yesterday that a shorter activity links to. The startup link marks it partial, and the startup
-trigger check gives a major proposal with the fake proposer, which waits for approval.
+run yesterday that a shorter activity links to, so that it is partial. A partial run starts no
+adjustment: the spec asks for less load, and the fake proposer cuts the first long run after
+today, which waits for approval.
 
-Yesterday is free of `seed.py` runs on every weekday: this week holds only today's runs, and on a
-Monday yesterday is last Sunday, which holds none. The partial long run fires at any time of day,
-since its activity is linked, and yesterday is inside the 7-day lookback. No other session lies
-before today, so no other trigger fires. Weeks 3 and 4 (next week and the week after) hold an
-easy run on Monday, a threshold run on Wednesday and a long run on Saturday, and nothing else is
-planned. So the first long run after today is always week 3's Saturday, 6 to 12 days ahead: the
-fake cuts it from 16 to 14.4 km, and the proposal never expires during the tests.
+Weeks 3 and 4 (next week and the week after) hold an easy run on Monday, a threshold run on
+Wednesday and a long run on Saturday, and nothing else is planned. So the first long run after
+today is always week 3's Saturday, 6 to 12 days ahead: the fake cuts it from 16 to 14.4 km, and
+the proposal never expires during the tests.
 """
 
 from datetime import UTC, date, datetime, timedelta

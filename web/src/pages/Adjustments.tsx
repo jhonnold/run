@@ -349,36 +349,13 @@ function Row({ adjustment, onUndo, onChangePlan }: RowProps): ReactElement {
   );
 }
 
-/** The limits of the triggers, from the backend, in the runner's unit. */
+/** The limits of the triggers, from the backend. */
 function TriggerLimitsCard({
   limits,
 }: {
   limits: TriggerLimits;
 }): ReactElement {
-  const { distance } = useSettings().units;
-  const hour = String(limits.lateUploadHour).padStart(2, "0");
   const rows: [string, string][] = [
-    [
-      "Missed hard session or long run",
-      `counts from ${hour}:00 the morning after its day`,
-    ],
-    [
-      "Partial hard session or long run",
-      `under ${String(Math.round(limits.partialShare * 100))}% of the planned distance`,
-    ],
-    [
-      "Easy run or long run pace",
-      `more than ${seconds(limits.easyFastLimitSPerKm, distance)} faster than the easy zone`,
-    ],
-    [
-      "Reps of a hard session",
-      `together more than ${seconds(limits.repLimitSPerKm, distance)} off their zone, either way`,
-    ],
-    [
-      "Heart rate on an easy run or long run",
-      `more than ${String(limits.hrLimitBpm)} bpm over the top of zone 3`,
-    ],
-    ["Sessions that count", `the last ${String(limits.lookbackDays)} days`],
     [
       `Disruption of ${String(limits.disruptionProposalMinDays)} days or more`,
       `Claude proposes the weeks near it (${String(limits.disruptionNearbyWeeks)} week${limits.disruptionNearbyWeeks === 1 ? "" : "s"} each side)`,
@@ -484,7 +461,7 @@ export function Adjustments({
     };
   }, [running]);
 
-  // Read the log again after each sync, which checks the triggers, and each decision.
+  // Read the log again after each sync and each decision.
   useEffect(() => {
     let active = true;
     client().then(
@@ -696,8 +673,8 @@ export function Adjustments({
             {all.length > 0
               ? "No adjustments match the filters."
               : state.log.jobOn
-                ? "No adjustments yet: no trigger has fired. Code checks the triggers after each sync and each morning."
-                : "No adjustments yet. Trigger checks are off."}
+                ? "No adjustments yet."
+                : "No adjustments yet. Health suggestion checks are off."}
           </p>
         )}
       </section>

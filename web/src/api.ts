@@ -1877,12 +1877,6 @@ export interface Adjustment {
 
 /** The limits of the triggers. A pace limit is in s/km. */
 export interface TriggerLimits {
-  lateUploadHour: number;
-  lookbackDays: number;
-  partialShare: number;
-  easyFastLimitSPerKm: number;
-  repLimitSPerKm: number;
-  hrLimitBpm: number;
   /** Claude proposes the weeks near a disruption of this many days or more, */
   disruptionProposalMinDays: number;
   /** this many weeks each side of it. */
@@ -1894,7 +1888,7 @@ export interface TriggerLimits {
 }
 
 /** The last 100 adjustments, newest first, the calls to Claude in the last 7 days, the limits,
- * and whether the job checks the triggers. */
+ * and whether the job checks for health suggestions. */
 export interface AdjustmentLog {
   adjustments: Adjustment[];
   calls7Days: number;
@@ -2101,18 +2095,6 @@ function parseTriggerLimits(item: unknown): TriggerLimits {
   if (
     typeof item === "object" &&
     item !== null &&
-    "late_upload_hour" in item &&
-    typeof item.late_upload_hour === "number" &&
-    "lookback_days" in item &&
-    typeof item.lookback_days === "number" &&
-    "partial_share" in item &&
-    typeof item.partial_share === "number" &&
-    "easy_fast_limit_s_per_km" in item &&
-    typeof item.easy_fast_limit_s_per_km === "number" &&
-    "rep_limit_s_per_km" in item &&
-    typeof item.rep_limit_s_per_km === "number" &&
-    "hr_limit_bpm" in item &&
-    typeof item.hr_limit_bpm === "number" &&
     "disruption_proposal_min_days" in item &&
     typeof item.disruption_proposal_min_days === "number" &&
     "disruption_nearby_weeks" in item &&
@@ -2123,12 +2105,6 @@ function parseTriggerLimits(item: unknown): TriggerLimits {
     typeof item.suggestion_shorter_share === "number"
   ) {
     return {
-      lateUploadHour: item.late_upload_hour,
-      lookbackDays: item.lookback_days,
-      partialShare: item.partial_share,
-      easyFastLimitSPerKm: item.easy_fast_limit_s_per_km,
-      repLimitSPerKm: item.rep_limit_s_per_km,
-      hrLimitBpm: item.hr_limit_bpm,
       disruptionProposalMinDays: item.disruption_proposal_min_days,
       disruptionNearbyWeeks: item.disruption_nearby_weeks,
       suggestionDays: item.suggestion_days,
@@ -2368,51 +2344,14 @@ export async function fetchWeeklyReview(): Promise<WeeklyReview> {
   );
 }
 
-const NO_CHECKS = [
-  "strength",
-  "unlinked",
-  "race",
-  "recovery",
-  "no_pace_zones",
-  "no_file",
-  "no_reps",
-  "no_pace",
-  "hard_session",
-  "no_hr_zones",
-  "no_heart_rate",
-] as const;
-/** Why code did not check an activity for a trigger, or did not measure its pace or heart rate. */
-export type NoCheck = (typeof NO_CHECKS)[number];
-
-/** The trigger check of one activity; `fired` counts only the last 7 days. */
-export interface AdjustmentCheck {
-  notChecked: NoCheck | null;
-  pace: PaceFacts | null;
-  paceNotChecked: NoCheck | null;
-  heartRate: HeartRateFacts | null;
-  heartRateNotChecked: NoCheck | null;
-  overLimit: TriggerKind[];
-  fired: TriggerKind | null;
-  adjustment: {
-    id: number;
-    status: AdjustmentStatus;
-    kind: AdjustmentKind | null;
-  } | null;
-  /** Whether the job checks the triggers. */
-  jobOn: boolean;
+/** A reference to an adjustment: its id, status and kind. */
+export interface AdjustmentRef {
+  id: number;
+  status: AdjustmentStatus;
+  kind: AdjustmentKind | null;
 }
 
-export type AdjustmentCheckClient = (
-  garminId: number,
-) => Promise<AdjustmentCheck>;
-
-function parseNoCheck(item: unknown): NoCheck | null {
-  if (item === null) return null;
-  if (isOneOf(NO_CHECKS, item)) return item;
-  throw new AdjustmentsError(INVALID);
-}
-
-function parseAdjustmentRef(item: unknown): AdjustmentCheck["adjustment"] {
+function parseAdjustmentRef(item: unknown): AdjustmentRef | null {
   if (item === null) return null;
   if (
     typeof item === "object" &&
@@ -2426,51 +2365,6 @@ function parseAdjustmentRef(item: unknown): AdjustmentCheck["adjustment"] {
     return { id: item.id, status: item.status, kind: item.kind };
   }
   throw new AdjustmentsError(INVALID);
-}
-
-/** The trigger check of an activity. A bad body throws `AdjustmentsError`. */
-export function parseAdjustmentCheck(body: unknown): AdjustmentCheck {
-  if (
-    typeof body === "object" &&
-    body !== null &&
-    "not_checked" in body &&
-    "pace" in body &&
-    "pace_not_checked" in body &&
-    "heart_rate" in body &&
-    "heart_rate_not_checked" in body &&
-    "over_limit" in body &&
-    Array.isArray(body.over_limit) &&
-    body.over_limit.every((kind) => isOneOf(TRIGGER_KINDS, kind)) &&
-    "fired" in body &&
-    (body.fired === null || isOneOf(TRIGGER_KINDS, body.fired)) &&
-    "adjustment" in body &&
-    "job_on" in body &&
-    typeof body.job_on === "boolean"
-  ) {
-    return {
-      notChecked: parseNoCheck(body.not_checked),
-      pace: parsePaceFacts(body.pace),
-      paceNotChecked: parseNoCheck(body.pace_not_checked),
-      heartRate: parseHeartRateFacts(body.heart_rate),
-      heartRateNotChecked: parseNoCheck(body.heart_rate_not_checked),
-      overLimit: body.over_limit,
-      fired: body.fired,
-      adjustment: parseAdjustmentRef(body.adjustment),
-      jobOn: body.job_on,
-    };
-  }
-  throw new AdjustmentsError(INVALID);
-}
-
-export async function fetchAdjustmentCheck(
-  garminId: number,
-): Promise<AdjustmentCheck> {
-  return parseAdjustmentCheck(
-    await requestJson(
-      `/api/adjustments/activities/${String(garminId)}`,
-      AdjustmentsError,
-    ),
-  );
 }
 
 /** A race with a distance, a date and a goal time. */
@@ -3861,7 +3755,7 @@ export interface Disruption extends DisruptionSummary {
   state: DisruptionState;
   shortened: number;
   skipped: number;
-  proposal: AdjustmentCheck["adjustment"];
+  proposal: AdjustmentRef | null;
 }
 
 /** The limits of a disruption, from the backend. */

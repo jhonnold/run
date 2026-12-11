@@ -97,7 +97,7 @@ export function WaitingProvider({
     };
   }, [load]);
 
-  // A sync checks the triggers, so read the proposals again when the last sync changes.
+  // Read the proposals again when the last sync changes.
   const lastSyncedAt =
     sync.state.kind === "ready" ? sync.state.status.lastSyncedAt : undefined;
   useEffect(() => {

@@ -76,11 +76,8 @@ function hevyServer() {
   };
 }
 
-// The adjust spec has its own server and database, with the adjustment job on: a missed
-// threshold run in its plan fires a trigger at startup.
-const ADJUST_PORT = 8128;
-// The major spec has its own server and database, with the adjustment job on: a partial long
-// run in its plan gives a proposal that waits for approval at startup.
+// The major spec has its own server and database: its request for less load gives a proposal
+// that waits for approval.
 const MAJOR_PORT = 8132;
 // The ask spec has its own server and database, with a proposer that answers after 3 s, so that
 // a request can be cancelled while it runs. Its background jobs are off: only requests change
@@ -186,7 +183,6 @@ export default defineConfig({
         "maintenance.spec.ts",
         "links.spec.ts",
         "hevy.spec.ts",
-        "adjust.spec.ts",
         "recovery.spec.ts",
         "major.spec.ts",
         "weekly.spec.ts",
@@ -222,11 +218,6 @@ export default defineConfig({
       name: "hevy",
       testMatch: "hevy.spec.ts",
       use: { baseURL: `http://127.0.0.1:${String(HEVY_PORT)}` },
-    },
-    {
-      name: "adjust",
-      testMatch: "adjust.spec.ts",
-      use: { baseURL: `http://127.0.0.1:${String(ADJUST_PORT)}` },
     },
     {
       name: "recovery",
@@ -302,10 +293,9 @@ export default defineConfig({
     server(MAINTENANCE_PORT, "fake-retry", undefined, NO_ADJUST),
     server(LINKS_PORT, "fake", "seed_links.py", NO_ADJUST),
     hevyServer(),
-    server(ADJUST_PORT, "fake", "seed_adjust.py"),
     recoveryServer(),
     server(MAJOR_PORT, "fake", "seed_major.py", {
-      RUN_ADJUST_JOB: "1",
+      ...NO_ADJUST,
       RUN_RECOVERY_JOB: "0",
     }),
     weeklyServer(WEEKLY_PORT, "event"),
