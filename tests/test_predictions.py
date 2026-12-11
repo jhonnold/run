@@ -19,12 +19,21 @@ TEN_K = Result(distance_m=10_000, duration_s=2650, run_on=date(2026, 11, 22), na
 HALF = 21_097.5
 
 
-def _manager(*, result: bool = True, baseline: bool = True) -> PredictionManager:
+class _Step:
+    def __init__(self, step: float) -> None:
+        self.step = step
+
+    def approved_step(self, result: Result) -> float:
+        return self.step if result == TEN_K else 0.0
+
+
+def _manager(*, result: bool = True, baseline: bool = True, step: float = 0) -> PredictionManager:
     settings = FakeSettingsStore()
     settings.baseline = BaselineCorrections(40_000, 5, 10_000, 360) if baseline else None
     results = FakeResultStore(*([TEN_K] if result else []))
+    zones = PaceZoneManager(results, FakeActivityLookup(), lambda: TODAY, lambda: NOW, _Step(step))
     return PredictionManager(
-        PaceZoneManager(results, FakeActivityLookup(), lambda: TODAY, lambda: NOW),
+        zones,
         BaselineManager(FakeActivityLookup(), settings, lambda: TODAY),
     )
 
@@ -35,6 +44,16 @@ def test_the_prediction_uses_the_latest_result_and_the_longest_run() -> None:
     assert prediction is not None
     assert (prediction.fast_s, prediction.slow_s, prediction.goal_s) == (5924, 6166, 5940)
     assert (prediction.result, prediction.longest_run_m) == (TEN_K, 10_000)
+
+
+def test_an_approved_trend_step_moves_the_prediction() -> None:
+    faster = _manager(step=1).predict(HALF)
+    slower = _manager(step=-1).predict(HALF)
+
+    assert faster is not None
+    assert slower is not None
+    assert faster.fast_s < 5924 < slower.fast_s
+    assert faster.result == TEN_K
 
 
 @pytest.mark.parametrize(("result", "baseline"), [(False, True), (True, False)])

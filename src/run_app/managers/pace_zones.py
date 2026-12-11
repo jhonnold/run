@@ -4,7 +4,7 @@ from typing import Protocol
 
 from run_app.errors import ActivityNotFoundError, InvalidResultError
 from run_app.models import Activity, ActivityType, PaceZones, Result
-from run_app.pace_zones import MAX_DISTANCE_M, MIN_DISTANCE_M, latest, pace_zones
+from run_app.pace_zones import MAX_DISTANCE_M, MIN_DISTANCE_M, latest, pace_zones, vdot
 
 
 class ResultStore(Protocol):
@@ -21,8 +21,24 @@ class ActivityLookup(Protocol):
     def get(self, garmin_id: int) -> Activity | None: ...
 
 
+class StepSource(Protocol):
+    def approved_step(self, result: Result) -> float:
+        """The sum of the fitness trend steps approved for `result`."""
+        ...
+
+
+class _NoSteps:
+    def approved_step(self, result: Result) -> float:
+        del result
+        return 0.0
+
+
+NO_STEPS = _NoSteps()
+
+
 class PaceZoneManager:
-    """Keep the results that the runner logs, and calculate the pace zones from the latest one."""
+    """Keep the results that the runner logs, and calculate the pace zones from the latest one,
+    at its VDOT moved by the fitness trend steps approved for it."""
 
     def __init__(
         self,
@@ -30,15 +46,21 @@ class PaceZoneManager:
         activities: ActivityLookup,
         today: Callable[[], date],
         now: Callable[[], datetime],
+        steps: StepSource = NO_STEPS,
     ) -> None:
         self._results = results
         self._activities = activities
         self._today = today
         self._now = now
+        self._steps = steps
 
     def current(self) -> PaceZones | None:
         result = latest(self._results.list())
-        return pace_zones(result) if result is not None else None
+        return self._zones(result) if result is not None else None
+
+    def _zones(self, result: Result) -> PaceZones:
+        step = self._steps.approved_step(result)
+        return pace_zones(result, vdot(result.distance_m, result.duration_s) + step)
 
     def from_activity(self, garmin_id: int) -> Result:
         """The result of a Garmin run, with its distance, time, date and name."""
@@ -62,12 +84,12 @@ class PaceZoneManager:
         An older result than the latest one leaves the zones as they are.
         """
         self._validate(result)
-        return pace_zones(latest([*self._results.list(), result]) or result)
+        return self._zones(latest([*self._results.list(), result]) or result)
 
     def log(self, result: Result) -> PaceZones:
         self._validate(result)
         self._results.save(result, self._now())
-        return pace_zones(latest(self._results.list()) or result)
+        return self._zones(latest(self._results.list()) or result)
 
     def _validate(self, result: Result) -> None:
         if result.duration_s <= 0:
