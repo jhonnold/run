@@ -191,6 +191,14 @@ class AdjustmentNotFoundError(Exception):
     """No adjustment has the id."""
 
 
+class NextWeekNotFoundError(Exception):
+    """No next week proposal has the id."""
+
+
+class NextWeekNotWaitingError(Exception):
+    """The next week proposal was approved, declined or expired."""
+
+
 class AdjustmentNotWaitingError(Exception):
     """The adjustment does not wait for approval any more: it was approved, rejected or ended."""
 
