@@ -71,8 +71,11 @@ def _pace_s_per_km(vo2_value: float) -> float:
     return 60_000 / speed_at(vo2_value)
 
 
-def pace_zones(result: Result) -> PaceZones:
-    value = vdot(result.distance_m, result.duration_s)
+def pace_zones(result: Result, value: float | None = None) -> PaceZones:
+    """The pace zones at `value`, the VDOT of `result` by default. A fitness trend step moves
+    the VDOT from the result's."""
+    if value is None:
+        value = vdot(result.distance_m, result.duration_s)
     zones = tuple(
         PaceZone(name, _pace_s_per_km(slow * value), _pace_s_per_km(fast * value))
         for name, (slow, fast) in ZONE_FRACTIONS.items()
@@ -95,9 +98,14 @@ def equivalent_time(vdot_value: float, distance_m: float) -> float:
     return (fast + slow) / 2
 
 
-def predict(result: Result, baseline: BaselineValues, distance_m: float) -> Prediction:
-    """The predicted range for an event of `distance_m` from a result and the baseline."""
-    time_s = equivalent_time(vdot(result.distance_m, result.duration_s), distance_m)
+def predict(
+    result: Result, baseline: BaselineValues, distance_m: float, value: float | None = None
+) -> Prediction:
+    """The predicted range for an event of `distance_m` from a result and the baseline, at
+    `value`, the VDOT of the result by default."""
+    if value is None:
+        value = vdot(result.distance_m, result.duration_s)
+    time_s = equivalent_time(value, distance_m)
     need_m = min(LONG_RUN_SHARE * distance_m, LONG_RUN_CAP_M)
     shortfall = max(0.0, 1 - baseline.longest_run_m / need_m)
     centre_s = time_s * (1 + MAX_SLOWDOWN * shortfall)
