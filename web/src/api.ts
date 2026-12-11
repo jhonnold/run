@@ -1464,7 +1464,7 @@ export const settingsClient: SettingsClient = {
     ),
 };
 
-const PACE_ZONE_NAMES = [
+export const PACE_ZONE_NAMES = [
   "easy",
   "threshold",
   "interval",
@@ -1781,6 +1781,7 @@ export const ADJUSTMENT_STATUSES = [
   "rejected",
   "undone",
   "cancelled",
+  "proposed",
 ] as const;
 export type AdjustmentStatus = (typeof ADJUSTMENT_STATUSES)[number];
 
@@ -2391,7 +2392,7 @@ const PHASES = ["base", "build", "peak", "taper"] as const;
 
 export type Phase = (typeof PHASES)[number];
 
-const RUN_TYPES = [
+export const RUN_TYPES = [
   "easy",
   "long",
   "threshold",

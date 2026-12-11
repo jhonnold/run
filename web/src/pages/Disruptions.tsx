@@ -106,6 +106,7 @@ function proposalText({ proposal }: Disruption): ReactNode {
     case "failed":
     case "undone":
     case "cancelled":
+    case "proposed":
       return (
         <>
           Claude&apos;s proposal for the weeks near it ended: see the{" "}
