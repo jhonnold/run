@@ -28,6 +28,7 @@ from run_app.models import (
     PlanKind,
     PlanState,
     Recording,
+    Rep,
     RepVerdict,
     Result,
     ReviewLap,
@@ -443,6 +444,10 @@ def test_plain_laps_of_a_hard_session_are_matched_to_its_steps() -> None:
     assert tempo.score.verdict is RepVerdict.IN_ZONE
     assert [s.score for s in lap_steps.steps if s.kind is not LegKind.REP] == [None, None]
     assert review.rep_zone == next(z for z in ZONES.zones if z.name == threshold)
+    # The weekly review reads the matched rep from the file that the review stored.
+    session = plan_with(RunType.THRESHOLD, steps=TEMPO_STEPS).sessions_of([1])[1]
+    assert isinstance(session, RunSession)
+    assert manager.trend_reps(session) == (Rep(tempo.distance_m, tempo.timer_s, 150),)
 
 
 DEC_9 = (
@@ -502,6 +507,9 @@ def test_laps_that_do_not_fit_the_steps_match_none() -> None:
     assert review.lap_steps.matching == (0, 1, 2)
     assert {s.laps for s in review.lap_steps.steps} == {()}
     assert review.rep_zone is None
+    session = plan_with(RunType.THRESHOLD, steps=TEMPO_STEPS).sessions_of([1])[1]
+    assert isinstance(session, RunSession)
+    assert manager.trend_reps(session) is None
 
 
 def test_laps_from_a_workout_on_the_watch_keep_their_own_steps() -> None:
@@ -767,22 +775,19 @@ def test_the_thumbnail_spreads_its_points_from_start_to_finish() -> None:
     assert points[-1] == samples[-1].position
 
 
-def test_stored_reps_read_the_stored_file_and_never_download() -> None:
+def test_trend_reps_read_the_stored_file_and_never_download() -> None:
     source, files = FakeActivityFileSource(), FakeActivityFileStore()
     session = plan_with(RunType.THRESHOLD).sessions_of([1])[1]
     assert isinstance(session, RunSession)
     recording = workout(PaceZoneName.THRESHOLD)
     manager = manager_with(source, files, recording=recording, results=(ZONES.result,))
 
-    assert manager.stored_reps(session) is None
+    assert manager.trend_reps(session) is None
     files.add(ActivityFile(1, FakeClock.START, b"zip"))
-    reps = manager.stored_reps(session)
+    reps = manager.trend_reps(session)
 
-    assert reps is not None
-    assert [(lap.name, lap.score is not None) for lap in reps] == [
-        ("Rep 1", True),
-        ("Rep 2", True),
-        ("Rep 3", True),
-    ]
-    assert manager.stored_reps(replace(session, activity=None)) is None
+    work = [lap for lap in recording.laps if lap.intensity is LapIntensity.ACTIVE]
+    assert reps == tuple(Rep(lap.distance_m, lap.timer_s, lap.average_hr) for lap in work)
+    assert len(work) == 3
+    assert manager.trend_reps(replace(session, activity=None)) is None
     assert source.downloads == []

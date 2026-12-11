@@ -33,6 +33,7 @@ from run_app.models import (
     PaceZone,
     PaceZones,
     Recording,
+    Rep,
     ReviewLap,
     ReviewStep,
     RunReview,
@@ -183,17 +184,42 @@ class ReviewManager:
             hr_zones=self._time_in_hr_zones(recording.samples, activity.duration_s),
         )
 
-    def stored_reps(self, session: RunSession) -> tuple[ReviewLap, ...] | None:
-        """The scored reps of the session's stored activity file. None with no stored file or no
-        content. It never downloads, so a trigger check never calls Garmin."""
-        file = None if session.activity is None else self._files.get(session.activity.garmin_id)
+    def trend_reps(self, session: RunSession) -> tuple[Rep, ...] | None:
+        """The reps of the session's stored activity file: the reps of a workout on the watch,
+        else the rep steps that its laps match. None with no stored file or no content, or laps
+        that do not fit the steps. It never downloads, so the weekly review never calls
+        Garmin."""
+        if session.activity is None:
+            return None
+        garmin_id = session.activity.garmin_id
+        file = self._files.get(garmin_id)
         recording = (
             None if file is None or file.content is None else self._reader.read(file.content)
         )
         if recording is None:
             return None
-        laps = _named_laps(recording.laps, self._rep_zone(session))
-        return tuple(lap for lap in laps if lap.score is not None)
+        laps = recording.laps
+        if _is_workout(laps):
+            return tuple(
+                Rep(lap.distance_m, lap.timer_s, lap.average_hr)
+                for lap in laps
+                if lap.intensity not in WORKOUT_LAP_NAMES
+            )
+        steps = self._lap_steps(garmin_id, laps, session, None)
+        if steps is None or steps.match is StepMatch.NONE:
+            return None
+        return tuple(
+            Rep(step.distance_m, step.timer_s, step.average_hr)
+            for step in steps.steps
+            if step.kind is LegKind.REP and step.laps
+        )
+
+    def run_hr_zones(self) -> HeartRateZones | None:
+        """The heart rate zones that apply to a run."""
+        return next(
+            (zones for sport in RUN_SPORTS if (zones := self._hr_zones.get(sport)) is not None),
+            None,
+        )
 
     def match_laps(self, garmin_id: int, legs: Sequence[int]) -> RunReview:
         """Save the runner's matching of the laps to the steps: the step of each lap, in order.
@@ -260,11 +286,8 @@ class ReviewManager:
     def _time_in_hr_zones(
         self, samples: Sequence[Sample], duration_s: float
     ) -> tuple[HrZoneTime, ...] | None:
-        for sport in RUN_SPORTS:
-            zones = self._hr_zones.get(sport)
-            if zones is not None:
-                return time_in_hr_zones(samples, zones.floors_bpm, duration_s)
-        return None
+        zones = self.run_hr_zones()
+        return None if zones is None else time_in_hr_zones(samples, zones.floors_bpm, duration_s)
 
     def activity_file(self, garmin_id: int) -> ActivityFile | None:
         """The stored file, or a new download that is then stored.

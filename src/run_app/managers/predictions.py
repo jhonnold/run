@@ -16,7 +16,7 @@ class BaselineSource(Protocol):
 
 
 class PredictionManager:
-    """Predict the finish time range of an event from the latest result and the baseline."""
+    """Predict the finish time range of an event from the current VDOT and the baseline."""
 
     def __init__(self, zones: PaceZoneSource, baseline: BaselineSource) -> None:
         self._zones = zones
@@ -32,4 +32,4 @@ class PredictionManager:
         values = effective_values(self._baseline.baseline())
         if values is None:
             return None
-        return predict(zones.result, values, distance_m)
+        return predict(zones.result, values, distance_m, zones.vdot)

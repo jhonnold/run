@@ -1,4 +1,5 @@
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
@@ -10,8 +11,25 @@ from run_app.fitness_trend import (
     step_to,
     threshold_run,
 )
-from run_app.models import Activity, ActivityType, HeartRateZones, Rep, Result, TrendKind, TrendRun
+from run_app.managers.fitness_trend import FitnessTrendManager
+from run_app.managers.pace_zones import PaceZoneManager
+from run_app.models import (
+    Activity,
+    ActivityType,
+    HeartRateZones,
+    PaceZoneName,
+    Plan,
+    Rep,
+    Result,
+    RunSession,
+    RunType,
+    SessionState,
+    TrendKind,
+    TrendRun,
+)
 from run_app.pace_zones import vdot
+from tests.fakes import FakeActivityLookup, FakeResultStore
+from tests.plans import active, design_plan
 
 RESULT = Result(10_000, 2650, date(2026, 10, 4), "10K")
 RESULT_VDOT = vdot(RESULT.distance_m, RESULT.duration_s)
@@ -187,3 +205,89 @@ def test_runs_before_the_result_and_kinds_with_no_level_do_not_count() -> None:
     # Six easy runs before the result give its level, and the four after count.
     assert trend.runs == 4
     assert trend.threshold_faster_s_per_km is None
+
+
+# The manager: the runs that it reads.
+
+
+class _Plans:
+    def __init__(self, plan: Plan | None) -> None:
+        self.plan = plan
+
+    def active(self) -> Plan | None:
+        return self.plan
+
+
+class _Reps:
+    def __init__(self, zones: HeartRateZones | None, reps: tuple[Rep, ...]) -> None:
+        self.zones = zones
+        self.reps = reps
+        self.asked: list[date] = []
+
+    def trend_reps(self, session: RunSession) -> tuple[Rep, ...] | None:
+        self.asked.append(session.on)
+        return self.reps
+
+    def run_hr_zones(self) -> HeartRateZones | None:
+        return self.zones
+
+
+def _easy(garmin_id: int, on: date, ratio: float) -> Activity:
+    """A 40 minute run at 130 bpm whose speed per beat is `ratio` of EASY."""
+    start = datetime.combine(on, time(7))
+    meters = EASY * ratio * 130 * 40
+    return Activity(
+        garmin_id, ActivityType.RUN, "Run", start, start.replace(tzinfo=UTC), 2400, meters, 130
+    )
+
+
+def _trend_manager(
+    activities: list[Activity], plan: Plan | None, reps: _Reps
+) -> FitnessTrendManager:
+    results = FakeResultStore(RESULT)
+    zones = PaceZoneManager(results, FakeActivityLookup(), lambda: SUNDAY, lambda: NOW)
+    return FitnessTrendManager(FakeActivityLookup(*activities), _Plans(plan), zones, reps)
+
+
+NOW = datetime(2026, 12, 13, 20, tzinfo=UTC)
+_PLAN = active(design_plan())
+
+
+def _threshold(on: date, garmin_id: int) -> RunSession:
+    return RunSession(
+        on,
+        RunType.THRESHOLD,
+        8000,
+        PaceZoneName.THRESHOLD,
+        "Tempo",
+        state=SessionState.COMPLETED,
+        activity=_easy(garmin_id, on, 1.0),
+    )
+
+
+def test_the_manager_reads_easy_runs_and_threshold_reps_up_to_the_sunday() -> None:
+    before = [_easy(n, RESULT.run_on - timedelta(days=n), 1.0) for n in (2, 9, 16)]
+    after = [_easy(100 + n, SUNDAY - timedelta(days=3 * n + 1), 1.03) for n in range(12)]
+    late = _easy(999, SUNDAY + timedelta(days=1), 2.0)
+    sessions = (
+        *(_threshold(RESULT.run_on - timedelta(days=d), 200 + d) for d in (3, 10, 17)),
+        _threshold(SUNDAY - timedelta(days=2), 300),
+    )
+    plan = replace(_PLAN, sessions=sessions)
+    reps = _Reps(ZONES, (Rep(1600, 1600 / TEMPO * 60, 165),))
+
+    trend = _trend_manager([*before, *after, late], plan, reps).trend(SUNDAY)
+
+    assert trend is not None
+    # The threshold sessions' activities are not easy runs, and the run after Sunday is late.
+    assert trend.runs == 12 + 1
+    assert trend.step > 0
+    assert trend.current_vdot == pytest.approx(RESULT_VDOT)
+    assert trend.threshold_faster_s_per_km == pytest.approx(0)
+    assert sorted(reps.asked) == sorted(s.on for s in sessions)
+
+
+def test_the_manager_reads_no_trend_with_no_heart_rate_zones() -> None:
+    manager = _trend_manager([_easy(1, SUNDAY, 1.0)], None, _Reps(None, ()))
+
+    assert manager.trend(SUNDAY) is None

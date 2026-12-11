@@ -172,6 +172,20 @@ def _manager(store: FakeResultStore, *activities: Activity) -> PaceZoneManager:
     return PaceZoneManager(store, FakeActivityLookup(*activities), lambda: TODAY, lambda: NOW)
 
 
+class _Steps:
+    def approved_step(self, result: Result) -> float:
+        return 1.0 if result == TEN_K else 0.0
+
+
+def test_the_zones_take_the_steps_approved_for_the_latest_result() -> None:
+    store = FakeResultStore(TEN_K)
+    manager = PaceZoneManager(store, FakeActivityLookup(), lambda: TODAY, lambda: NOW, _Steps())
+
+    assert manager.current() == pace_zones(TEN_K, vdot(TEN_K.distance_m, TEN_K.duration_s) + 1)
+    # A new result restarts from its own VDOT.
+    assert manager.log(FIVE_K) == pace_zones(FIVE_K)
+
+
 def test_an_older_result_does_not_change_the_zones() -> None:
     store = FakeResultStore()
     manager = _manager(store)
