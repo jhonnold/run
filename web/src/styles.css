@@ -4500,3 +4500,29 @@ button.today-session__item {
   gap: 8px;
   margin-top: 16px;
 }
+
+/* Next week proposal */
+
+.next-week {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.next-week p {
+  margin: 0;
+}
+
+.next-week__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.next-week__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
