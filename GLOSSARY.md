@@ -14,7 +14,7 @@ The finish time that you want at the goal event.
 
 ## Predicted range
 
-The finish time range that code predicts for an event from the most recent result and the longest run of the baseline. A goal faster than the predicted range gets a warning, and you can keep it.
+The finish time range that code predicts for an event from the current VDOT and the longest run of the baseline. A goal faster than the predicted range gets a warning, and you can keep it.
 
 ## Plan
 
@@ -172,7 +172,7 @@ _Avoid:_ regenerate.
 
 ## Pace zone
 
-A pace range for one type of run. Code calculates the pace zones from a recent race or time trial. The pace zones are easy, threshold, interval and repetition. Code calculates them from the most recent result with the Daniels VDOT method.
+A pace range for one type of run. Code calculates the pace zones from a recent race or time trial. The pace zones are easy, threshold, interval and repetition. Code calculates them from the most recent result with the Daniels VDOT method, moved by the fitness trend steps that you approved since.
 
 ## Result
 
@@ -256,4 +256,16 @@ A condition in code that starts an adjustment: a disruption, the weekly review, 
 
 ## Weekly review
 
-The run each Sunday at 8 PM that scores the week and extends the detail window. It runs one time each week, also after a restart, and at the next start when the app was down. A recovery block has none.
+The run each Sunday, once the day's last run session is completed and at 8 PM at the latest, that scores the week and makes the next week proposal. It runs one time each week, also after a restart, and at the next start when the app was down. A recovery block has none.
+
+## Next week proposal
+
+What the weekly review proposes for the weeks ahead: the weeks it adds to the plan (the weeks entering the detail window of an event plan, or the new week of a maintenance plan) and the fitness trend step. Nothing applies until you approve it. Keep current plan declines it. It expires when the next week's first session is completed or its day ends.
+
+## Fitness trend
+
+The VDOT that your recent training runs point to: speed per heartbeat on easy runs and rep speed at zone 4 on threshold sessions, over 6 weeks, against the level at your most recent result. The weekly review proposes a step toward it of at most 1 VDOT point a week, up or down.
+
+## VDOT
+
+The Daniels measure of running fitness. The current VDOT is the most recent result's, moved by the fitness trend steps that you approved since. The pace zones and predicted ranges come from it.
