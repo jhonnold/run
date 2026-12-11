@@ -1490,6 +1490,8 @@ class AdjustmentStatus(StrEnum):
     UNDONE = "undone"
     CANCELLED = "cancelled"
     """The runner cancelled the request while Claude drafted."""
+    PROPOSED = "proposed"
+    """A weekly review whose next week proposal waits for the runner's approval."""
 
 
 class MajorRule(StrEnum):
@@ -1844,3 +1846,49 @@ class FitnessTrend:
     def run_weeks(self) -> int:
         """The weeks of the trend that hold a run."""
         return sum(week.runs > 0 for week in self.weeks)
+
+
+class NextWeekStatus(StrEnum):
+    """Where a next week proposal stands."""
+
+    WAITING = "waiting"
+    APPROVED = "approved"
+    DECLINED = "declined"
+    """The runner kept the current plan."""
+    EXPIRED = "expired"
+    """The next week started, or the plan changed, before an approval."""
+
+
+@dataclass(frozen=True)
+class NextWeekChange:
+    """What an approval writes to the plan: the sessions entering the detail window of an event
+    plan (`detail_through` set), the weeks added by a roll of a maintenance plan (`roll_by`
+    set), or nothing."""
+
+    added: Proposal = Proposal((), ())
+    detail_through_before: int | None = None
+    detail_through: int | None = None
+    first_week: int | None = None
+    roll_by: int | None = None
+    baseline_m: float | None = None
+
+
+@dataclass(frozen=True)
+class NextWeek:
+    """The next week proposal of a weekly review, by the id of the review's row. `starts_on`
+    is the day from which it holds: the Monday after the reviewed week, or the day of a review
+    that ran late. `result` is the result whose VDOT the trend step moves, None with no
+    step."""
+
+    adjustment_id: int
+    plan_id: int
+    starts_on: date
+    change: NextWeekChange
+    reason: str
+    status: NextWeekStatus = NextWeekStatus.WAITING
+    trend: FitnessTrend | None = None
+    result: Result | None = None
+
+    @property
+    def step(self) -> float:
+        return 0.0 if self.trend is None else self.trend.step

@@ -74,12 +74,16 @@ from run_app.models import (
     EquipmentProfile,
     EventResult,
     ExerciseKey,
+    FitnessTrend,
     Guardrail,
     GuardrailFailure,
     HandMark,
     HeartRateCheck,
     LiftExercise,
     MajorRule,
+    NextWeek,
+    NextWeekChange,
+    NextWeekStatus,
     Niggle,
     PaceCheck,
     PaceZoneName,
@@ -89,6 +93,7 @@ from run_app.models import (
     PlanType,
     Proposal,
     RepVerdict,
+    Result,
     RunSession,
     RunType,
     SavedDisruption,
@@ -97,6 +102,7 @@ from run_app.models import (
     SessionMove,
     SessionState,
     Side,
+    TrendWeek,
     Trigger,
     TriggerFacts,
     TriggerKind,
@@ -2020,6 +2026,98 @@ def test_a_weekly_review_adds_the_entering_weeks_to_the_active_plan_in_place(
     with pytest.raises(PlanChangedError):
         reviews.extend(review, plan.id, None, 4, added=added, reason="Again.")
     assert _active(plans) == active
+
+
+_TREND = FitnessTrend(
+    46.0,
+    47.2,
+    0.6,
+    12,
+    (TrendWeek(day(1, 0), 46.8, 3), TrendWeek(day(2, 0), 47.3, 2)),
+    easy_faster_s_per_km=4.2,
+)
+_RESULT = Result(10_000, 2700, day(1, 5), "10K")
+
+
+def _proposed(stores: ReviewStores, plan: Plan, review: int, change: NextWeekChange) -> NextWeek:
+    proposal = NextWeek(
+        review, plan.id, day(3, 0), change, "Next week.", trend=_TREND, result=_RESULT
+    )
+    stores[2].stage(proposal)
+    return proposal
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_next_week_proposal_waits_and_its_approval_extends_the_plan(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _review_stores(migrated_engine, sql=sql)
+    _, plans, reviews = stores
+    plan, review = _reviewed(migrated_engine, stores)
+    added = _week_3_and_4()
+    change = NextWeekChange(added, None, 4)
+    proposal = _proposed(stores, plan, review, change)
+
+    (row,) = reviews.list()
+    assert (row.status, row.reason) == (AdjustmentStatus.PROPOSED, "Next week.")
+    assert row.changes == tuple(AdjustedSession(None, s) for s in (*added.sessions, *added.lifts))
+    assert reviews.next_weeks() == (proposal,)
+    assert _active(plans) == plan
+    assert reviews.approved_step(_RESULT) == 0
+
+    reviews.extend(review, plan.id, None, 4, added=added, reason="Next week.", at=AT)
+
+    assert _active(plans).detail_through == 4
+    assert reviews.list()[0].status is AdjustmentStatus.APPLIED
+    assert reviews.next_weeks() == (replace(proposal, status=NextWeekStatus.APPROVED),)
+    assert reviews.approved_step(_RESULT) == pytest.approx(0.6)
+    assert reviews.approved_step(replace(_RESULT, duration_s=2600)) == 0
+    with pytest.raises(PlanChangedError):
+        reviews.approve_step(review, AT)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+@pytest.mark.parametrize("status", [NextWeekStatus.DECLINED, NextWeekStatus.EXPIRED])
+def test_a_next_week_proposal_that_ends_changes_nothing(
+    migrated_engine: Engine, status: NextWeekStatus, *, sql: bool
+) -> None:
+    stores = _review_stores(migrated_engine, sql=sql)
+    _, plans, reviews = stores
+    plan, review = _reviewed(migrated_engine, stores)
+    added = _week_3_and_4()
+    proposal = _proposed(stores, plan, review, NextWeekChange(added, None, 4))
+
+    assert reviews.end_next_week(review, status, "Kept.", AT)
+    assert not reviews.end_next_week(review, status, "Again.", AT)
+
+    (row,) = reviews.list()
+    ended = (
+        AdjustmentStatus.REJECTED if status is NextWeekStatus.DECLINED else AdjustmentStatus.FAILED
+    )
+    assert (row.status, row.reason) == (ended, "Kept.")
+    assert reviews.next_weeks() == (replace(proposal, status=status, reason="Kept."),)
+    with pytest.raises(PlanChangedError):
+        reviews.extend(review, plan.id, None, 4, added=added, reason="", at=AT)
+    assert _active(plans) == plan
+    assert reviews.approved_step(_RESULT) == 0
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_next_week_proposal_with_only_a_step_applies_the_step(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _review_stores(migrated_engine, sql=sql)
+    _, plans, reviews = stores
+    plan, review = _reviewed(migrated_engine, stores)
+    _proposed(stores, plan, review, NextWeekChange())
+
+    reviews.approve_step(review, AT)
+
+    assert reviews.list()[0].status is AdjustmentStatus.APPLIED
+    assert reviews.next_weeks()[0].status is NextWeekStatus.APPROVED
+    assert reviews.approved_step(_RESULT) == pytest.approx(0.6)
+    assert _active(plans) == plan
+    assert not reviews.end_next_week(review, NextWeekStatus.DECLINED, "", AT)
 
 
 def _replaced(stores: ReviewStores, plan: Plan, _: int) -> None:
