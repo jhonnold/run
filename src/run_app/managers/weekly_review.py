@@ -43,16 +43,19 @@ from run_app.models import (
     GuardrailFailure,
     NextWeek,
     NextWeekChange,
+    NextWeekPreview,
     NextWeekStatus,
     Niggle,
     PaceZones,
     Plan,
     PlanBuild,
     PlanKind,
+    PredictionChange,
     Proposal,
     TriggerFacts,
     TriggerKind,
 )
+from run_app.pace_zones import pace_zones, predict
 from run_app.plan import MAINTENANCE_WEEKS, MAX_TRIES, merged, split_at, week_of
 from run_app.weekly_review import (
     RolledPlan,
@@ -71,6 +74,8 @@ from run_app.weekly_review import (
 )
 
 _SUNDAY = 6
+RACE_DISTANCES = (5000.0, 10_000.0, 21_097.5, 42_195.0)
+"""The race distances whose predicted ranges a next week proposal shows."""
 FIRST_WEEK = "The plan already starts with this week."
 RAN_OUT = (
     "The maintenance plan ended while the app was off. Code builds a new one from next Monday."
@@ -578,6 +583,45 @@ class WeeklyReviewManager:
             return next(
                 (w for w in self._store.next_weeks() if w.status is NextWeekStatus.WAITING), None
             )
+
+    def preview(self, next_week: NextWeek) -> NextWeekPreview | None:
+        """The proposal with the pace zones and predicted ranges before and after its step:
+        for 5K, 10K, the half marathon and the marathon, and the plan's event first when it has
+        another distance. None with no pace zones."""
+        before = self._zones.current()
+        if before is None:
+            return None
+        after = pace_zones(before.result, before.vdot + next_week.step)
+        values = effective_values(self._baseline.baseline())
+        plan = self._plans.active()
+        event = None if plan is None or plan.event is None else plan.event.distance_m
+        distances = [d for d in (event, *RACE_DISTANCES) if d is not None]
+        distances = [d for i, d in enumerate(distances) if d not in distances[:i]]
+        predictions = (
+            ()
+            if values is None
+            else tuple(
+                PredictionChange(
+                    d,
+                    predict(before.result, values, d, before.vdot),
+                    predict(before.result, values, d, after.vdot),
+                )
+                for d in distances
+            )
+        )
+        row = next((r for r in self._store.list() if r.id == next_week.adjustment_id), None)
+        start = next_week.starts_on
+        end = start - timedelta(days=start.weekday()) + timedelta(weeks=1)
+        added = next_week.change.added
+        planned = () if plan is None else (*plan.sessions, *plan.lifts)
+        sessions = tuple(
+            sorted(
+                (s for s in (*planned, *added.sessions, *added.lifts) if start <= s.on < end),
+                key=lambda s: s.on,
+            )
+        )
+        facts = None if row is None else row.facts
+        return NextWeekPreview(next_week, before, after, predictions, facts, sessions)
 
     def approve(self, adjustment_id: int) -> NextWeek:
         """Write the next week proposal to the plan as the review gave it, and take its trend

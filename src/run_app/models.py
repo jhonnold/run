@@ -1892,3 +1892,27 @@ class NextWeek:
     @property
     def step(self) -> float:
         return 0.0 if self.trend is None else self.trend.step
+
+
+@dataclass(frozen=True)
+class PredictionChange:
+    """The predicted range of one race distance before and after a trend step."""
+
+    distance_m: float
+    before: Prediction
+    after: Prediction
+
+
+@dataclass(frozen=True)
+class NextWeekPreview:
+    """A next week proposal with the pace zones and predicted ranges before and after its trend
+    step. With no step, `after` holds the zones as they are. No prediction with no baseline."""
+
+    next_week: NextWeek
+    before: PaceZones
+    after: PaceZones
+    predictions: tuple[PredictionChange, ...] = ()
+    facts: TriggerFacts | None = None
+    """The score of the reviewed week."""
+    sessions: tuple[RunSession | LiftingSession, ...] = ()
+    """The sessions of the proposed week from `starts_on`: the plan's and the added ones."""

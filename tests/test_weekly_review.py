@@ -4,11 +4,14 @@ from datetime import UTC, date, datetime, time, timedelta
 from itertools import product
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from run_app.adapters.claude_fake import GeneratedProposer
 from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReviewStore
 from run_app.adjustments import added_failures, hand_move
+from run_app.api.weekly_review import weekly_review_manager
+from run_app.app import build_app
 from run_app.disruptions import apply_rules, inside
 from run_app.errors import (
     ClaudeNotLoggedInError,
@@ -1804,3 +1807,70 @@ def test_a_disruption_saved_while_claude_answers_fails_the_review_and_writes_not
     assert weekly.plans.active() == plan
     (row,) = weekly.store.list()
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
+
+
+# The API: the next week proposal.
+
+
+def _client(weekly: Weekly) -> TestClient:
+    app = build_app()
+    app.dependency_overrides[weekly_review_manager] = lambda: weekly.manager
+    return TestClient(app)
+
+
+@pytest.mark.usefixtures("migrated_engine")
+def test_the_api_shows_the_proposal_and_approves_it() -> None:
+    weekly = Weekly(_stores(None), local_now=_at(day(15, 6), 20))
+    _window_to_the_event(weekly)
+    weekly.trend = FakeTrend(TREND)
+    weekly.manager = weekly.restart()
+    weekly.manager.review()
+
+    with _client(weekly) as client:
+        body = client.get("/api/next-week").json()
+        approved = client.post(f"/api/next-week/{body['id']}/approve")
+        again = client.post(f"/api/next-week/{body['id']}/approve")
+        missing = client.post("/api/next-week/99/decline")
+        after = client.get("/api/next-week").json()
+
+    assert (body["status"], body["starts_on"], body["reason"]) == (
+        "waiting",
+        "2027-03-22",
+        TREND_ONLY,
+    )
+    assert (body["sessions"], body["weeks"]) == (0, [])
+    assert body["next_vdot"] == pytest.approx(body["vdot"] + 0.6)
+    assert body["trend"]["step"] == 0.6
+    assert body["trend"]["run_weeks"] == 1
+    easy = body["zones"][0]
+    assert easy["name"] == "easy"
+    assert easy["next_fast_s_per_km"] < easy["fast_s_per_km"]
+    # The plan's event, a half marathon, then 5K, 10K and the marathon.
+    assert [p["distance_m"] for p in body["predictions"]] == [21_097.5, 5000, 10_000, 42_195]
+    assert all(p["next_time_s"] < p["time_s"] for p in body["predictions"])
+    assert (approved.status_code, approved.json()["status"]) == (200, "approved")
+    assert again.status_code == 409
+    assert missing.status_code == 404
+    assert after is None
+
+
+@pytest.mark.usefixtures("migrated_engine")
+def test_the_api_keeps_the_current_plan() -> None:
+    weekly, plan, waiting = _proposed()
+
+    with _client(weekly) as client:
+        body = client.get("/api/next-week").json()
+        declined = client.post(f"/api/next-week/{waiting.adjustment_id}/decline").json()
+
+    assert (body["sessions"], body["weeks"], body["trend"]) == (14, [3, 4], None)
+    # The week from Monday holds the added sessions of week 3, with the score of week 2.
+    week_3 = sorted((*_answer((3,)).sessions, *_answer((3,)).lifts), key=lambda s: s.on)
+    assert [(s["on"], s["kind"]) for s in body["week"]] == [
+        (s.on.isoformat(), "run" if isinstance(s, RunSession) else "lift") for s in week_3
+    ]
+    facts = weekly.store.list()[0].facts
+    assert facts is not None
+    assert body["last_week"]["sessions"] == facts.sessions
+    assert body["next_vdot"] == body["vdot"]
+    assert (declined["status"], declined["reason"]) == ("declined", KEPT)
+    assert weekly.plans.active() == plan
