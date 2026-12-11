@@ -58,7 +58,7 @@ import { NAV_ENTRIES } from "./nav";
 import { Activities } from "./pages/Activities";
 import { Adjustments } from "./pages/Adjustments";
 import { Disruptions } from "./pages/Disruptions";
-import { NEXT_WEEK_PATH, NextWeekPage } from "./pages/NextWeek";
+import { NEXT_WEEK_PATH, NextWeekBanner, NextWeekPage } from "./pages/NextWeek";
 import { Health } from "./pages/Health";
 import { SickDialog } from "./pages/EntryDialog";
 import { LiftPage } from "./pages/LiftPage";
@@ -170,7 +170,7 @@ export function App({
               element={
                 <WaitingProvider client={waiting}>
                   <SickProvider client={sick} niggles={niggles}>
-                    <Shell hevy={hevy} />
+                    <Shell hevy={hevy} nextWeek={nextWeek} />
                   </SickProvider>
                 </WaitingProvider>
               }
@@ -275,7 +275,13 @@ export function App({
 }
 
 /** The navigation around every page but setup. With no Garmin key, it sends the runner to setup. */
-function Shell({ hevy }: { hevy: HevyClient }): ReactElement {
+function Shell({
+  hevy,
+  nextWeek,
+}: {
+  hevy: HevyClient;
+  nextWeek: NextWeekClient;
+}): ReactElement {
   const { state } = useGarmin();
   const { pathname } = useLocation();
   useDocumentTitle(
@@ -301,6 +307,9 @@ function Shell({ hevy }: { hevy: HevyClient }): ReactElement {
       <DeskNav />
       <main className="content">
         <ExpiryBanner />
+        {(pathname === "/" || pathname === "/plan") && (
+          <NextWeekBanner client={nextWeek} />
+        )}
         <HevyProvider client={hevy}>
           <Outlet />
         </HevyProvider>
