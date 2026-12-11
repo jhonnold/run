@@ -31,8 +31,6 @@ import type {
   ActivitiesClient,
   Activity,
   Adjustment,
-  AdjustmentCheck,
-  AdjustmentCheckClient,
   AdjustmentsClient,
   BuildsClient,
   Baseline,
@@ -55,7 +53,6 @@ import type {
   LinkChoices,
   LinkClient,
   LinkPreview,
-  PaceFacts,
   ListedActivity,
   MissedSessionsClient,
   PaceZones,
@@ -920,7 +917,6 @@ interface Clients {
   now?: Date;
   hevy?: HevyClient;
   adjustments?: AdjustmentsClient;
-  adjustmentCheck?: AdjustmentCheckClient;
   waiting?: WaitingClient;
   weeklyReview?: WeeklyReviewClient;
   disruptions?: DisruptionsClient;
@@ -948,12 +944,6 @@ function linksWith(calls: Partial<LinkClient> = {}): LinkClient & {
 }
 
 const TRIGGER_LIMITS: TriggerLimits = {
-  lateUploadHour: 6,
-  lookbackDays: 7,
-  partialShare: 0.8,
-  easyFastLimitSPerKm: 15,
-  repLimitSPerKm: 10,
-  hrLimitBpm: 5,
   disruptionProposalMinDays: 4,
   disruptionNearbyWeeks: 1,
   suggestionDays: 3,
@@ -1258,8 +1248,6 @@ function renderAt(
     now = NOW,
     hevy = hevyWith(HEVY_NOT_CONNECTED),
     adjustments = logWith(),
-    // By default the trigger check never answers, so the review shows none.
-    adjustmentCheck = () => new Promise<AdjustmentCheck>(() => undefined),
     waiting = waitingWith([]),
     // By default the weekly review never answers, so the Adjustments page shows no time.
     weeklyReview = () => new Promise<WeeklyReview>(() => undefined),
@@ -1289,7 +1277,6 @@ function renderAt(
         clock={() => now}
         hevy={hevy}
         adjustments={adjustments}
-        adjustmentCheck={adjustmentCheck}
         waiting={waiting}
         weeklyReview={weeklyReview}
         disruptions={disruptions}
@@ -6457,7 +6444,7 @@ describe("Adjustments", () => {
     },
   );
 
-  it("shows the trigger limits in the runner's unit", async () => {
+  it("shows the trigger limits", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
 
     const card = await screen.findByRole("group", { name: "Trigger limits" });
@@ -6468,12 +6455,6 @@ describe("Adjustments", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual([
-      "Missed hard session or long runcounts from 06:00 the morning after its day",
-      "Partial hard session or long rununder 80% of the planned distance",
-      "Easy run or long run pacemore than 24 s/mi faster than the easy zone",
-      "Reps of a hard sessiontogether more than 16 s/mi off their zone, either way",
-      "Heart rate on an easy run or long runmore than 5 bpm over the top of zone 3",
-      "Sessions that countthe last 7 days",
       "Disruption of 4 days or moreClaude proposes the weeks near it (1 week each side)",
       "Health suggestionHRV under, or resting heart rate over, its normal range 3 days in a row, before a hard session tomorrow",
       "Suggested changean easy run, or 30% shorter when an easy run breaks a guardrail",
@@ -6500,20 +6481,16 @@ describe("Adjustments", () => {
     ).toBeInTheDocument();
   });
 
-  it("says when no trigger has fired yet", async () => {
+  it("says when there is no adjustment yet", async () => {
     renderAt("/adjustments", { adjustments: logWith() });
 
-    expect(
-      await screen.findByText(
-        "No adjustments yet: no trigger has fired. Code checks the triggers after each sync and each morning.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No adjustments yet.")).toBeInTheDocument();
     expect(
       screen.queryByText("This page comes in a later ticket."),
     ).not.toBeInTheDocument();
   });
 
-  it("reads the log again after a sync, which checks the triggers", async () => {
+  it("reads the log again after a sync", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const read = vi.fn(logWith());
     let status = NEVER_SYNCED;
@@ -6531,14 +6508,16 @@ describe("Adjustments", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it("says when the trigger checks are off", async () => {
+  it("says when the health suggestion checks are off", async () => {
     const off = logWith();
     renderAt("/adjustments", {
       adjustments: async () => ({ ...(await off()), jobOn: false }),
     });
 
     expect(
-      await screen.findByText("No adjustments yet. Trigger checks are off."),
+      await screen.findByText(
+        "No adjustments yet. Health suggestion checks are off.",
+      ),
     ).toBeInTheDocument();
   });
 
@@ -8943,191 +8922,6 @@ describe("Run review", () => {
     expect(resets).toEqual([1]);
   });
 
-  const inZone: PaceFacts = {
-    basis: "reps",
-    zone: "threshold",
-    paceSPerKm: 273,
-    offSPerKm: 0,
-    direction: "in_zone",
-    limitSPerKm: 10,
-    fired: false,
-  };
-  const onTarget: AdjustmentCheck = {
-    notChecked: null,
-    pace: inZone,
-    paceNotChecked: null,
-    heartRate: null,
-    heartRateNotChecked: "hard_session",
-    overLimit: [],
-    fired: null,
-    adjustment: null,
-    jobOn: true,
-  };
-  const tooFast: AdjustmentCheck = {
-    ...onTarget,
-    pace: {
-      basis: "average",
-      zone: "easy",
-      paceSPerKm: 300,
-      offSPerKm: 16.5,
-      direction: "fast",
-      limitSPerKm: 15,
-      fired: true,
-    },
-    heartRate: {
-      averageBpm: 150,
-      ceilingBpm: 151,
-      overBpm: -1,
-      limitBpm: 5,
-      fired: false,
-    },
-    heartRateNotChecked: null,
-    overLimit: ["pace"],
-    fired: "pace",
-  };
-
-  async function checkLines(check: AdjustmentCheck): Promise<string[]> {
-    renderAt("/activities/1", {
-      review: reviewOf(scored),
-      adjustmentCheck: () => Promise.resolve(check),
-    });
-    const box = await screen.findByRole("region", { name: "Adjustment check" });
-    return [
-      within(box).getByRole("heading").textContent,
-      ...within(box)
-        .getAllByRole("paragraph")
-        .map((line) => line.textContent),
-    ];
-  }
-
-  it.each<[string, AdjustmentCheck, string[]]>([
-    [
-      "on target",
-      onTarget,
-      [
-        "Adjustment check · no trigger fired",
-        "The reps averaged 7:19/mi, in the threshold zone.",
-        "Heart rate is not checked on a hard session.",
-        "It is inside the far-from-target limits, so the plan is unchanged.",
-      ],
-    ],
-    [
-      "over its limit but older than 7 days",
-      {
-        ...onTarget,
-        pace: { ...inZone, paceSPerKm: 290, offSPerKm: 11, direction: "slow" },
-        overLimit: ["pace"],
-      },
-      [
-        "Adjustment check · no trigger fired",
-        "The reps averaged 7:47/mi, 18 s/mi slow of the threshold zone (limit 16 s/mi).",
-        "Heart rate is not checked on a hard session.",
-        "Only sessions of the last 7 days count, so the plan is unchanged.",
-      ],
-    ],
-    [
-      "fired, not handled yet",
-      {
-        ...tooFast,
-        heartRate: {
-          averageBpm: 158,
-          ceilingBpm: 151,
-          overBpm: 7,
-          limitBpm: 5,
-          fired: true,
-        },
-      },
-      [
-        "Adjustment check · a trigger fired · Pace off target",
-        "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
-        "Average heart rate 158 bpm was 7 bpm over the top of zone 3 (151; limit 5).",
-        "Code adjusts the plan at its next check, after a sync or in the morning.",
-      ],
-    ],
-    [
-      "fired, with the trigger checks off",
-      { ...tooFast, jobOn: false },
-      [
-        "Adjustment check · a trigger fired · Pace off target",
-        "Average pace 8:03/mi was 27 s/mi faster than the easy zone (limit 24 s/mi).",
-        "Average heart rate 150 bpm was at or under the top of zone 3 (151).",
-        "Trigger checks are off.",
-      ],
-    ],
-    [
-      "not checked",
-      { ...onTarget, notChecked: "unlinked", pace: null },
-      [
-        "Adjustment check · no trigger fired",
-        "No run session of the active plan links to this activity, so code checks no trigger on it.",
-      ],
-    ],
-    [
-      "a run of a recovery block",
-      { ...onTarget, notChecked: "recovery", pace: null },
-      [
-        "Adjustment check · no trigger fired",
-        "A recovery block gets no adjustment, so code checks no trigger on its runs.",
-      ],
-    ],
-    [
-      "handled, then unlinked",
-      {
-        ...onTarget,
-        notChecked: "unlinked",
-        pace: null,
-        adjustment: { id: 4, status: "applied", kind: "minor" },
-      },
-      [
-        "Adjustment check · a trigger fired",
-        "No run session of the active plan links to this activity, so code checks no trigger on it.",
-        "Applied See the adjustment log",
-      ],
-    ],
-    [
-      "a hard session with no stored file",
-      { ...onTarget, pace: null, paceNotChecked: "no_file" },
-      [
-        "Adjustment check · no trigger fired",
-        "Pace not checked: the activity file is not stored yet.",
-        "Heart rate is not checked on a hard session.",
-        "It is inside the far-from-target limits, so the plan is unchanged.",
-      ],
-    ],
-  ])("says why a trigger fired or not: %s", async (_name, check, expected) => {
-    expect(await checkLines(check)).toEqual(expected);
-  });
-
-  it("links a fired trigger to its adjustment", async () => {
-    const lines = await checkLines({
-      ...tooFast,
-      adjustment: { id: 4, status: "applied", kind: "minor" },
-    });
-
-    expect(lines[0]).toBe(
-      "Adjustment check · a trigger fired · Pace off target",
-    );
-    expect(lines.at(-1)).toBe("Applied See the adjustment log");
-    expect(
-      screen.getByRole("link", { name: "See the adjustment log" }),
-    ).toHaveAttribute("href", "/adjustments");
-  });
-
-  it("shows the rest of the review when the trigger check cannot load", async () => {
-    renderAt("/activities/1", {
-      review: reviewOf(scored),
-      adjustmentCheck: () => Promise.reject(new Error("Database unavailable")),
-    });
-
-    expect(
-      await screen.findByText("The trigger check could not load."),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("region", { name: "Linked session" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Laps" })).toBeInTheDocument();
-  });
-
   it("shows the seconds off the zone per kilometer when the runner picked them", async () => {
     renderAt("/activities/1", {
       review: reviewOf(scored),
@@ -9218,9 +9012,6 @@ describe("Run review", () => {
     ],
   };
 
-  const TRIGGER_LINE =
-    "TriggerA missed hard session or long run is a trigger. Claude may propose an adjustment.";
-
   function lines(dialog: HTMLElement): string[] {
     return within(dialog)
       .getAllByRole("listitem")
@@ -9254,9 +9045,6 @@ describe("Run review", () => {
       preview: () => Promise.resolve(removal),
       save: () => Promise.resolve(saved),
     });
-    const adjustmentCheck = vi.fn<AdjustmentCheckClient>(() =>
-      Promise.reject(new Error("Down.")),
-    );
     const dialog = await openRemoval({
       review: vi
         .fn<RunReviewClient>()
@@ -9266,7 +9054,6 @@ describe("Run review", () => {
         })
         .mockResolvedValue({ ...linked, session: null, unplanned: true }),
       links,
-      adjustmentCheck,
     });
 
     expect(
@@ -9276,7 +9063,6 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
-        TRIGGER_LINE,
       ]);
     });
     expect(links.saves).toEqual([]);
@@ -9296,40 +9082,8 @@ describe("Run review", () => {
     const card = within(screen.getByRole("region", { name: "Linked session" }));
     expect(await card.findByText("Unplanned")).toBeInTheDocument();
     expect(card.getByRole("button")).toHaveAccessibleName("Link to a session");
-    // The trigger check reads again for the new link.
-    expect(adjustmentCheck).toHaveBeenCalledTimes(2);
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("names no trigger when an easy run becomes missed or a hard session stays missed", async () => {
-    const easy = {
-      ...cruise,
-      runType: "easy" as const,
-      state: "missed" as const,
-    };
-    const preview: LinkPreview = {
-      ...removal,
-      sessions: [
-        { before: "completed", session: easy, activityName: null },
-        {
-          before: "missed",
-          session: { ...cruise, state: "missed" },
-          activityName: null,
-        },
-      ],
-    };
-    const dialog = await openRemoval({
-      links: linksWith({ preview: () => Promise.resolve(preview) }),
-    });
-
-    await waitFor(() => {
-      expect(lines(dialog)).toEqual([
-        "ActivityBecomes unplanned. It still counts toward your load.",
-        "SessionTue · Cruise intervals becomes missed.",
-        "SessionTue · Cruise intervals stays missed.",
-      ]);
-    });
   });
 
   it.each(["Close", "Escape"])(
@@ -9600,7 +9354,6 @@ describe("Run review", () => {
         "ActivitySeeded run becomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
         "SessionSat · Long run stays completed.",
-        TRIGGER_LINE,
       ]);
     });
     fireEvent.click(within(dialog).getByRole("radio", { name: /No session/ }));
@@ -9608,7 +9361,6 @@ describe("Run review", () => {
       expect(lines(dialog)).toEqual([
         "ActivityBecomes unplanned. It still counts toward your load.",
         "SessionTue · Cruise intervals becomes missed.",
-        TRIGGER_LINE,
       ]);
     });
     fireEvent.click(

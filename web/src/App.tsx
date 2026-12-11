@@ -7,7 +7,6 @@ import {
   claudeClient,
   disruptionsClient,
   fetchActivities,
-  fetchAdjustmentCheck,
   fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
@@ -26,7 +25,6 @@ import {
 } from "./api";
 import type {
   ActivitiesClient,
-  AdjustmentCheckClient,
   AdjustmentsClient,
   BuildsClient,
   ClaudeClient,
@@ -99,7 +97,6 @@ interface AppProps {
   mapView?: MapViewComponent;
   clock?: () => Date;
   adjustments?: AdjustmentsClient;
-  adjustmentCheck?: AdjustmentCheckClient;
   waiting?: WaitingClient;
   weeklyReview?: WeeklyReviewClient;
   disruptions?: DisruptionsClient;
@@ -139,7 +136,6 @@ export function App({
   mapView = MapView,
   clock = systemClock,
   adjustments = fetchAdjustments,
-  adjustmentCheck = fetchAdjustmentCheck,
   waiting = waitingClient,
   weeklyReview = fetchWeeklyReview,
   disruptions = disruptionsClient,
@@ -200,7 +196,6 @@ export function App({
                     getReview={review}
                     links={links}
                     MapView={mapView}
-                    getCheck={adjustmentCheck}
                   />
                 }
               />

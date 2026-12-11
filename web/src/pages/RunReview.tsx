@@ -3,7 +3,6 @@ import type { ReactElement } from "react";
 import { Link, useParams } from "react-router";
 
 import type {
-  AdjustmentCheckClient,
   DistanceUnit,
   LinkClient,
   PaceZone,
@@ -25,7 +24,6 @@ import {
   metersPer,
 } from "../format";
 import { HrZones } from "../charts/HrZones";
-import { AdjustmentCheckCard } from "./AdjustmentCheck";
 import { RunCharts } from "../charts/RunCharts";
 import type { MapViewComponent } from "../map/MapView";
 import { useSettings } from "../settings";
@@ -45,14 +43,12 @@ interface RunReviewProps {
   getReview: RunReviewClient;
   links: LinkClient;
   MapView: MapViewComponent;
-  getCheck: AdjustmentCheckClient;
 }
 
 export function RunReviewPage({
   getReview,
   links,
   MapView,
-  getCheck,
 }: RunReviewProps): ReactElement {
   const { garminId: param } = useParams();
   const garminId = Number(param);
@@ -151,12 +147,6 @@ export function RunReviewPage({
       {run && file === "read" && (
         <ReviewBody review={state.review} MapView={MapView} unit={distance} />
       )}
-      <AdjustmentCheckCard
-        key={reloads}
-        garminId={garminId}
-        getCheck={getCheck}
-        unit={distance}
-      />
       <a
         href={`https://connect.garmin.com/modern/activity/${String(activity.garminId)}`}
       >

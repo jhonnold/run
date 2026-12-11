@@ -12,7 +12,6 @@ import {
   fetchGarminConnection,
   fetchHealth,
   fetchActivities,
-  fetchAdjustmentCheck,
   fetchAdjustments,
   fetchMissedSessions,
   fetchRunReview,
@@ -1544,12 +1543,6 @@ describe("the adjustments client", () => {
     failures: [{ number: 1, failures: [hardDays] }],
   };
   const limits = {
-    late_upload_hour: 6,
-    lookback_days: 7,
-    partial_share: 0.8,
-    easy_fast_limit_s_per_km: 15,
-    rep_limit_s_per_km: 10,
-    hr_limit_bpm: 5,
     disruption_proposal_min_days: 4,
     disruption_nearby_weeks: 1,
     suggestion_days: 3,
@@ -1621,12 +1614,6 @@ describe("the adjustments client", () => {
     expect(second?.failures[0]?.failures[0]?.detail).toBe("Hard days.");
     expect([log.calls7Days, log.jobOn]).toEqual([4, true]);
     expect(log.limits).toEqual({
-      lateUploadHour: 6,
-      lookbackDays: 7,
-      partialShare: 0.8,
-      easyFastLimitSPerKm: 15,
-      repLimitSPerKm: 10,
-      hrLimitBpm: 5,
       disruptionProposalMinDays: 4,
       disruptionNearbyWeeks: 1,
       suggestionDays: 3,
@@ -2077,62 +2064,6 @@ describe("the adjustments client", () => {
     await expect(waitingClient.ask("x")).rejects.toThrow(AdjustmentsError);
     serve({ ...request, status: "drafting" });
     await expect(waitingClient.get(12)).rejects.toThrow(AdjustmentsError);
-  });
-
-  const check = {
-    not_checked: null,
-    partial: false,
-    pace: applied.facts.pace,
-    pace_not_checked: null,
-    heart_rate: null,
-    heart_rate_not_checked: "no_heart_rate",
-    over_limit: ["pace"],
-    fired: "pace",
-    adjustment: { id: 2, status: "applied", kind: "minor" },
-    job_on: true,
-  };
-
-  it("reads the trigger check of an activity", async () => {
-    serve(check);
-
-    const found = await fetchAdjustmentCheck(7);
-
-    expect(fetch).toHaveBeenCalledWith(
-      "/api/adjustments/activities/7",
-      undefined,
-    );
-    expect(found).toEqual({
-      notChecked: null,
-      pace: {
-        basis: "average",
-        zone: "easy",
-        paceSPerKm: 290.5,
-        offSPerKm: 16.5,
-        direction: "fast",
-        limitSPerKm: 15,
-        fired: true,
-      },
-      paceNotChecked: null,
-      heartRate: null,
-      heartRateNotChecked: "no_heart_rate",
-      overLimit: ["pace"],
-      fired: "pace",
-      adjustment: { id: 2, status: "applied", kind: "minor" },
-      jobOn: true,
-    });
-    serve({ ...check, not_checked: "recovery" });
-    expect((await fetchAdjustmentCheck(7)).notChecked).toBe("recovery");
-  });
-
-  it.each([
-    ["an unknown reason", { not_checked: "rain" }],
-    ["an unknown trigger over its limit", { over_limit: ["rain"] }],
-    ["an adjustment with no status", { adjustment: { id: 2, kind: null } }],
-    ["no job state", { job_on: undefined }],
-  ])("fails on a check with %s", async (_, change) => {
-    serve({ ...check, ...change });
-
-    await expect(fetchAdjustmentCheck(7)).rejects.toThrow(AdjustmentsError);
   });
 });
 

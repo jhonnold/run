@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
 
-// `seed_major.py` holds a maintenance plan whose long run of yesterday a shorter activity links
-// to. The trigger check at startup asks the fake proposer, which cuts the next long run, week 3's
-// Saturday, by a tenth: a major proposal that waits. The tests run in order: the second approves,
-// and the third undoes the approved adjustment from the log.
+// `seed_major.py` holds a maintenance plan. The first test asks for less load, and the fake
+// proposer cuts the next long run, week 3's Saturday, by a tenth: a major proposal that waits.
+// The tests run in order: the second approves, and the third undoes the approved adjustment from
+// the log.
 test.describe.configure({ mode: "serial" });
 
 interface Change {
@@ -49,7 +49,7 @@ function day(on: string): string {
     .replace(",", "");
 }
 
-/** The one proposal that waits, once the startup check has made it. */
+/** The one proposal that waits, once the request has made it. */
 async function waitingRow(request: APIRequestContext): Promise<Row> {
   let rows: Row[] = [];
   await expect
@@ -80,15 +80,19 @@ function card(page: Page) {
 let plan: PlansBody;
 let row: Row;
 
-test("a partial long run gives a major proposal that waits and leaves the plan as it was", async ({
+test("a request for less load gives a major proposal that waits and leaves the plan as it was", async ({
   page,
   request,
 }) => {
+  const asked = await request.post("/api/adjustments/requests", {
+    data: { text: "less load please" },
+  });
+  expect(asked.ok()).toBe(true);
   row = await waitingRow(request);
   expect(row).toMatchObject({
     status: "waiting",
     kind: "major",
-    trigger: "partial",
+    trigger: "request",
     rules: ["volume", "long_run"],
   });
   expect(row.changes).toHaveLength(1);
@@ -110,7 +114,7 @@ test("a partial long run gives a major proposal that waits and leaves the plan a
   expect(long).toMatchObject({ run_type: "long", distance_m: 16_000 });
 
   await page.goto("/");
-  await expect(card(page)).toContainText("Partial long run");
+  await expect(card(page)).toContainText("Your request");
   await expect(card(page)).toContainText("Long run · 9.9 → 8.9 mi");
   await expect(card(page)).toContainText("Week 3 · 18.0 → 17.0 mi");
   await expect(
@@ -149,7 +153,7 @@ test("the runner reads the changes and approves, and the plan changes", async ({
   ).toBeVisible();
   const logRow = page
     .getByRole("region", { name: "Adjustment log" })
-    .getByRole("row", { name: /Partial long run/ });
+    .getByRole("row", { name: /Your request/ });
   await expect(logRow).toContainText("MAJOR");
   await expect(logRow).toContainText("Approved");
 
@@ -184,7 +188,7 @@ test("the runner undoes the approved adjustment from the log, and the plan is as
 }) => {
   await page.goto("/adjustments");
   const log = page.getByRole("region", { name: "Adjustment log" });
-  await log.getByRole("button", { name: /^Undo Partial long run/ }).click();
+  await log.getByRole("button", { name: /^Undo Your request/ }).click();
   const dialog = page.getByRole("dialog", { name: "Undo this adjustment?" });
   await expect(dialog).toContainText("Long run · 8.9 → 9.9 mi");
   await expect(dialog).toContainText("Week 3 · 17.0 → 18.0 mi");
@@ -196,9 +200,9 @@ test("the runner undoes the approved adjustment from the log, and the plan is as
   await expect(dialog).toHaveCount(0);
   // The undo is its own row on top, and the approved row is undone, with no Undo button.
   const rows = log.getByRole("row");
-  await expect(rows.nth(1)).toContainText("Undo · Partial long run");
+  await expect(rows.nth(1)).toContainText("Undo · Your request");
   await expect(rows.nth(1)).toContainText("Applied");
-  await expect(rows.nth(2)).toContainText("Partial long run");
+  await expect(rows.nth(2)).toContainText("Your request");
   await expect(rows.nth(2)).toContainText("Undone");
   await expect(log.getByRole("button", { name: /^Undo/ })).toHaveCount(0);
   const body = (await (await request.get("/api/adjustments")).json()) as {
