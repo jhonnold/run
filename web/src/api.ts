@@ -256,7 +256,8 @@ export class ActivitiesError extends Error {
   override name = "ActivitiesError";
 }
 
-function parseActivity(item: unknown): Activity {
+/** An activity. A bad body throws `ActivitiesError`. */
+export function parseActivity(item: unknown): Activity {
   if (
     typeof item === "object" &&
     item !== null &&
