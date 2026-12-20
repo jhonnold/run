@@ -491,6 +491,14 @@ class BestEffort:
 
 
 @dataclass(frozen=True)
+class EffortRecord:
+    """The best effort of one run over one distance, with its run."""
+
+    activity: Activity
+    elapsed_s: float
+
+
+@dataclass(frozen=True)
 class SessionTotals:
     """Totals from an activity file that the activity search does not give."""
 
