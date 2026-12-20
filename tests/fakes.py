@@ -109,6 +109,7 @@ from run_app.models import (
     Undo,
     Units,
     WeekChange,
+    Weekday,
     WeeklyTemplate,
 )
 from run_app.niggles import RESOLVED, open_clash
@@ -153,6 +154,7 @@ class FakeSettingsStore:
         self.maintenance_target: float | None = None
         self.recovery_length: RecoveryLength | None = None
         self.rest_timers: RestTimers | None = None
+        self.week_start: Weekday | None = None
 
     def load_units(self) -> Units | None:
         return self.units
@@ -195,6 +197,12 @@ class FakeSettingsStore:
 
     def save_recovery_length(self, length: RecoveryLength) -> None:
         self.recovery_length = length
+
+    def load_week_start(self) -> Weekday | None:
+        return self.week_start
+
+    def save_week_start(self, day: Weekday) -> None:
+        self.week_start = day
 
     def load_rest_timers(self) -> RestTimers | None:
         return self.rest_timers

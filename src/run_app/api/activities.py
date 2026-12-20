@@ -199,7 +199,7 @@ def review_manager(request: Request) -> ReviewManager:
 Reviews = Annotated[ReviewManager, Depends(review_manager)]
 
 
-def _activity(activity: Activity) -> ActivityResponse:
+def activity_response(activity: Activity) -> ActivityResponse:
     return ActivityResponse(
         garmin_id=activity.garmin_id,
         type=activity.type.value,
@@ -251,7 +251,7 @@ def _listed(listed: ListedActivity) -> ListedActivityResponse:
 def _review(review: RunReview) -> RunReviewResponse:
     totals = review.totals
     return RunReviewResponse(
-        activity=_activity(review.activity),
+        activity=activity_response(review.activity),
         file=review.file.value,
         totals=TotalsResponse(
             max_hr=totals.max_hr,

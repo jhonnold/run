@@ -79,6 +79,12 @@ class SettingsStore(Protocol):
         """Save the recovery block length in place of the earlier one."""
         ...
 
+    def load_week_start(self) -> Weekday | None:
+        """Return the saved week start, or None before the first save."""
+        ...
+
+    def save_week_start(self, day: Weekday) -> None: ...
+
     def load_rest_timers(self) -> RestTimers | None:
         """Return the saved rest timers, or None before the first save."""
         ...
@@ -206,6 +212,14 @@ class SettingsManager:
     def save_recovery_length(self, length: RecoveryLength) -> RecoveryLength:
         self._store.save_recovery_length(length)
         return length
+
+    def week_start(self) -> Weekday:
+        """The first day of a week of the Records page. Monday before the first save."""
+        return self._store.load_week_start() or Weekday.MONDAY
+
+    def save_week_start(self, day: Weekday) -> Weekday:
+        self._store.save_week_start(day)
+        return day
 
     def rest_timers(self) -> RestTimers:
         """The rest timer between sets of each exercise group. 60 seconds before the first save."""
