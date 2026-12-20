@@ -43,13 +43,13 @@ class FitRecordingReader:
             return None
         records = messages.get("record_mesgs", [])
         timer = _Timer(messages.get("event_mesgs", []), records)
+        stamped = [record for record in records if "timestamp" in record]
+        first = _moment(stamped[0]["timestamp"]) if stamped else None
         sessions = messages.get("session_mesgs", [])
         return Recording(
             laps=tuple(_lap(lap) for lap in messages.get("lap_mesgs", [])),
             samples=tuple(
-                _sample(record["timestamp"], record, timer)
-                for record in records
-                if "timestamp" in record
+                _sample(_moment(record["timestamp"]), record, timer, first) for record in stamped
             ),
             totals=_totals(sessions[0]) if sessions else SessionTotals(),
         )
@@ -101,10 +101,11 @@ def _lap(lap: LapMesg) -> Lap:
     )
 
 
-def _sample(timestamp: int | datetime, record: RecordMesg, timer: _Timer) -> Sample:
+def _sample(moment: datetime, record: RecordMesg, timer: _Timer, first: datetime | None) -> Sample:
     altitude = record.get("enhanced_altitude", record.get("altitude"))
     return Sample(
-        timer_s=timer.seconds(_moment(timestamp)),
+        timer_s=timer.seconds(moment),
+        elapsed_s=(moment - first).total_seconds() if first is not None else None,
         distance_m=record.get("distance"),
         heart_rate=record.get("heart_rate"),
         altitude_m=altitude,
