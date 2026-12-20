@@ -27,7 +27,7 @@ def test_the_reader_keeps_every_lap_with_its_intensity() -> None:
     assert recording.totals == SessionTotals(max_hr=165, ascent_m=26, cadence_spm=161)
 
 
-def test_the_samples_leave_out_a_pause() -> None:
+def test_the_samples_leave_out_a_pause_from_the_timer_and_keep_it_in_the_elapsed_time() -> None:
     laps = (FitLap("interval", 1609.34, 560.0, 136), FitLap("interval", 1609.34, 550.0, 151))
 
     recording = FitRecordingReader().read(recorded_run(laps, pause=(300.0, 60.0)))
@@ -35,6 +35,8 @@ def test_the_samples_leave_out_a_pause() -> None:
     assert recording is not None
     last = recording.samples[-1]
     assert last.timer_s == pytest.approx(1110.0, abs=1)
+    # 1170 s of clock time less the 10 s before the first record.
+    assert last.elapsed_s == pytest.approx(1160.0, abs=1)
     assert last.distance_m == pytest.approx(3218.68)
     assert last.heart_rate == 151
     assert last.altitude_m == pytest.approx(332.2, abs=0.1)

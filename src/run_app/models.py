@@ -456,13 +456,38 @@ class ListedActivity:
 
 @dataclass(frozen=True)
 class Sample:
-    """One record of an activity file. `timer_s` is the timer time since the start."""
+    """One record of an activity file. `timer_s` is the timer time since the start, and
+    `elapsed_s` the clock time since the first record, pauses included."""
 
     timer_s: float
     distance_m: float | None = None
     heart_rate: int | None = None
     altitude_m: float | None = None
     position: LatLon | None = None
+    elapsed_s: float | None = None
+
+
+class EffortDistance(StrEnum):
+    """A standard distance of a best effort."""
+
+    QUARTER_MILE = "quarter_mile"
+    HALF_MILE = "half_mile"
+    MILE = "mile"
+    TWO_MILES = "two_miles"
+    FIVE_K = "5k"
+    EIGHT_K = "8k"
+    TEN_K = "10k"
+    FIFTEEN_K = "15k"
+    HALF_MARATHON = "half_marathon"
+    MARATHON = "marathon"
+
+
+@dataclass(frozen=True)
+class BestEffort:
+    """The shortest elapsed time over one standard distance within one run, pauses included."""
+
+    distance: EffortDistance
+    elapsed_s: float
 
 
 @dataclass(frozen=True)
