@@ -65,10 +65,13 @@ import { LiftPage } from "./pages/LiftPage";
 import { NotFound } from "./pages/NotFound";
 import { Placeholder } from "./pages/Placeholder";
 import { Plan } from "./pages/Plan";
+import { RecordsPage } from "./pages/Records";
 import { ChangeLapSteps } from "./pages/ChangeLapSteps";
 import { RunReviewPage } from "./pages/RunReview";
 import { Settings } from "./pages/Settings";
 import { Setup } from "./pages/Setup";
+import { recordsClient } from "./recordsApi";
+import type { RecordsClient } from "./recordsApi";
 import { SettingsProvider } from "./settings";
 import { SickProvider } from "./sick";
 import { Today } from "./pages/Today";
@@ -106,6 +109,7 @@ interface AppProps {
   sick?: SickClient;
   niggles?: NigglesClient;
   nextWeek?: NextWeekClient;
+  records?: RecordsClient;
 }
 
 const systemClock = (): Date => new Date();
@@ -119,6 +123,7 @@ const BUILT = new Set([
   "/adjustments",
   "/disruptions",
   "/health",
+  "/records",
 ]);
 
 export function App({
@@ -146,6 +151,7 @@ export function App({
   sick = sickClient,
   niggles = nigglesClient,
   nextWeek = nextWeekClient,
+  records = recordsClient,
 }: AppProps): ReactElement {
   return (
     <GarminProvider client={garmin}>
@@ -255,6 +261,10 @@ export function App({
               <Route
                 path="/health"
                 element={<Health client={healthSignals} />}
+              />
+              <Route
+                path="/records"
+                element={<RecordsPage client={records} />}
               />
               {NAV_ENTRIES.filter((entry) => !BUILT.has(entry.path)).map(
                 (entry) => (
