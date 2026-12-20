@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import type { FitnessTrend, NextWeek, NextWeekClient } from "./nextWeekApi";
+import type { Effort, Records, RecordsClient } from "./recordsApi";
 import {
   ActivitiesError,
   AdjustmentsError,
@@ -925,6 +926,7 @@ interface Clients {
   sick?: SickClient;
   niggles?: NigglesClient;
   nextWeek?: NextWeekClient;
+  records?: RecordsClient;
 }
 
 /** A next week client that shows `nextWeek` and records the decisions. */
@@ -1275,6 +1277,10 @@ function renderAt(
     sick = sickWith(),
     niggles = nigglesWith(),
     nextWeek = nextWeekWith(null),
+    records = {
+      ...recordsWith(),
+      get: () => new Promise<Records>(() => undefined),
+    },
   }: Clients = {},
 ): void {
   render(
@@ -1304,6 +1310,7 @@ function renderAt(
         sick={sick}
         niggles={niggles}
         nextWeek={nextWeek}
+        records={records}
       />
     </MemoryRouter>,
   );
@@ -1316,6 +1323,7 @@ const PAGES = [
   ["/health", "Health"],
   ["/disruptions", "Disruptions"],
   ["/adjustments", "Adjustments"],
+  ["/records", "Records"],
   ["/settings", "Settings"],
 ] as const;
 
@@ -1340,10 +1348,10 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
-  it("has seven entries in the side navigation and four tabs", () => {
+  it("has eight entries in the side navigation and four tabs", () => {
     renderAt("/");
 
-    expect(within(nav("Main")).getAllByRole("link")).toHaveLength(7);
+    expect(within(nav("Main")).getAllByRole("link")).toHaveLength(8);
     expect(
       within(nav("Tabs"))
         .getAllByRole("link")
@@ -13898,5 +13906,140 @@ describe("Next week proposal", () => {
         "No next week proposal waits. The weekly review makes one each Sunday.",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+function effortOf(garminId: number, elapsedS: number, name = "Tempo"): Effort {
+  return {
+    activity: {
+      garminId,
+      type: "run",
+      name,
+      startedAt: `2025-11-${String(garminId).padStart(2, "0")}T08:00:00`,
+      durationS: 3000,
+      distanceM: 10_000,
+      averageHr: null,
+    },
+    elapsedS,
+  };
+}
+
+const RECORDS: Records = {
+  efforts: [
+    {
+      distance: "mile",
+      distanceM: METERS_PER_MILE,
+      top: [effortOf(3, 352)],
+      excluded: [],
+    },
+    {
+      distance: "5k",
+      distanceM: 5000,
+      top: [effortOf(27, 1188, "Turkey Trot 5K"), effortOf(8, 1201)],
+      excluded: [effortOf(5, 1062, "Trail run")],
+    },
+    { distance: "marathon", distanceM: 42_195, top: [], excluded: [] },
+  ],
+  longestByDistance: [
+    {
+      ...effortOf(22, 0, "Long run").activity,
+      distanceM: 32_670,
+      durationS: 11_352,
+    },
+  ],
+  longestByDuration: [
+    {
+      ...effortOf(9, 0, "Trail run").activity,
+      distanceM: 27_040,
+      durationS: 12_000,
+    },
+  ],
+  weeks: [{ startsOn: "2025-10-06", distanceM: 74_190, runs: 6 }],
+  months: [{ startsOn: "2025-10-01", distanceM: 277_450, runs: 24 }],
+  years: [{ startsOn: "2025-01-01", distanceM: 2_643_500, runs: 280 }],
+  scannedRuns: 312,
+  runs: 636,
+};
+
+/** A records client that shows `records` and records the excluded and restored efforts. */
+function recordsWith(records: Records = RECORDS): RecordsClient & {
+  calls: string[];
+} {
+  const calls: string[] = [];
+  return {
+    get: () => Promise.resolve(records),
+    exclude: (garminId, distance) => {
+      calls.push(`exclude ${String(garminId)} ${distance}`);
+      return Promise.resolve(records);
+    },
+    restore: (garminId, distance) => {
+      calls.push(`restore ${String(garminId)} ${distance}`);
+      return Promise.resolve(records);
+    },
+    calls,
+  };
+}
+
+describe("Records", () => {
+  it("shows the 5K best efforts first, with the pace in the runner's unit", async () => {
+    renderAt("/records", { records: recordsWith() });
+
+    const list = await screen.findByRole("list", { name: "Best efforts, 5K" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent(
+      "119:486:22 /miNov 27, 2025Turkey Trot 5K",
+    );
+    expect(
+      within(rows[0] ?? list).getByRole("link", { name: "Turkey Trot 5K" }),
+    ).toHaveAttribute("href", "/activities/27");
+    expect(screen.getByRole("button", { name: /^5K/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: /^1 mi/ })).toHaveTextContent(
+      "1 mi5:52",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Records from 312 of 636 runs.",
+    );
+  });
+
+  it("excludes and restores a best effort", async () => {
+    const records = recordsWith();
+    renderAt("/records", { records });
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Exclude 19:48 from Nov 27, 2025",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore 17:42 from Nov 5, 2025" }),
+    );
+
+    expect(records.calls).toEqual(["exclude 27 5k", "restore 5 5k"]);
+    expect(
+      screen.getByRole("list", { name: "Excluded, 5K" }),
+    ).toHaveTextContent("17:42");
+  });
+
+  it("names the longest run when a distance has no best effort, in km", async () => {
+    renderAt("/records", {
+      records: recordsWith({ ...RECORDS, scannedRuns: 636 }),
+      settings: settingsWith({ distance: "km", weight: "kg" }),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Marathon/ }));
+
+    expect(screen.getByText("No marathon yet")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "A best effort needs a run of at least 42.2 km. Your longest run is 32.7 km.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Nothing excluded for Marathon."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 });
