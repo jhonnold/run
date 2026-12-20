@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +23,7 @@ from run_app.models import (
     Guardrail,
     GuardrailFailure,
     HeartRateCheck,
+    Proposal,
     SessionCheck,
     Trigger,
     TriggerKind,
@@ -226,6 +227,17 @@ def test_the_log_says_whether_the_job_runs(monkeypatch: pytest.MonkeyPatch, job:
     assert (body["adjustments"], body["job_on"]) == ([], job == "1")
 
 
+def _moved(proposal: Proposal, starts_on: date) -> Proposal:
+    """The proposal with its dates moved so that week 1 starts on `starts_on`."""
+    shift = starts_on - STARTS_ON
+    return replace(
+        proposal,
+        weeks=tuple(replace(w, starts_on=w.starts_on + shift) for w in proposal.weeks),
+        sessions=tuple(replace(s, on=s.on + shift) for s in proposal.sessions),
+        lifts=tuple(replace(lift, on=lift.on + shift) for lift in proposal.lifts),
+    )
+
+
 def test_the_next_weekly_review_is_on_sunday_at_8_pm_and_waits_for_a_new_plan(
     migrated_engine: Engine,
 ) -> None:
@@ -242,7 +254,7 @@ def test_the_next_weekly_review_is_on_sunday_at_8_pm_and_waits_for_a_new_plan(
             build = builds.start(HALF, now)
             builds.finish(build.id, BuildState.READY, now)
             monday = reviewed_monday(datetime.now())  # noqa: DTZ005 - the review's local time
-            plan = plans.add_pending(build.id, design_plan(), monday, 0, now)
+            plan = plans.add_pending(build.id, _moved(design_plan(), monday), monday, 0, now)
             if approve:
                 plans.approve(plan.id, now)
         waiting = client.get("/api/weekly-review").json()

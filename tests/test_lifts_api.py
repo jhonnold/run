@@ -134,9 +134,12 @@ def test_a_session_that_is_not_a_lifting_session_is_not_found(
             assert client.delete(f"{url}/mark").status_code == 404
 
 
-def test_the_runner_marks_a_session_and_undoes_the_mark(plan: Plan) -> None:
+def test_the_runner_marks_a_session_and_undoes_the_mark(
+    plan: Plan, migrated_engine: Engine
+) -> None:
     url = f"/api/lifting-sessions/{_id(plan, 1)}"
-    with TestClient(build_app()) as client:
+    # A fixed today before the plan, so the unmarked session is planned and not missed.
+    with _client(migrated_engine, FakeLiftProposer()) as client:
         for minutes in (0, 301):
             assert client.post(f"{url}/mark", json={"minutes": minutes}).status_code == 422
 
