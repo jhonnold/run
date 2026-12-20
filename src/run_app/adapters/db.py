@@ -30,6 +30,8 @@ from run_app.adapters.tables import (
     AdjustmentRow,
     Base,
     BaselineRow,
+    BestEffortRow,
+    BestEffortScanRow,
     DisruptionRow,
     EventRow,
     ExerciseListRow,
@@ -57,6 +59,7 @@ from run_app.adapters.tables import (
     UnitsRow,
     UnplannedActivityRow,
     WeeklyTemplateRow,
+    WeekStartRow,
 )
 from run_app.adjustments import undo_blocker, undoable
 from run_app.disruptions import (
@@ -74,6 +77,7 @@ from run_app.errors import (
     AdjustmentNotRunningError,
     AdjustmentNotUndoableError,
     AdjustmentNotWaitingError,
+    BestEffortNotFoundError,
     BuildInProgressError,
     DatabaseUnavailableError,
     DisruptionNotFoundError,
@@ -95,6 +99,7 @@ from run_app.models import (
     AdjustmentKind,
     AdjustmentStatus,
     BaselineCorrections,
+    BestEffort,
     BodyPart,
     BuildReason,
     BuildState,
@@ -102,6 +107,8 @@ from run_app.models import (
     Disruption,
     DisruptionMode,
     DistanceUnit,
+    EffortDistance,
+    EffortRecord,
     EquipmentProfile,
     Event,
     EventResult,
@@ -393,6 +400,21 @@ class SqlSettingsStore:
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
+    def load_week_start(self) -> Weekday | None:
+        try:
+            with Session(self._engine) as session:
+                row = session.get(WeekStartRow, 1)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return None if row is None else Weekday(row.day)
+
+    def save_week_start(self, day: Weekday) -> None:
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.merge(WeekStartRow(id=1, day=day.value))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
     def load_rest_timers(self) -> RestTimers | None:
         try:
             with Session(self._engine) as session:
@@ -621,6 +643,98 @@ class SqlActivityFileStore:
                 session.add(row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
+
+
+class SqlBestEffortStore:
+    """Keep the best efforts of each run, and which runs have been scanned for them."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def missing_runs(self, limit: int) -> list[int]:
+        """The newest runs that have not been scanned yet."""
+        scanned = select(BestEffortScanRow.garmin_id)
+        query = (
+            select(ActivityRow.garmin_id)
+            .where(ActivityRow.type == ActivityType.RUN.value)
+            .where(ActivityRow.garmin_id.not_in(scanned))
+            .order_by(ActivityRow.started_at_local.desc())
+            .limit(limit)
+        )
+        try:
+            with Session(self._engine) as session:
+                return list(session.scalars(query))
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def scanned(self) -> int:
+        """How many runs have been scanned."""
+        try:
+            with Session(self._engine) as session:
+                return session.scalar(select(func.count()).select_from(BestEffortScanRow)) or 0
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def save(self, garmin_id: int, efforts: Sequence[BestEffort], scanned_at: datetime) -> None:
+        """Store the run's best efforts and mark it scanned. An effort keeps its exclusion."""
+        known = select(BestEffortRow).where(BestEffortRow.garmin_id == garmin_id)
+        scan = select(BestEffortScanRow).where(BestEffortScanRow.garmin_id == garmin_id)
+        try:
+            with Session(self._engine) as session, session.begin():
+                rows = {row.distance: row for row in session.scalars(known)}
+                for effort in efforts:
+                    row = rows.setdefault(
+                        effort.distance.value,
+                        BestEffortRow(garmin_id=garmin_id, distance=effort.distance.value),
+                    )
+                    row.elapsed_s = effort.elapsed_s
+                    session.add(row)
+                scan_row = session.scalars(scan).first() or BestEffortScanRow(garmin_id=garmin_id)
+                scan_row.scanned_at = _to_db(scanned_at)
+                session.add(scan_row)
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def top(self, distance: EffortDistance, limit: int) -> list[EffortRecord]:
+        """The fastest efforts over the distance that are not excluded, fastest first."""
+        return self._records(distance, excluded=False, limit=limit)
+
+    def excluded(self, distance: EffortDistance) -> list[EffortRecord]:
+        """The excluded efforts over the distance, fastest first."""
+        return self._records(distance, excluded=True, limit=None)
+
+    def set_excluded(self, garmin_id: int, distance: EffortDistance, *, excluded: bool) -> None:
+        query = (
+            select(BestEffortRow)
+            .where(BestEffortRow.garmin_id == garmin_id)
+            .where(BestEffortRow.distance == distance.value)
+        )
+        try:
+            with Session(self._engine) as session, session.begin():
+                row = session.scalars(query).first()
+                if row is None:
+                    raise BestEffortNotFoundError
+                row.excluded = excluded
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+
+    def _records(
+        self, distance: EffortDistance, *, excluded: bool, limit: int | None
+    ) -> list[EffortRecord]:
+        query = (
+            select(BestEffortRow, ActivityRow)
+            .join(ActivityRow, ActivityRow.garmin_id == BestEffortRow.garmin_id)
+            .where(BestEffortRow.distance == distance.value)
+            .where(BestEffortRow.excluded == excluded)
+            .order_by(BestEffortRow.elapsed_s)
+            .limit(limit)
+        )
+        try:
+            with Session(self._engine) as session:
+                rows = session.execute(query).all()
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return [EffortRecord(_activity(activity), effort.elapsed_s) for effort, activity in rows]
 
 
 class SqlActivityRouteStore:

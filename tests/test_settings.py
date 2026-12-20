@@ -44,6 +44,7 @@ def test_the_store_has_no_settings_before_the_first_save(migrated_engine: Engine
     assert store.load_baseline() is None
     assert store.load_maintenance_target() is None
     assert store.load_recovery_length() is None
+    assert store.load_week_start() is None
 
 
 def test_the_store_keeps_the_last_units(migrated_engine: Engine) -> None:
@@ -109,12 +110,15 @@ def test_the_store_keeps_the_last_maintenance_target(migrated_engine: Engine) ->
     assert store.load_maintenance_target() == 40_233.6
 
 
-def test_the_store_keeps_the_last_recovery_length(migrated_engine: Engine) -> None:
+def test_the_store_keeps_the_last_recovery_length_and_week_start(migrated_engine: Engine) -> None:
     store = SqlSettingsStore(migrated_engine)
     store.save_recovery_length(RecoveryLength.ONE_WEEK)
     store.save_recovery_length(RecoveryLength.TWO_WEEKS)
+    store.save_week_start(Weekday.SATURDAY)
+    store.save_week_start(Weekday.SUNDAY)
 
     assert store.load_recovery_length() is RecoveryLength.TWO_WEEKS
+    assert store.load_week_start() is Weekday.SUNDAY
 
 
 def test_the_store_keeps_the_last_rest_timers(migrated_engine: Engine) -> None:

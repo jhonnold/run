@@ -43,6 +43,10 @@ class ActivityNotFoundError(Exception):
     """No activity has the Garmin id."""
 
 
+class BestEffortNotFoundError(Exception):
+    """The run has no best effort over the distance."""
+
+
 class LapMatchingError(Exception):
     """The laps of the activity cannot be matched by hand: it has no steps to match, or the
     matching does not give each lap a step in order."""

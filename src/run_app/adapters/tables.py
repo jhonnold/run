@@ -114,6 +114,16 @@ class RecoveryLengthRow(Base):
     length: Mapped[str] = mapped_column(Text)
 
 
+class WeekStartRow(Base):
+    """The day on which a week of the Records page starts. At most one row, with id 1."""
+
+    __tablename__ = "week_start"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_week_start_single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[str] = mapped_column(Text)
+
+
 class RestTimersRow(Base):
     """The runner's rest timer between sets for each exercise group, in seconds. At most one row,
     with id 1."""
@@ -201,6 +211,29 @@ class ActivityRouteRow(Base):
     garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     computed_at: Mapped[datetime]
     points: Mapped[list[list[float]] | None] = mapped_column(JSON)
+
+
+class BestEffortScanRow(Base):
+    """A run whose best efforts are stored, even when it has none. Times are UTC."""
+
+    __tablename__ = "best_effort_scan"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    scanned_at: Mapped[datetime]
+
+
+class BestEffortRow(Base):
+    """The best effort of one run over one standard distance, in elapsed seconds."""
+
+    __tablename__ = "best_effort"
+    __table_args__ = (UniqueConstraint("garmin_id", "distance"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    garmin_id: Mapped[int] = mapped_column(BigInteger)
+    distance: Mapped[str] = mapped_column(Text)
+    elapsed_s: Mapped[float]
+    excluded: Mapped[bool] = mapped_column(server_default=false())
 
 
 class HeartRateZonesRow(Base):
