@@ -1164,28 +1164,39 @@ describe("the settings client", () => {
     );
   });
 
-  it("reads the recovery block length and saves it with a PUT", async () => {
-    const fetchMock = vi.fn(() =>
-      Promise.resolve(Response.json({ length: "two_weeks" })),
-    );
-    vi.stubGlobal("fetch", fetchMock);
+  it.each([
+    ["recovery-length", { length: "two_weeks" }, "two_weeks"],
+    ["week-start", { day: "sunday" }, "sunday"],
+  ] as const)(
+    "reads the %s setting and saves it with a PUT",
+    async (path, body, value) => {
+      const fetchMock = vi.fn(() => Promise.resolve(Response.json(body)));
+      vi.stubGlobal("fetch", fetchMock);
+      const [get, save] =
+        path === "week-start"
+          ? [
+              settingsClient.getWeekStart,
+              () => settingsClient.saveWeekStart("sunday"),
+            ]
+          : [
+              settingsClient.getRecoveryLength,
+              () => settingsClient.saveRecoveryLength("two_weeks"),
+            ];
 
-    await expect(settingsClient.getRecoveryLength()).resolves.toBe("two_weeks");
-    await settingsClient.saveRecoveryLength("one_week");
+      await expect(get()).resolves.toBe(value);
+      await save();
 
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      "/api/settings/recovery-length",
-      undefined,
-    );
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "/api/settings/recovery-length",
-      expect.objectContaining({
-        method: "PUT",
-        body: JSON.stringify({ length: "one_week" }),
-      }),
-    );
-  });
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        `/api/settings/${path}`,
+        undefined,
+      );
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        `/api/settings/${path}`,
+        expect.objectContaining({ method: "PUT", body: JSON.stringify(body) }),
+      );
+    },
+  );
 
   it("reads the rest timers and saves them with a PUT", async () => {
     const fetchMock = vi.fn(() =>

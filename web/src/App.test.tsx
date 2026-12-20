@@ -69,6 +69,7 @@ import type {
   PredictionsClient,
   RebuildOutcome,
   RecoveryLength,
+  Weekday,
   RestTimers,
   RejectOutcome,
   ResultEntry,
@@ -288,6 +289,7 @@ function settingsWith(
   let savedHomeGym: HomeGym = { catalog: GEAR, gear: [], customGear: [] };
   let approved: Set<string> | null = null;
   let savedLength: RecoveryLength = "by_distance";
+  let savedWeekStart: Weekday = "monday";
   let savedRestTimers: RestTimers = { legsS: 60, coreS: 60, upperS: 60 };
   const suggested = (): ExerciseChoice[] =>
     EXERCISES.filter(({ needs }) =>
@@ -346,6 +348,11 @@ function settingsWith(
     saveRecoveryLength: (length) => {
       savedLength = length;
       return Promise.resolve(length);
+    },
+    getWeekStart: () => Promise.resolve(savedWeekStart),
+    saveWeekStart: (day) => {
+      savedWeekStart = day;
+      return Promise.resolve(day);
     },
     getRestTimers: () => Promise.resolve(savedRestTimers),
     saveRestTimers: (next) => {
@@ -5369,6 +5376,21 @@ describe("Settings", () => {
     expect(field).toHaveDisplayValue("1 week");
     expect(within(section).queryByRole("status")).toBeNull();
     expect(sent).toEqual(["one_week", "two_weeks"]);
+  });
+
+  it("saves the day a Records page week starts on", async () => {
+    const settings = settingsWith();
+    renderAt("/settings", { settings });
+    const section = screen.getByRole("region", { name: "Units" });
+    const field = await within(section).findByLabelText("Week starts on");
+
+    expect(field).toHaveDisplayValue("Monday");
+    fireEvent.change(field, { target: { value: "sunday" } });
+
+    expect(await within(section).findByRole("status")).toHaveTextContent(
+      "Saved",
+    );
+    await expect(settings.getWeekStart()).resolves.toBe("sunday");
   });
 
   it("shows a failed read of the recovery block length, and the rest of Settings still works", async () => {
@@ -14053,5 +14075,9 @@ describe("Records", () => {
       screen.getByText("Nothing excluded for Marathon."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByText(/Weeks begin on Monday/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "change in Settings" }),
+    ).toHaveAttribute("href", "/settings");
   });
 });

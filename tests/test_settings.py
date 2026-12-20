@@ -247,6 +247,7 @@ def test_the_api_gives_the_defaults_before_the_first_save(client: TestClient) ->
         "long_run_max_m": None,
     }
     assert client.get("/api/settings/recovery-length").json() == {"length": "by_distance"}
+    assert client.get("/api/settings/week-start").json() == {"day": "monday"}
     assert client.get("/api/settings/rest-timers").json() == {
         "legs_s": 60,
         "core_s": 60,
@@ -265,13 +266,20 @@ def test_the_api_saves_the_rest_timers_and_rejects_one_out_of_range(client: Test
     assert client.get("/api/settings/rest-timers").json() == timers
 
 
-def test_the_api_saves_the_recovery_length_and_rejects_an_unknown_one(client: TestClient) -> None:
+def test_the_api_saves_the_recovery_length_and_week_start_and_rejects_unknown_ones(
+    client: TestClient,
+) -> None:
     saved = client.put("/api/settings/recovery-length", json={"length": "one_week"})
     unknown = client.put("/api/settings/recovery-length", json={"length": "three_weeks"})
+    day = client.put("/api/settings/week-start", json={"day": "sunday"})
+    no_day = client.put("/api/settings/week-start", json={"day": "someday"})
 
     assert saved.json() == {"length": "one_week"}
     assert unknown.status_code == 422
     assert client.get("/api/settings/recovery-length").json() == {"length": "one_week"}
+    assert day.json() == {"day": "sunday"}
+    assert no_day.status_code == 422
+    assert client.get("/api/settings/week-start").json() == {"day": "sunday"}
 
 
 def test_the_api_saves_the_units(client: TestClient) -> None:

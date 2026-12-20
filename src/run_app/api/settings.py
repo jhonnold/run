@@ -363,6 +363,27 @@ def put_recovery_length(body: RecoveryLengthBody, manager: Manager) -> RecoveryL
         raise _database_unavailable() from error
 
 
+class WeekStartBody(BaseModel):
+    day: Weekday
+    """The first day of a week of the Records page."""
+
+
+@router.get("/settings/week-start")
+def get_week_start(manager: Manager) -> WeekStartBody:
+    try:
+        return WeekStartBody(day=manager.week_start())
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
+@router.put("/settings/week-start")
+def put_week_start(body: WeekStartBody, manager: Manager) -> WeekStartBody:
+    try:
+        return WeekStartBody(day=manager.save_week_start(body.day))
+    except DatabaseUnavailableError as error:
+        raise _database_unavailable() from error
+
+
 class RestTimersBody(BaseModel):
     """The rest timer between sets of each exercise group, in seconds."""
 

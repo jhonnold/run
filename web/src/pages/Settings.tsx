@@ -11,8 +11,9 @@ import type {
   RecoveryLength,
   SettingsClient,
   Units,
+  Weekday,
 } from "../api";
-import { RECOVERY_LENGTHS } from "../api";
+import { RECOVERY_LENGTHS, WEEKDAYS } from "../api";
 import { TargetField, parseTarget, targetText } from "../fields/TargetField";
 import { UnitsFields } from "../fields/UnitsFields";
 import { WeeklyTemplateFields } from "../fields/WeeklyTemplateFields";
@@ -124,6 +125,15 @@ export function Settings({ claude, plans }: SettingsProps): ReactElement {
             setUnitsDraft(next);
             setSaved(null);
           }}
+        />
+        <ChoiceField
+          client={settings.client}
+          label="Week starts on"
+          note="Records page weeks only. Plan weeks start on Monday."
+          choices={WEEKDAYS}
+          names={DAY_NAMES}
+          load={loadWeekStart}
+          save={saveWeekStart}
         />
       </section>
       <section className="card" aria-labelledby="weekly-template">
@@ -331,7 +341,15 @@ function MaintenanceSection({
           {error}
         </p>
       )}
-      <RecoveryLengthField client={settings} />
+      <ChoiceField
+        client={settings}
+        label="Recovery block after an event"
+        note="By distance: 1 week up to 10K, 2 weeks for longer events."
+        choices={RECOVERY_LENGTHS}
+        names={RECOVERY_LENGTH_NAMES}
+        load={loadLength}
+        save={saveLength}
+      />
     </section>
   );
 }
@@ -342,28 +360,57 @@ const RECOVERY_LENGTH_NAMES: Record<RecoveryLength, string> = {
   two_weeks: "2 weeks",
 };
 
-type LengthState =
+const DAY_NAMES: Record<Weekday, string> = {
+  monday: "Monday",
+  tuesday: "Tuesday",
+  wednesday: "Wednesday",
+  thursday: "Thursday",
+  friday: "Friday",
+  saturday: "Saturday",
+  sunday: "Sunday",
+};
+
+type ChoiceState<T> =
   | { kind: "loading" }
-  | { kind: "ready"; length: RecoveryLength }
+  | { kind: "ready"; value: T }
   | { kind: "error"; message: string };
 
-/** The length of the recovery block after a goal event. It saves on change. */
-function RecoveryLengthField({
+const loadLength = (client: SettingsClient) => client.getRecoveryLength();
+const saveLength = (client: SettingsClient, length: RecoveryLength) =>
+  client.saveRecoveryLength(length);
+const loadWeekStart = (client: SettingsClient) => client.getWeekStart();
+const saveWeekStart = (client: SettingsClient, day: Weekday) =>
+  client.saveWeekStart(day);
+
+/** A setting of its own, picked from a list. It saves on change. */
+function ChoiceField<T extends string>({
   client,
+  label,
+  note,
+  choices,
+  names,
+  load,
+  save: send,
 }: {
   client: SettingsClient;
+  label: string;
+  note: string;
+  choices: readonly T[];
+  names: Record<T, string>;
+  load: (client: SettingsClient) => Promise<T>;
+  save: (client: SettingsClient, value: T) => Promise<T>;
 }): ReactElement {
   const id = useId();
-  const [state, setState] = useState<LengthState>({ kind: "loading" });
+  const [state, setState] = useState<ChoiceState<T>>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    client.getRecoveryLength().then(
-      (length) => {
-        if (active) setState({ kind: "ready", length });
+    load(client).then(
+      (value) => {
+        if (active) setState({ kind: "ready", value });
       },
       (failure: unknown) => {
         const message =
@@ -374,16 +421,16 @@ function RecoveryLengthField({
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, load]);
 
-  function save(length: RecoveryLength): void {
+  function save(value: T): void {
     setBusy(true);
     setSaved(false);
     setError(null);
-    client.saveRecoveryLength(length).then(
+    send(client, value).then(
       (next) => {
         setBusy(false);
-        setState({ kind: "ready", length: next });
+        setState({ kind: "ready", value: next });
         setSaved(true);
       },
       (failure: unknown) => {
@@ -395,7 +442,7 @@ function RecoveryLengthField({
 
   return (
     <div className="field">
-      <label htmlFor={`${id}-length`}>Recovery block after an event</label>
+      <label htmlFor={`${id}-choice`}>{label}</label>
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "error" && (
         <p role="alert" className="form-error">
@@ -404,27 +451,23 @@ function RecoveryLengthField({
       )}
       {state.kind === "ready" && (
         <select
-          id={`${id}-length`}
+          id={`${id}-choice`}
           className="input"
-          value={state.length}
+          value={state.value}
           disabled={busy}
           onChange={(event) => {
-            const length = RECOVERY_LENGTHS.find(
-              (each) => each === event.target.value,
-            );
-            if (length !== undefined) save(length);
+            const value = choices.find((each) => each === event.target.value);
+            if (value !== undefined) save(value);
           }}
         >
-          {RECOVERY_LENGTHS.map((length) => (
-            <option key={length} value={length}>
-              {RECOVERY_LENGTH_NAMES[length]}
+          {choices.map((choice) => (
+            <option key={choice} value={choice}>
+              {names[choice]}
             </option>
           ))}
         </select>
       )}
-      <p className="muted">
-        By distance: 1 week up to 10K, 2 weeks for longer events.
-      </p>
+      <p className="muted">{note}</p>
       {saved && (
         <p role="status" className="muted">
           Saved

@@ -118,6 +118,14 @@ The path of a run activity on the map, from the GPS positions in its activity fi
 
 One of three pace ranges within one run: the slowest third, the middle third and the fastest third of its distance. A run at an even pace has one pace band. A pace band is not a pace zone.
 
+## Best effort
+
+The shortest elapsed time over a standard distance within one run: ¼ mi, ½ mi, 1 mi, 2 mi, 5K, 8K, 10K, 15K, half marathon or marathon. Elapsed time is clock time, so pauses count. Each run has at most one best effort per distance. Only a run with a GPS track has best efforts. You can exclude a best effort, for example a GPS glitch, and restore it.
+
+## Record
+
+One of the top 10 entries of a record list: the best efforts of one distance, the longest runs by distance or by duration, or the most run distance in a calendar week, month or year. The Records page shows them. Its weeks start on the day that you pick in Settings, Monday by default.
+
 ## Link
 
 The relation between one activity and the session that it completes. An activity with no link is an unplanned activity. An unplanned activity still counts toward load. A manual link is a link that you set by hand. Code does not change it. When you remove a link, the activity stays unplanned until you link it again. A lifting session can link to one Garmin strength activity and one Hevy workout.

@@ -1132,6 +1132,9 @@ export interface SettingsClient {
   /** The length of the next recovery block. */
   getRecoveryLength: () => Promise<RecoveryLength>;
   saveRecoveryLength: (length: RecoveryLength) => Promise<RecoveryLength>;
+  /** The first day of a week on the Records page. */
+  getWeekStart: () => Promise<Weekday>;
+  saveWeekStart: (day: Weekday) => Promise<Weekday>;
   /** The rest timer between sets of each exercise group. */
   getRestTimers: () => Promise<RestTimers>;
   saveRestTimers: (timers: RestTimers) => Promise<RestTimers>;
@@ -1445,6 +1448,18 @@ export const settingsClient: SettingsClient = {
         "/api/settings/recovery-length",
         SettingsError,
         putJson({ length }),
+      ),
+    ),
+  getWeekStart: async () =>
+    parseWeekStart(
+      await requestJson("/api/settings/week-start", SettingsError),
+    ),
+  saveWeekStart: async (day) =>
+    parseWeekStart(
+      await requestJson(
+        "/api/settings/week-start",
+        SettingsError,
+        putJson({ day }),
       ),
     ),
   getRestTimers: async () =>
@@ -3566,6 +3581,18 @@ function parseRecoveryLength(body: unknown): RecoveryLength {
     isOneOf(RECOVERY_LENGTHS, body.length)
   ) {
     return body.length;
+  }
+  throw new SettingsError(INVALID);
+}
+
+function parseWeekStart(body: unknown): Weekday {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "day" in body &&
+    isOneOf(WEEKDAYS, body.day)
+  ) {
+    return body.day;
   }
   throw new SettingsError(INVALID);
 }
