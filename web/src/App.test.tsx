@@ -14002,6 +14002,18 @@ describe("Records", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Records from 312 of 636 runs.",
     );
+    expect(
+      screen.getByRole("region", { name: "Longest runs · by distance" }),
+    ).toHaveTextContent("20.3 mi3:09:12");
+    expect(screen.getByRole("region", { name: "Weeks" })).toHaveTextContent(
+      "Week of Oct 6, 202546.1",
+    );
+    expect(screen.getByRole("region", { name: "Months" })).toHaveTextContent(
+      "October 2025172.4",
+    );
+    expect(screen.getByRole("region", { name: "Years" })).toHaveTextContent(
+      "20251,642.6",
+    );
   });
 
   it("excludes and restores a best effort", async () => {

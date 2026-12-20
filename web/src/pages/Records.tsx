@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import type { Activity, DistanceUnit } from "../api";
 import { formatDate, formatDuration, formatPace, metersPer } from "../format";
 import type {
+  DistanceTotal,
   Effort,
   EffortDistance,
   EffortRecords,
@@ -26,6 +27,15 @@ const DISTANCE_NAMES: Record<EffortDistance, string> = {
   marathon: "Marathon",
 };
 
+const MONTH = new Intl.DateTimeFormat("en-US", {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+type Period = "weeks" | "months" | "years";
+type Longest = "distance" | "duration";
+
 type State =
   | { kind: "loading" }
   | { kind: "ready"; records: Records }
@@ -46,6 +56,14 @@ function inUnit(meters: number, unit: DistanceUnit): string {
   });
 }
 
+function periodName(period: Period, startsOn: string): string {
+  if (period === "years") return startsOn.slice(0, 4);
+  if (period === "months") {
+    return MONTH.format(new Date(`${startsOn}T00:00:00Z`));
+  }
+  return `Week of ${formatDate(startsOn)}`;
+}
+
 function RunLink({ activity }: { activity: Activity }): ReactElement {
   return (
     <Link
@@ -54,6 +72,36 @@ function RunLink({ activity }: { activity: Activity }): ReactElement {
     >
       {activity.name}
     </Link>
+  );
+}
+
+function Switch<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: [T, string][];
+  value: T;
+  onChange: (value: T) => void;
+}): ReactElement {
+  return (
+    <div role="group" aria-label={label} className="range records__switch">
+      {options.map(([option, name]) => (
+        <button
+          key={option}
+          type="button"
+          className="range__button"
+          aria-pressed={option === value}
+          onClick={() => {
+            onChange(option);
+          }}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -178,6 +226,126 @@ function BestEfforts({
   );
 }
 
+function LongestRuns({
+  records,
+  unit,
+}: {
+  records: Records;
+  unit: DistanceUnit;
+}): ReactElement {
+  const [shown, setShown] = useState<Longest>("distance");
+  const lists: [Longest, string, Activity[]][] = [
+    ["distance", "Longest runs · by distance", records.longestByDistance],
+    ["duration", "Longest runs · by duration", records.longestByDuration],
+  ];
+  return (
+    <div className="records__pair">
+      <Switch
+        label="Sort by"
+        options={[
+          ["distance", "Distance"],
+          ["duration", "Duration"],
+        ]}
+        value={shown}
+        onChange={setShown}
+      />
+      {lists.map(([kind, title, runs]) => (
+        <section
+          key={kind}
+          aria-label={title}
+          className={`card records__card${kind === shown ? "" : " records--off"}`}
+        >
+          <h2 className="label">{title}</h2>
+          <ol className="records__list">
+            {runs.map((run, index) => {
+              const distance = `${inUnit(run.distanceM ?? 0, unit)} ${unit}`;
+              const time = formatDuration(run.durationS);
+              return (
+                <li key={run.garminId} className="records__long">
+                  <span className="records__rank">{index + 1}</span>
+                  <span className="records__time">
+                    {kind === "distance" ? distance : time}
+                  </span>
+                  <span className="records__pace">
+                    {kind === "distance" ? time : distance}
+                  </span>
+                  <span className="records__date">{day(run)}</span>
+                  <RunLink activity={run} />
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function MostDistance({
+  records,
+  unit,
+}: {
+  records: Records;
+  unit: DistanceUnit;
+}): ReactElement {
+  const [shown, setShown] = useState<Period>("weeks");
+  const periods: [Period, string, DistanceTotal[]][] = [
+    ["weeks", "Weeks", records.weeks],
+    ["months", "Months", records.months],
+    ["years", "Years", records.years],
+  ];
+  return (
+    <section aria-labelledby="records-most" className="card records__card">
+      <div className="section-head section-head--inset">
+        <h2 id="records-most" className="label">
+          Most distance · top 10
+        </h2>
+        <span className="muted">
+          Calendar weeks, months and years · {unit === "mi" ? "miles" : "km"}
+        </span>
+      </div>
+      <Switch
+        label="Period"
+        options={periods.map(([period, title]) => [period, title])}
+        value={shown}
+        onChange={setShown}
+      />
+      <div className="records__periods">
+        {periods.map(([period, title, totals]) => {
+          const most = totals[0]?.distanceM ?? 1;
+          return (
+            <section
+              key={period}
+              aria-label={title}
+              className={period === shown ? undefined : "records--off"}
+            >
+              <h3 className="records__period">{title}</h3>
+              <ol className="records__list">
+                {totals.map((t, index) => (
+                  <li key={t.startsOn} className="records__total">
+                    <span className="records__rank">{index + 1}</span>
+                    <span>{periodName(period, t.startsOn)}</span>
+                    <span className="records__time">
+                      {inUnit(t.distanceM, unit)}
+                    </span>
+                    <span className="records__bar" aria-hidden="true">
+                      <span
+                        style={{
+                          width: `${String(Math.round((t.distanceM / most) * 100))}%`,
+                        }}
+                      />
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 /** The best efforts over standard distances, the longest runs and the most distance per period. */
 export function RecordsPage({
   client,
@@ -244,6 +412,13 @@ export function RecordsPage({
                 Records from {state.records.scannedRuns} of {state.records.runs}{" "}
                 runs.
               </strong>
+              <span className="records__bar" aria-hidden="true">
+                <span
+                  style={{
+                    width: `${String(Math.round((state.records.scannedRuns / state.records.runs) * 100))}%`,
+                  }}
+                />
+              </span>
               <span className="muted">
                 Older runs are still loading from Garmin. Records may change
                 until it finishes.
@@ -260,6 +435,8 @@ export function RecordsPage({
               change(client.restore(effort.activity.garminId, distance));
             }}
           />
+          <LongestRuns records={state.records} unit={units.distance} />
+          <MostDistance records={state.records} unit={units.distance} />
         </>
       )}
     </div>
