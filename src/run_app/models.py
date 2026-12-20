@@ -499,6 +499,38 @@ class EffortRecord:
 
 
 @dataclass(frozen=True)
+class EffortRecords:
+    """The fastest best efforts over one distance, and the ones that the runner excluded."""
+
+    distance: EffortDistance
+    top: tuple[EffortRecord, ...]
+    excluded: tuple[EffortRecord, ...]
+
+
+@dataclass(frozen=True)
+class DistanceTotal:
+    """The run distance of one calendar week, month or year, from its first day."""
+
+    starts_on: date
+    distance_m: float
+    runs: int
+
+
+@dataclass(frozen=True)
+class Records:
+    """The records of the Records page. `scanned_runs` of `runs` have their best efforts."""
+
+    efforts: tuple[EffortRecords, ...]
+    longest_by_distance: tuple[Activity, ...]
+    longest_by_duration: tuple[Activity, ...]
+    weeks: tuple[DistanceTotal, ...]
+    months: tuple[DistanceTotal, ...]
+    years: tuple[DistanceTotal, ...]
+    scanned_runs: int
+    runs: int
+
+
+@dataclass(frozen=True)
 class SessionTotals:
     """Totals from an activity file that the activity search does not give."""
 

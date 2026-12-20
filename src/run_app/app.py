@@ -17,6 +17,7 @@ from run_app.adapters.db import (
     SqlActivityRouteStore,
     SqlActivityStore,
     SqlAdjustmentStore,
+    SqlBestEffortStore,
     SqlDisruptionStore,
     SqlGarminKeyStore,
     SqlHeartRateZoneStore,
@@ -60,6 +61,7 @@ from run_app.api import (
     pace_zones,
     plans,
     predictions,
+    records,
     recovery,
     settings,
     sick,
@@ -98,6 +100,7 @@ from run_app.managers.poller import (
     run_once,
 )
 from run_app.managers.predictions import PredictionManager
+from run_app.managers.records import RecordsManager
 from run_app.managers.recovery import RecoveryManager
 from run_app.managers.review import ReviewManager
 from run_app.managers.settings import SettingsManager
@@ -347,6 +350,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         sessions=SqlPlanStore(engine),
     )
     app.state.sync_manager = sync_manager
+    app.state.records_manager = records_manager = RecordsManager(
+        SqlBestEffortStore(engine),
+        review_manager,
+        FitRecordingReader(),
+        activities,
+        settings=settings_manager,
+        now=now,
+    )
     app.state.adjustment_manager = adjustment_manager = _adjustment_manager(
         engine, proposer, pace_zone_manager, settings_manager
     )
@@ -390,7 +401,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     app.state.health_signals_manager = health_signals_manager
 
     # One task for both reads, so they never refresh the bearer token at the same time.
-    activities, health = poll_each(sync_manager.poll), poll_each(health_signals_manager.poll)
+    activities, health = (
+        poll_each(sync_manager.poll, records_manager.poll),
+        poll_each(health_signals_manager.poll),
+    )
     # The recovery job and the weekly review wait for the end of the first activity poll, which
     # `polled` marks. It is set before the health read, which can take minutes at first.
     polled = asyncio.Event() if minutes > 0 else None
@@ -492,6 +506,7 @@ def build_app() -> FastAPI:
     app.include_router(disruptions.router, prefix="/api")
     app.include_router(health_signals.router, prefix="/api")
     app.include_router(sick.router, prefix="/api")
+    app.include_router(records.router, prefix="/api")
     web_dir = config.web_dir()
     if web_dir is not None:
         app.mount("/", SinglePageAppFiles(directory=web_dir, html=True), name="web")
