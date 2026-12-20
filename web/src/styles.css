@@ -4552,3 +4552,252 @@ button.today-session__item {
   gap: 8px;
   border: 1px solid var(--accent);
 }
+
+/* Records */
+
+.records {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.records__card {
+  gap: 12px;
+  padding: 14px;
+}
+
+.records__card .section-head {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.records__progress {
+  gap: 6px;
+  padding: 12px 14px;
+}
+
+.records__distances {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.records__distance {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 84px;
+  min-height: 52px;
+  padding: 4px 12px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.records__distance[aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg);
+}
+
+.records__distance-name {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.records__distance-best {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.records__distance[aria-pressed="true"] .records__distance-best {
+  color: var(--input-border);
+}
+
+.records__list,
+.records__excluded ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.records__effort,
+.records__long,
+.records__total {
+  display: grid;
+  grid-template-columns: 22px auto minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: center;
+  min-height: 48px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.records__date {
+  grid-column: 2;
+  white-space: nowrap;
+}
+
+.records__run {
+  grid-column: 3 / 4;
+}
+
+.records__total {
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+}
+
+.records__rank {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+li:first-child > .records__rank,
+li:first-child > .records__time {
+  color: var(--accent);
+}
+
+.records__time {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.records__pace,
+.records__date {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.records__run {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.records__action {
+  grid-row: 1 / 3;
+  grid-column: 4;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.records__excluded summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--text-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.records__excluded s {
+  color: var(--muted);
+}
+
+.records__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 32px 0;
+  text-align: center;
+}
+
+.records__empty-title {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.records__period {
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.records__total .records__time {
+  font-size: 18px;
+}
+
+.records__bar {
+  grid-column: 2 / 4;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.records__bar span {
+  display: block;
+  height: 100%;
+  background: #8fa82a;
+}
+
+li:first-child > .records__bar span,
+.records__progress .records__bar span {
+  background: var(--accent);
+}
+
+.records__progress .records__bar {
+  height: 6px;
+}
+
+.records__pair,
+.records__periods {
+  display: grid;
+  gap: 12px;
+}
+
+@media (width < 1024px) {
+  .records--off {
+    display: none;
+  }
+}
+
+@media (width >= 1024px) {
+  .records__switch {
+    display: none;
+  }
+
+  .records__pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .records__periods {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 32px;
+  }
+
+  .records__effort,
+  .records__long {
+    grid-template-columns: 32px 96px 96px 120px minmax(0, 1fr) auto;
+  }
+
+  .records__date,
+  .records__run {
+    grid-column: auto;
+  }
+
+  .records__action {
+    grid-row: auto;
+    grid-column: auto;
+  }
+}
