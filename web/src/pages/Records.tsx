@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
-import type { Activity, DistanceUnit } from "../api";
+import type { Activity, DistanceUnit, Weekday } from "../api";
 import { formatDate, formatDuration, formatPace, metersPer } from "../format";
 import type {
   DistanceTotal,
@@ -354,7 +354,23 @@ export function RecordsPage({
 }): ReactElement {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [failure, setFailure] = useState<string | null>(null);
-  const { units } = useSettings();
+  const [weekStart, setWeekStart] = useState<Weekday | null>(null);
+  const { units, client: settings } = useSettings();
+
+  useEffect(() => {
+    let active = true;
+    settings.getWeekStart().then(
+      (day) => {
+        if (active) setWeekStart(day);
+      },
+      () => {
+        // The note only names the day; the records still show.
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [settings]);
 
   useEffect(() => {
     let active = true;
@@ -392,6 +408,13 @@ export function RecordsPage({
           )}
           <h1 className="page-title">Records</h1>
         </div>
+        {weekStart !== null && (
+          <span className="muted">
+            Weeks begin on {weekStart[0]?.toUpperCase()}
+            {weekStart.slice(1)} ·{" "}
+            <Link to="/settings">change in Settings</Link>
+          </span>
+        )}
       </header>
       {state.kind === "loading" && <p className="muted">Loading…</p>}
       {state.kind === "error" && (

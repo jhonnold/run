@@ -49,6 +49,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 22. As the runner, I can mark a lifting session as completed by hand.
 23. As the runner, I see the state of every session.
 24. As the runner, I see unplanned activities, and they count toward my load.
+45. As the runner, I see my records: my fastest best efforts over standard distances from ¼ mi to the marathon, my longest runs, and the weeks, months and years with the most distance, so that I see how my running has gone over the years.
 
 ### Adjustments
 
@@ -167,6 +168,13 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - You can change the laps of the steps by hand, or reset them to the automatic matching. A lap can move to the step before or after it, so the steps stay in order. Your matching takes priority over the automatic one. It is dropped when the activity links to another session or the steps of the session change.
 - You can link an activity by hand to another session of its type in the same week of the active plan, or remove its link. A manual link takes priority over an automatic link: later syncs and plan rebuilds keep it. An activity whose link you removed stays unplanned until you link it by hand. The session that it leaves can link to another activity of its day. Before you confirm, the app shows what the change does to each session and activity.
 - The Activities page can show only unplanned activities, or only partial and missed sessions. A missed session shows as a row with no activity, and it does not count toward load.
+
+### Records
+
+- A best effort is the shortest elapsed time over a distance within one run, from the clock times of its activity file, so pauses count. Code slides a window over the samples and interpolates its end.
+- Only runs with a GPS track get best efforts. A window faster than the men's world record for its distance is a glitch, and code skips it. There is no other pace filter, so older, faster times stay. You can exclude a best effort and restore it.
+- Every minute, the poll finds the best efforts of up to 25 runs that have none yet, newest first. It marks a run as scanned even when the run has no best efforts. So a new run gets its best efforts a minute after it syncs, and the first deploy fills in all past runs with no extra step. The page shows how many runs are scanned until all are.
+- Each record list keeps the top 10. The longest runs use Garmin's distance and duration. The most distance sums runs by the local start date in calendar weeks, months and years. The weeks start on the day that you pick in Settings, Monday by default; plan weeks still start on Monday.
 
 ### Adjustments
 
