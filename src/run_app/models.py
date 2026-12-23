@@ -1984,6 +1984,16 @@ class NextWeekStatus(StrEnum):
 
 
 @dataclass(frozen=True)
+class WeekRules:
+    """The rule changes of a disruption to the sessions that a next week proposal adds, with
+    their log text. The sessions get their ids with the approval."""
+
+    disruption: Disruption
+    changes: tuple[AdjustedSession, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
 class NextWeekChange:
     """What an approval writes to the plan: the sessions entering the detail window of an event
     plan (`detail_through` set), the weeks added by a roll of a maintenance plan (`roll_by`
@@ -1995,6 +2005,7 @@ class NextWeekChange:
     first_week: int | None = None
     roll_by: int | None = None
     baseline_m: float | None = None
+    rules: tuple[WeekRules, ...] = ()
 
 
 @dataclass(frozen=True)

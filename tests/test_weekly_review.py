@@ -12,8 +12,8 @@ from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReview
 from run_app.adjustments import added_failures, hand_move
 from run_app.api.weekly_review import weekly_review_manager
 from run_app.app import build_app
-from run_app.carry import carry_change
-from run_app.disruptions import apply_rules, inside
+from run_app.carry import KEY_RUNS, carry_change, lost_runs
+from run_app.disruptions import REDUCED_RUN, apply_rules, inside, originals, restore_changes
 from run_app.errors import (
     ClaudeNotLoggedInError,
     ClaudeUnavailableError,
@@ -1581,14 +1581,20 @@ def test_claude_gives_the_week_that_code_s_copy_cannot() -> None:
     assert active is not None
     assert (active.starts_on, len(active.weeks)) == (day(2, 0), 4)
     assert {s.on.weekday() for s in active.sessions if s.on >= day(5, 0)} == {1, 2, 4, 5}
-    (row,) = weekly.store.list()
+    rules, row = weekly.store.list()
     assert (row.status, row.reason, row.tries) == (
         AdjustmentStatus.APPLIED,
         ROLLED_BY_CLAUDE,
         1,
     )
-    # Code applies the rules of the disruption to Claude's week.
-    assert [s.state for s in active.sessions if inside(off, s.on)] == [SessionState.SKIPPED] * 2
+    # Code applies the rules of the disruption to Claude's week, and logs what they took.
+    skipped = [s for s in (*active.sessions, *active.lifts) if inside(off, s.on)]
+    assert {s.state for s in skipped} == {SessionState.SKIPPED}
+    assert (rules.plan_id, rules.disruption_id) == (active.id, 1)
+    assert {c.after for c in rules.changes} == set(skipped)
+    assert {c.before for c in rules.changes} == {
+        replace(s, state=SessionState.PLANNED) for s in skipped
+    }
 
 
 @pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
@@ -1681,8 +1687,11 @@ def test_a_roll_of_a_plan_that_changed_while_claude_answered_writes_nothing() ->
     assert (row.status, row.reason, row.tries) == (AdjustmentStatus.FAILED, PLAN_CHANGED, 1)
 
 
-def test_the_weeks_that_enter_the_window_get_the_rules_of_a_disruption() -> None:
-    stores = _stores(None)
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_the_weeks_that_enter_the_window_get_the_rules_of_a_disruption(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores = _stores(migrated_engine if sql else None)
     plan = _stored(stores, _half_plan())
     answer = _answer((3, 4))
     weekly = Weekly(stores, windows=[answer])
@@ -1697,8 +1706,59 @@ def test_the_weeks_that_enter_the_window_get_the_rules_of_a_disruption() -> None
     assert [s.state for s in added if inside(off, s.on)] == [SessionState.SKIPPED] * 3
     assert all(s.state is SessionState.PLANNED for s in added if not inside(off, s.on))
     assert active.id == plan.id
-    (row,) = weekly.store.list()
+    rules, row = weekly.store.list()
     assert (row.status, row.tries) == (AdjustmentStatus.APPLIED, 1)
+    assert (rules.trigger, rules.disruption_id) == (TriggerKind.DISRUPTION, 1)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_run_that_a_review_adds_short_for_a_disruption_keeps_its_original(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    """The disruption came first, so no run was there for its rules to change."""
+    stores = _stores(migrated_engine if sql else None)
+    _stored(stores, _half_plan())
+    answer = _answer((3, 4))
+    weekly = Weekly(stores, windows=[answer])
+    reduced = Disruption(day(3, 0), day(3, 6), DisruptionMode.REDUCED, 1, "Travel")
+    weekly.disruptions.rows.append(reduced)
+
+    weekly.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    rules, _ = weekly.store.list()
+    planned = {s.on: s for s in answer.sessions if inside(reduced, s.on)}
+    keys = [s for s in planned.values() if s.run_type in KEY_RUNS]
+    assert {s.run_type for s in keys} >= {RunType.LONG}
+    assert [replace(s, id=None) for s in lost_runs([rules])] == sorted(keys, key=lambda s: s.on)
+    found = originals(active, [rules], rolled_from=())
+    short = {s.id: s.on for s in active.sessions if s.description == REDUCED_RUN}
+    assert {short[i]: replace(s, id=None) for i, s in found.items()} == {
+        on: planned[on] for on in short.values()
+    }
+    # A delete of the disruption puts each run back.
+    back, kept = restore_changes(active, [rules], reduced, day(3, 0), rolled_from=())
+    assert kept == 0
+    assert {c.after for c in back} == {c.before for c in rules.changes}
+
+
+@pytest.mark.parametrize("moved", [True, False], ids=["moved", "deleted"])
+def test_a_disruption_that_changed_before_the_approval_gets_no_rule_row(*, moved: bool) -> None:
+    stores = _stores(None)
+    _stored(stores, _half_plan())
+    weekly = Weekly(stores, windows=[_answer((3, 4))])
+    reduced = Disruption(day(3, 0), day(3, 6), DisruptionMode.REDUCED, 1, "Travel")
+    weekly.disruptions.rows.append(reduced)
+    weekly.manager.review()
+    weekly.disruptions.rows[:] = [replace(reduced, ends_on=day(3, 2))] if moved else []
+
+    waiting = weekly.manager.waiting()
+    assert waiting is not None
+    weekly.manager.approve(waiting.adjustment_id)
+
+    (row,) = weekly.store.list()
+    assert (row.trigger, row.status) == (TriggerKind.WEEKLY_REVIEW, AdjustmentStatus.APPLIED)
 
 
 def test_while_sick_the_weeks_that_enter_the_window_stay_planned_and_the_sick_days_skipped() -> (
@@ -1750,7 +1810,7 @@ def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() ->
     weekly.review()
 
     assert weekly.proposer.requests == []
-    (row,) = weekly.store.list()
+    _, row = weekly.store.list()
     assert (row.status, row.reason) == (AdjustmentStatus.APPLIED, ROLLED)
     active = weekly.plans.active()
     assert active is not None

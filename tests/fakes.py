@@ -112,6 +112,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
     WeeklyTemplate,
+    WeekRules,
 )
 from run_app.niggles import RESOLVED, open_clash
 from run_app.plan import DETAIL_WEEKS, week_of
@@ -2018,8 +2019,8 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
         reason: str,
         first_week: int | None = None,
         at: datetime | None = None,
+        rules: Sequence[WeekRules] = (),
     ) -> None:
-        del at
         plan = self._plans.get(plan_id)
         row = self.rows.get(adjustment_id)
         if (
@@ -2062,6 +2063,7 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             reason=reason,
             changes=changes,
         )
+        self._log_rules(plan_id, (*runs, *lifts), rules, at or row.at)
 
     def roll(  # noqa: PLR0913 - as the database store
         self,
@@ -2073,6 +2075,7 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
         baseline_m: float,
         reason: str,
         at: datetime,
+        rules: Sequence[WeekRules] = (),
     ) -> Plan:
         """Like the database, apart from a running build, which this store cannot see. The kept
         weeks come from the plan as it is at the call."""
@@ -2120,7 +2123,36 @@ class FakeWeeklyReviewStore(FakeAdjustmentStore):
             reason=reason,
             changes=changes,
         )
+        self._log_rules(new.id, (*new.sessions, *new.lifts), rules, at)
         return new
+
+    def _log_rules(
+        self,
+        plan_id: int,
+        sessions: Sequence[RunSession | LiftingSession],
+        rules: Sequence[WeekRules],
+        at: datetime,
+    ) -> None:
+        """Log the rule changes of each disruption with the ids of the added sessions."""
+        ids = {(type(s), s.on): s.id for s in sessions}
+        for one in rules:
+            changes = tuple(
+                AdjustedSession(
+                    replace(c.before, id=ids[type(c.after), c.after.on]),
+                    replace(c.after, id=ids[type(c.after), c.after.on]),
+                )
+                for c in one.changes
+                if c.before is not None and c.after is not None
+            )
+            self.add(
+                one.disruption,
+                plan_id,
+                at=at,
+                status=AdjustmentStatus.APPLIED,
+                reason=one.reason,
+                changes=changes,
+                key=None,
+            )
 
     def stage(self, next_week: NextWeek) -> None:
         row = self.rows.get(next_week.adjustment_id)

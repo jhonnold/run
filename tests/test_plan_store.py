@@ -111,6 +111,7 @@ from run_app.models import (
     Units,
     WeekChange,
     Weekday,
+    WeekRules,
     WeightUnit,
 )
 from run_app.niggles import niggle_changes, niggled
@@ -2056,7 +2057,11 @@ def test_a_next_week_proposal_waits_and_its_approval_extends_the_plan(
     _, plans, reviews = stores
     plan, review = _reviewed(migrated_engine, stores)
     added = _week_3_and_4()
-    change = NextWeekChange(added, None, 4)
+    was, short = added.sessions[0], replace(added.sessions[0], distance_m=2 * MILE_M)
+    added = replace(added, sessions=(short, *added.sessions[1:]))
+    travel = Disruption(short.on, short.on, DisruptionMode.REDUCED, 7, "Travel")
+    rules = (WeekRules(travel, (AdjustedSession(was, short),), "1 run short."),)
+    change = NextWeekChange(added, None, 4, rules=rules)
     proposal = _proposed(stores, plan, review, change)
 
     (row,) = reviews.list()
@@ -2066,10 +2071,15 @@ def test_a_next_week_proposal_waits_and_its_approval_extends_the_plan(
     assert _active(plans) == plan
     assert reviews.approved_step(_RESULT) == 0
 
-    reviews.extend(review, plan.id, None, 4, added=added, reason="Next week.", at=AT)
+    reviews.extend(review, plan.id, None, 4, added=added, reason="Next week.", at=AT, rules=rules)
 
     assert _active(plans).detail_through == 4
-    assert reviews.list()[0].status is AdjustmentStatus.APPLIED
+    logged, applied = reviews.list()
+    assert applied.status is AdjustmentStatus.APPLIED
+    run_id = next(s.id for s in _active(plans).sessions if s.on == short.on)
+    assert run_id is not None
+    assert logged.changes == (AdjustedSession(replace(was, id=run_id), replace(short, id=run_id)),)
+    assert (logged.disruption_id, logged.reason, logged.at) == (7, "1 run short.", AT)
     assert reviews.next_weeks() == (replace(proposal, status=NextWeekStatus.APPROVED),)
     assert reviews.approved_step(_RESULT) == pytest.approx(0.6)
     assert reviews.approved_step(replace(_RESULT, duration_s=2600)) == 0
