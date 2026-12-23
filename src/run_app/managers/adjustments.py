@@ -515,7 +515,7 @@ class AdjustmentManager:
         blocker = undo_blocker(row, later, self._store.active_waiting())
         if blocker is not None:
             held = blocker.status is AdjustmentStatus.WAITING
-            sentence = UNDO_HELD if held else _undo_later(blocker, self._disruptions.disruptions())
+            sentence = UNDO_HELD if held else undo_later(blocker, self._disruptions.disruptions())
             raise UndoRefusedError(sentence)
         today = self._local_now().date()
         try:
@@ -923,7 +923,7 @@ def _move_reason(change: AdjustedSession) -> str:
     return f"You moved this session from {days[0]} to {days[-1]}."
 
 
-def _undo_later(blocker: Adjustment, disruptions: Sequence[Disruption]) -> str:
+def undo_later(blocker: Adjustment, disruptions: Sequence[Disruption]) -> str:
     """The day of the later adjustment is its local day, as the log shows it and as the local
     clock of the manager counts days. The rule changes of a sick entry cannot be edited."""
     if rule_row(blocker) and blocker.trigger is TriggerKind.NIGGLE:
