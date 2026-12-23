@@ -17,6 +17,7 @@ from run_app.models import (
     BestEffort,
     EffortDistance,
     EffortRecord,
+    RunEffort,
     Weekday,
 )
 from run_app.units import METERS_PER_MILE
@@ -61,6 +62,31 @@ def test_the_store_ranks_efforts_and_keeps_an_exclusion_across_a_rescan(
 
     assert store.top(EffortDistance.MILE, 1) == [EffortRecord(runs[1], 305.0)]
     assert store.excluded(EffortDistance.MILE) == []
+
+
+def test_the_store_lists_the_efforts_of_a_run_with_their_ranks(migrated_engine: Engine) -> None:
+    SqlActivityStore(migrated_engine).upsert([a_run(n, n) for n in range(1, 5)])
+    store = SqlBestEffortStore(migrated_engine)
+    for n in range(1, 5):
+        # Run 1 is the fastest. Saved longest first, to check the order.
+        efforts = [
+            BestEffort(EffortDistance.FIVE_K, 1200.0 + n),
+            BestEffort(EffortDistance.MILE, 300.0 + n),
+        ]
+        store.save(n, efforts, NOW)
+    # An effort of a run that is no longer stored does not count.
+    store.save(9, [BestEffort(EffortDistance.MILE, 250.0)], NOW)
+    store.set_excluded(1, EffortDistance.MILE, excluded=True)
+
+    assert store.of_run(1, 2) == [
+        RunEffort(EffortDistance.MILE, 301.0, excluded=True),
+        RunEffort(EffortDistance.FIVE_K, 1201.0, rank=1),
+    ]
+    assert [(e.distance, e.rank) for e in store.of_run(3, 2)] == [
+        (EffortDistance.MILE, 2),
+        (EffortDistance.FIVE_K, None),
+    ]
+    assert store.of_run(8, 2) == []
 
 
 def test_excluding_an_effort_that_does_not_exist_fails(migrated_engine: Engine) -> None:

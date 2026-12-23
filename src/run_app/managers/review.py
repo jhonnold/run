@@ -15,6 +15,7 @@ from run_app.links import rep_score, shows_unplanned
 from run_app.managers.charts import chart_points, time_in_hr_zones
 from run_app.managers.garmin import GarminKeyStore
 from run_app.managers.links import SessionLookup
+from run_app.managers.records import TOP
 from run_app.managers.route import route, thumbnail
 from run_app.managers.splits import distance_splits
 from run_app.models import (
@@ -36,6 +37,7 @@ from run_app.models import (
     Rep,
     ReviewLap,
     ReviewStep,
+    RunEffort,
     RunReview,
     RunSession,
     Sample,
@@ -101,6 +103,12 @@ class LapMatchingStore(Protocol):
     def delete(self, garmin_id: int) -> None: ...
 
 
+class RunEfforts(Protocol):
+    def of_run(self, garmin_id: int, ranks: int) -> list[RunEffort]:
+        """The run's best efforts, shortest distance first, with a rank in the top `ranks`."""
+        ...
+
+
 class RecordingReader(Protocol):
     def read(self, content: bytes) -> Recording | None:
         """Return None when the file holds nothing that can be read."""
@@ -121,6 +129,7 @@ class ReviewManager:
         sessions: SessionLookup,
         zones: PaceZoneSource,
         matchings: LapMatchingStore,
+        efforts: RunEfforts,
         now: Callable[[], datetime],
     ) -> None:
         self._activities = activities
@@ -132,6 +141,7 @@ class ReviewManager:
         self._sessions = sessions
         self._zones = zones
         self._matchings = matchings
+        self._efforts = efforts
         self._keys = keys
         self._now = now
         self._lock = threading.Lock()
@@ -182,6 +192,7 @@ class ReviewManager:
             route=route(recording.samples),
             chart=chart_points(recording.samples),
             hr_zones=self._time_in_hr_zones(recording.samples, activity.duration_s),
+            efforts=tuple(self._efforts.of_run(garmin_id, TOP)),
         )
 
     def trend_reps(self, session: RunSession) -> tuple[Rep, ...] | None:

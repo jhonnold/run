@@ -12,6 +12,7 @@ from run_app.adapters.db import (
     SqlActivityFileStore,
     SqlActivityRouteStore,
     SqlActivityStore,
+    SqlBestEffortStore,
     SqlHeartRateZoneStore,
     SqlLapMatchingStore,
     SqlPlanBuildStore,
@@ -31,7 +32,9 @@ from run_app.models import (
     Activity,
     ActivityRoute,
     ActivityType,
+    BestEffort,
     BuildState,
+    EffortDistance,
     HeartRateZones,
     LatLon,
     Plan,
@@ -42,6 +45,7 @@ from run_app.models import (
     SessionState,
     StoredGarminKey,
 )
+from run_app.units import METERS_PER_MILE
 from tests.fakes import (
     FakeActivityFileSource,
     FakeActivitySource,
@@ -210,6 +214,7 @@ def review_client_with(engine: Engine, files: FakeActivityFileSource) -> TestCli
             SqlResultStore(engine), activities, lambda: date(2026, 11, 25), FakeClock().now
         ),
         matchings=SqlLapMatchingStore(engine),
+        efforts=SqlBestEffortStore(engine),
         now=FakeClock().now,
     )
     app = build_app()
@@ -227,6 +232,9 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     migrated_engine: Engine,
 ) -> None:
     files = FakeActivityFileSource(RUN_FILE)
+    SqlBestEffortStore(migrated_engine).save(
+        1, [BestEffort(EffortDistance.MILE, 410.5)], FakeClock.START
+    )
     with review_client_with(migrated_engine, files) as client:
         response = client.get("/api/activities/1")
         assert client.get("/api/activities/1").json() == response.json()
@@ -243,6 +251,15 @@ def test_a_run_review_has_the_laps_and_splits_and_downloads_once(
     assert (body["session"], body["unplanned"], body["rep_zone"]) == (None, False, None)
     assert body["linkable"] is False
     assert body["lap_steps"] is None
+    assert body["efforts"] == [
+        {
+            "distance": "mile",
+            "distance_m": METERS_PER_MILE,
+            "elapsed_s": 410.5,
+            "excluded": False,
+            "rank": 1,
+        }
+    ]
     assert len(body["splits"]) == 5
     assert sum(split["distance_m"] for split in body["splits"]) == 6470.0
     assert sum(split["timer_s"] for split in body["splits"]) == 2227.0

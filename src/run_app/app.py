@@ -309,6 +309,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         now=now,
         disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
     )
+    best_efforts = SqlBestEffortStore(engine)
     review_manager = ReviewManager(
         activities,
         SqlActivityFileStore(engine),
@@ -320,6 +321,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         sessions=SqlPlanStore(engine),
         zones=pace_zone_manager,
         matchings=SqlLapMatchingStore(engine),
+        efforts=best_efforts,
         now=now,
     )
     link_manager = LinkManager(
@@ -351,7 +353,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     app.state.sync_manager = sync_manager
     app.state.records_manager = records_manager = RecordsManager(
-        SqlBestEffortStore(engine),
+        best_efforts,
         review_manager,
         FitRecordingReader(),
         activities,

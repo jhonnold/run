@@ -21,7 +21,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from run_app.adapters.tables import (
     ActivityFileRow,
@@ -142,6 +142,7 @@ from run_app.models import (
     RecoveryLength,
     RestTimers,
     Result,
+    RunEffort,
     RunSession,
     RunStep,
     RunType,
@@ -702,6 +703,37 @@ class SqlBestEffortStore:
     def excluded(self, distance: EffortDistance) -> list[EffortRecord]:
         """The excluded efforts over the distance, fastest first."""
         return self._records(distance, excluded=True, limit=None)
+
+    def of_run(self, garmin_id: int, ranks: int) -> list[RunEffort]:
+        """The run's efforts, shortest distance first, with a rank for those in the top `ranks`."""
+        other = aliased(BestEffortRow)
+        faster = (
+            select(func.count())
+            .select_from(other)
+            .join(ActivityRow, ActivityRow.garmin_id == other.garmin_id)
+            .where(other.distance == BestEffortRow.distance)
+            .where(other.excluded.is_(False))
+            .where(other.elapsed_s < BestEffortRow.elapsed_s)
+            .correlate(BestEffortRow)
+            .scalar_subquery()
+        )
+        query = select(BestEffortRow, faster).where(BestEffortRow.garmin_id == garmin_id)
+        try:
+            with Session(self._engine) as session:
+                rows = {EffortDistance(row.distance): (row, n) for row, n in session.execute(query)}
+        except SQLAlchemyError as error:
+            raise DatabaseUnavailableError from error
+        return [
+            RunEffort(
+                distance,
+                row.elapsed_s,
+                excluded=row.excluded,
+                rank=n + 1 if n < ranks and not row.excluded else None,
+            )
+            for distance in EffortDistance
+            if distance in rows
+            for row, n in [rows[distance]]
+        ]
 
     def set_excluded(self, garmin_id: int, distance: EffortDistance, *, excluded: bool) -> None:
         query = (

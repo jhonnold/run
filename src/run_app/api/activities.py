@@ -13,11 +13,13 @@ from run_app.errors import (
     LapMatchingError,
     SyncInProgressError,
 )
+from run_app.managers.efforts import EFFORT_METERS
 from run_app.managers.review import ReviewManager
 from run_app.managers.sync import SyncManager
 from run_app.models import (
     Activity,
     ChartPoint,
+    EffortDistance,
     HrZoneTime,
     LapSteps,
     LiftingSession,
@@ -25,6 +27,7 @@ from run_app.models import (
     PaceZoneName,
     RepScore,
     Route,
+    RunEffort,
     RunReview,
     RunSession,
     RunType,
@@ -142,6 +145,17 @@ class LapStepsBody(BaseModel):
     fewer laps than steps."""
 
 
+class RunEffortBody(BaseModel):
+    distance: EffortDistance
+    distance_m: float
+    elapsed_s: float
+    """The elapsed time over the distance, pauses included."""
+    excluded: bool
+    """The runner left it out of the records."""
+    rank: int | None
+    """Its place in the top 10 of the distance. None outside it, or when excluded."""
+
+
 class RunReviewResponse(BaseModel):
     activity: ActivityResponse
     file: Literal["read", "none", "unavailable"]
@@ -167,6 +181,9 @@ class RunReviewResponse(BaseModel):
     lap_steps: LapStepsBody | None
     """The laps matched to the steps of a linked hard session. None for a run with no steps, or
     laps from a workout on the watch."""
+    efforts: list[RunEffortBody]
+    """The best efforts of the run, shortest distance first. Empty with no GPS track, or before
+    the run is scanned."""
 
 
 class SyncStatusResponse(BaseModel):
@@ -286,6 +303,17 @@ def _review(review: RunReview) -> RunReviewResponse:
         if (zone := review.rep_zone) is not None
         else None,
         lap_steps=_lap_steps(review.lap_steps),
+        efforts=[_effort(e) for e in review.efforts],
+    )
+
+
+def _effort(effort: RunEffort) -> RunEffortBody:
+    return RunEffortBody(
+        distance=effort.distance,
+        distance_m=EFFORT_METERS[effort.distance],
+        elapsed_s=effort.elapsed_s,
+        excluded=effort.excluded,
+        rank=effort.rank,
     )
 
 
