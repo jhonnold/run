@@ -12,6 +12,7 @@ from run_app.adapters.db import SqlPlanBuildStore, SqlPlanStore, SqlWeeklyReview
 from run_app.adjustments import added_failures, hand_move
 from run_app.api.weekly_review import weekly_review_manager
 from run_app.app import build_app
+from run_app.carry import carry_change
 from run_app.disruptions import apply_rules, inside
 from run_app.errors import (
     ClaudeNotLoggedInError,
@@ -48,6 +49,8 @@ from run_app.managers.weekly_review import (
 from run_app.models import (
     Activity,
     ActivityType,
+    AdjustedSession,
+    Adjustment,
     AdjustmentKind,
     AdjustmentStatus,
     BaselineCorrections,
@@ -1759,6 +1762,67 @@ def test_a_roll_after_a_reduced_week_copies_the_week_before_it_with_no_call() ->
     }
     assert {s.run_type for s in week_5 if inside(reduced, s.on)} == {RunType.EASY}
     assert all((session_minutes(s, SEED_ZONES) or 0) <= 30 for s in week_5 if inside(reduced, s.on))
+
+
+def test_a_roll_that_must_copy_the_week_of_a_carried_run_reads_its_easy_run_from_the_log() -> None:
+    """Weeks 2 and 3 are off, and week 3's long run is run in week 4, the one week to copy."""
+    stores = _stores(None)
+    off = Disruption(day(2, 0), day(3, 6), DisruptionMode.OFF, 1, "Travel")
+    built = _built(SEED_TEMPLATE, SEED_ZONES, 20, 25)[0]
+    ruled = apply_rules(
+        Proposal(built.weeks, built.sessions), (off,), SEED_ZONES, DistanceUnit.MILES
+    )
+    plan = _stored(stores, replace(built, sessions=ruled.sessions))
+    long_run = next(
+        s for s in plan.sessions if s.run_type is RunType.LONG and week_of(STARTS_ON, s.on) == 3
+    )
+    easy = next(s for s in plan.sessions if s.run_type is RunType.EASY and s.on >= day(4, 0))
+    change = carry_change(replace(long_run, state=SessionState.PLANNED), easy)
+    weekly = Weekly(stores, template=SEED_TEMPLATE, result=SEED_RESULT)
+    plans = _fakes(weekly)
+    plans.plans = [
+        replace(
+            plan,
+            sessions=tuple(
+                change.after if s == easy and isinstance(change.after, RunSession) else s
+                for s in plan.sessions
+            ),
+        )
+    ]
+    weekly.store = _logged(plans, plan.id, change)
+    weekly.disruptions.rows.append(off)
+    weekly.manager = weekly.restart()
+
+    weekly.review()
+
+    active = weekly.plans.active()
+    assert active is not None
+    week_5 = [s for s in active.sessions if s.on >= day(5, 0)]
+    copy = next(s for s in week_5 if s.on == easy.on + timedelta(weeks=1))
+    assert (copy.run_type, copy.carried_from) == (RunType.EASY, None)
+    assert sum(s.run_type is RunType.LONG for s in week_5) == 1
+    assert weekly.proposer.requests == []
+
+
+def _logged(plans: FakePlanStore, plan_id: int, change: AdjustedSession) -> FakeWeeklyReviewStore:
+    """A log with the row of a carry."""
+    store = FakeWeeklyReviewStore(plans)
+    store.rows[1] = Adjustment(
+        1,
+        NOW,
+        plan_id,
+        TriggerKind.HAND_MOVE,
+        None,
+        None,
+        AdjustmentKind.MAJOR,
+        AdjustmentStatus.APPLIED,
+        "Carried.",
+        0,
+        (),
+        (change,),
+        disruption_id=1,
+    )
+    return store
 
 
 def _niggled(plan: Plan, niggle: Niggle, zones: PaceZones) -> Plan:
