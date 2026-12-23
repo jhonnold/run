@@ -4,13 +4,14 @@ enter the detail window of an event plan, and the roll of a maintenance plan.
 Times are naive local time, as `datetime.now()` gives them.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 
 from run_app.adjustments import added_failures
 from run_app.disruptions import disrupted_week
 from run_app.guardrail_limits import weekly_aims
+from run_app.guardrails import received_weeks
 from run_app.models import (
     Activity,
     ActivityType,
@@ -315,12 +316,15 @@ def rolled(  # noqa: PLR0913 - the plan, the weeks that passed and what the copi
     moved: Collection[int] = (),
     *,
     disruptions: Sequence[Disruption] = (),
+    easy: Mapping[int, RunSession] | None = None,
 ) -> RolledPlan | None:
     """The maintenance plan from week `by` + 1: it drops the `by` weeks before, keeps the rest,
     and adds `by` weeks with `next_week`, so that it holds 4 weeks again. Each added week copies
-    the latest week with no day in a disruption, whose sessions the rules left as planned; with
-    none, the last week. `moved` holds the ids of the sessions that the runner moved by hand.
-    None when no week is left to keep, or with no weekly volume target."""
+    the latest week with no day in a disruption, whose sessions the rules left as planned, and
+    with no carried run of another week; with none, the latest with no day in a disruption, and
+    else the last week. A copy never holds a carried run: it has the easy run from before the
+    carry, from `easy` by the id of the carried run. `moved` holds the ids of the sessions that
+    the runner moved by hand. None when no week is left to keep, or with no weekly volume target."""
     target = plan.weekly_target_m
     if by >= MAINTENANCE_WEEKS or target is None:
         return None
@@ -329,13 +333,15 @@ def rolled(  # noqa: PLR0913 - the plan, the weeks that passed and what the copi
     baseline_m = max([plan.baseline_weekly_m, *dropped])
     kept = shifted(plan, by)
     weeks, added = kept, Proposal((), ())
+    easy = easy or {}
     for _ in range(by):
-        model = max(
-            (w.number for w in weeks.weeks if not disrupted_week(starts_on, disruptions, w.number)),
-            default=None,
-        )
+        plain = [
+            w.number for w in weeks.weeks if not disrupted_week(starts_on, disruptions, w.number)
+        ]
+        received = received_weeks(weeks.sessions, starts_on)
+        model = max([n for n in plain if n not in received] or plain, default=None)
         week = next_week(
-            weeks,
+            replace(weeks, sessions=tuple(easy.get(s.id or 0, s) for s in weeks.sessions)),
             starts_on,
             baseline_m=baseline_m,
             target_m=target,

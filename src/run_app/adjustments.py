@@ -22,7 +22,7 @@ from run_app.errors import (
     PlanChangedError,
     SessionNotFoundError,
 )
-from run_app.guardrails import HARD_RUNS, check
+from run_app.guardrails import HARD_RUNS, check, home_runs
 from run_app.models import (
     AdjustedSession,
     Adjustment,
@@ -113,9 +113,9 @@ def movable_sessions(
 ) -> tuple[PlanSession, ...]:
     """The sessions that an adjustment may move, in date order, runs first on a day. A completed,
     partial or skipped session, a linked or marked one, a race, and every other session before
-    today stay where they are. Of the missed sessions, only the trigger's own may move: with no
-    trigger, a request, none. The
-    sessions with an id in `held`, which a waiting proposal changes, stay too."""
+    today stay where they are, and so does a carried run: the runner put it there. Of the missed
+    sessions, only the trigger's own may move: with no trigger, a request, none. The sessions
+    with an id in `held`, which a waiting proposal changes, stay too."""
     sessions: list[PlanSession] = [*plan.sessions, *plan.lifts]
     return tuple(
         sorted(
@@ -123,6 +123,7 @@ def movable_sessions(
                 s
                 for s in sessions
                 if (_open(s, today) or _rescheduled(s, today, trigger)) and s.id not in held
+                if not (isinstance(s, RunSession) and s.carried_from is not None)
             ),
             key=lambda s: s.on,
         )
@@ -266,13 +267,15 @@ def _edit(
 def follow_weeks(plan: Plan, after: Proposal) -> Proposal:
     """`after` with each skeleton week whose run distance changed following its sessions. Its
     volume scales with the run distance of the week, so the gap between the sessions and the
-    volume keeps its share and `volume_match` stays as it was. Its long run becomes the distance
-    of its long run when that changed. No other week and no other field changes."""
-    old, new = _run_volume(plan, plan.sessions), _run_volume(plan, after.sessions)
+    volume keeps its share and `volume_match` stays as it was. As there, a carried run counts in
+    the week that it comes from. Its long run becomes the distance of its long run when that
+    changed. No other week and no other field changes."""
+    old = _run_volume(plan, home_runs(plan.sessions))
+    new = _run_volume(plan, home_runs(after.sessions))
     longs = {
         week_of(plan.starts_on, a.on): a.distance_m
         for b, a in zip(plan.sessions, after.sessions, strict=True)
-        if a.run_type is RunType.LONG and a.distance_m != b.distance_m
+        if a.run_type is RunType.LONG and a.distance_m != b.distance_m and a.carried_from is None
     }
 
     def follow(week: SkeletonWeek) -> SkeletonWeek:
@@ -406,10 +409,10 @@ def _goal(plan: Plan, b: RunSession, a: RunSession) -> bool:
         a.run_type != b.run_type or b.distance_m - a.distance_m > SAME_DISTANCE_M
     ):
         return True
-    return _content_changed(plan, b, a) and (_goal_week(plan, b.on) or _goal_week(plan, a.on))
+    return _content_changed(plan, b, a) and (goal_week(plan, b.on) or goal_week(plan, a.on))
 
 
-def _goal_week(plan: Plan, on: date) -> bool:
+def goal_week(plan: Plan, on: date) -> bool:
     """A taper week or the event week of an event plan."""
     if plan.event is None:
         return False
@@ -446,7 +449,7 @@ def replay(plan: Plan, changes: Sequence[AdjustedSession], weeks: Sequence[WeekC
             or session.state not in {SessionState.PLANNED, SessionState.MISSED}
             or session.activity is not None
             or (isinstance(session, LiftingSession) and session.mark is not None)
-            or _logged(session) != before
+            or logged(session) != before
         ):
             raise PlanChangedError
         after[session.id or 0] = new
@@ -473,7 +476,7 @@ def replay(plan: Plan, changes: Sequence[AdjustedSession], weeks: Sequence[WeekC
     )
 
 
-def _logged[S: RunSession | LiftingSession](session: S) -> S:
+def logged[S: RunSession | LiftingSession](session: S) -> S:
     """The session as the log keeps it: no link and no hand mark."""
     session = replace(session, activity=None, manual_link=False)
     return replace(session, mark=None) if isinstance(session, LiftingSession) else session
@@ -509,6 +512,12 @@ def rule_row(row: Adjustment) -> bool:
         and row.status is AdjustmentStatus.APPLIED
         and row.undoes_id is None
     )
+
+
+def carry_row(row: Adjustment) -> bool:
+    """Whether the row holds a run that the runner carried over from a disruption. The row of its
+    undo names no disruption."""
+    return row.trigger is TriggerKind.HAND_MOVE and row.disruption_id is not None
 
 
 def undoable(row: Adjustment) -> bool:
@@ -550,16 +559,28 @@ def undo_blocker(
     )
 
 
-def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
-    """The undo of an adjustment of the plan: each changed session that is still open goes back
-    to its stored before, with its date, state and content. A session that is done, linked or
-    marked since, or whose day has passed, stays as it is. A skeleton week goes back to its
-    stored before when each change of that week goes back; any other week follows its sessions.
+def later_change(
+    changed: Collection[tuple[int, int]], later: Sequence[Adjustment]
+) -> Adjustment | None:
+    """The first of `later` that holds an applied or approved change of one of the sessions in
+    `changed`, each the id of its plan and its own. An undone adjustment and an undo do not
+    count, as in `undo_blocker`."""
+    return next(
+        (
+            r
+            for r in later
+            if r.status in UNDOABLE and r.undoes_id is None
+            if any(
+                r.plan_id == plan_id and session_id in _ids(r) for plan_id, session_id in changed
+            )
+        ),
+        None,
+    )
 
-    Raise `PlanChangedError` when a session is gone, or its content is not its stored after any
-    more. Raise `InvalidUndoError` when an open session would go back to a day before today,
-    unless it was missed there, when a run would go back to a day that has another run now, or
-    when every session stays."""
+
+def _as_left(plan: Plan, row: Adjustment) -> list[tuple[PlanSession, PlanSession]]:
+    """Each session of the row before it, and as the plan holds it now. Raise `PlanChangedError`
+    when a session is gone, or its content is not its stored after any more."""
     now = {s.id: s for s in (*plan.sessions, *plan.lifts) if s.id is not None}
     found: list[tuple[PlanSession, PlanSession]] = []
     for change in row.changes:
@@ -570,10 +591,25 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
             or after is None
             or current is None
             or type(current) is not type(after)
-            or replace(_logged(current), state=after.state) != after
+            or replace(logged(current), state=after.state) != after
         ):
             raise PlanChangedError
         found.append((before, current))
+    return found
+
+
+def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
+    """The undo of an adjustment of the plan: each changed session that is still open goes back
+    to its stored before, with its date, state and content. A session that is done, linked or
+    marked since, or whose day has passed, stays as it is. A skeleton week goes back to its
+    stored before when each change of that week goes back; any other week follows its sessions.
+    A carry never changed the skeleton, so its undo does not either.
+
+    Raise `PlanChangedError` when a session is gone, or its content is not its stored after any
+    more. Raise `InvalidUndoError` when an open session would go back to a day before today,
+    unless it was missed there, when a run would go back to a day that has another run now, or
+    when every session stays."""
+    found = _as_left(plan, row)
     changes: list[AdjustedSession] = []
     stayed: set[int] = set()
     for before, current in found:
@@ -582,11 +618,14 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
         elif before.on < today and before.state is not SessionState.MISSED:
             raise InvalidUndoError(UndoProblem.PAST_DAY)
         else:
-            changes.append(AdjustedSession(_logged(current), before))
+            changes.append(AdjustedSession(logged(current), before))
     if not changes:
         raise InvalidUndoError(UndoProblem.NOTHING_LEFT)
     if run_clash(plan, changes):
         raise InvalidUndoError(UndoProblem.RUN_ON_RUN)
+    kept = len(found) - len(changes)
+    if carry_row(row):
+        return Undo(tuple(changes), (), kept)
     undone = follow_weeks(plan, replay(plan, changes, ()))
     stored = {w.number: w for w in row.weeks if w.number not in stayed}
 
@@ -597,7 +636,6 @@ def undo_of(plan: Plan, row: Adjustment, today: date) -> Undo:
         return replace(week, volume_m=w.volume_before_m, long_run_m=w.long_run_before_m)
 
     weeks = tuple(back(w, f) for w, f in zip(plan.weeks, undone.weeks, strict=True))
-    kept = len(found) - len(changes)
     return Undo(tuple(changes), changed_weeks(plan, replace(undone, weeks=weeks)), kept)
 
 
@@ -641,7 +679,7 @@ def hand_move(plan: Plan, session_id: int, on: date, today: date) -> AdjustedSes
     ):
         problem = MoveProblem.RUN_ON_RUN
     else:
-        before = _logged(session)
+        before = logged(session)
         return AdjustedSession(before, replace(before, on=on))
     raise InvalidMoveError(problem)
 

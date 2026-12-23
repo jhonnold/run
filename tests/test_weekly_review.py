@@ -271,6 +271,13 @@ def test_the_score_counts_the_sessions_completed_and_every_run_of_the_week() -> 
     assert replace(score, planned_m=0, done_m=0) == WeekScore(1, day(1, 0), 7, 2, 0, 0)
     assert score.planned_m == pytest.approx(26 * MILE_M)
     assert score.done_m == pytest.approx(11.5 * MILE_M)
+    # A carried run counts in the week in which it is run, not in the week that it comes from.
+    carried = replace(plan.sessions[0], distance_m=12 * MILE_M, carried_from=day(0, 6))
+    with_carried = replace(plan, sessions=(carried, *plan.sessions[1:]))
+    more = week_score(with_carried, day(1, 0), activities)
+    assert more.planned_m - score.planned_m == pytest.approx(
+        carried.distance_m - plan.sessions[0].distance_m
+    )
     # Week 3 has only its skeleton row.
     assert week_score(plan, day(3, 0), activities) == WeekScore(3, day(3, 0), 0, 0, 0, 0)
     # The event has no session, but its run counts as done, so it counts as planned too.
@@ -409,6 +416,32 @@ def test_a_copy_that_another_template_no_longer_allows_breaks_a_guardrail() -> N
     assert [(f.guardrail, f.week) for f in roll_failures(roll, context)] == [
         (Guardrail.RUN_DAYS, 4)
     ]
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["week 2 is plain", "no other week"])
+def test_a_roll_never_repeats_a_carried_run(*, forced: bool) -> None:
+    """The long run of week 3 is run on Tuesday of week 4, in place of its easy run."""
+    plan = _maintenance(maintenance_plan())
+    lost, target = day(3, 6), day(4, 1)
+    long_run = next(s for s in plan.sessions if s.on == lost)
+    easy = next(s for s in plan.sessions if s.on == target)
+    carried = replace(long_run, id=easy.id, on=target, carried_from=lost)
+    plan = replace(plan, sessions=tuple(carried if s == easy else s for s in plan.sessions))
+    range_ = Disruption(day(2, 0) if forced else lost, lost, DisruptionMode.OFF)
+
+    roll = rolled(
+        plan, 1, MAINTENANCE_TEMPLATE, ZONES, disruptions=(range_,), easy={easy.id or 0: easy}
+    )
+
+    assert roll is not None
+    # The new week has the easy run on its Tuesday, and one long run, on Sunday.
+    assert [(s.on, s.run_type) for s in roll.added.sessions if s.on == day(5, 1)] == [
+        (day(5, 1), RunType.EASY)
+    ]
+    assert [s.on for s in roll.added.sessions if s.run_type is RunType.LONG] == [day(5, 6)]
+    assert {s.carried_from for s in roll.added.sessions} == {None}
+    # The week that is kept still has the carried run.
+    assert carried in roll.kept.sessions
 
 
 def _moved(plan: Plan, moves: dict[date, date]) -> Plan:

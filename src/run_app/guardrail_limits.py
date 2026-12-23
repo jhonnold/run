@@ -80,6 +80,13 @@ DISRUPTION_PROPOSAL_MIN_DAYS = 4
 DISRUPTION_NEARBY_WEEKS = 1
 """The weeks near a disruption: this many before its first week and after its last week."""
 
+DISRUPTION_CARRY_DAYS = 3
+"""The runner can carry a run over to a day at most this many days after the disruption."""
+
+CARRY_WEEK_OVER = 0.10
+"""A carried run that takes its calendar week more than this over the skeleton volume gets a
+warning. It blocks nothing."""
+
 SICK_BACKDATE_DAYS = 7
 """A sick entry starts today or at most this many days before."""
 

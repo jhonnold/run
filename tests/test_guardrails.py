@@ -926,6 +926,55 @@ def test_the_rules_of_a_disruption_pass_every_guardrail(
     assert Guardrail.DISRUPTIONS in {f.guardrail for f in check(proposal, disrupted)}
 
 
+def _carried(proposal: Proposal, lost: date, target: date) -> Proposal:
+    """The maintenance plan with the run of the day `lost` made easy by a disruption, and carried
+    to the day `target`, in place of the easy run there."""
+    ruled = apply_rules(proposal, (Disruption(lost, lost),), ZONES, DistanceUnit.MILES)
+    run_ = next(s for s in proposal.sessions if s.on == lost)
+    carried = replace(run_, on=target, carried_from=lost)
+    return replace(ruled, sessions=tuple(carried if s.on == target else s for s in ruled.sessions))
+
+
+@pytest.mark.parametrize(
+    ("lost", "target"),
+    [
+        pytest.param(day(2, 6), day(3, 1), id="long run to the next week"),
+        pytest.param(day(2, 2), day(2, 5), id="threshold run in its week"),
+    ],
+)
+def test_a_carried_run_counts_in_the_week_that_it_comes_from(lost: date, target: date) -> None:
+    disrupted = replace(maintenance_context(), disruptions=(Disruption(lost, lost),))
+    carried = _carried(maintenance_plan(), lost, target)
+
+    assert check(carried, disrupted) == []
+    # The same run with no day that it comes from counts where it is run, and breaks a rule there
+    # or leaves its own week with none.
+    plain = replace(
+        carried, sessions=tuple(replace(s, carried_from=None) for s in carried.sessions)
+    )
+    assert bool(check(plain, disrupted)) is (week_of(STARTS_ON, lost) != week_of(STARTS_ON, target))
+
+
+def test_the_week_that_receives_a_carried_run_may_hold_less_but_never_more() -> None:
+    lost, target = day(2, 6), day(3, 1)
+    disrupted = replace(maintenance_context(), disruptions=(Disruption(lost, lost),))
+    carried = _carried(maintenance_plan(), lost, target)
+
+    longer = with_run(carried, day(3, 3), RunType.EASY, 12)
+
+    assert Guardrail.VOLUME_MATCH in {f.guardrail for f in check(longer, disrupted)}
+
+
+def test_a_carried_hard_session_counts_on_the_day_on_which_it_is_run() -> None:
+    # Wednesday's threshold run of week 2 goes to Tuesday of week 3, the day before the next one.
+    lost, target = day(2, 2), day(3, 1)
+    disrupted = replace(maintenance_context(), disruptions=(Disruption(lost, lost),))
+
+    failures = check(_carried(maintenance_plan(), lost, target), disrupted)
+
+    assert [(f.guardrail, f.week) for f in failures] == [(Guardrail.HARD_DAYS, 3)]
+
+
 def test_a_disrupted_week_keeps_every_rule_but_three() -> None:
     disrupted = replace(context(), disruptions=(Disruption(day(1, 0), day(1, 1)),))
     ruled = apply_rules(design_plan(), disrupted.disruptions, ZONES, DistanceUnit.MILES)
