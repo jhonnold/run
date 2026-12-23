@@ -1,20 +1,7 @@
 import { INVALID, parseActivity, requestJson } from "./api";
 import type { Activity } from "./api";
-
-/** The standard distances of a best effort, shortest first. */
-export const EFFORT_DISTANCES = [
-  "quarter_mile",
-  "half_mile",
-  "mile",
-  "two_miles",
-  "5k",
-  "8k",
-  "10k",
-  "15k",
-  "half_marathon",
-  "marathon",
-] as const;
-export type EffortDistance = (typeof EFFORT_DISTANCES)[number];
+import { EFFORT_DISTANCES } from "./efforts";
+import type { EffortDistance } from "./efforts";
 
 /** A best effort of a run: its elapsed time over the distance, pauses included. */
 export interface Effort {

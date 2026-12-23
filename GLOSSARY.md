@@ -120,7 +120,7 @@ One of three pace ranges within one run: the slowest third, the middle third and
 
 ## Best effort
 
-The shortest elapsed time over a standard distance within one run: ¼ mi, ½ mi, 1 mi, 2 mi, 5K, 8K, 10K, 15K, half marathon or marathon. Elapsed time is clock time, so pauses count. Each run has at most one best effort per distance. Only a run with a GPS track has best efforts. You can exclude a best effort, for example a GPS glitch, and restore it.
+The shortest elapsed time over a standard distance within one run: ¼ mi, ½ mi, 1 mi, 2 mi, 5K, 8K, 10K, 15K, half marathon or marathon. Elapsed time is clock time, so pauses count. Each run has at most one best effort per distance. Only a run with a GPS track has best efforts. You can exclude a best effort, for example a GPS glitch, and restore it. The page of a run shows its best efforts.
 
 ## Record
 

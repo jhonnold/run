@@ -7,10 +7,12 @@ import type {
   LinkClient,
   PaceZone,
   ReviewLap,
+  RunEffort,
   RunReview,
   RunReviewClient,
   Split,
 } from "../api";
+import { DISTANCE_NAMES } from "../efforts";
 import {
   elevationIn,
   elevationUnit,
@@ -158,7 +160,7 @@ export function RunReviewPage({
 
 /**
  * The sections of a run with an activity file, in one scrolling page: the map, the reps, the
- * laps and splits, then the charts. On a desk the reps and the heart rate zones sit beside the
+ * laps and splits, the best efforts, then the charts. On a desk the reps and the heart rate zones sit beside the
  * map; on a phone the heart rate zones follow the charts.
  */
 function ReviewBody({
@@ -172,6 +174,7 @@ function ReviewBody({
     hrZones,
     repZone,
     lapSteps,
+    efforts,
   },
   MapView,
   unit,
@@ -249,6 +252,7 @@ function ReviewBody({
           </div>
         </section>
       )}
+      {efforts.length > 0 && <BestEfforts efforts={efforts} unit={unit} />}
       {chart.length > 0 && (
         <section
           aria-labelledby="review-charts"
@@ -268,6 +272,62 @@ function ReviewBody({
         </section>
       )}
     </div>
+  );
+}
+
+/** The run's best effort over each standard distance, with its place in the records. */
+function BestEfforts({
+  efforts,
+  unit,
+}: {
+  efforts: RunEffort[];
+  unit: DistanceUnit;
+}): ReactElement {
+  return (
+    <section
+      aria-labelledby="review-efforts"
+      className="review-section review-efforts"
+    >
+      <div className="review-efforts__head">
+        <h2 id="review-efforts" className="label review-section__title">
+          Best efforts
+        </h2>
+        <span className="muted">
+          <span className="review-efforts__note">
+            Elapsed time, so pauses count ·{" "}
+          </span>
+          <Link to="/records">All records</Link>
+        </span>
+      </div>
+      <ol className="review-efforts__list">
+        {efforts.map(({ distance, distanceM, elapsedS, excluded, rank }) => {
+          const time = formatDuration(elapsedS);
+          return (
+            <li key={distance} className="review-effort">
+              <span className="review-effort__name">
+                {DISTANCE_NAMES[distance]}
+              </span>
+              {excluded ? (
+                <s className="review-effort__time">{time}</s>
+              ) : (
+                <span className="review-effort__time">{time}</span>
+              )}
+              <span className="review-effort__pace">
+                {formatPace(elapsedS, distanceM, unit)} /{unit}
+              </span>
+              {rank !== null && (
+                <span className="review-effort__tag">#{rank} all time</span>
+              )}
+              {excluded && (
+                <span className="review-effort__tag review-effort__tag--excluded">
+                  Excluded
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 

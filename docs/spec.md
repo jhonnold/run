@@ -49,7 +49,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 22. As the runner, I can mark a lifting session as completed by hand.
 23. As the runner, I see the state of every session.
 24. As the runner, I see unplanned activities, and they count toward my load.
-45. As the runner, I see my records: my fastest best efforts over standard distances from ¼ mi to the marathon, my longest runs, and the weeks, months and years with the most distance, so that I see how my running has gone over the years.
+45. As the runner, I see my records: my fastest best efforts over standard distances from ¼ mi to the marathon, my longest runs, and the weeks, months and years with the most distance, so that I see how my running has gone over the years. The page of each run shows its best effort over every standard distance it covers.
 
 ### Adjustments
 
@@ -175,6 +175,7 @@ A self-hosted web app for one user. You enter an event and a goal, and the app b
 - Only runs with a GPS track get best efforts. A window faster than the men's world record for its distance is a glitch, and code skips it. There is no other pace filter, so older, faster times stay. You can exclude a best effort and restore it.
 - Every minute, the poll finds the best efforts of up to 25 runs that have none yet, newest first. It marks a run as scanned even when the run has no best efforts. So a new run gets its best efforts a minute after it syncs, and the first deploy fills in all past runs with no extra step. The page shows how many runs are scanned until all are.
 - Each record list keeps the top 10. The longest runs use Garmin's distance and duration. The most distance sums runs by the local start date in calendar weeks, months and years. The weeks start on the day that you pick in Settings, Monday by default; plan weeks still start on Monday.
+- The page of a run shows its best efforts after the laps and splits. A best effort in the top 10 shows its rank, and an excluded one is marked. You exclude and restore on the Records page only. A run with no best efforts has no such section.
 
 ### Adjustments
 
