@@ -699,6 +699,27 @@ def test_a_downgrade_to_0033_drops_the_steps_and_keeps_the_sessions(database_pat
     engine.dispose()
 
 
+def test_a_downgrade_to_0037_drops_the_carried_day_and_keeps_the_run(database_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{database_path}")
+    _upgrade(engine, "0011", _PLAN_0011)
+    _upgrade(engine, "0037", "UPDATE plan_session SET on_date = '2026-12-14';")
+    _upgrade(engine, "0038", "")
+    config = migration_config()
+
+    with engine.begin() as connection:
+        before = connection.execute(text("SELECT carried_from FROM plan_session")).scalars().all()
+        connection.execute(text("UPDATE plan_session SET carried_from = '2026-12-13'"))
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0037")
+        days = connection.execute(text("SELECT on_date FROM plan_session")).scalars().all()
+
+    assert set(before) == {None}
+    assert set(days) == {"2026-12-14"}
+    columns = {c["name"] for c in inspect(engine).get_columns("plan_session")}
+    assert "carried_from" not in columns
+    engine.dispose()
+
+
 def test_a_downgrade_to_0030_drops_the_long_run_limits_and_keeps_the_template(
     database_path: Path,
 ) -> None:

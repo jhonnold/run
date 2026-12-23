@@ -33,6 +33,7 @@ from run_app.adjustments import (
     undo_of,
     undoable,
 )
+from run_app.carry import carry_change
 from run_app.disruptions import PROPOSAL_ENDED, REMOVED, WAITING_ENDED, rule_changes
 from run_app.errors import (
     AdjustmentNotFoundError,
@@ -2722,6 +2723,101 @@ def test_a_deleted_disruption_puts_its_sessions_back_and_ends_its_rows(
     assert _row(stores, rule.id).status is AdjustmentStatus.UNDONE
     proposal = _row(stores, saved.proposal_row_id)
     assert (proposal.status, proposal.reason) == (AdjustmentStatus.FAILED, REMOVED)
+
+
+CARRY_REASON = "You carried the long run."
+
+
+def _carry(
+    engine: Engine, *, sql: bool
+) -> tuple[Stores, SqlDisruptionStore | FakeDisruptionStore, Disruption, AdjustedSession]:
+    """Week 1 off, and the carry of its long run to Tuesday of week 2, not written yet."""
+    stores, store, plan = _disrupted(engine, sql=sql)
+    off = replace(WEEK_1, mode=DisruptionMode.OFF)
+    writes = rule_changes(plan, off, ZONES, DistanceUnit.MILES, BEFORE_WEEK_1)
+    saved = store.save(off, plan.id, writes, "By rule.", propose=False, at=AT)
+    long_run = next(s for s in plan.sessions if s.on == day(1, 6))
+    easy = next(s for s in _active(stores[1]).sessions if s.on == day(2, 1))
+    return stores, store, saved.disruption, carry_change(long_run, easy)
+
+
+def _write_carry(
+    store: SqlDisruptionStore | FakeDisruptionStore, d: Disruption, plan: Plan, c: AdjustedSession
+) -> int:
+    rules = frozenset({MajorRule.LONG_RUN})
+    return store.carry(d, plan.id, c, rules=rules, reason=CARRY_REASON, at=AT)
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_carried_run_round_trips_and_its_undo_frees_the_carry(
+    migrated_engine: Engine, *, sql: bool
+) -> None:
+    stores, store, disruption, change = _carry(migrated_engine, sql=sql)
+    _, plans, adjustments = stores
+    ruled = _active(plans)
+    assert change.after is not None
+
+    row_id = _write_carry(store, disruption, ruled, change)
+
+    (carried,) = [s for s in _active(plans).sessions if s.on == day(2, 1)]
+    assert (carried, carried.carried_from) == (change.after, day(1, 6))
+    row = _row(stores, row_id)
+    assert (row.changes, row.weeks, row.disruption_id) == ((change,), (), disruption.id)
+    assert (row.trigger, row.trigger_on, row.kind, row.status, row.reason) == (
+        TriggerKind.HAND_MOVE,
+        day(2, 1),
+        AdjustmentKind.MAJOR,
+        AdjustmentStatus.APPLIED,
+        CARRY_REASON,
+    )
+    # The carry is no rule row: it is the disruption's own, and the log's newest.
+    (rule,) = store.rule_rows(disruption.id or 0)
+    assert (store.carry_of(disruption.id or 0), store.later(rule.id)) == (row, (row,))
+    # A second carry writes nothing, and so does one of a run that is no longer as before.
+    rows = _all_rows(migrated_engine, stores, store)
+    other = next(s for s in ruled.sessions if s.on == day(2, 3))
+    for again in (change, replace(change, before=other)):
+        with pytest.raises(PlanChangedError):
+            _write_carry(store, disruption, ruled, again)
+    assert _all_rows(migrated_engine, stores, store) == rows
+
+    adjustments.undo(row_id, undo_of(_active(plans), row, BEFORE_WEEK_1), "-", AT, BEFORE_WEEK_1)
+
+    assert _active(plans) == ruled
+    assert store.carry_of(disruption.id or 0) is None
+    assert _write_carry(store, disruption, ruled, change) > row_id
+
+
+@pytest.mark.parametrize("sql", [True, False], ids=["sql", "fake"])
+def test_a_deleted_disruption_ends_its_carry_too(migrated_engine: Engine, *, sql: bool) -> None:
+    stores, store, disruption, change = _carry(migrated_engine, sql=sql)
+    plan = _active(stores[1])
+    row_id = _write_carry(store, disruption, plan, change)
+
+    store.delete(disruption.id or 0, plan.id, [AdjustedSession(change.after, change.before)])
+
+    assert _active(stores[1]) == plan
+    assert _row(stores, row_id).status is AdjustmentStatus.UNDONE
+
+
+def test_a_run_logged_before_carried_runs_says_no_day_that_it_comes_from(
+    migrated_engine: Engine,
+) -> None:
+    stores, store, disruption, change = _carry(migrated_engine, sql=True)
+    row_id = _write_carry(store, disruption, _active(stores[1]), change)
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE adjustment SET changes = json_remove(changes, '$[0].before.carried_from', "
+                "'$[0].after.carried_from') WHERE id = :id"
+            ),
+            {"id": row_id},
+        )
+
+    (stored,) = _row(stores, row_id).changes
+
+    assert isinstance(change.after, RunSession)
+    assert stored == replace(change, after=replace(change.after, carried_from=None))
 
 
 def _run_onto(engine: Engine, stores: Stores, run: RunSession, on: date) -> None:

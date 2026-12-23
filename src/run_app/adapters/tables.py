@@ -379,6 +379,8 @@ class PlanSessionRow(Base):
     """The distance of a run before a niggle capped it."""
     uncapped_zone: Mapped[str | None] = mapped_column(Text)
     """The pace zone of a run before a niggle capped it."""
+    carried_from: Mapped[date | None]
+    """The day of the original run, for a run carried over from a disruption."""
 
 
 class PlanExerciseRow(Base):

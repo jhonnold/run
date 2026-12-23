@@ -7,7 +7,7 @@ from itertools import count
 
 from run_app.adapters.db import NIGGLE_ENDED
 from run_app.adapters.hevy import parse_workout
-from run_app.adjustments import run_clash, undo_blocker, undoable
+from run_app.adjustments import carry_row, held_ids, run_clash, undo_blocker, undoable
 from run_app.disruptions import (
     PROPOSAL_ENDED,
     REMOVED,
@@ -1227,6 +1227,7 @@ class FakeAdjustmentStore:
                     description=new.description,
                     uncapped_m=new.uncapped_m,
                     uncapped_zone=new.uncapped_zone,
+                    carried_from=new.carried_from,
                     steps=new.steps,
                 )
             return replace(s, on=new.on, state=SessionState.PLANNED)
@@ -1328,6 +1329,7 @@ class FakeAdjustmentStore:
                     description=new.description,
                     uncapped_m=new.uncapped_m,
                     uncapped_zone=new.uncapped_zone,
+                    carried_from=new.carried_from,
                     steps=new.steps,
                 )
             return s if new is None else replace(s, on=new.on, state=new.state)
@@ -1556,7 +1558,62 @@ class FakeDisruptionStore:
             for row in sorted(log.rows.values(), key=lambda a: a.id)
             if row.disruption_id == disruption_id and row.status is AdjustmentStatus.APPLIED
             if log.key_of(row.id) is None and row.follows_id is None and row.undoes_id is None
+            if not carry_row(row)
         )
+
+    def carry_of(self, disruption_id: int) -> Adjustment | None:
+        return next(
+            (
+                row
+                for row in self._adjustments.rows.values()
+                if row.disruption_id == disruption_id and carry_row(row)
+                if row.status is AdjustmentStatus.APPLIED
+            ),
+            None,
+        )
+
+    def later(self, adjustment_id: int) -> tuple[Adjustment, ...]:
+        rows = self._adjustments.rows.values()
+        return tuple(sorted((r for r in rows if r.id > adjustment_id), key=lambda r: -r.id))
+
+    def waiting(self, plan_id: int) -> tuple[Adjustment, ...]:
+        return tuple(r for r in self._adjustments.waiting() if r.plan_id == plan_id)
+
+    def carry(  # noqa: PLR0913 - as the database store
+        self,
+        disruption: Disruption,
+        plan_id: int,
+        change: AdjustedSession,
+        *,
+        rules: frozenset[MajorRule],
+        reason: str,
+        at: datetime,
+    ) -> int:
+        """Like the database: every check first, then the run and the log."""
+        before = change.before
+        if (
+            before is None
+            or before.state is not SessionState.PLANNED
+            or before.id in held_ids(self.waiting(plan_id), plan_id)
+            or self.rows.get(disruption.id or 0) != disruption
+            or self.carry_of(disruption.id or 0) is not None
+        ):
+            raise PlanChangedError
+        self.write(plan_id, (change,))
+        log = self._adjustments
+        row_id = log.add(
+            disruption,
+            plan_id,
+            at=at,
+            status=AdjustmentStatus.APPLIED,
+            reason=reason,
+            changes=(change,),
+            key=None,
+        )
+        log.rows[row_id] = replace(
+            log.rows[row_id], trigger=TriggerKind.HAND_MOVE, trigger_on=before.on, rules=rules
+        )
+        return row_id
 
     def proposal_of(self, disruption_id: int) -> Adjustment | None:
         log = self._adjustments
@@ -1571,9 +1628,11 @@ class FakeDisruptionStore:
         )
 
     def _end(self, disruption_id: int | None, reason: str) -> None:
-        """Undo the rule rows of the disruption, and fail its waiting proposals."""
+        """Undo the rule rows of the disruption and the row of its carried run, and fail its
+        waiting proposals."""
         log = self._adjustments
-        for row in self.rule_rows(disruption_id or 0):
+        carry = self.carry_of(disruption_id or 0)
+        for row in (*self.rule_rows(disruption_id or 0), *([] if carry is None else [carry])):
             log.rows[row.id] = replace(row, status=AdjustmentStatus.UNDONE)
         for row in log.waiting():
             if row.disruption_id == disruption_id:
@@ -1617,6 +1676,7 @@ class FakeDisruptionStore:
                     description=new.description,
                     uncapped_m=new.uncapped_m,
                     uncapped_zone=new.uncapped_zone,
+                    carried_from=new.carried_from,
                     steps=new.steps,
                 )
             if isinstance(s, LiftingSession) and isinstance(new, LiftingSession):
