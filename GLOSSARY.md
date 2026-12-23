@@ -152,13 +152,23 @@ A date range in which normal training is not possible. A disruption has one mode
 
 _Avoid:_ skip, break, time off.
 
+## Lost run
+
+A long run or hard session that a disruption made short and easy, or skipped. The Disruptions page lists the lost runs of each disruption.
+
+## Carried run
+
+A lost run that you put in place of an easy run, 1 to 3 days after the disruption. It says the day that it comes from. A disruption has one carried run at most. Only you carry a run: Claude never proposes it.
+
+_Avoid:_ made-up run, postponed run.
+
 ## Ramp
 
 The 7 days after a sick entry: easy runs only, at most 70% of the volume of the week before it.
 
 ## Adjustment
 
-A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment shortens a session or makes a hard session easy. It waits for your approval, and you approve or reject it. The rule changes of a disruption are an adjustment that applies with no approval.
+A change to the active plan after it starts. A minor adjustment moves sessions inside their week and applies with no approval. A major adjustment shortens a session or makes a hard session easy. It waits for your approval, and you approve or reject it. The rule changes of a disruption are an adjustment that applies with no approval. So is a carried run, because you made the change.
 
 ## Proposal
 

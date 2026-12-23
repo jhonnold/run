@@ -5,8 +5,9 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
-from run_app.adjustments import added_failures
+from run_app.adjustments import added_failures, carry_row
 from run_app.baseline import effective_values
+from run_app.carry import easy_runs_before
 from run_app.errors import (
     BuildInProgressError,
     ClaudeNotLoggedInError,
@@ -400,17 +401,27 @@ class WeeklyReviewManager:
             return
         template = self._settings.weekly_template()
         # The copy of a session that the runner moved by hand goes back to the template's days.
+        log = self._store.list()
         moved = {
             change.after.id
-            for row in self._store.list()
+            for row in log
             if row.plan_id == plan.id and row.trigger is TriggerKind.HAND_MOVE
+            if not carry_row(row)
             for change in row.changes
             if change.after is not None and change.after.id is not None
         }
         disruptions, niggles = self._disruptions.disruptions(), self._disruptions.niggles()
         unit = self._settings.units().distance
         roll = (
-            rolled(plan, by, template, zones, moved, disruptions=disruptions)
+            rolled(
+                plan,
+                by,
+                template,
+                zones,
+                moved,
+                disruptions=disruptions,
+                easy=easy_runs_before(plan, log),
+            )
             if by < MAINTENANCE_WEEKS
             else None
         )
