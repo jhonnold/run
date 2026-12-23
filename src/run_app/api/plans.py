@@ -1,4 +1,4 @@
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Annotated
@@ -49,6 +49,7 @@ from run_app.models import (
     PlanState,
     PlanType,
     RebuildOutcome,
+    RunSession,
     RunType,
     SessionState,
     StepKind,
@@ -202,6 +203,16 @@ class RunStepBody(BaseModel):
     pace_zone: PaceZoneName
 
 
+class OriginalRunBody(BaseModel):
+    """A run as it was before a disruption changed it."""
+
+    run_type: RunType
+    distance_m: float
+    pace_zone: PaceZoneName
+    description: str
+    steps: list[RunStepBody]
+
+
 class RunSessionBody(BaseModel):
     """A run session. The paces of its zone come from `GET /api/pace-zones`."""
 
@@ -216,6 +227,9 @@ class RunSessionBody(BaseModel):
     """The activity linked to the session. None: no link."""
     steps: list[RunStepBody]
     """The steps of a hard session, in order; none for any other run."""
+    original: OriginalRunBody | None = None
+    """The run from before a disruption made it short and easy. None: no disruption changed it,
+    or the log does not know."""
 
 
 class LiftExerciseBody(BaseModel):
@@ -453,7 +467,45 @@ def _lift_body(lift: LiftingSession) -> LiftingSessionBody:
     )
 
 
-def _plan_body(plan: Plan | None) -> PlanBody | None:
+def _steps_body(run: RunSession) -> list[RunStepBody]:
+    return [
+        RunStepBody(
+            kind=t.kind,
+            distance_m=t.distance_m,
+            reps=t.reps,
+            recovery_m=t.recovery_m,
+            pace_zone=step_zone(t, run),
+        )
+        for t in run.steps
+    ]
+
+
+def original_body(run: RunSession) -> OriginalRunBody:
+    return OriginalRunBody(
+        run_type=run.run_type,
+        distance_m=run.distance_m,
+        pace_zone=run.pace_zone,
+        description=run.description,
+        steps=_steps_body(run),
+    )
+
+
+def _run_body(run: RunSession, original: RunSession | None) -> RunSessionBody:
+    return RunSessionBody(
+        id=run.id,
+        on=run.on,
+        run_type=run.run_type,
+        distance_m=run.distance_m,
+        pace_zone=run.pace_zone,
+        description=run.description,
+        state=run.state,
+        activity=_activity_body(run.activity),
+        steps=_steps_body(run),
+        original=None if original is None else original_body(original),
+    )
+
+
+def _plan_body(plan: Plan | None, originals: Mapping[int, RunSession]) -> PlanBody | None:
     if plan is None:
         return None
     return PlanBody(
@@ -477,29 +529,7 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
             )
             for w in plan.weeks
         ],
-        sessions=[
-            RunSessionBody(
-                id=s.id,
-                on=s.on,
-                run_type=s.run_type,
-                distance_m=s.distance_m,
-                pace_zone=s.pace_zone,
-                description=s.description,
-                state=s.state,
-                activity=_activity_body(s.activity),
-                steps=[
-                    RunStepBody(
-                        kind=t.kind,
-                        distance_m=t.distance_m,
-                        reps=t.reps,
-                        recovery_m=t.recovery_m,
-                        pace_zone=step_zone(t, s),
-                    )
-                    for t in s.steps
-                ],
-            )
-            for s in plan.sessions
-        ],
+        sessions=[_run_body(s, originals.get(s.id or 0)) for s in plan.sessions],
         lifts=[_lift_body(lift) for lift in plan.lifts],
         created_at=plan.created_at,
         approved_at=plan.approved_at,
@@ -521,7 +551,9 @@ def _plan_body(plan: Plan | None) -> PlanBody | None:
 
 
 def plans_body(plans: Plans) -> PlansBody:
-    return PlansBody(active=_plan_body(plans.active), pending=_plan_body(plans.pending))
+    return PlansBody(
+        active=_plan_body(plans.active, plans.originals), pending=_plan_body(plans.pending, {})
+    )
 
 
 def _build_body(build: PlanBuild) -> PlanBuildBody:

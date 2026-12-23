@@ -19,6 +19,7 @@ from run_app.adapters.claude_prompt import parse_proposal
 from run_app.adapters.db import (
     SqlActivityStore,
     SqlAdjustmentStore,
+    SqlDisruptionStore,
     SqlPlanBuildStore,
     SqlPlanStore,
     SqlResultStore,
@@ -27,6 +28,7 @@ from run_app.adapters.db import (
 )
 from run_app.api.plans import plan_manager
 from run_app.app import build_app
+from run_app.disruptions import rule_changes
 from run_app.guardrail_limits import (
     LIGHT_QUALITY_SHARE_MAX,
     LONG_RUN_SHARE_MAX,
@@ -39,6 +41,7 @@ from run_app.guardrails import HARD_RUNS, check
 from run_app.lifting import FULL_GYM, heavy_legs, suggest
 from run_app.managers.adjustments import RESTARTED
 from run_app.managers.baseline import BaselineManager
+from run_app.managers.originals import OriginalRuns
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import PlanManager
 from run_app.managers.poller import TickLinker
@@ -140,6 +143,7 @@ def _manager(
         settings=SettingsManager(settings),
         today=lambda: today,
         now=lambda: NOW,
+        originals=OriginalRuns(SqlDisruptionStore(engine), SqlPlanStore(engine)),
     )
 
 
@@ -276,6 +280,7 @@ def test_the_tune_up_races_rebuild_the_active_event_plan(
             "state": "planned",
             "activity": None,
             "steps": [],
+            "original": None,
         }
     ]
 
@@ -373,6 +378,32 @@ def _build(client: TestClient) -> int:
     client.post("/api/plan-builds", json=HALF_BODY)
     plan_id: int = client.get("/api/plans").json()["pending"]["id"]
     return plan_id
+
+
+def test_a_run_that_a_disruption_shortened_has_its_original_with_its_steps(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    client.post(f"/api/plans/{_build(client)}/approve")
+    before = client.get("/api/plans").json()["active"]["sessions"]
+    assert {s["original"] for s in before} == {None}
+    plan = SqlPlanStore(migrated_engine).active()
+    assert plan is not None
+    threshold = next(s for s in plan.sessions if s.run_type is RunType.THRESHOLD)
+    travel = Disruption(threshold.on, threshold.on, reason="Travel")
+    changes = rule_changes(plan, travel, ZONES, DistanceUnit.MILES, TODAY)
+    SqlDisruptionStore(migrated_engine).save(
+        travel, plan.id, changes, "By rule.", propose=False, at=NOW
+    )
+
+    after = client.get("/api/plans").json()["active"]["sessions"]
+
+    was = next(s for s in before if s["id"] == threshold.id)
+    short = next(s for s in after if s["id"] == threshold.id)
+    assert (short["run_type"], short["steps"]) == ("easy", [])
+    fields = ("run_type", "distance_m", "pace_zone", "description", "steps")
+    assert short["original"] == {field: was[field] for field in fields}
+    assert len(short["original"]["steps"]) == 3
+    assert [s["id"] for s in after if s["original"] is not None] == [threshold.id]
 
 
 def test_the_runner_approves_the_new_plan_and_it_replaces_the_active_plan(

@@ -83,6 +83,7 @@ from run_app.managers.hevy_workouts import HevyWorkoutManager
 from run_app.managers.lifts import LiftManager
 from run_app.managers.links import LinkManager
 from run_app.managers.niggles import NiggleManager
+from run_app.managers.originals import OriginalRuns
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs, PlanManager
 from run_app.managers.poller import (
@@ -237,6 +238,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     builds = SqlPlanBuildStore(engine)
     app.state.claude_manager = ClaudeManager(_login_probe(), builds, now)
     proposer = _proposer()
+    originals = OriginalRuns(SqlDisruptionStore(engine), SqlPlanStore(engine))
     plan_manager = PlanManager(
         proposer,
         SqlPlanStore(engine),
@@ -247,6 +249,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         today=date.today,
         now=now,
         disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
+        originals=originals,
     )
     plan_manager.abandon_running()
     app.state.plan_manager = plan_manager
@@ -308,6 +311,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
         today=date.today,
         now=now,
         disruptions=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
+        originals=originals,
     )
     best_efforts = SqlBestEffortStore(engine)
     review_manager = ReviewManager(

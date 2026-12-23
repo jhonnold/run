@@ -43,6 +43,7 @@ from run_app.managers.disruptions import (
     DisruptionManager,
     written,
 )
+from run_app.managers.originals import OriginalRuns
 from run_app.managers.pace_zones import PaceZoneManager
 from run_app.managers.plans import HardInputs
 from run_app.managers.settings import SettingsManager
@@ -459,6 +460,21 @@ class Disrupt:
             niggles=HardInputs(self.store, lambda: self.today, self.niggles),
         )
 
+    def active(self) -> Plan:
+        plan = self.plans.active()
+        assert plan is not None
+        return plan
+
+    def originals(self) -> dict[date, tuple[RunType, float, str]]:
+        """The original of each run of the active plan that has one, by day."""
+        plan = self.active()
+        found = OriginalRuns(self.store, self.plans).of(plan)
+        days = {s.id: s.on for s in plan.sessions}
+        return {
+            days[i]: (s.run_type, round(s.distance_m / MILE_M, 1), s.description)
+            for i, s in found.items()
+        }
+
 
 @pytest.mark.parametrize("mode", [REDUCED, OFF])
 def test_a_saved_disruption_rules_its_range_at_once_as_the_preview_showed(
@@ -789,6 +805,86 @@ def test_after_a_rebuild_a_delete_writes_nothing_of_the_old_plan_and_after_a_rol
     assert active is not None
     assert active.sessions == new.sessions
     assert all(s.state is SessionState.PLANNED for s in active.lifts)
+
+
+WEEK_1_ORIGINALS = {
+    day(1, 1): (RunType.EASY, 5, ""),
+    day(1, 2): (RunType.THRESHOLD, 5, "2 x 2 mi at threshold"),
+    day(1, 3): (RunType.EASY, 4, ""),
+    day(1, 5): (RunType.EASY, 4, ""),
+    day(1, 6): (RunType.LONG, 8, ""),
+}
+
+
+def test_a_run_that_a_disruption_changed_keeps_its_original() -> None:
+    disrupt = Disrupt(_plan())
+    disrupt.manager.add(WEEK_1)
+
+    assert disrupt.originals() == WEEK_1_ORIGINALS
+    # The steps of the hard session come with it.
+    plan = disrupt.active()
+    found = OriginalRuns(disrupt.store, disrupt.plans).of(plan)
+    assert found[plan.sessions[1].id or 0].steps == _plan().sessions[1].steps
+    # The original stays when the short run is done, or its day passes.
+    ran = replace(plan.sessions[0], state=SessionState.COMPLETED, activity=a_run(1, 8))
+    missed = replace(plan.sessions[1], state=SessionState.MISSED)
+    disrupt.plans.plans[0] = replace(plan, sessions=(ran, missed, *plan.sessions[2:]))
+    assert disrupt.originals() == WEEK_1_ORIGINALS
+    # After an edit it is still the run from before any rule: Sunday's run came back.
+    disrupt.manager.edit(1, replace(WEEK_1, ends_on=day(1, 5)))
+    del (left := dict(WEEK_1_ORIGINALS))[day(1, 6)]
+    assert disrupt.originals() == left
+
+
+@pytest.mark.parametrize("rolls", [0, 1])
+def test_an_edit_keeps_the_original_of_a_run_done_today_and_of_the_past_days(*, rolls: int) -> None:
+    disrupt = Disrupt(_plan())
+    disrupt.manager.add(WEEK_1)
+    old = disrupt.active()
+    plan = _new_ids(old, rolls)
+    # On Wednesday, Tuesday's run was missed and today's is done.
+    disrupt.today = day(1, 2)
+    missed = replace(plan.sessions[0], state=SessionState.MISSED)
+    ran = replace(plan.sessions[1], state=SessionState.COMPLETED, activity=a_run(1, 9))
+    plan = replace(plan, sessions=(missed, ran, *plan.sessions[2:]))
+    disrupt.plans.plans = [*([replace(old, state=PlanState.REPLACED)] if rolls else []), plan]
+
+    disrupt.manager.edit(1, replace(WEEK_1, ends_on=day(1, 2)))
+
+    assert disrupt.originals() == {on: WEEK_1_ORIGINALS[on] for on in (day(1, 1), day(1, 2))}
+
+
+def test_a_skipped_run_or_one_that_no_rule_changed_has_no_original() -> None:
+    disrupt = Disrupt(_plan())
+    assert disrupt.originals() == {}
+    # Off keeps the content of each run that it skips.
+    disrupt.manager.add(replace(WEEK_1, mode=OFF))
+    assert disrupt.originals() == {}
+
+
+@pytest.mark.parametrize("rolls", [0, 1, 2], ids=["a rebuild", "a roll", "two rolls"])
+def test_the_original_stays_after_a_roll_and_is_unknown_after_a_rebuild(*, rolls: int) -> None:
+    disrupt = Disrupt(_plan())
+    disrupt.manager.add(WEEK_1)
+    old = disrupt.active()
+    new = _new_ids(old, rolls) if rolls else _rebuilt(_long_runs(design_plan()), WEEK_1, 1)
+    between = [replace(_new_ids(old, n), state=PlanState.REPLACED) for n in range(max(rolls, 1))]
+    ran = replace(new.sessions[4], state=SessionState.COMPLETED, activity=a_run(1, 13))
+    disrupt.plans.plans = [*between, replace(new, sessions=(*new.sessions[:4], ran))]
+
+    assert disrupt.originals() == (WEEK_1_ORIGINALS if rolls else {})
+
+
+def test_a_disruption_lists_the_long_runs_and_hard_sessions_that_it_took() -> None:
+    disrupt = Disrupt(_plan())
+    for mode in (REDUCED, OFF):
+        if disrupt.store.rows:
+            disrupt.manager.edit(1, replace(WEEK_1, mode=mode))
+        else:
+            disrupt.manager.add(WEEK_1)
+        [summary] = disrupt.manager.summaries()
+        lost = [(s.on, s.run_type, round(s.distance_m / MILE_M, 1)) for s in summary.lost]
+        assert lost == [(day(1, 2), RunType.THRESHOLD, 5), (day(1, 6), RunType.LONG, 8)]
 
 
 def test_an_edit_from_reduced_to_off_puts_the_runs_back_then_skips_them() -> None:

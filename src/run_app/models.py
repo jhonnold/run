@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import IntEnum, StrEnum
@@ -1219,6 +1220,9 @@ class Plans:
 
     active: Plan | None
     pending: Plan | None
+    originals: Mapping[int, RunSession] = field(default_factory=dict[int, RunSession])
+    """The run from before a disruption, by the id of each run of the active plan that one
+    changed."""
 
 
 @dataclass(frozen=True)
@@ -1733,6 +1737,8 @@ class DisruptionSummary:
     shortened: int
     skipped: int
     proposal: Adjustment | None
+    lost: tuple[RunSession, ...] = ()
+    """The long runs and hard sessions that its rules took, as they were, by date."""
 
 
 @dataclass(frozen=True)

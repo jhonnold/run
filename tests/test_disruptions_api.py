@@ -65,6 +65,7 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
     # A disruption of today alone is current, from its first day to its last.
     today = listed["disruptions"].pop(1)
     assert (today["id"], today["state"], today["days"]) == (4, "current", 1)
+    lost = listed["disruptions"][1].pop("lost")
     assert listed["disruptions"] == [
         {
             "id": 2,
@@ -78,6 +79,7 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
             "shortened": 0,
             "skipped": 0,
             "proposal": None,
+            "lost": [],
         },
         {
             "id": 1,
@@ -92,6 +94,10 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
             "skipped": 2,
             "proposal": {"id": 2, "status": "running", "kind": None},
         },
+    ]
+    assert [(s["on"], s["run_type"], len(s["steps"])) for s in lost] == [
+        ("2026-12-09", "threshold", 3),
+        ("2026-12-13", "long", 0),
     ]
     assert listed["limits"] == {
         "max_days": 28,
