@@ -14,6 +14,7 @@ interface Session {
   distance_m: number;
   description: string;
   state: string;
+  original: { run_type: string; distance_m: number } | null;
 }
 
 interface Lift {
@@ -156,6 +157,7 @@ test("an end before the start does not save; a 5-day reduced disruption shows ea
   await expect(card).toContainText("Upcoming · Reduced");
   await expect(card).toContainText("Travel");
   await expect(card).toContainText("5 days");
+  await expect(card).toContainText("Lost: Threshold run 8.0 km on Wed");
 
   // AC1, through the API: no planned lift and no hard session in the range.
   const after = await activePlan(request);
@@ -178,6 +180,13 @@ test("an end before the start does not save; a 5-day reduced disruption shows ea
   const week = page.getByRole("region", { name: "Week 3" });
   await expect(week).toContainText("Short and easy for the disruption");
   await expect(week).not.toContainText("Hill reps");
+  // The details of the short run say what it was.
+  await week
+    .getByRole("button", { name: /Short and easy for the disruption Wed/ })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Was: Threshold run 8.0 km" }),
+  ).toContainText("Hill reps");
 });
 
 test("Claude's proposal for the weeks near it waits; a reject keeps the rule changes in the range", async ({

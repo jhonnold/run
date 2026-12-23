@@ -7,13 +7,16 @@ import type {
   Disruption,
   DisruptionList,
   DisruptionsClient,
+  DistanceUnit,
   Niggle,
 } from "../api";
 import { formatDay, formatMonthDay } from "../format";
+import { useSettings } from "../settings";
 import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
+import { RUN_TYPES, inUnit } from "./DetailWindow";
 import { DeleteDisruptionDialog, DisruptionDialog } from "./DisruptionDialog";
 import { NiggleCards, useNiggles } from "./NiggleCard";
 import { SickCard } from "./SickCard";
@@ -66,6 +69,16 @@ function changedText({ shortened, skipped }: Disruption): string {
       `${String(skipped)} ${skipped === 1 ? "session" : "sessions"} skipped`,
   ].filter((part) => part !== false);
   return parts.length === 0 ? "No session changed" : parts.join(", ");
+}
+
+/** "Lost: Long run 12.0 mi on Sun Dec 27, Threshold run 6.0 mi on Tue Dec 22", or null. */
+function lostText({ lost }: Disruption, unit: DistanceUnit): string | null {
+  if (lost.length === 0) return null;
+  const runs = lost.map(
+    (run) =>
+      `${RUN_TYPES[run.runType][1]} ${inUnit(run.distanceM, unit)} on ${day(run.on)}`,
+  );
+  return `Lost: ${runs.join(", ")}`;
 }
 
 /** "Starts in 15 days", "Day 2 of 5", or "Day 2" with no end. */
@@ -127,14 +140,17 @@ function deletedText({ restored, kept }: DeletedDisruption): string {
 function DisruptionCard({
   disruption,
   today,
+  unit,
   actions,
 }: {
   disruption: Disruption;
   today: string;
+  unit: DistanceUnit;
   actions: ReactNode;
 }): ReactElement {
   const mode = MODE_NAMES[disruption.mode];
   const status = proposalText(disruption);
+  const lost = lostText(disruption, unit);
   return (
     <section
       className="card disruption-card"
@@ -153,6 +169,7 @@ function DisruptionCard({
         {String(disruption.days)} {disruption.days === 1 ? "day" : "days"} ·{" "}
         {changedText(disruption)}.
       </p>
+      {lost !== null && <p>{lost}.</p>}
       {status !== null && <p role="status">{status}</p>}
       <div className="disruption-actions">{actions}</div>
     </section>
@@ -229,9 +246,11 @@ export interface HistoryRow {
   dates: string;
   detail: string;
   changed: string;
+  /** The long runs and hard sessions that a disruption took, or null with none. */
+  lost: string | null;
 }
 
-function historyRow(d: Disruption): HistoryRow {
+function historyRow(d: Disruption, unit: DistanceUnit): HistoryRow {
   // A sick entry has no reason, and its rule rows count the ramp too: its days say it.
   const sick = d.mode === "sick";
   return {
@@ -242,6 +261,7 @@ function historyRow(d: Disruption): HistoryRow {
     changed: sick
       ? `${String(d.days)} ${d.days === 1 ? "day" : "days"}`
       : changedText(d),
+    lost: lostText(d, unit),
   };
 }
 
@@ -252,6 +272,7 @@ function niggleRow(n: Niggle): HistoryRow {
     dates: `${day(n.startsOn)} to ${day(n.resolvedOn ?? n.startsOn)}`,
     detail: `${n.name}, ${String(n.severity)} of 10`,
     changed: `${String(n.days)} ${n.days === 1 ? "day" : "days"}`,
+    lost: null,
   };
 }
 
@@ -268,6 +289,7 @@ function History({ rows }: { rows: HistoryRow[] }): ReactElement {
               <span className="chip">{row.kind}</span> {row.dates} ·{" "}
               <b>{row.detail}</b>
               <span className="muted"> · {row.changed}</span>
+              {row.lost !== null && <div>{row.lost}</div>}
             </li>
           ))}
         </ul>
@@ -284,6 +306,7 @@ export function Disruptions({
   client: DisruptionsClient;
 }): ReactElement {
   const today = isoDate(useSync().now);
+  const unit = useSettings().units.distance;
   const { refresh } = useWaiting();
   const { sick, version: sickVersion, open: openEntry } = useSick();
   const read = useNiggles();
@@ -417,6 +440,7 @@ export function Disruptions({
                 key={d.id}
                 disruption={d}
                 today={today}
+                unit={unit}
                 actions={
                   <>
                     <button
@@ -466,7 +490,7 @@ export function Disruptions({
               ...(niggles ?? [])
                 .filter((n) => n.resolvedOn !== null)
                 .map(niggleRow),
-              ...ended.map(historyRow),
+              ...ended.map((d) => historyRow(d, unit)),
             ]}
           />
           {adding && (

@@ -2524,20 +2524,26 @@ export interface RunStep {
   paceZone: PaceZoneName;
 }
 
-/** A run session of the detail window. Its paces come from the pace zones. */
-export interface RunSession {
-  id: number | null;
-  /** The ISO date (YYYY-MM-DD) of the run. */
-  on: string;
+/** What a run is: its type, distance, pace zone, description and steps. */
+export interface OriginalRun {
   runType: RunType;
   distanceM: number;
   paceZone: PaceZoneName;
   description: string;
+  /** The steps of a hard session, in order; none for any other run. */
+  steps: RunStep[];
+}
+
+/** A run session of the detail window. Its paces come from the pace zones. */
+export interface RunSession extends OriginalRun {
+  id: number | null;
+  /** The ISO date (YYYY-MM-DD) of the run. */
+  on: string;
   state: SessionState;
   /** The activity linked to the session; null with no link. */
   activity: SessionActivity | null;
-  /** The steps of a hard session, in order; none for any other run. */
-  steps: RunStep[];
+  /** The run from before a disruption made it short and easy; null with none. */
+  original: OriginalRun | null;
 }
 
 /** One exercise of a lifting session. The repetitions of a timed exercise are seconds. */
@@ -2859,6 +2865,33 @@ function parseRunSession(item: unknown): RunSession {
     isNumberOrNull(item.id) &&
     "on" in item &&
     typeof item.on === "string" &&
+    "state" in item &&
+    isOneOf(SESSION_STATES, item.state) &&
+    "activity" in item &&
+    "original" in item
+  ) {
+    return {
+      ...parseOriginalRun(item, PlansError),
+      id: item.id,
+      on: item.on,
+      state: item.state,
+      activity: parseSessionActivity(item.activity),
+      original:
+        item.original === null
+          ? null
+          : parseOriginalRun(item.original, PlansError),
+    };
+  }
+  throw new PlansError(INVALID);
+}
+
+function parseOriginalRun(
+  item: unknown,
+  Failure: new (message: string) => Error,
+): OriginalRun {
+  if (
+    typeof item === "object" &&
+    item !== null &&
     "run_type" in item &&
     isOneOf(RUN_TYPES, item.run_type) &&
     "distance_m" in item &&
@@ -2867,28 +2900,24 @@ function parseRunSession(item: unknown): RunSession {
     isPaceZoneName(item.pace_zone) &&
     "description" in item &&
     typeof item.description === "string" &&
-    "state" in item &&
-    isOneOf(SESSION_STATES, item.state) &&
-    "activity" in item &&
     "steps" in item &&
     Array.isArray(item.steps)
   ) {
     return {
-      id: item.id,
-      on: item.on,
       runType: item.run_type,
       distanceM: item.distance_m,
       paceZone: item.pace_zone,
       description: item.description,
-      state: item.state,
-      activity: parseSessionActivity(item.activity),
-      steps: item.steps.map(parseRunStep),
+      steps: item.steps.map((step: unknown) => parseRunStep(step, Failure)),
     };
   }
-  throw new PlansError(INVALID);
+  throw new Failure(INVALID);
 }
 
-function parseRunStep(item: unknown): RunStep {
+function parseRunStep(
+  item: unknown,
+  Failure: new (message: string) => Error,
+): RunStep {
   if (
     typeof item === "object" &&
     item !== null &&
@@ -2911,7 +2940,7 @@ function parseRunStep(item: unknown): RunStep {
       paceZone: item.pace_zone,
     };
   }
-  throw new PlansError(INVALID);
+  throw new Failure(INVALID);
 }
 
 function parseLiftExercise(item: unknown): LiftExercise {
@@ -3822,6 +3851,11 @@ export interface DisruptionSummary {
   reason: string;
 }
 
+/** A long run or hard session that a disruption took, as it was, with its ISO date. */
+export interface LostRun extends OriginalRun {
+  on: string;
+}
+
 /** A disruption on the page: its days (to today with no end), where today is, what its rules
  * changed, and its newest proposal for the weeks near it: poll a running one by its id. */
 export interface Disruption extends DisruptionSummary {
@@ -3832,6 +3866,8 @@ export interface Disruption extends DisruptionSummary {
   shortened: number;
   skipped: number;
   proposal: AdjustmentRef | null;
+  /** The long runs and hard sessions that its rules took, by date. */
+  lost: LostRun[];
 }
 
 /** The limits of a disruption, from the backend. */
@@ -3923,6 +3959,18 @@ function parseDisruptionSummary(
   throw new Failure(INVALID);
 }
 
+function parseLostRun(item: unknown): LostRun {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "on" in item &&
+    typeof item.on === "string"
+  ) {
+    return { ...parseOriginalRun(item, DisruptionError), on: item.on };
+  }
+  throw new DisruptionError(INVALID);
+}
+
 function parseDisruption(item: unknown): Disruption {
   if (
     typeof item === "object" &&
@@ -3939,7 +3987,9 @@ function parseDisruption(item: unknown): Disruption {
     typeof item.shortened === "number" &&
     "skipped" in item &&
     typeof item.skipped === "number" &&
-    "proposal" in item
+    "proposal" in item &&
+    "lost" in item &&
+    Array.isArray(item.lost)
   ) {
     let proposal: Disruption["proposal"];
     try {
@@ -3956,6 +4006,7 @@ function parseDisruption(item: unknown): Disruption {
       shortened: item.shortened,
       skipped: item.skipped,
       proposal,
+      lost: item.lost.map(parseLostRun),
     };
   }
   throw new DisruptionError(INVALID);

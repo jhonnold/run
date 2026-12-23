@@ -2152,6 +2152,7 @@ describe("the plans client", () => {
         pace_zone: "easy",
       },
     ],
+    original: null,
   };
   const lift = {
     id: 8,
@@ -2258,6 +2259,7 @@ describe("the plans client", () => {
             description: "2 x 2 mi",
             state: "planned",
             activity: null,
+            original: null,
             steps: [
               {
                 kind: "warmup",
@@ -2512,6 +2514,43 @@ describe("the plans client", () => {
     await expect(plansClient.mark(8, 301)).rejects.toThrow(
       "Input should be less than or equal to 300",
     );
+  });
+
+  it("reads the run from before a disruption, and fails on a bad one", async () => {
+    const { run_type, distance_m, pace_zone, description, steps } = session;
+    const original = { run_type, distance_m, pace_zone, description, steps };
+    const short = { ...session, run_type: "easy", steps: [], original };
+    const serve = (run: object): void => {
+      stubFetch(() =>
+        Promise.resolve(
+          Response.json({
+            active: { ...plan, sessions: [run] },
+            pending: null,
+          }),
+        ),
+      );
+    };
+    serve(short);
+
+    const run = (await plansClient.get()).active?.sessions[0];
+
+    expect(run?.runType).toBe("easy");
+    expect(run?.original).toMatchObject({
+      runType: "threshold",
+      distanceM: 9656,
+      paceZone: "threshold",
+      description: "2 x 2 mi",
+    });
+    expect(run?.original?.steps[1]).toEqual({
+      kind: "work",
+      distanceM: 3219,
+      reps: 2,
+      recoveryM: 402,
+      paceZone: "threshold",
+    });
+
+    serve({ ...short, original: { ...original, distance_m: null } });
+    await expect(plansClient.get()).rejects.toThrow("invalid response");
   });
 
   it("reads a tune-up race, and fails on a run type, a step kind or an exercise group it does not know", async () => {
@@ -3599,6 +3638,16 @@ describe("disruptionsClient", () => {
     shortened: 5,
     skipped: 2,
     proposal: { id: 2, status: "running", kind: null },
+    lost: [
+      {
+        on: "2026-12-13",
+        run_type: "long",
+        distance_m: 16_000,
+        pace_zone: "easy",
+        description: "",
+        steps: [],
+      },
+    ],
   };
   const limits = {
     max_days: 28,
@@ -3658,6 +3707,16 @@ describe("disruptionsClient", () => {
       shortened: 5,
       skipped: 2,
       proposal: { id: 2, status: "running", kind: null },
+      lost: [
+        {
+          on: "2026-12-13",
+          runType: "long",
+          distanceM: 16_000,
+          paceZone: "easy",
+          description: "",
+          steps: [],
+        },
+      ],
     });
     expect([list.disruptions[0]?.endsOn, list.disruptions[0]?.mode]).toEqual([
       null,
@@ -3675,6 +3734,15 @@ describe("disruptionsClient", () => {
 
   it.each([
     ["an unknown mode", { disruptions: [{ ...travel, mode: "ill" }], limits }],
+    [
+      "a lost run with no type",
+      {
+        disruptions: [
+          { ...travel, lost: [{ ...travel.lost[0], run_type: null }] },
+        ],
+        limits,
+      },
+    ],
     [
       "an unknown state",
       { disruptions: [{ ...travel, state: "soon" }], limits },
