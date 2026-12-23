@@ -6,16 +6,18 @@ import pytest
 from fastapi.testclient import TestClient
 
 from run_app.api.adjustments import adjustment_manager
-from run_app.api.disruptions import disruption_manager
+from run_app.api.disruptions import carry_manager, disruption_manager
 from run_app.api.sick import NOT_SICK, sick_manager
 from run_app.app import build_app
 from run_app.disruptions import END_BEFORE_START
 from run_app.errors import DisruptionRefusedError, PlanChangedError
+from run_app.managers.carry import CARRIED
 from run_app.managers.disruptions import CHANGED, PENDING
 from run_app.managers.sick import SICK_CHANGED, WellAgain
 from run_app.models import Disruption, DisruptionMode, PlanState
 from run_app.sick import FUTURE_START, OLD_START, Ramp
 from tests.plans import MILE_M, active, design_plan
+from tests.test_carry import SUNDAY, TUESDAY, Carry
 from tests.test_disruptions import SICK_MODE, WEEK_1, Disrupt, Sick
 
 
@@ -80,6 +82,8 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
             "skipped": 0,
             "proposal": None,
             "lost": [],
+            "can_carry": False,
+            "carried": None,
         },
         {
             "id": 1,
@@ -93,6 +97,8 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
             "shortened": 5,
             "skipped": 2,
             "proposal": {"id": 2, "status": "running", "kind": None},
+            "can_carry": True,
+            "carried": None,
         },
     ]
     assert [(s["on"], s["run_type"], len(s["steps"])) for s in lost] == [
@@ -106,6 +112,7 @@ def test_the_list_gives_each_disruption_with_its_counts_its_proposal_and_the_lim
         "reduced_run_max_min": 30,
         "proposal_min_days": 4,
         "nearby_weeks": 1,
+        "carry_days": 3,
     }
 
 
@@ -183,6 +190,43 @@ def test_a_refused_change_is_a_conflict_with_its_sentence(
     del disrupt.store.rows[2]
     assert client.put("/api/disruptions/9", json=DRAFT).status_code == 404
     assert (disrupt.store.rows, proposals.started) == ({}, [])
+
+
+def test_the_runner_sees_the_carry_options_previews_one_and_carries_it() -> None:
+    carry = Carry()
+    app = build_app()
+    app.dependency_overrides[disruption_manager] = lambda: carry.manager
+    app.dependency_overrides[carry_manager] = lambda: carry.carry
+    easy = carry.run(TUESDAY).id
+    body = {"lost_on": SUNDAY.isoformat(), "session_id": easy}
+
+    with TestClient(app) as client:
+        options = client.get("/api/disruptions/1/carry").json()
+        preview = client.post("/api/disruptions/1/carry/preview", json=body).json()
+        carried = client.post("/api/disruptions/1/carry", json=body)
+        again = client.post("/api/disruptions/1/carry", json=body)
+        [listed] = client.get("/api/disruptions").json()["disruptions"]
+        missing = client.get("/api/disruptions/9/carry").status_code
+        wrong = client.post("/api/disruptions/1/carry", json={"lost_on": "Sunday"}).status_code
+
+    assert options["reason"] is None
+    threshold, long = options["runs"]
+    assert (threshold["run"]["on"], threshold["targets"]) == ("2026-12-09", [])
+    assert threshold["reason"]
+    assert (long["run"]["run_type"], [t["id"] for t in long["targets"]]) == ("long", [easy])
+    assert (long["targets"][0]["on"], long["reason"]) == ("2026-12-15", None)
+    before, after = preview["change"]["before"], preview["change"]["after"]
+    assert (before["run_type"], after["run_type"], after["on"]) == ("easy", "long", "2026-12-15")
+    assert (len(preview["warnings"]), preview["week_starts_on"]) == (3, "2026-12-14")
+    assert preview["after_m"] > preview["before_m"]
+    adjustment_id = carried.json()["adjustment_id"]
+    assert (carried.status_code, adjustment_id in carry.log.rows) == (201, True)
+    assert (again.status_code, again.json()) == (409, {"detail": CARRIED})
+    assert listed["can_carry"] is False
+    assert (listed["carried"]["on"], listed["carried"]["run_type"]) == ("2026-12-15", "long")
+    assert listed["carried"]["carried_from"] == "2026-12-13"
+    assert listed["carried"]["adjustment_id"] == adjustment_id
+    assert (missing, wrong) == (404, 422)
 
 
 class _Changed:

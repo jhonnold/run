@@ -230,6 +230,8 @@ class RunSessionBody(BaseModel):
     original: OriginalRunBody | None = None
     """The run from before a disruption made it short and easy. None: no disruption changed it,
     or the log does not know."""
+    carried_from: date | None = None
+    """The day of the original run, for a run carried over from a disruption."""
 
 
 class LiftExerciseBody(BaseModel):
@@ -502,6 +504,7 @@ def _run_body(run: RunSession, original: RunSession | None) -> RunSessionBody:
         activity=_activity_body(run.activity),
         steps=_steps_body(run),
         original=None if original is None else original_body(original),
+        carried_from=run.carried_from,
     )
 
 

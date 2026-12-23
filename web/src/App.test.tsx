@@ -464,6 +464,7 @@ function run(
     activity: null,
     steps: [],
     original: null,
+    carriedFrom: null,
   };
 }
 
@@ -1155,6 +1156,7 @@ const DISRUPTION_LIMITS: DisruptionLimits = {
   reducedRunMaxMin: 30,
   proposalMinDays: 4,
   nearbyWeeks: 1,
+  carryDays: 3,
 };
 
 /** Travel, reduced, from Mon Dec 14 to Fri Dec 18, with nothing changed yet. */
@@ -1171,6 +1173,8 @@ const TRAVEL: Disruption = {
   skipped: 0,
   proposal: null,
   lost: [],
+  canCarry: false,
+  carried: null,
 };
 
 /** A disruptions client that saves every draft. Tests replace the calls they check. */
@@ -1186,6 +1190,9 @@ function disruptionsWith(
     add: () => Promise.resolve(saved),
     edit: () => Promise.resolve(saved),
     remove: () => Promise.resolve({ restored: 0, kept: 0 }),
+    carryOptions: () => Promise.resolve({ runs: [], reason: null }),
+    previewCarry: () => Promise.reject(new DisruptionError("No preview.")),
+    carry: () => Promise.resolve(),
     ...calls,
   };
 }
