@@ -871,12 +871,16 @@ heart rate zones after the charts; on a desk the reps and the zones sit beside t
     order: 3;
   }
 
-  .review-charts {
+  .review-efforts {
     order: 4;
   }
 
-  .review-side .hr-zones {
+  .review-charts {
     order: 5;
+  }
+
+  .review-side .hr-zones {
+    order: 6;
   }
 }
 
@@ -890,6 +894,92 @@ heart rate zones after the charts; on a desk the reps and the zones sit beside t
   margin: 8px 0 0;
   color: var(--text);
   font-size: 12px;
+}
+
+/* The best efforts of a run: a row for each distance on a phone, one strip of cells on a desk. */
+.review-efforts__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.review-efforts__head a {
+  display: inline-block;
+  padding: 14px 0;
+  margin: -14px 0;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.review-efforts__note {
+  display: none;
+}
+
+.review-efforts__list {
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+
+.review-effort {
+  display: grid;
+  grid-template-columns: 88px 66px 64px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 14px;
+  box-shadow: 0 1px 0 var(--border);
+  white-space: nowrap;
+}
+
+.review-effort__name,
+.review-effort__time {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+.review-effort__name {
+  color: var(--text-2);
+  font-size: 16px;
+}
+
+.review-effort__time {
+  font-size: 20px;
+  line-height: 1.15;
+  text-align: right;
+}
+
+s.review-effort__time {
+  color: var(--muted);
+}
+
+.review-effort__pace {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+.review-effort__tag {
+  justify-self: end;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.review-effort__tag--excluded {
+  background: var(--line);
+  color: var(--text-2);
 }
 
 .run-charts {
@@ -1290,6 +1380,39 @@ laps named; on a desk the laps follow each step. */
 
   .review-grid {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .review-efforts__note {
+    display: inline;
+  }
+
+  .review-efforts__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
+  }
+
+  .review-effort {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 8px 8px 10px;
+    box-shadow:
+      0 1px 0 var(--border),
+      1px 0 0 var(--border);
+  }
+
+  .review-effort__name {
+    font-size: 15px;
+  }
+
+  .review-effort__time {
+    font-size: 24px;
+  }
+
+  .review-effort__tag {
+    align-self: flex-start;
+    margin-top: 5px;
   }
 
   .route-map {

@@ -1,3 +1,6 @@
+import { EFFORT_DISTANCES } from "./efforts";
+import type { EffortDistance } from "./efforts";
+
 export interface Health {
   status: "ok";
   schemaRevision: string;
@@ -499,6 +502,17 @@ export interface HrZoneTime {
   timeS: number;
 }
 
+/** A best effort of the run: its elapsed time over the distance, pauses included. */
+export interface RunEffort {
+  distance: EffortDistance;
+  distanceM: number;
+  elapsedS: number;
+  /** The runner left it out of the records. */
+  excluded: boolean;
+  /** Its place in the top 10 of the distance. Null outside it, or when excluded. */
+  rank: number | null;
+}
+
 export interface RunReview {
   activity: Activity;
   /** Whether the laps could be read from the activity file. */
@@ -519,6 +533,8 @@ export interface RunReview {
   linkable: boolean;
   /** Null for a run with no steps, or laps from a workout on the watch. */
   lapSteps: LapSteps | null;
+  /** Shortest distance first. Empty with no GPS track, or before the run is scanned. */
+  efforts: RunEffort[];
 }
 
 export type RunReviewClient = (garminId: number) => Promise<RunReview>;
@@ -764,6 +780,34 @@ function parseHrZone(item: unknown): HrZoneTime {
   throw new RunReviewError(INVALID);
 }
 
+function parseRunEffort(item: unknown): RunEffort {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "distance" in item &&
+    "distance_m" in item &&
+    typeof item.distance_m === "number" &&
+    "elapsed_s" in item &&
+    typeof item.elapsed_s === "number" &&
+    "excluded" in item &&
+    typeof item.excluded === "boolean" &&
+    "rank" in item &&
+    isNumberOrNull(item.rank)
+  ) {
+    const distance = EFFORT_DISTANCES.find((d) => d === item.distance);
+    if (distance !== undefined) {
+      return {
+        distance,
+        distanceM: item.distance_m,
+        elapsedS: item.elapsed_s,
+        excluded: item.excluded,
+        rank: item.rank,
+      };
+    }
+  }
+  throw new RunReviewError(INVALID);
+}
+
 export async function fetchRunReview(garminId: number): Promise<RunReview> {
   return parseRunReview(
     await requestJson(`/api/activities/${String(garminId)}`, RunReviewError),
@@ -825,7 +869,9 @@ function parseRunReview(body: unknown): RunReview {
     "rep_zone" in body &&
     "linkable" in body &&
     typeof body.linkable === "boolean" &&
-    "lap_steps" in body
+    "lap_steps" in body &&
+    "efforts" in body &&
+    Array.isArray(body.efforts)
   ) {
     return {
       activity: parseActivity(body.activity),
@@ -845,6 +891,7 @@ function parseRunReview(body: unknown): RunReview {
           : parsePaceZone(body.rep_zone, RunReviewError),
       linkable: body.linkable,
       lapSteps: parseLapSteps(body.lap_steps),
+      efforts: body.efforts.map(parseRunEffort),
     };
   }
   throw new RunReviewError(INVALID);

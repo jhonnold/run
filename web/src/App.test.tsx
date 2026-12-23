@@ -8341,6 +8341,7 @@ describe("Run review", () => {
     repZone: null,
     linkable: false,
     lapSteps: null,
+    efforts: [],
   };
 
   function reviewOf(review: RunReview): RunReviewClient & { ids: number[] } {
@@ -8378,6 +8379,9 @@ describe("Run review", () => {
     ]);
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     expect(screen.getByText("This run has no GPS route.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Best efforts" }),
+    ).not.toBeInTheDocument();
     expect(screen.getByText("3 laps")).toBeInTheDocument();
     const laps = within(screen.getByRole("table"))
       .getAllByRole("row")
@@ -8401,6 +8405,46 @@ describe("Run review", () => {
     expect(
       screen.queryByRole("region", { name: "Route map" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows the best efforts with a rank in the top 10 or an exclusion", async () => {
+    const efforts: RunReview["efforts"] = [
+      {
+        distance: "quarter_mile",
+        distanceM: 402.336,
+        elapsedS: 81.4,
+        excluded: true,
+        rank: null,
+      },
+      {
+        distance: "mile",
+        distanceM: 1609.344,
+        elapsedS: 483,
+        excluded: false,
+        rank: null,
+      },
+      {
+        distance: "5k",
+        distanceM: 5000,
+        elapsedS: 1500,
+        excluded: false,
+        rank: 3,
+      },
+    ];
+    renderAt("/activities/1", { review: reviewOf({ ...intervals, efforts }) });
+
+    const section = await screen.findByRole("region", { name: "Best efforts" });
+    const rows = within(section)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+    expect(rows).toEqual([
+      "¼ mi1:215:26 /miExcluded",
+      "1 mi8:038:03 /mi",
+      "5K25:008:03 /mi#3 all time",
+    ]);
+    expect(
+      within(section).getByRole("link", { name: "All records" }),
+    ).toHaveAttribute("href", "/records");
   });
 
   it("shows the summary, the laps and the splits in kilometers when the runner picked them", async () => {
@@ -8527,6 +8571,7 @@ describe("Run review", () => {
         repZone: null,
         linkable: false,
         lapSteps: null,
+        efforts: [],
       }),
     });
 
@@ -8564,6 +8609,7 @@ describe("Run review", () => {
           repZone: null,
           linkable: false,
           lapSteps: null,
+          efforts: [],
         }),
       });
 

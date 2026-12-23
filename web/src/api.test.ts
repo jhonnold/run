@@ -446,6 +446,7 @@ describe("fetchRunReview", () => {
     rep_zone: null,
     linkable: false,
     lap_steps: null,
+    efforts: [],
   };
   const totals = { max_hr: 173, ascent_m: 20, cadence_spm: 160 };
   const split = {
@@ -460,6 +461,14 @@ describe("fetchRunReview", () => {
     timer_s: 347.5,
     average_hr: null,
     elevation_change_m: 2.1,
+  };
+
+  const effort = {
+    distance: "5k",
+    distance_m: 5000,
+    elapsed_s: 1500.5,
+    excluded: false,
+    rank: 3,
   };
 
   const route = {
@@ -490,6 +499,7 @@ describe("fetchRunReview", () => {
             { zone: 1, floor_bpm: null, ceiling_bpm: 130, time_s: 600 },
             { zone: 5, floor_bpm: 170, ceiling_bpm: null, time_s: 1627 },
           ],
+          efforts: [effort],
         }),
       ),
     );
@@ -545,6 +555,15 @@ describe("fetchRunReview", () => {
     expect(review.hrZones).toEqual([
       { zone: 1, floorBpm: null, ceilingBpm: 130, timeS: 600 },
       { zone: 5, floorBpm: 170, ceilingBpm: null, timeS: 1627 },
+    ]);
+    expect(review.efforts).toEqual([
+      {
+        distance: "5k",
+        distanceM: 5000,
+        elapsedS: 1500.5,
+        excluded: false,
+        rank: 3,
+      },
     ]);
   });
 
@@ -656,6 +675,7 @@ describe("fetchRunReview", () => {
     rep_zone: { name: "threshold", slow_s_per_km: 280, fast_s_per_km: 270 },
     linkable: true,
     lap_steps: null,
+    efforts: [],
   };
 
   const step = {
@@ -728,6 +748,15 @@ describe("fetchRunReview", () => {
     ["an unknown zone", { rep_zone: { name: "z2" } }],
     ["no linked session key", { session: undefined }],
     ["no linkable flag", { linkable: undefined }],
+    ["no best efforts", { efforts: undefined }],
+    [
+      "a best effort over an unknown distance",
+      { efforts: [{ ...effort, distance: "7k" }] },
+    ],
+    [
+      "a best effort with no time",
+      { efforts: [{ ...effort, elapsed_s: null }] },
+    ],
     ["no laps by step key", { lap_steps: undefined }],
     [
       "an unknown match",
