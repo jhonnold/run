@@ -27,6 +27,7 @@ from run_app.adjustments import (
     changed_sessions,
     changed_weeks,
     classify,
+    follow_weeks,
     hand_context,
     hand_move,
     major_rules,
@@ -282,6 +283,10 @@ def test_only_open_sessions_from_today_on_may_move() -> None:
 
     assert movable == (plan.sessions[2], plan.sessions[4], *plan.sessions[5:10])
     assert [s.on for s in movable] == sorted(s.on for s in movable)
+    # The runner put a carried run where it is.
+    carried = replace(plan.sessions[5], carried_from=day(1, 6))
+    plan = replace(plan, sessions=(*plan.sessions[:5], carried, *plan.sessions[6:]))
+    assert movable_sessions(plan, TODAY, _pace(plan)) == (*movable[:2], *movable[3:])
 
 
 def test_only_the_missed_session_of_the_trigger_may_move_and_only_inside_its_week() -> None:
@@ -655,6 +660,24 @@ def _edited(*edits: SessionEdit, moves: tuple[SessionMove, ...] = ()) -> tuple[P
     plan = _plan()
     movable = movable_sessions(plan, TODAY, _pace(plan))
     return plan, apply_proposal(plan, movable, AdjustmentProposal(moves, "-", edits), TODAY, MILES)
+
+
+def test_a_week_with_a_carried_run_follows_the_runs_that_count_in_it() -> None:
+    # The long run of week 1 is carried to Tuesday of week 2, and Tuesday of week 1 loses 1 mi.
+    plan = _plan()
+    long_run, easy = plan.sessions[4], next(s for s in plan.sessions if s.on == day(2, 1))
+    short = replace(long_run, run_type=RunType.EASY, distance_m=2 * MILE_M)
+    carried = replace(long_run, id=easy.id, on=easy.on, carried_from=long_run.on)
+    changed = {long_run.id: short, easy.id: carried}
+    plan = replace(plan, sessions=tuple(changed.get(s.id, s) for s in plan.sessions))
+    first = plan.sessions[0]
+    shorter = replace(first, distance_m=first.distance_m - MILE_M)
+
+    after = follow_weeks(plan, Proposal(plan.weeks, (shorter, *plan.sessions[1:]), plan.lifts))
+
+    # Week 1 still counts its long run, so it loses 1 of its 26 mi, and week 2 loses nothing.
+    assert after.weeks[0].volume_m == pytest.approx(plan.weeks[0].volume_m * 25 / 26)
+    assert after.weeks[1:] == plan.weeks[1:]
 
 
 def test_an_edit_shortens_a_run_in_place_and_its_week_follows() -> None:

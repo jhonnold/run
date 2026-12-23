@@ -1019,6 +1019,9 @@ class RunSession:
     """The pace zone of the run before a niggle capped it, with `uncapped_m`."""
     steps: tuple[RunStep, ...] = ()
     """The steps of a hard session, in order; none for any other run."""
+    carried_from: date | None = None
+    """The day of the original run, for a run that the runner carried over from a disruption.
+    None for any other run."""
 
 
 DEFAULT_REST_S = 60
@@ -1739,6 +1742,42 @@ class DisruptionSummary:
     proposal: Adjustment | None
     lost: tuple[RunSession, ...] = ()
     """The long runs and hard sessions that its rules took, as they were, by date."""
+    can_carry: bool = False
+    """Whether the runner can still carry one of them over: none is carried, and the days for it
+    have not passed."""
+    carried: Adjustment | None = None
+    """The log row of its carried run, until an undo. None with no carried run."""
+
+
+@dataclass(frozen=True)
+class CarryOption:
+    """A run that a disruption took, as it was, and the easy runs that it can take the place of,
+    by date. With none, `reason` says why."""
+
+    run: RunSession
+    targets: tuple[RunSession, ...]
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class CarryOptions:
+    """What the runner can carry over from a disruption. With nothing to carry, `reason` says
+    why."""
+
+    runs: tuple[CarryOption, ...]
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class CarryPreview:
+    """What a carry would do: the easy run before and the carried run after, what the runner
+    should know first, and the run distance of that calendar week before and after."""
+
+    change: AdjustedSession
+    warnings: tuple[str, ...]
+    week_starts_on: date
+    before_m: float
+    after_m: float
 
 
 @dataclass(frozen=True)

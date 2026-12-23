@@ -4,7 +4,7 @@ It never raises on a malformed proposal. It reports what it can check and skips 
 """
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -473,6 +473,39 @@ def _sessions_by_week(proposal: Proposal, context: GuardrailContext) -> dict[int
     return weeks
 
 
+def _home_weeks(proposal: Proposal, context: GuardrailContext) -> dict[int, list[RunSession]]:
+    """The sessions of each week as the rules about a week count them, with `home_runs`. The rules
+    about a day read the day on which a carried run is run."""
+    return _sessions_by_week(replace(proposal, sessions=home_runs(proposal.sessions)), context)
+
+
+def home_runs(sessions: Sequence[RunSession]) -> tuple[RunSession, ...]:
+    """The runs with each carried run on the day that it comes from, in place of the short run
+    there. With no carried run, the runs as they are."""
+    homes = {s.carried_from for s in sessions}
+    return tuple(
+        s if s.carried_from is None else replace(s, on=s.carried_from)
+        for s in sessions
+        if s.carried_from is not None or s.run_type is RunType.RACE or s.on not in homes
+    )
+
+
+def _received(proposal: Proposal, context: GuardrailContext) -> frozenset[int]:
+    """The weeks that gave up an easy run for a carried run of another week. Such a week may hold
+    less than its skeleton, never more."""
+    return frozenset(received_weeks(proposal.sessions, context.starts_on))
+
+
+def received_weeks(sessions: Sequence[RunSession], starts_on: date) -> set[int]:
+    """The weeks of a plan from `starts_on` in which a carried run of another week is run."""
+    return {
+        week_of(starts_on, s.on)
+        for s in sessions
+        if s.carried_from is not None
+        and week_of(starts_on, s.carried_from) != week_of(starts_on, s.on)
+    }
+
+
 def _detail_window(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """Tune-up races are fixed sessions: they may fall in any week, and do not fill a week.
 
@@ -573,7 +606,7 @@ def _long_run_day(proposal: Proposal, context: GuardrailContext) -> list[Guardra
     which has no long run session."""
     day = context.template.long_run_day
     event_week = _event_week(context)
-    weeks = _sessions_by_week(proposal, context)
+    weeks = _home_weeks(proposal, context)
     failures: list[GuardrailFailure] = []
     if event_week in _window(context) and any(
         s.run_type == RunType.LONG for s in weeks.get(event_week or 0, [])
@@ -716,8 +749,9 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
     """The sessions of each week of the detail window against its skeleton week. The event week
     has an upper bound only, as `_event_week_volume` says."""
     skeleton: dict[int, SkeletonWeek] = {week.number: week for week in proposal.weeks}
+    received = _received(proposal, context)
     failures: list[GuardrailFailure] = []
-    for number, sessions in sorted(_sessions_by_week(proposal, context).items()):
+    for number, sessions in sorted(_home_weeks(proposal, context).items()):
         week = skeleton.get(number)
         if number not in _window(context) or week is None or not sessions:
             continue
@@ -725,11 +759,13 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
             failures.extend(_event_week_volume(week, sessions, context.event))
             continue
         total = sum(s.distance_m for s in sessions)
-        # A disruption shortens the runs of its week, and so does a niggle that caps a run: only
-        # the upper bound holds there.
+        # A disruption shortens the runs of its week, and so does a niggle that caps a run, and a
+        # carried run takes an easy run from its week: only the upper bound holds there.
         cut = min(total + _cut_m(sessions, week, context), week.volume_m)
         less = total < week.volume_m and (
-            _disrupted(context, number) or not _off_by(cut, week.volume_m, VOLUME_MATCH)
+            _disrupted(context, number)
+            or number in received
+            or not _off_by(cut, week.volume_m, VOLUME_MATCH)
         )
         if _off_by(total, week.volume_m, VOLUME_MATCH) and not less:
             failures.append(
@@ -740,12 +776,16 @@ def _volume_match(proposal: Proposal, context: GuardrailContext) -> list[Guardra
                     number,
                 )
             )
-        # The ramp after a sick entry shortens the long run of its week: never longer, then.
+        # The ramp after a sick entry shortens the long run of its week: never longer, then. A
+        # carried run was as long as its week planned it, and only a later ramp shortens it.
         sick = [d for d in context.disruptions if d.mode is DisruptionMode.SICK]
         eased = disrupted_week(context.starts_on, sick, number)
         if any(
             _off_by(s.distance_m, week.long_run_m, LONG_RUN_MATCH)
-            and not (s.distance_m < week.long_run_m and (eased or _long_capped(s, week, context)))
+            and not (
+                s.distance_m < week.long_run_m
+                and (eased or s.carried_from is not None or _long_capped(s, week, context))
+            )
             for s in sessions
             if s.run_type == RunType.LONG
         ):
@@ -827,10 +867,12 @@ def _weekly_target(proposal: Proposal, context: GuardrailContext) -> list[Guardr
 def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[GuardrailFailure]:
     """Each week has one hard session: a threshold run of at most its share of the week. A week
     with a day in a disruption may have none, and its share counts from its skeleton volume at
-    least, which the rules of the disruption never lower. In a week of an open niggle the share
+    least, which the rules of the disruption never lower. So does the share of a week that gave up
+    an easy run for a carried run. In a week of an open niggle the share
     counts from its runs and what the niggle's caps can have taken (`_cut_m`) at most."""
     failures: list[GuardrailFailure] = []
-    weeks = _sessions_by_week(proposal, context)
+    weeks = _home_weeks(proposal, context)
+    received = _received(proposal, context)
     skeleton = {week.number: week for week in proposal.weeks}
     for number in _window(context):
         sessions = weeks[number]
@@ -838,7 +880,8 @@ def _light_quality(proposal: Proposal, context: GuardrailContext) -> list[Guardr
         volume = sum(s.distance_m for s in sessions)
         disrupted = _disrupted(context, number)
         if (week := skeleton.get(number)) is not None:
-            cut = week.volume_m if disrupted else volume + _cut_m(sessions, week, context)
+            whole = disrupted or number in received
+            cut = week.volume_m if whole else volume + _cut_m(sessions, week, context)
             volume = max(volume, min(cut, week.volume_m))
         if not hard and (disrupted or _severe(context, number)):
             continue
