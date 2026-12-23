@@ -463,6 +463,7 @@ function run(
     state: "planned",
     activity: null,
     steps: [],
+    original: null,
   };
 }
 
@@ -1169,6 +1170,7 @@ const TRAVEL: Disruption = {
   shortened: 0,
   skipped: 0,
   proposal: null,
+  lost: [],
 };
 
 /** A disruptions client that saves every draft. Tests replace the calls they check. */
@@ -1825,6 +1827,66 @@ describe("Today", () => {
     });
     expect(await within(card).findByText("5:12–6:14 /km")).toBeInTheDocument();
     expect(card).toHaveTextContent("12.9 km");
+  });
+
+  it("says what a run was before a disruption, on Today, once done, and with its steps in the dialog", async () => {
+    const mile = METERS_PER_MILE;
+    const original: RunSession["original"] = {
+      runType: "threshold",
+      distanceM: 6 * mile,
+      paceZone: "threshold",
+      description: "2 x 2 mi",
+      steps: [
+        {
+          kind: "work",
+          distanceM: 2 * mile,
+          reps: 2,
+          recoveryM: 0.25 * mile,
+          paceZone: "threshold",
+        },
+      ],
+    };
+    const active = PLAN_PLANS.active ?? PLAN;
+    const plansOf = (state: RunSession["state"]): Plans => ({
+      active: {
+        ...active,
+        sessions: active.sessions.map((session) =>
+          session.description === "2 x 2 mi"
+            ? {
+                ...session,
+                runType: "easy",
+                paceZone: "easy",
+                distanceM: 2.7 * mile,
+                description: "",
+                state,
+                original,
+              }
+            : session,
+        ),
+      },
+      pending: null,
+    });
+    const options = {
+      paceZones: paceZonesWith(ZONES_10K),
+      now: new Date(2026, 11, 2, 7),
+    };
+    renderAt("/", { plans: plansWith(plansOf("planned")), ...options });
+    const card = await screen.findByRole("region", { name: "Today's session" });
+    expect(await within(card).findByText("2.7 mi")).toBeInTheDocument();
+    expect(card).toHaveTextContent("Was: Threshold run 6.0 mi");
+
+    const dialog = await openSession("Today: Easy run 2.7 mi. Open details");
+    const was = within(dialog).getByRole("region", {
+      name: "Was: Threshold run 6.0 mi",
+    });
+    expect(was).toHaveTextContent("2 x 2 miT 7:17–7:38 /mi");
+    expect(within(was).getByRole("listitem")).toHaveTextContent(
+      "2 × 2.0 miThresholdT 7:17–7:38 /mi0.25 mi easy between",
+    );
+    cleanup();
+
+    renderAt("/", { plans: plansWith(plansOf("completed")), ...options });
+    expect(await screen.findByText("Was: Threshold run 6.0 mi")).toBeVisible();
   });
 
   it("lists the steps of today's hard session with the pace of each, and so does its dialog", async () => {
@@ -12150,8 +12212,24 @@ describe("Disruptions", () => {
   };
 
   it("shows the active and the upcoming disruption, the timeline, the history and the limits", async () => {
+    const mile = METERS_PER_MILE;
+    const long = {
+      on: "2026-12-18",
+      runType: "long" as const,
+      distanceM: 12 * mile,
+      paceZone: "easy" as const,
+      description: "",
+      steps: [],
+    };
+    const threshold = {
+      ...long,
+      on: "2026-12-15",
+      runType: "threshold" as const,
+      distanceM: 6 * mile,
+    };
     const waiting = {
       ...TRAVEL,
+      lost: [threshold, long],
       shortened: 3,
       skipped: 2,
       proposal: { id: 31, status: "waiting" as const, kind: "major" as const },
@@ -12161,6 +12239,7 @@ describe("Disruptions", () => {
       id: 2,
       startsOn: "2026-09-07",
       endsOn: "2026-09-08",
+      lost: [{ ...long, on: "2026-09-08" }],
     };
     renderAt("/disruptions", {
       disruptions: disruptionsWith([older, ENDED, ACTIVE, waiting]),
@@ -12181,6 +12260,10 @@ describe("Disruptions", () => {
     expect(upcoming).toHaveTextContent(
       "3 runs made short and easy, 2 sessions skipped.",
     );
+    expect(upcoming).toHaveTextContent(
+      "Lost: Threshold run 6.0 mi on Tue Dec 15, Long run 12.0 mi on Fri Dec 18.",
+    );
+    expect(active).not.toHaveTextContent("Lost");
     expect(
       within(upcoming).getByRole("link", { name: "waiting for your approval" }),
     ).toHaveAttribute("href", "/adjustments#waiting-31");
@@ -12199,7 +12282,7 @@ describe("Disruptions", () => {
         .map((item) => item.textContent),
     ).toEqual([
       "Reduced Mon Oct 12 to Wed Oct 14 · Work trip · 2 runs made short and easy, 1 session skipped",
-      "Reduced Mon Sep 7 to Tue Sep 8 · Work trip · 2 runs made short and easy, 1 session skipped",
+      "Reduced Mon Sep 7 to Tue Sep 8 · Work trip · 2 runs made short and easy, 1 session skippedLost: Long run 12.0 mi on Tue Sep 8",
     ]);
     expect(
       screen.getByText(/A disruption lasts 28 days at most. From 4 days on/),

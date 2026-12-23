@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { ReactElement } from "react";
 
 import type {
@@ -38,7 +39,7 @@ interface StepRow {
 }
 
 function rows(
-  session: RunSession,
+  session: Pick<RunSession, "steps">,
   zones: PaceZones | null,
   unit: DistanceUnit,
 ): StepRow[] {
@@ -103,14 +104,15 @@ export function RunSteps({
   zones,
   unit,
 }: {
-  session: RunSession;
+  session: Pick<RunSession, "steps">;
   zones: PaceZones | null;
   unit: DistanceUnit;
 }): ReactElement | null {
+  const id = useId();
   if (session.steps.length === 0) return null;
   return (
-    <section className="steps" aria-labelledby="steps-head">
-      <h3 id="steps-head" className="steps__head label">
+    <section className="steps" aria-labelledby={id}>
+      <h3 id={id} className="steps__head label">
         Steps
       </h3>
       <ol className="steps__list">

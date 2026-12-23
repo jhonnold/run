@@ -90,7 +90,7 @@ export function stateDetail(
 
 /** The pace range of the session's zone now, for example "9:05–9:35 /mi", or null with no zones. */
 export function paceRange(
-  session: RunSession,
+  session: Pick<RunSession, "paceZone">,
   zones: PaceZones | null,
   unit: DistanceUnit,
 ): string | null {

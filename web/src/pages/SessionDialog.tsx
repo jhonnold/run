@@ -34,6 +34,7 @@ import type { SessionKey } from "./DetailWindow";
 import { HeartRateChip } from "./HeartRateZone";
 import { LiftDetails } from "./LiftingCard";
 import { MoveSection, moveSession } from "./MoveDialog";
+import { OriginalRun } from "./OriginalRun";
 import { RunSteps, stepsMinutes } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
@@ -262,7 +263,8 @@ function Details({
   );
 }
 
-/** A run: its distance, pace zone and time, its steps, and the activity that it links to. */
+/** A run: its distance, pace zone and time, its steps, the run from before a disruption, and the
+ * activity that it links to. */
 function RunBody({
   session,
   zones,
@@ -310,6 +312,9 @@ function RunBody({
         </div>
       </div>
       <RunSteps session={session} zones={zones} unit={unit} />
+      {session.original !== null && (
+        <OriginalRun original={session.original} zones={zones} unit={unit} />
+      )}
       {session.activity !== null && (
         <Link
           to={`/activities/${String(session.activity.garminId)}`}

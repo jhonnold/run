@@ -2632,6 +2632,27 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   }
 }
 
+/* The run from before a disruption changed it. */
+.original-run {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+}
+
+.original-run__head,
+.original-run > p {
+  margin: 0;
+  font-size: 15px;
+}
+
+.today-done__was {
+  display: block;
+  font-size: 13px;
+}
+
 /* A heart rate zone label: a hover, a focus or a tap shows its range in bpm. */
 .hr-chip {
   position: relative;
