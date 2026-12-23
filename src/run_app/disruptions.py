@@ -33,6 +33,7 @@ from run_app.models import (
     RunSession,
     RunType,
     SessionState,
+    WeekRules,
 )
 from run_app.plan import ZONE_OF
 from run_app.units import meters_per
@@ -349,6 +350,34 @@ def apply_rules(
     )
 
 
+def week_rules(
+    added: Proposal,
+    final: Proposal,
+    disruptions: Sequence[Disruption],
+    zones: PaceZones,
+    unit: DistanceUnit,
+) -> tuple[WeekRules, ...]:
+    """The changes that the rules of each reduced or off disruption make to the sessions that a
+    weekly review adds. `added` holds the sessions before any rule, and `final` the same ones as
+    the plan takes them. A sick entry has none: its days are past."""
+    pairs = (
+        *zip(added.sessions, final.sessions, strict=True),
+        *zip(added.lifts, final.lifts, strict=True),
+    )
+    found: list[WeekRules] = []
+    for d in disruptions:
+        if _sick(d):
+            continue
+        changes = tuple(
+            AdjustedSession(before, after)
+            for before, after in sorted(pairs, key=lambda p: p[0].on)
+            if inside(d, before.on) and rulable(before) and ruled(before, d, zones, unit) != before
+        )
+        if changes:
+            found.append(WeekRules(d, changes, rule_reason(d, changes, 0)))
+    return tuple(found)
+
+
 def _logged[S: RunSession | LiftingSession](session: S) -> S:
     """The session as the log keeps it: no link and no hand mark."""
     session = replace(session, activity=None, manual_link=False)
@@ -473,8 +502,8 @@ def restore_changes(
     a later adjustment. A rule row of an earlier plan counts only when a roll copied its sessions
     into `plan`: `rolled_from` holds the plans that `plan` rolled from. After a rebuild or a
     recovery block a reduced run cannot be restored, and stays. A skipped session in the range
-    with no rule change, which the rules of a build or a weekly review skipped, is planned
-    again: its content never changed."""
+    with no rule change, which the rules of a build skipped, is planned again: its content never
+    changed."""
     sessions: list[PlanSession] = [*plan.sessions, *plan.lifts]
     taken: set[int | None] = set()
     pairs: list[AdjustedSession] = []

@@ -165,6 +165,7 @@ from run_app.models import (
     WeekChange,
     Weekday,
     WeeklyTemplate,
+    WeekRules,
     WeightUnit,
 )
 from run_app.niggles import RESOLVED, open_clash
@@ -3315,13 +3316,15 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         reason: str,
         first_week: int | None = None,
         at: datetime | None = None,
+        rules: Sequence[WeekRules] = (),
     ) -> None:
         """Add the sessions of the weeks that enter the detail window to the active event plan in
         place, move its window to `detail_through`, and log the review as applied and minor, in
         one transaction, with its next week proposal approved at `at`.
         The sessions of the other weeks stay as they are, with their ids. The
         entering weeks start after the window, or at `first_week` when it is later: a week
-        between may hold the sessions that a rebuild kept.
+        between may hold the sessions that a rebuild kept. The rule changes `rules` of each
+        disruption get their own applied row, with the ids of the added sessions.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active event plan,
         its window is not `detail_through_before` any more, a build runs, the review is not
@@ -3383,6 +3386,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                 review.changes = [
                     _change_json(AdjustedSession(None, s)) for s in (*added.sessions, *added.lifts)
                 ]
+                _log_week_rules(session, plan_id, rules, at or _from_db(review.at))
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
 
@@ -3396,13 +3400,14 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
         baseline_m: float,
         reason: str,
         at: datetime,
+        rules: Sequence[WeekRules] = (),
     ) -> Plan:
         """Replace the active maintenance plan with a new active plan from `by` weeks later, and
         log the review as applied and minor, with its next week proposal approved, in one
         transaction. The new plan holds the old plan's weeks after week `by`, copied inside the
         transaction with their links, manual flags, states and hand marks, and then the `added`
         weeks. The dropped weeks stay on the
-        replaced plan.
+        replaced plan. The rule changes `rules` get their rows as in `extend`.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not the active maintenance
         plan, a plan waits for approval, a build runs, the review is not running or proposed,
@@ -3459,6 +3464,7 @@ class SqlWeeklyReviewStore(SqlAdjustmentStore):
                     _change_json(AdjustedSession(None, s)) for s in (*added.sessions, *added.lifts)
                 ]
                 session.flush()
+                _log_week_rules(session, row.id, rules, at)
                 return _plan(session, row)
         except SQLAlchemyError as error:
             raise DatabaseUnavailableError from error
@@ -3581,6 +3587,30 @@ def _approve_next_week(session: Session, adjustment_id: int, at: datetime | None
     row.decided_at = None if at is None else _to_db(at)
 
 
+def _log_week_rules(
+    session: Session, plan_id: int, rules: Sequence[WeekRules], at: datetime
+) -> None:
+    """Log the rule changes of each disruption to the sessions that the review just added to the
+    plan, each with the id of its session. A plan has one run and one lift a day at most."""
+    for one in rules:
+        writes: list[AdjustedSession] = []
+        for change in one.changes:
+            before, after = change.before, change.after
+            if before is None or after is None:
+                continue
+            session_id = session.scalars(
+                select(PlanSessionRow.id).where(
+                    PlanSessionRow.plan_id == plan_id,
+                    PlanSessionRow.on_date == after.on,
+                    PlanSessionRow.kind == ("run" if isinstance(after, RunSession) else "lift"),
+                )
+            ).one()
+            writes.append(
+                AdjustedSession(replace(before, id=session_id), replace(after, id=session_id))
+            )
+        _rule_row(session, plan_id, one.disruption, writes, reason=one.reason, at=at)
+
+
 def _next_week_change_json(change: NextWeekChange) -> dict[str, JsonValue]:
     added = change.added
     snaps = [_snap(s) for s in (*added.sessions, *added.lifts)]
@@ -3592,6 +3622,16 @@ def _next_week_change_json(change: NextWeekChange) -> dict[str, JsonValue]:
         first_week=change.first_week,
         roll_by=change.roll_by,
         baseline_m=change.baseline_m,
+        rules=[
+            _WeekRulesJson(
+                disruption=r.disruption,
+                changes=[
+                    _ChangeJson(before=_snap(c.before), after=_snap(c.after)) for c in r.changes
+                ],
+                reason=r.reason,
+            )
+            for r in change.rules
+        ],
     ).model_dump(mode="json")
 
 
@@ -3615,6 +3655,16 @@ def _next_week(session: Session, row: NextWeekRow) -> NextWeek:
             change.first_week,
             change.roll_by,
             change.baseline_m,
+            tuple(
+                WeekRules(
+                    r.disruption,
+                    tuple(
+                        AdjustedSession(_session(c.before), _session(c.after)) for c in r.changes
+                    ),
+                    r.reason,
+                )
+                for r in change.rules
+            ),
         ),
         "" if review is None else review.reason,
         NextWeekStatus(row.status),
@@ -3903,6 +3953,12 @@ def _optional_int(value: int | str | None) -> int | None:
     return None if value is None else int(value)
 
 
+class _WeekRulesJson(BaseModel):
+    disruption: Disruption
+    changes: list[_ChangeJson]
+    reason: str
+
+
 class _NextWeekChangeJson(BaseModel):
     weeks: list[SkeletonWeek] = []
     sessions: list[Annotated[_RunJson | _LiftJson, Field(discriminator="kind")]] = []
@@ -3911,3 +3967,4 @@ class _NextWeekChangeJson(BaseModel):
     first_week: int | None = None
     roll_by: int | None = None
     baseline_m: float | None = None
+    rules: list[_WeekRulesJson] = []
