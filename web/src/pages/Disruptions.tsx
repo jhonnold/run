@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import type {
+  CarriedRun,
   DeletedDisruption,
   Disruption,
   DisruptionList,
@@ -16,7 +17,7 @@ import { useSick } from "../sick";
 import { useSync } from "../sync";
 import { useWaiting } from "../waiting";
 import { fromIsoDate, isoDate, weekStart } from "../weeks";
-import { RUN_TYPES, inUnit } from "./DetailWindow";
+import { CarryDialog, lostRunText } from "./CarryDialog";
 import { DeleteDisruptionDialog, DisruptionDialog } from "./DisruptionDialog";
 import { NiggleCards, useNiggles } from "./NiggleCard";
 import { SickCard } from "./SickCard";
@@ -71,14 +72,34 @@ function changedText({ shortened, skipped }: Disruption): string {
   return parts.length === 0 ? "No session changed" : parts.join(", ");
 }
 
-/** "Lost: Long run 12.0 mi on Sun Dec 27, Threshold run 6.0 mi on Tue Dec 22", or null. */
-function lostText({ lost }: Disruption, unit: DistanceUnit): string | null {
-  if (lost.length === 0) return null;
-  const runs = lost.map(
-    (run) =>
-      `${RUN_TYPES[run.runType][1]} ${inUnit(run.distanceM, unit)} on ${day(run.on)}`,
+/** "Lost: Long run 12.0 mi on Sun Dec 27, Threshold run 6.0 mi on Tue Dec 22", or null. A run
+ * that the runner carried over is not lost. */
+function lostText(
+  { lost, carried }: Disruption,
+  unit: DistanceUnit,
+): string | null {
+  const runs = lost
+    .filter((run) => run.on !== carried?.carriedFrom)
+    .map((run) => `${lostRunText(run, unit)} on ${day(run.on)}`);
+  return runs.length === 0 ? null : `Lost: ${runs.join(", ")}`;
+}
+
+/** The carried run of a disruption, with its place in the log, which can undo it: "Carried over: Long run 12.0 mi from
+ * Sun Dec 27 to Mon Dec 28". */
+function CarriedLine({
+  carried,
+  unit,
+}: {
+  carried: CarriedRun;
+  unit: DistanceUnit;
+}): ReactElement {
+  return (
+    <p>
+      Carried over: {lostRunText(carried, unit)} from {day(carried.carriedFrom)}{" "}
+      to {day(carried.on)}. See the{" "}
+      <Link to="/adjustments">adjustment log</Link>.
+    </p>
   );
-  return `Lost: ${runs.join(", ")}`;
 }
 
 /** "Starts in 15 days", "Day 2 of 5", or "Day 2" with no end. */
@@ -170,6 +191,9 @@ function DisruptionCard({
         {changedText(disruption)}.
       </p>
       {lost !== null && <p>{lost}.</p>}
+      {disruption.carried !== null && (
+        <CarriedLine carried={disruption.carried} unit={unit} />
+      )}
       {status !== null && <p role="status">{status}</p>}
       <div className="disruption-actions">{actions}</div>
     </section>
@@ -248,9 +272,15 @@ export interface HistoryRow {
   changed: string;
   /** The long runs and hard sessions that a disruption took, or null with none. */
   lost: string | null;
+  /** The carried run of a disruption, or the way to carry one over, or null. */
+  carry: ReactNode;
 }
 
-function historyRow(d: Disruption, unit: DistanceUnit): HistoryRow {
+function historyRow(
+  d: Disruption,
+  unit: DistanceUnit,
+  carryButton: ReactNode,
+): HistoryRow {
   // A sick entry has no reason, and its rule rows count the ramp too: its days say it.
   const sick = d.mode === "sick";
   return {
@@ -262,6 +292,12 @@ function historyRow(d: Disruption, unit: DistanceUnit): HistoryRow {
       ? `${String(d.days)} ${d.days === 1 ? "day" : "days"}`
       : changedText(d),
     lost: lostText(d, unit),
+    carry:
+      d.carried === null ? (
+        carryButton
+      ) : (
+        <CarriedLine carried={d.carried} unit={unit} />
+      ),
   };
 }
 
@@ -273,6 +309,7 @@ function niggleRow(n: Niggle): HistoryRow {
     detail: `${n.name}, ${String(n.severity)} of 10`,
     changed: `${String(n.days)} ${n.days === 1 ? "day" : "days"}`,
     lost: null,
+    carry: null,
   };
 }
 
@@ -290,6 +327,7 @@ function History({ rows }: { rows: HistoryRow[] }): ReactElement {
               <b>{row.detail}</b>
               <span className="muted"> · {row.changed}</span>
               {row.lost !== null && <div>{row.lost}</div>}
+              {row.carry}
             </li>
           ))}
         </ul>
@@ -319,7 +357,7 @@ export function Disruptions({
   const waitId = useId();
   const adding = clicked || params.get("add") === "1";
   const [changing, setChanging] = useState<{
-    kind: "edit" | "delete";
+    kind: "edit" | "delete" | "carry";
     disruption: Disruption;
   } | null>(null);
   const [deleted, setDeleted] = useState<DeletedDisruption | null>(null);
@@ -364,6 +402,20 @@ export function Disruptions({
       refresh();
     };
   }, [drafting, refresh]);
+
+  const carryButton = (d: Disruption): ReactNode =>
+    d.canCarry && (
+      <button
+        type="button"
+        className="button"
+        onClick={() => {
+          setDeleted(null);
+          setChanging({ kind: "carry", disruption: d });
+        }}
+      >
+        Carry a run over
+      </button>
+    );
 
   // The open sick entry shows as its own card.
   const open = all.filter((d) => d.state !== "ended" && d.mode !== "sick");
@@ -443,6 +495,7 @@ export function Disruptions({
                 unit={unit}
                 actions={
                   <>
+                    {carryButton(d)}
                     <button
                       type="button"
                       className="button"
@@ -490,7 +543,7 @@ export function Disruptions({
               ...(niggles ?? [])
                 .filter((n) => n.resolvedOn !== null)
                 .map(niggleRow),
-              ...ended.map((d) => historyRow(d, unit)),
+              ...ended.map((d) => historyRow(d, unit, carryButton(d))),
             ]}
           />
           {adding && (
@@ -519,6 +572,17 @@ export function Disruptions({
                 setChanging(null);
               }}
               onSaved={changed}
+            />
+          )}
+          {changing?.kind === "carry" && (
+            <CarryDialog
+              client={client}
+              disruption={changing.disruption}
+              carryDays={state.list.limits.carryDays}
+              onClose={() => {
+                setChanging(null);
+              }}
+              onCarried={changed}
             />
           )}
           {changing?.kind === "delete" && (

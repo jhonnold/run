@@ -41,7 +41,10 @@ import type {
   ClaudeStatus,
   CurrentFitness,
   Disruption,
+  CarryOptions,
+  CarryPreview,
   DisruptionLimits,
+  LostRun,
   DisruptionsClient,
   ExerciseChoice,
   GarminClient,
@@ -12187,6 +12190,161 @@ describe("Disruption dialog", () => {
       expect(onDeleted).toHaveBeenCalledWith({ restored: 3, kept: 0 });
     });
     expect(remove.mock.calls).toEqual([[7], [7]]);
+  });
+});
+
+describe("Carry dialog", () => {
+  const mile = METERS_PER_MILE;
+  const LONG: LostRun = {
+    on: "2026-12-18",
+    runType: "long",
+    distanceM: 12 * mile,
+    paceZone: "easy",
+    description: "",
+    steps: [],
+  };
+  const THRESHOLD: LostRun = {
+    ...LONG,
+    on: "2026-12-15",
+    runType: "threshold",
+    distanceM: 6 * mile,
+  };
+  const LOST: Disruption = {
+    ...TRAVEL,
+    lost: [THRESHOLD, LONG],
+    canCarry: true,
+  };
+
+  function easy(id: number, on: string): ActivitySession {
+    return {
+      id,
+      on,
+      kind: "run",
+      runType: "easy",
+      description: "",
+      distanceM: 3 * mile,
+      state: "planned",
+      manualLink: false,
+    };
+  }
+  const SUNDAY = easy(21, "2026-12-20");
+  const MONDAY = easy(22, "2026-12-21");
+  const OPTIONS: CarryOptions = {
+    runs: [
+      {
+        run: THRESHOLD,
+        targets: [],
+        reason: "Your run on Tue Dec 15 covered it.",
+      },
+      { run: LONG, targets: [SUNDAY, MONDAY], reason: null },
+    ],
+    reason: null,
+  };
+
+  function previewOf(
+    target: ActivitySession,
+    warnings: string[] = [],
+  ): CarryPreview {
+    return {
+      change: {
+        before: target,
+        after: { ...target, runType: "long", distanceM: 12 * mile },
+      },
+      warnings,
+      weekStartsOn: "2026-12-21",
+      beforeM: 28 * mile,
+      afterM: 37 * mile,
+    };
+  }
+
+  it("offers only the days that can take a run, shows the trade and its warnings, and carries it", async () => {
+    const warning = "The week of Mon Dec 21 then has two long runs.";
+    const previewCarry = vi.fn<DisruptionsClient["previewCarry"]>((_, __, id) =>
+      Promise.resolve(
+        id === 22 ? previewOf(MONDAY, [warning]) : previewOf(SUNDAY),
+      ),
+    );
+    const sentence = "A plan build is running. Try again when it ends.";
+    const carry = vi
+      .fn<DisruptionsClient["carry"]>()
+      .mockRejectedValueOnce(new DisruptionError(sentence))
+      .mockResolvedValueOnce(undefined);
+    const carried: Disruption = {
+      ...LOST,
+      canCarry: false,
+      carried: { ...LONG, on: "2026-12-21", carriedFrom: "2026-12-18" },
+    };
+    const list = vi
+      .fn<DisruptionsClient["list"]>()
+      .mockResolvedValueOnce({ disruptions: [LOST], limits: DISRUPTION_LIMITS })
+      .mockResolvedValue({ disruptions: [carried], limits: DISRUPTION_LIMITS });
+    renderAt("/disruptions", {
+      disruptions: disruptionsWith([], {
+        list,
+        carryOptions: () => Promise.resolve(OPTIONS),
+        previewCarry,
+        carry,
+      }),
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Carry a run over" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Carry a run over" });
+    expect(dialog).toHaveTextContent("1 to 3 days after the disruption");
+    const covered = await within(dialog).findByRole("radio", {
+      name: /Threshold run 6.0 mi/,
+    });
+    expect(covered).toBeDisabled();
+    expect(dialog).toHaveTextContent(
+      "Tue Dec 15 · Your run on Tue Dec 15 covered it.",
+    );
+    expect(
+      within(dialog).getByRole("radio", { name: /Long run 12.0 mi/ }),
+    ).toBeChecked();
+    const save = within(dialog).getByRole("button", { name: "Carry over" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(within(dialog).queryByRole("list", { name: "Warnings" })).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Mon Dec 21/ }));
+    expect(save).toBeDisabled();
+    expect(
+      await within(dialog).findByText(
+        "Mon Dec 21 Easy run 3.0 mi → Long run 12.0 mi",
+      ),
+    ).toBeVisible();
+    expect(dialog).toHaveTextContent("Week of Mon Dec 21: 28.0 → 37.0 mi");
+    expect(
+      within(dialog).getByRole("list", { name: "Warnings" }),
+    ).toHaveTextContent(warning);
+
+    // A refusal shows its sentence, and the dialog reads the trade again.
+    fireEvent.click(save);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    fireEvent.click(save);
+
+    const card = await screen.findByText(/^Carried over: /);
+    expect(card).toHaveTextContent(
+      "Carried over: Long run 12.0 mi from Fri Dec 18 to Mon Dec 21. See the adjustment log.",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Carry a run over" }),
+    ).toBeNull();
+    expect(
+      screen.getByText("Lost: Threshold run 6.0 mi on Tue Dec 15."),
+    ).toBeVisible();
+    expect(carry.mock.calls).toEqual([
+      [7, "2026-12-18", 22],
+      [7, "2026-12-18", 22],
+    ]);
   });
 });
 
