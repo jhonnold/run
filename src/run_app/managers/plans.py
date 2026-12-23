@@ -23,6 +23,7 @@ from run_app.fitness import current_fitness
 from run_app.guardrail_limits import SICK_RAMP_SHARE, taper_weeks
 from run_app.guardrails import HARD_RUNS, check
 from run_app.lifting import GEAR_NAMES
+from run_app.managers.originals import NO_ORIGINALS, OriginalSource, with_originals
 from run_app.models import (
     Baseline,
     BaselineValues,
@@ -306,6 +307,7 @@ class PlanManager:
         today: Callable[[], date],
         now: Callable[[], datetime],
         disruptions: DisruptionSource = NO_DISRUPTIONS,
+        originals: OriginalSource = NO_ORIGINALS,
     ) -> None:
         self._proposer = proposer
         self._plans = plans
@@ -316,6 +318,7 @@ class PlanManager:
         self._today = today
         self._now = now
         self._disruptions = disruptions
+        self._originals = originals
 
     def plan_types(self, distance_m: float, run_on: date) -> PlanTypeOptions:
         """The plan types for an event of `distance_m` on `run_on`, each with the longest long run
@@ -670,7 +673,7 @@ class PlanManager:
         return self._builds.latest()
 
     def plans(self) -> Plans:
-        return Plans(self._plans.active(), self._plans.pending())
+        return with_originals(Plans(self._plans.active(), self._plans.pending()), self._originals)
 
     def approve(self, plan_id: int) -> Plan:
         """Check the pending plan with the guardrails again, then make it the active plan.

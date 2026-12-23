@@ -12,6 +12,7 @@ from run_app.api.adjustments import (
     adjustment_manager,
     change_body,
 )
+from run_app.api.plans import OriginalRunBody, original_body
 from run_app.errors import (
     DatabaseUnavailableError,
     DisruptionNotFoundError,
@@ -27,10 +28,17 @@ from run_app.models import (
     DisruptionMode,
     DisruptionState,
     DisruptionSummary,
+    RunSession,
     SavedDisruption,
 )
 
 router = APIRouter()
+
+
+class LostRunBody(OriginalRunBody):
+    """A long run or hard session that a disruption took, as it was."""
+
+    on: date
 
 
 class DisruptionBody(BaseModel):
@@ -50,6 +58,8 @@ class DisruptionBody(BaseModel):
     shortened: int
     skipped: int
     proposal: AdjustmentRefBody | None
+    lost: list[LostRunBody]
+    """The long runs and hard sessions that its rules took, by date."""
 
 
 class DisruptionLimitsBody(BaseModel):
@@ -174,7 +184,12 @@ def _body(summary: DisruptionSummary) -> DisruptionBody:
         proposal=None
         if proposal is None
         else AdjustmentRefBody(id=proposal.id, status=proposal.status, kind=proposal.kind),
+        lost=[_lost(s) for s in summary.lost],
     )
+
+
+def _lost(run: RunSession) -> LostRunBody:
+    return LostRunBody(on=run.on, **original_body(run).model_dump())
 
 
 def _saved(

@@ -378,6 +378,87 @@ def _found(
     )
 
 
+def _ruled_session(
+    plan: Plan,
+    row: Adjustment,
+    after: PlanSession,
+    taken: Collection[int | None],
+    rolled_from: Collection[int],
+) -> PlanSession | None:
+    """The session of the plan that a rule change of `row` left as `after`, as `_found` finds it.
+    A link, a hand mark, a done or missed state or a past day does not hide it."""
+    own = row.plan_id == plan.id
+    if not own and row.plan_id not in rolled_from:
+        return None
+    sessions: list[PlanSession] = [*plan.sessions, *plan.lifts]
+    return next(
+        (
+            s
+            for s in sessions
+            if type(s) is type(after) and s.id not in taken
+            if (
+                s.id == after.id
+                if own
+                else replace(_logged(s), id=after.id, state=after.state) == after
+            )
+        ),
+        None,
+    )
+
+
+def originals(
+    plan: Plan, rule_rows: Sequence[Adjustment], *, rolled_from: Collection[int]
+) -> dict[int, RunSession]:
+    """The run before the rules, by the id of each run of the plan that the rule changes
+    (`rule_rows`) made another run. `rolled_from` holds the plans that `plan` rolled from. A
+    skipped run keeps its content, so it has none, and neither has a run of a rebuilt plan."""
+    found: dict[int, RunSession] = {}
+    for row in rule_rows:
+        for change in row.changes:
+            before, after = change.before, change.after
+            if not isinstance(before, RunSession) or not isinstance(after, RunSession):
+                continue
+            if replace(before, state=after.state) == after:
+                continue
+            run = _ruled_session(plan, row, after, found.keys(), rolled_from)
+            if run is not None and run.id is not None:
+                found[run.id] = before
+    return found
+
+
+def standing_changes(
+    plan: Plan,
+    rule_rows: Sequence[Adjustment],
+    from_day: date,
+    *,
+    rolled_from: Collection[int],
+) -> tuple[AdjustedSession, ...]:
+    """The rule changes that an edit from `from_day` leaves alone: those of the days before it,
+    and of a session done or missed since. They still hold, so the new rule row logs them again,
+    with the ids of the plan as it is now."""
+    standing: list[AdjustedSession] = []
+    taken: set[int | None] = set()
+    for row in rule_rows:
+        for change in row.changes:
+            before, after = change.before, change.after
+            if before is None or after is None:
+                continue
+            session = _ruled_session(plan, row, after, taken, rolled_from)
+            done = session is not None and (
+                not _open(session) or session.state is SessionState.MISSED
+            )
+            if after.on >= from_day and not done:
+                continue
+            if session is None:
+                standing.append(change)
+                continue
+            taken.add(session.id)
+            standing.append(
+                AdjustedSession(replace(before, id=session.id), replace(after, id=session.id))
+            )
+    return tuple(standing)
+
+
 def restore_changes(
     plan: Plan,
     rule_rows: Sequence[Adjustment],

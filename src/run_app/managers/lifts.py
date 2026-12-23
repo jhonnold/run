@@ -16,6 +16,7 @@ from run_app.errors import (
 )
 from run_app.guardrails import HARD_RUNS, check
 from run_app.links import lift_state, mobility_state
+from run_app.managers.originals import NO_ORIGINALS, OriginalSource, with_originals
 from run_app.managers.plans import (
     NO_DISRUPTIONS,
     DisruptionSource,
@@ -100,6 +101,7 @@ class LiftManager:
         today: Callable[[], date],
         now: Callable[[], datetime],
         disruptions: DisruptionSource = NO_DISRUPTIONS,
+        originals: OriginalSource = NO_ORIGINALS,
     ) -> None:
         self._proposer = proposer
         self._plans = plans
@@ -108,9 +110,10 @@ class LiftManager:
         self._today = today
         self._now = now
         self._disruptions = disruptions
+        self._originals = originals
 
     def plans(self) -> Plans:
-        return Plans(self._plans.active(), self._plans.pending())
+        return with_originals(Plans(self._plans.active(), self._plans.pending()), self._originals)
 
     def switch_profile(self, session_id: int, profile: EquipmentProfile) -> Plans:
         """Rebuild the exercises of a planned lifting session, from today on, for the profile.

@@ -4,6 +4,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from run_app.adjustments import added_failures, change_possible, movable_sessions, run_clash
+from run_app.carry import lost_runs
 from run_app.disruptions import (
     ENDED,
     as_of,
@@ -16,9 +17,11 @@ from run_app.disruptions import (
     restore_changes,
     rule_changes,
     rule_reason,
+    standing_changes,
 )
 from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
 from run_app.guardrails import check
+from run_app.managers.originals import BY_HAND, rolled_chain
 from run_app.managers.plans import (
     NO_DISRUPTIONS,
     NiggleSource,
@@ -250,15 +253,8 @@ class DisruptionManager:
             raise DisruptionRefusedError(CHANGED) from None
 
     def _rolled_from(self, plan: Plan) -> frozenset[int]:
-        """The plans that the plan rolled from, one weekly roll after another. A rebuild or a
-        recovery block ends the chain: its sessions are new."""
-        ids: set[int] = set()
-        at = plan.rolled_from_id
-        while at is not None and at not in ids:
-            ids.add(at)
-            older = self._plans.get(at)
-            at = None if older is None else older.rolled_from_id
-        return frozenset(ids)
+        """The ids of the plans that the plan rolled from."""
+        return frozenset(p.id for p in rolled_chain(plan, self._plans))
 
     def _proposes(self, plan: Plan | None, disruption: Disruption) -> bool:
         """Whether Claude proposes the weeks near the disruption after the save: it lasts long
@@ -321,10 +317,8 @@ class DisruptionManager:
                 or c.before.state is not SessionState.SKIPPED
                 or not disrupted_day(c.before.on, sick)
             )
-            # The changes of the past days still hold: the new rule row logs them again, and
-            # nothing writes them, so a session linked or missed since stays as it is.
-            changes = (c for row in rows for c in row.changes)
-            past = tuple(c for c in changes if c.after is not None and c.after.on < from_day)
+            # Nothing writes the changes that still hold: a session linked or missed since stays.
+            past = standing_changes(plan, rows, from_day, rolled_from=rolled_from)
         restored = self._niggled(restored, zones)
         base = written(plan, restored)
         unit = self._settings.units().distance
@@ -402,16 +396,19 @@ def _summary(d: Disruption, today: date, store: DisruptionStore) -> DisruptionSu
         state = DisruptionState.UPCOMING
     elif ends_on < today:
         state = DisruptionState.ENDED
-    after = [c.after for row in store.rule_rows(d.id or 0) for c in row.changes if c.after]
+    rows = store.rule_rows(d.id or 0)
+    after = [c.after for row in rows for c in row.changes if c.after]
     skipped = sum(s.state is SessionState.SKIPPED for s in after)
     days = (ends_on - d.starts_on).days + 1
     return DisruptionSummary(
-        d, days, state, len(after) - skipped, skipped, store.proposal_of(d.id or 0)
+        d,
+        days,
+        state,
+        len(after) - skipped,
+        skipped,
+        store.proposal_of(d.id or 0),
+        lost_runs(rows) if by_hand(d) else (),
     )
-
-
-BY_HAND = frozenset({DisruptionMode.REDUCED, DisruptionMode.OFF})
-"""The modes that the runner adds, edits and deletes on the Disruptions page."""
 
 
 def by_hand(disruption: Disruption) -> bool:
