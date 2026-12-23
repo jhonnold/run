@@ -1899,6 +1899,45 @@ describe("Today", () => {
     expect(await screen.findByText("Was: Threshold run 6.0 mi")).toBeVisible();
   });
 
+  it("says which day a carried run comes from, on Today, once done, in the dialog and on the Plan page", async () => {
+    const active = PLAN_PLANS.active ?? PLAN;
+    const plansOf = (state: RunSession["state"]): Plans => ({
+      active: {
+        ...active,
+        sessions: active.sessions.map((session) =>
+          session.description === "2 x 2 mi"
+            ? { ...session, state, carriedFrom: "2026-11-29" }
+            : session,
+        ),
+      },
+      pending: null,
+    });
+    const options = {
+      paceZones: paceZonesWith(ZONES_10K),
+      now: new Date(2026, 11, 2, 7),
+    };
+    const plans = plansWith(plansOf("planned"));
+    renderAt("/", { plans, ...options });
+    const card = await screen.findByRole("region", { name: "Today's session" });
+    expect(
+      await within(card).findByText("Carried from Sun Nov 29"),
+    ).toBeVisible();
+    fireEvent.click(within(card).getByRole("button", { name: /2 x 2 mi/ }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Carried from Sun Nov 29",
+    );
+    cleanup();
+
+    renderAt("/plan", { plans, ...options });
+    expect(
+      await screen.findByRole("button", { name: /^2 x 2 mi Wed/ }),
+    ).toHaveTextContent("carried from Sun 11/29");
+    cleanup();
+
+    renderAt("/", { plans: plansWith(plansOf("completed")), ...options });
+    expect(await screen.findByText("Carried from Sun Nov 29")).toBeVisible();
+  });
+
   it("lists the steps of today's hard session with the pace of each, and so does its dialog", async () => {
     const mile = METERS_PER_MILE;
     const steps: RunSession["steps"] = [
@@ -12140,7 +12179,7 @@ describe("Disruption dialog", () => {
     ]);
     expect(
       within(dialog).getByText(
-        "Skipped sessions are not made up later. Claude will propose changes to the weeks near it. They wait for your approval.",
+        "The plan does not make up skipped sessions. You can carry one long run or hard session over to an easy day just after. Claude will propose changes to the weeks near it. They wait for your approval.",
       ),
     ).toBeVisible();
     expect(preview).toHaveBeenCalledTimes(1);
@@ -12345,6 +12384,49 @@ describe("Carry dialog", () => {
       [7, "2026-12-18", 22],
       [7, "2026-12-18", 22],
     ]);
+  });
+
+  it("says why nothing can be carried, and shows a refused preview", async () => {
+    const reason = "The days after this disruption have passed.";
+    const client = (
+      calls: Partial<DisruptionsClient>,
+    ): { disruptions: DisruptionsClient } => ({
+      // The disruption ended: its row in the history has the button.
+      disruptions: disruptionsWith([{ ...LOST, state: "ended" }], calls),
+    });
+    const open = async (): Promise<HTMLElement> => {
+      const history = await screen.findByRole("region", { name: "History" });
+      fireEvent.click(
+        await within(history).findByRole("button", {
+          name: "Carry a run over",
+        }),
+      );
+      return screen.getByRole("dialog");
+    };
+    renderAt(
+      "/disruptions",
+      client({ carryOptions: () => Promise.resolve({ runs: [], reason }) }),
+    );
+    let dialog = await open();
+    expect(await within(dialog).findByText(reason)).toBeVisible();
+    expect(
+      within(dialog).getByRole("button", { name: "Carry over" }),
+    ).toBeDisabled();
+    cleanup();
+
+    const refused = "A waiting proposal holds this run.";
+    renderAt(
+      "/disruptions",
+      client({
+        carryOptions: () => Promise.resolve(OPTIONS),
+        previewCarry: () => Promise.reject(new DisruptionError(refused)),
+      }),
+    );
+    dialog = await open();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refused);
+    expect(
+      within(dialog).getByRole("button", { name: "Carry over" }),
+    ).toBeDisabled();
   });
 });
 

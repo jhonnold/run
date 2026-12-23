@@ -4237,6 +4237,10 @@ button.today-session__item {
   background: var(--surface-2);
 }
 
+.disruption-preview p {
+  margin: 0;
+}
+
 .disruption-preview__changes {
   display: flex;
   flex-direction: column;
@@ -4246,6 +4250,15 @@ button.today-session__item {
   list-style: none;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+.carry-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
 }
 
 .disruption-actions {

@@ -298,7 +298,8 @@ function PreviewLines({
         <ChangeList changes={changes} kept={kept} />
       )}
       <p className="muted">
-        Skipped sessions are not made up later.
+        The plan does not make up skipped sessions. You can carry one long run
+        or hard session over to an easy day just after.
         {proposes &&
           " Claude will propose changes to the weeks near it. They wait for your approval."}
       </p>
@@ -347,6 +348,8 @@ export function DeleteDisruptionDialog({
         {niggleOpen
           ? "Sessions come back with the limits of your open niggle."
           : "The sessions in the range come back as they were."}{" "}
+        {disruption.carried !== null &&
+          "The run that you carried over ends, and its easy run comes back. "}
         Claude&apos;s approved changes near it stay; undo them from the
         adjustment log.
       </p>

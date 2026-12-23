@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { ReactElement } from "react";
 
 import type { DistanceUnit, OriginalRun as Original, PaceZones } from "../api";
+import { formatDay } from "../format";
 import { RUN_TYPES, inUnit, paceRange } from "./DetailWindow";
 import { RunSteps } from "./RunSteps";
 import { ZONE_LABELS, ZoneCode } from "./PaceZone";
@@ -9,6 +10,11 @@ import { ZONE_LABELS, ZoneCode } from "./PaceZone";
 /** "Was: Long run 12.0 mi": the run from before a disruption changed it. */
 export function wasText(original: Original, unit: DistanceUnit): string {
   return `Was: ${RUN_TYPES[original.runType][1]} ${inUnit(original.distanceM, unit)}`;
+}
+
+/** "Carried from Sun Dec 27": the day that a carried run comes from. */
+export function carriedText(from: string): string {
+  return `Carried from ${formatDay(from).replace(",", "")}`;
 }
 
 /** The run from before a disruption, in the session dialog: its size, description, pace zone

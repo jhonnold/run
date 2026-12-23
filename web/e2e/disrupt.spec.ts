@@ -4,7 +4,8 @@ import type { APIRequestContext, Page } from "@playwright/test";
 // `seed_disrupt.py` holds a maintenance plan whose week 3 (next week) has easy runs on Monday and
 // Friday, lifts on Tuesday and Thursday, a threshold run on Wednesday and a long run on Saturday;
 // week 4 is the same. The tests run in order on one disruption over week 3's Monday to Friday: add it
-// (reduced), reject Claude's proposal for the weeks near it, switch it to off, and delete it.
+// (reduced), reject Claude's proposal for the weeks near it, switch it to off, and delete it. Then a
+// disruption on week 3's Saturday takes the long run, which goes to Monday of week 4.
 test.describe.configure({ mode: "serial" });
 
 interface Session {
@@ -15,6 +16,7 @@ interface Session {
   description: string;
   state: string;
   original: { run_type: string; distance_m: number } | null;
+  carried_from: string | null;
 }
 
 interface Lift {
@@ -276,6 +278,93 @@ test("deleted before it starts, the sessions come back exactly as they were", as
     calls_7_days: number;
   };
   expect(log.calls_7_days).toBe(2);
+});
+
+/** Carry the long run of the disruption to Monday of week 4, on the Disruptions page. */
+async function carryLongRun(page: Page): Promise<void> {
+  await page.goto("/disruptions");
+  await page.getByRole("button", { name: "Carry a run over" }).click();
+  const dialog = page.getByRole("dialog", { name: "Carry a run over" });
+  await expect(
+    dialog.getByRole("radio", { name: /Long run 16.0 km/ }),
+  ).toBeChecked();
+  // Monday is the one easy run of the 3 days after.
+  await expect(dialog.getByRole("radio", { name: /^Mon/ })).toBeChecked();
+  await expect(dialog).toContainText("Easy run 5.0 km → Long run 16.0 km");
+  await expect(dialog).toContainText(": 35.0 → 46.0 km");
+  await expect(
+    dialog.getByRole("list", { name: "Warnings" }).getByRole("listitem"),
+  ).toHaveCount(2);
+  await dialog.getByRole("button", { name: "Carry over" }).click();
+  await expect(page.getByText(/^Carried over: Long run 16.0 km/)).toBeVisible();
+}
+
+/** Undo the newest change by hand in the adjustment log. */
+async function undoCarry(page: Page): Promise<void> {
+  await page.goto("/adjustments");
+  await page
+    .getByRole("button", { name: /^Undo Your change/ })
+    .first()
+    .click();
+  await page.getByRole("dialog").getByRole("button", { name: /Undo/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+
+test("a long run that a disruption takes goes to Monday of the next week, says where it comes from, and an undo brings the easy run back", async ({
+  page,
+  request,
+}) => {
+  const saturday = addDays(monday, 5);
+  const next = addDays(monday, 7);
+  const added = await request.post("/api/disruptions", {
+    data: { starts_on: saturday, ends_on: saturday, reason: "Wedding" },
+  });
+  expect(added.status()).toBe(201);
+  const ruled = await activePlan(request);
+
+  await carryLongRun(page);
+
+  const carried = (await activePlan(request)).sessions;
+  const was = ruled.sessions.find((s) => s.on === next);
+  expect(carried.find((s) => s.on === next)).toMatchObject({
+    id: was?.id,
+    run_type: "long",
+    distance_m: 16_000,
+    carried_from: saturday,
+  });
+  expect(carried.filter((s) => s.on !== next)).toEqual(
+    ruled.sessions.filter((s) => s.on !== next),
+  );
+  await page.goto("/plan");
+  await page
+    .getByRole("region", { name: "Week 4" })
+    .getByRole("button", { name: /^Long run Mon/ })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("Carried from Sat");
+
+  await undoCarry(page);
+  expect((await activePlan(request)).sessions).toEqual(ruled.sessions);
+});
+
+test("on a phone, the runner carries the long run and undoes it too, and a delete of the disruption ends a carry", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const ruled = await activePlan(request);
+  await carryLongRun(page);
+  await undoCarry(page);
+  expect((await activePlan(request)).sessions).toEqual(ruled.sessions);
+  await carryLongRun(page);
+
+  const card = page.getByRole("region", { name: "Upcoming disruption" });
+  await card.getByRole("button", { name: "Delete" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete this disruption?" });
+  await expect(dialog).toContainText("its easy run comes back");
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText(/^Deleted: /)).toBeVisible();
+  expect((await activePlan(request)).sessions).toEqual(before.sessions);
 });
 
 test("on a phone, the menu opens the disruption dialog", async ({ page }) => {

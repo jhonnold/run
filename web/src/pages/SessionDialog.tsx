@@ -34,7 +34,7 @@ import type { SessionKey } from "./DetailWindow";
 import { HeartRateChip } from "./HeartRateZone";
 import { LiftDetails } from "./LiftingCard";
 import { MoveSection, moveSession } from "./MoveDialog";
-import { OriginalRun } from "./OriginalRun";
+import { OriginalRun, carriedText } from "./OriginalRun";
 import { RunSteps, stepsMinutes } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
@@ -263,8 +263,8 @@ function Details({
   );
 }
 
-/** A run: its distance, pace zone and time, its steps, the run from before a disruption, and the
- * activity that it links to. */
+/** A run: its distance, pace zone and time, the day that it was carried from, its steps, the run
+ * from before a disruption, and the activity that it links to. */
 function RunBody({
   session,
   zones,
@@ -311,6 +311,9 @@ function RunBody({
           <b>{minutes === null ? "—" : `${String(minutes)} min`}</b>
         </div>
       </div>
+      {session.carriedFrom !== null && (
+        <p>{carriedText(session.carriedFrom)}</p>
+      )}
       <RunSteps session={session} zones={zones} unit={unit} />
       {session.original !== null && (
         <OriginalRun original={session.original} zones={zones} unit={unit} />
