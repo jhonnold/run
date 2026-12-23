@@ -17,7 +17,7 @@ import type { SessionKey } from "./DetailWindow";
 import { Icon } from "../shell/Icon";
 import { setsText } from "./LiftingCard";
 import { NextUpCard, upcoming } from "./NextUpCard";
-import { wasText } from "./OriginalRun";
+import { carriedText, wasText } from "./OriginalRun";
 import { TodaySteps, stepsText } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
@@ -43,8 +43,9 @@ const DONE: readonly SessionState[] = ["completed", "partial"];
 /**
  * Today's run, lifting and mobility sessions, with the pace range of each run's zone now; each
  * opens its details. A planned hard session lists its steps, and a lifting session that is
- * today's alone lists its exercises. A run that a disruption changed says what it was. Once
- * today's sessions are done, a row says so, and the next session leads.
+ * today's alone lists its exercises. A run that a disruption changed says what it was, and a
+ * carried run the day that it comes from. Once today's sessions are done, a row says so, and the
+ * next session leads.
  */
 export function TodaySession({
   plan,
@@ -98,6 +99,11 @@ export function TodaySession({
                 ? ""
                 : ` · ${stateDetail(session, unit) ?? ""}`}{" "}
               <SessionChip state={session.state} labels="plan" />
+              {session.carriedFrom !== null && (
+                <span className="today-done__was">
+                  {carriedText(session.carriedFrom)}
+                </span>
+              )}
               {session.original !== null && (
                 <span className="today-done__was">
                   {wasText(session.original, unit)}
@@ -162,6 +168,9 @@ export function TodaySession({
                 </span>
               )}
             </span>
+            {session.carriedFrom !== null && (
+              <span>{carriedText(session.carriedFrom)}</span>
+            )}
             {session.original !== null && (
               <span>{wasText(session.original, unit)}</span>
             )}

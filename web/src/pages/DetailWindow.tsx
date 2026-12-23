@@ -98,9 +98,17 @@ export function paceRange(
   return zone === undefined ? null : `${formatZone(zone, unit)} /${unit}`;
 }
 
+/** " · carried from Sun 12/27", or nothing for a run that is not carried. */
+function carriedDetail({ carriedFrom }: RunSession): string {
+  return carriedFrom === null
+    ? ""
+    : ` · carried from ${formatShortDate(carriedFrom)}`;
+}
+
 /**
  * The distance, zone code and pace range of a run session, for example "8.0 mi · E 9:05–9:35 /mi".
- * A tune-up race has no pace: "6.2 mi · fixed session". A done or missed session says so instead.
+ * A tune-up race has no pace: "6.2 mi · fixed session". A carried run also says the day that it
+ * comes from. A done or missed session says so instead.
  */
 export function runDetail(
   session: RunSession,
@@ -114,7 +122,7 @@ export function runDetail(
   }
   const code = ZONE_LABELS[session.paceZone][0];
   const range = paceRange(session, zones, unit);
-  return `${inUnit(session.distanceM, unit)} · ${code}${range === null ? "" : ` ${range}`}`;
+  return `${inUnit(session.distanceM, unit)} · ${code}${range === null ? "" : ` ${range}`}${carriedDetail(session)}`;
 }
 
 /** The groups, minutes, legs load and profile of a lifting session. */
@@ -246,7 +254,7 @@ export function DetailWindow({
         tag: RUN_TYPES[s.runType][0],
         color: ZONE_LABELS[s.paceZone][2],
         name: runName(s),
-        size: inUnit(s.distanceM, unit),
+        size: `${inUnit(s.distanceM, unit)}${carriedDetail(s)}`,
         state: s.state,
         move: movable(s, runName(s)),
       })),
