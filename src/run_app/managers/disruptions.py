@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from run_app.adjustments import added_failures, change_possible, movable_sessions, run_clash
-from run_app.carry import lost_runs
+from run_app.carry import last_carry_day, lost_runs
 from run_app.disruptions import (
     ENDED,
     as_of,
@@ -94,6 +94,10 @@ class DisruptionStore(Protocol):
 
     def proposal_of(self, disruption_id: int) -> Adjustment | None:
         """Its newest proposal row."""
+        ...
+
+    def carry_of(self, disruption_id: int) -> Adjustment | None:
+        """The applied log row of its carried run. None with none, or once it is undone."""
         ...
 
     def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
@@ -209,7 +213,7 @@ class DisruptionManager:
             raise DisruptionRefusedError(ENDED)
         if stored.starts_on <= today:
             raise DisruptionRefusedError(HAS_STARTED)
-        plan, zones = self._ready()
+        plan, zones = ready(self._plans, self._builds, self._zones)
         if plan is None or zones is None:
             self._store.delete(disruption_id, None, ())
             return DeletedDisruption(0, 0)
@@ -269,22 +273,6 @@ class DisruptionManager:
         movable = nearby(movable_sessions(plan, today, None), disruption, ranges)
         return change_possible(movable, today)
 
-    def _ready(self) -> tuple[Plan | None, PaceZones | None]:
-        """The active plan and the pace zones. Refuse a change while a new plan waits or a build
-        runs, or with an active plan and no pace zones."""
-        if self._plans.pending() is not None:
-            raise DisruptionRefusedError(PENDING)
-        build = self._builds.latest()
-        if build is not None and build.state is BuildState.RUNNING:
-            raise DisruptionRefusedError(BUILDING)
-        plan = self._plans.active()
-        if plan is None:
-            return None, None
-        zones = self._zones.current()
-        if zones is None:
-            raise DisruptionRefusedError(NO_ZONES)
-        return plan, zones
-
     def _ruled(self, draft: Disruption, editing: Disruption | None) -> _Ruled:
         """What saving the draft writes, after every check. An edit first puts back the sessions
         that the stored disruption's rules changed, from today or its start on."""
@@ -295,7 +283,7 @@ class DisruptionManager:
         if editing is not None:
             cleaned = replace(cleaned, id=editing.id, revision=editing.revision)
         moved = editing is None or _moved(editing, cleaned)
-        plan, zones = self._ready()
+        plan, zones = ready(self._plans, self._builds, self._zones)
         if plan is None or zones is None:
             return _Ruled(None, cleaned, moved)
         if not moved:
@@ -389,6 +377,25 @@ class DisruptionManager:
             raise DisruptionRefusedError(sentence.format(rule=rule, week=week))
 
 
+def ready(
+    plans: PlanSource, builds: BuildSource, zones: PaceZoneSource
+) -> tuple[Plan | None, PaceZones | None]:
+    """The active plan and the pace zones. Refuse a change while a new plan waits or a build
+    runs, or with an active plan and no pace zones."""
+    if plans.pending() is not None:
+        raise DisruptionRefusedError(PENDING)
+    build = builds.latest()
+    if build is not None and build.state is BuildState.RUNNING:
+        raise DisruptionRefusedError(BUILDING)
+    plan = plans.active()
+    if plan is None:
+        return None, None
+    current = zones.current()
+    if current is None:
+        raise DisruptionRefusedError(NO_ZONES)
+    return plan, current
+
+
 def _summary(d: Disruption, today: date, store: DisruptionStore) -> DisruptionSummary:
     ends_on = today if d.ends_on is None else d.ends_on
     state = DisruptionState.CURRENT
@@ -400,6 +407,8 @@ def _summary(d: Disruption, today: date, store: DisruptionStore) -> DisruptionSu
     after = [c.after for row in rows for c in row.changes if c.after]
     skipped = sum(s.state is SessionState.SKIPPED for s in after)
     days = (ends_on - d.starts_on).days + 1
+    lost = lost_runs(rows) if by_hand(d) else ()
+    carried = store.carry_of(d.id or 0)
     return DisruptionSummary(
         d,
         days,
@@ -407,7 +416,9 @@ def _summary(d: Disruption, today: date, store: DisruptionStore) -> DisruptionSu
         len(after) - skipped,
         skipped,
         store.proposal_of(d.id or 0),
-        lost_runs(rows) if by_hand(d) else (),
+        lost,
+        can_carry=bool(lost) and carried is None and today <= last_carry_day(d),
+        carried=carried,
     )
 
 
