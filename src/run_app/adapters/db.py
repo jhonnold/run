@@ -61,7 +61,7 @@ from run_app.adapters.tables import (
     WeeklyTemplateRow,
     WeekStartRow,
 )
-from run_app.adjustments import undo_blocker, undoable
+from run_app.adjustments import held_ids, undo_blocker, undoable
 from run_app.disruptions import (
     PROPOSAL_ENDED,
     REMOVED,
@@ -1524,6 +1524,7 @@ def _add_sessions(
         row.distance_m = run.distance_m
         row.uncapped_m = run.uncapped_m
         row.uncapped_zone = run.uncapped_zone
+        row.carried_from = run.carried_from
         row.pace_zone = run.pace_zone.value
     session.add_all(row for row, _ in runs)
     lifts = [(session_row("lift", lift), lift) for lift in proposal.lifts]
@@ -1683,6 +1684,7 @@ def _run(
         uncapped_m=row.uncapped_m,
         uncapped_zone=None if row.uncapped_zone is None else PaceZoneName(row.uncapped_zone),
         steps=steps,
+        carried_from=row.carried_from,
     )
 
 
@@ -2034,6 +2036,91 @@ class SqlDisruptionStore:
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
+    def carry_of(self, disruption_id: int) -> Adjustment | None:
+        """The applied log row of the disruption's carried run. None with none, or once it is
+        undone."""
+        try:
+            with Session(self._engine) as session:
+                row = session.scalars(_carry_rows(disruption_id)).first()
+                return None if row is None else _adjustment(row)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def later(self, adjustment_id: int) -> tuple[Adjustment, ...]:
+        """The log rows after the row, newest first."""
+        query = select(AdjustmentRow).where(AdjustmentRow.id > adjustment_id)
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(query.order_by(AdjustmentRow.id.desc()))
+                return tuple(_adjustment(row) for row in rows)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def waiting(self, plan_id: int) -> tuple[Adjustment, ...]:
+        """The proposals of the plan that wait for approval, oldest first."""
+        try:
+            with Session(self._engine) as session:
+                return _waiting_of(session, plan_id)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
+    def carry(  # noqa: PLR0913 - the disruption, the change, and the values of its log row
+        self,
+        disruption: Disruption,
+        plan_id: int,
+        change: AdjustedSession,
+        *,
+        rules: frozenset[MajorRule],
+        reason: str,
+        at: datetime,
+    ) -> int:
+        """Write a carried run in the place of its easy run and log it, in one transaction, after
+        the write lock: applied and major, with the trigger "hand_move", the disruption and no
+        call to Claude. Give the row's id.
+
+        Raise `PlanChangedError`, and write nothing, when the plan is not active; the disruption
+        is not as given, or has a carried run; the easy run is not exactly as before, planned,
+        with no link; or a waiting proposal of the plan holds it."""
+        before = change.before
+        try:
+            with Session(self._engine) as session, session.begin():
+                session.execute(
+                    update(PlanRow).where(PlanRow.id == plan_id).values(state=PlanRow.state)
+                )
+                plan = session.get(PlanRow, plan_id)
+                stored = session.get(DisruptionRow, disruption.id)
+                if (
+                    plan is None
+                    or plan.state != PlanState.ACTIVE.value
+                    or stored is None
+                    or _disruption(stored) != disruption
+                    or before is None
+                    or before.state is not SessionState.PLANNED
+                    or before.id in held_ids(_waiting_of(session, plan_id), plan_id)
+                    or session.scalars(_carry_rows(stored.id)).first() is not None
+                ):
+                    raise PlanChangedError
+                _set_session(session, plan, change)
+                row = AdjustmentRow(
+                    at=_to_db(at),
+                    plan_id=plan_id,
+                    trigger=TriggerKind.HAND_MOVE.value,
+                    trigger_on=before.on,
+                    kind=AdjustmentKind.MAJOR.value,
+                    status=AdjustmentStatus.APPLIED.value,
+                    reason=reason,
+                    tries=0,
+                    failures=[],
+                    changes=[_change_json(change)],
+                    rules=[rule.value for rule in MajorRule if rule in rules],
+                    disruption_id=stored.id,
+                )
+                session.add(row)
+                session.flush()
+                return row.id
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def save(  # noqa: PLR0913 - the disruption, its plan and writes, the log row and the time
         self,
         disruption: Disruption,
@@ -2048,11 +2135,11 @@ class SqlDisruptionStore:
         """Save the disruption and its rule changes in one transaction, after the write lock:
         the row as `save_row`; each session of `writes` in place to its after, with its state
         and a run's content; each waiting proposal of the plan with a day in the old or the new
-        range ended as failed; on an edit of the dates or the mode, its old rule rows undone and
-        its waiting proposal ended; the applied rule row with `logged` (by default `writes`), when
-        there are any; and with `propose`, its running proposal row, unless a row has its key
-        (`proposal_key`). An edit writes from the sessions as they are to the new rules, and logs
-        them from before any rule.
+        range ended as failed; on an edit of the dates or the mode, its old rule rows and the row
+        of its carried run undone and its waiting proposal ended; the applied rule row with
+        `logged` (by default `writes`), when there are any; and with `propose`, its running
+        proposal row, unless a row has its key (`proposal_key`). An edit writes from the sessions
+        as they are to the new rules, and logs them from before any rule.
 
         Raise `PlanChangedError`, and write nothing, when the plan is not active, or a session is
         not exactly its before any more, or is linked or marked."""
@@ -2085,9 +2172,9 @@ class SqlDisruptionStore:
         self, disruption_id: int, plan_id: int | None, writes: Sequence[AdjustedSession]
     ) -> None:
         """Delete the disruption in one transaction, after the write lock: each session of
-        `writes` in place to its after, as `save` writes them; its rule rows undone; its
-        waiting proposal ended; and its row. Its log rows stay. Raise `DisruptionNotFoundError`,
-        or `PlanChangedError` as `save`, and then write nothing."""
+        `writes` in place to its after, as `save` writes them; its rule rows and the row of its
+        carried run undone; its waiting proposal ended; and its row. Its log rows stay. Raise
+        `DisruptionNotFoundError`, or `PlanChangedError` as `save`, and then write nothing."""
         try:
             with Session(self._engine) as session, session.begin():
                 session.execute(update(DisruptionRow).values(id=DisruptionRow.id))
@@ -2107,21 +2194,42 @@ class SqlDisruptionStore:
             raise DatabaseUnavailableError from error
 
 
+def _waiting_of(session: Session, plan_id: int) -> tuple[Adjustment, ...]:
+    query = select(AdjustmentRow).where(
+        AdjustmentRow.plan_id == plan_id,
+        AdjustmentRow.status == AdjustmentStatus.WAITING.value,
+    )
+    return tuple(_adjustment(row) for row in session.scalars(query.order_by(AdjustmentRow.id)))
+
+
 def _rule_rows(disruption_id: int) -> Select[AdjustmentRow]:
-    """The applied rule rows of the disruption: no key, no reject and no undo before them."""
+    """The applied rule rows of the disruption: no key, no reject and no undo before them, and not
+    its carried run."""
     return select(AdjustmentRow).where(
         AdjustmentRow.disruption_id == disruption_id,
         AdjustmentRow.status == AdjustmentStatus.APPLIED.value,
         AdjustmentRow.trigger_key.is_(None),
         AdjustmentRow.follows_id.is_(None),
         AdjustmentRow.undoes_id.is_(None),
+        AdjustmentRow.trigger != TriggerKind.HAND_MOVE.value,
+    )
+
+
+def _carry_rows(disruption_id: int) -> Select[AdjustmentRow]:
+    """The applied row of the disruption's carried run, one at most (`carry_row`)."""
+    return select(AdjustmentRow).where(
+        AdjustmentRow.disruption_id == disruption_id,
+        AdjustmentRow.status == AdjustmentStatus.APPLIED.value,
+        AdjustmentRow.trigger == TriggerKind.HAND_MOVE.value,
     )
 
 
 def _end_disruption(session: Session, d: Disruption, reason: str) -> None:
-    """Undo the rule rows of the disruption, and fail its waiting proposals with `reason`."""
-    for row in session.scalars(_rule_rows(d.id or 0)):
-        row.status = AdjustmentStatus.UNDONE.value
+    """Undo the rule rows of the disruption and the row of its carried run, and fail its waiting
+    proposals with `reason`."""
+    for query in (_rule_rows(d.id or 0), _carry_rows(d.id or 0)):
+        for row in session.scalars(query):
+            row.status = AdjustmentStatus.UNDONE.value
     waiting = select(AdjustmentRow).where(
         AdjustmentRow.disruption_id == d.id,
         AdjustmentRow.status == AdjustmentStatus.WAITING.value,
@@ -2161,6 +2269,7 @@ def _set_session(session: Session, plan: PlanRow, change: AdjustedSession) -> No
         row.distance_m = after.distance_m
         row.uncapped_m = after.uncapped_m
         row.uncapped_zone = after.uncapped_zone
+        row.carried_from = after.carried_from
         row.pace_zone = after.pace_zone.value
         row.description = after.description
         _write_steps(session, row, after)
@@ -2791,17 +2900,7 @@ class SqlAdjustmentStore:
                     or before.state is not SessionState.PLANNED
                 ):
                     raise PlanChangedError
-                waiting = select(AdjustmentRow).where(
-                    AdjustmentRow.plan_id == plan_id,
-                    AdjustmentRow.status == AdjustmentStatus.WAITING.value,
-                )
-                held = {
-                    s.id
-                    for row in session.scalars(waiting)
-                    for c in map(_change, row.changes)
-                    for s in (c.before, c.after)
-                    if s is not None
-                }
+                held = held_ids(_waiting_of(session, plan_id), plan_id)
                 if before.id in held or _run_clash(session, plan_id, [change]):
                     raise PlanChangedError
                 weeks = {
@@ -3148,6 +3247,7 @@ def _write_change(
         row.distance_m = after.distance_m
         row.uncapped_m = after.uncapped_m
         row.uncapped_zone = after.uncapped_zone
+        row.carried_from = after.carried_from
         row.pace_zone = after.pace_zone.value
         row.description = after.description
         _write_steps(session, row, after)
@@ -3566,6 +3666,7 @@ def _copy_weeks(session: Session, from_id: int, to_id: int, by: int) -> None:
                 ruled_out=s.ruled_out,
                 uncapped_m=s.uncapped_m,
                 uncapped_zone=s.uncapped_zone,
+                carried_from=s.carried_from,
             )
             session.add(new)
             session.flush()
@@ -3634,6 +3735,8 @@ class _RunJson(BaseModel):
     uncapped_zone: PaceZoneName | None = None
     steps: list[_StepJson] = []
     """Stored before steps: none."""
+    carried_from: date | None = None
+    """Stored before carried runs: none."""
 
 
 class _LiftJson(BaseModel):
@@ -3673,6 +3776,7 @@ def _snap(s: PlanSession | None) -> _RunJson | _LiftJson | None:
                 )
                 for t in s.steps
             ],
+            carried_from=s.carried_from,
         )
     if s is None:
         return None
@@ -3720,6 +3824,7 @@ def _session(snap: _RunJson | _LiftJson | None) -> PlanSession | None:
             uncapped_m=snap.uncapped_m,
             uncapped_zone=snap.uncapped_zone,
             steps=tuple(RunStep(t.kind, t.distance_m, t.reps, t.recovery_m) for t in snap.steps),
+            carried_from=snap.carried_from,
         )
     if snap is None:
         return None
