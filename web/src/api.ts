@@ -2544,6 +2544,8 @@ export interface RunSession extends OriginalRun {
   activity: SessionActivity | null;
   /** The run from before a disruption made it short and easy; null with none. */
   original: OriginalRun | null;
+  /** The ISO date that a carried run comes from; null for any other run. */
+  carriedFrom: string | null;
 }
 
 /** One exercise of a lifting session. The repetitions of a timed exercise are seconds. */
@@ -2868,7 +2870,9 @@ function parseRunSession(item: unknown): RunSession {
     "state" in item &&
     isOneOf(SESSION_STATES, item.state) &&
     "activity" in item &&
-    "original" in item
+    "original" in item &&
+    "carried_from" in item &&
+    isNullableString(item.carried_from)
   ) {
     return {
       ...parseOriginalRun(item, PlansError),
@@ -2880,6 +2884,7 @@ function parseRunSession(item: unknown): RunSession {
         item.original === null
           ? null
           : parseOriginalRun(item.original, PlansError),
+      carriedFrom: item.carried_from,
     };
   }
   throw new PlansError(INVALID);
@@ -3856,6 +3861,12 @@ export interface LostRun extends OriginalRun {
   on: string;
 }
 
+/** The run of a disruption that the runner carried over: `on` is the day on which it is run. */
+export interface CarriedRun extends LostRun {
+  /** The ISO date that it comes from. */
+  carriedFrom: string;
+}
+
 /** A disruption on the page: its days (to today with no end), where today is, what its rules
  * changed, and its newest proposal for the weeks near it: poll a running one by its id. */
 export interface Disruption extends DisruptionSummary {
@@ -3868,6 +3879,10 @@ export interface Disruption extends DisruptionSummary {
   proposal: AdjustmentRef | null;
   /** The long runs and hard sessions that its rules took, by date. */
   lost: LostRun[];
+  /** Whether the runner can still carry one of them over. */
+  canCarry: boolean;
+  /** Its carried run, or null with none. */
+  carried: CarriedRun | null;
 }
 
 /** The limits of a disruption, from the backend. */
@@ -3878,6 +3893,8 @@ export interface DisruptionLimits {
   reducedRunMaxMin: number;
   proposalMinDays: number;
   nearbyWeeks: number;
+  /** A run can be carried to this many days after a disruption at most. */
+  carryDays: number;
 }
 
 export interface DisruptionList {
@@ -3916,6 +3933,31 @@ export interface DeletedDisruption {
   kept: number;
 }
 
+/** A run that a disruption took, and the easy runs that it can take the place of. With none,
+ * `reason` says why. */
+export interface CarryOption {
+  run: LostRun;
+  targets: ActivitySession[];
+  reason: string | null;
+}
+
+/** What the runner can carry over from a disruption. With no run, `reason` says why. */
+export interface CarryOptions {
+  runs: CarryOption[];
+  reason: string | null;
+}
+
+/** The easy run before and the carried run after, what to know first, and the run distance of
+ * that calendar week before and after, in meters. */
+export interface CarryPreview {
+  change: AdjustmentChange;
+  warnings: string[];
+  /** The ISO date of the week's Monday. */
+  weekStartsOn: string;
+  beforeM: number;
+  afterM: number;
+}
+
 export interface DisruptionsClient {
   list: () => Promise<DisruptionList>;
   /** With `editingId`, the preview of an edit of that disruption. */
@@ -3926,6 +3968,15 @@ export interface DisruptionsClient {
   add: (draft: DisruptionDraft) => Promise<SavedDisruption>;
   edit: (id: number, draft: DisruptionDraft) => Promise<SavedDisruption>;
   remove: (id: number) => Promise<DeletedDisruption>;
+  carryOptions: (id: number) => Promise<CarryOptions>;
+  /** What the carry of the run of the day `lostOn` to an easy run would change. It writes
+   * nothing. */
+  previewCarry: (
+    id: number,
+    lostOn: string,
+    sessionId: number,
+  ) => Promise<CarryPreview>;
+  carry: (id: number, lostOn: string, sessionId: number) => Promise<void>;
 }
 
 /** A refused or failed disruption request. The message is the backend's sentence. */
@@ -3971,6 +4022,18 @@ function parseLostRun(item: unknown): LostRun {
   throw new DisruptionError(INVALID);
 }
 
+function parseCarriedRun(item: unknown): CarriedRun | null {
+  if (item === null) return null;
+  if (
+    typeof item === "object" &&
+    "carried_from" in item &&
+    typeof item.carried_from === "string"
+  ) {
+    return { ...parseLostRun(item), carriedFrom: item.carried_from };
+  }
+  throw new DisruptionError(INVALID);
+}
+
 function parseDisruption(item: unknown): Disruption {
   if (
     typeof item === "object" &&
@@ -3989,7 +4052,10 @@ function parseDisruption(item: unknown): Disruption {
     typeof item.skipped === "number" &&
     "proposal" in item &&
     "lost" in item &&
-    Array.isArray(item.lost)
+    Array.isArray(item.lost) &&
+    "can_carry" in item &&
+    typeof item.can_carry === "boolean" &&
+    "carried" in item
   ) {
     let proposal: Disruption["proposal"];
     try {
@@ -4007,6 +4073,8 @@ function parseDisruption(item: unknown): Disruption {
       skipped: item.skipped,
       proposal,
       lost: item.lost.map(parseLostRun),
+      canCarry: item.can_carry,
+      carried: parseCarriedRun(item.carried),
     };
   }
   throw new DisruptionError(INVALID);
@@ -4027,7 +4095,9 @@ function parseDisruptionLimits(item: unknown): DisruptionLimits {
     "proposal_min_days" in item &&
     typeof item.proposal_min_days === "number" &&
     "nearby_weeks" in item &&
-    typeof item.nearby_weeks === "number"
+    typeof item.nearby_weeks === "number" &&
+    "carry_days" in item &&
+    typeof item.carry_days === "number"
   ) {
     return {
       maxDays: item.max_days,
@@ -4036,6 +4106,7 @@ function parseDisruptionLimits(item: unknown): DisruptionLimits {
       reducedRunMaxMin: item.reduced_run_max_min,
       proposalMinDays: item.proposal_min_days,
       nearbyWeeks: item.nearby_weeks,
+      carryDays: item.carry_days,
     };
   }
   throw new DisruptionError(INVALID);
@@ -4064,6 +4135,21 @@ function parseDisruptionSession(item: unknown): ActivitySession {
   return session;
 }
 
+function parseDisruptionChange(item: unknown): AdjustmentChange {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "before" in item &&
+    "after" in item
+  ) {
+    return {
+      before: parseDisruptionSession(item.before),
+      after: parseDisruptionSession(item.after),
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
 /** A preview. A bad body throws `DisruptionError`. */
 export function parseDisruptionPreview(body: unknown): DisruptionPreview {
   if (
@@ -4078,22 +4164,8 @@ export function parseDisruptionPreview(body: unknown): DisruptionPreview {
     "empty" in body &&
     typeof body.empty === "boolean"
   ) {
-    const changes = body.changes.map((change: unknown) => {
-      if (
-        typeof change === "object" &&
-        change !== null &&
-        "before" in change &&
-        "after" in change
-      ) {
-        return {
-          before: parseDisruptionSession(change.before),
-          after: parseDisruptionSession(change.after),
-        };
-      }
-      throw new DisruptionError(INVALID);
-    });
     return {
-      changes,
+      changes: body.changes.map(parseDisruptionChange),
       kept: body.kept.map(parseDisruptionSession),
       proposes: body.proposes,
       empty: body.empty,
@@ -4135,6 +4207,65 @@ function parseDeletedDisruption(body: unknown): DeletedDisruption {
     typeof body.kept === "number"
   ) {
     return { restored: body.restored, kept: body.kept };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseCarryOption(item: unknown): CarryOption {
+  if (
+    typeof item === "object" &&
+    item !== null &&
+    "run" in item &&
+    "targets" in item &&
+    Array.isArray(item.targets) &&
+    "reason" in item &&
+    isNullableString(item.reason)
+  ) {
+    return {
+      run: parseLostRun(item.run),
+      targets: item.targets.map(parseDisruptionSession),
+      reason: item.reason,
+    };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseCarryOptions(body: unknown): CarryOptions {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "runs" in body &&
+    Array.isArray(body.runs) &&
+    "reason" in body &&
+    isNullableString(body.reason)
+  ) {
+    return { runs: body.runs.map(parseCarryOption), reason: body.reason };
+  }
+  throw new DisruptionError(INVALID);
+}
+
+function parseCarryPreview(body: unknown): CarryPreview {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "change" in body &&
+    "warnings" in body &&
+    Array.isArray(body.warnings) &&
+    body.warnings.every((warning) => typeof warning === "string") &&
+    "week_starts_on" in body &&
+    typeof body.week_starts_on === "string" &&
+    "before_m" in body &&
+    typeof body.before_m === "number" &&
+    "after_m" in body &&
+    typeof body.after_m === "number"
+  ) {
+    return {
+      change: parseDisruptionChange(body.change),
+      warnings: body.warnings,
+      weekStartsOn: body.week_starts_on,
+      beforeM: body.before_m,
+      afterM: body.after_m,
+    };
   }
   throw new DisruptionError(INVALID);
 }
@@ -4183,6 +4314,25 @@ export const disruptionsClient: DisruptionsClient = {
         method: "DELETE",
       }),
     ),
+  carryOptions: async (id) =>
+    parseCarryOptions(
+      await requestJson(`${DISRUPTIONS}/${String(id)}/carry`, DisruptionError),
+    ),
+  previewCarry: async (id, lostOn, sessionId) =>
+    parseCarryPreview(
+      await requestJson(
+        `${DISRUPTIONS}/${String(id)}/carry/preview`,
+        DisruptionError,
+        sendJson("POST", { lost_on: lostOn, session_id: sessionId }),
+      ),
+    ),
+  carry: async (id, lostOn, sessionId) => {
+    await requestJson(
+      `${DISRUPTIONS}/${String(id)}/carry`,
+      DisruptionError,
+      sendJson("POST", { lost_on: lostOn, session_id: sessionId }),
+    );
+  },
 };
 
 /** The sick entry: `endsOn` is null while it is open, and `days` count to today. */

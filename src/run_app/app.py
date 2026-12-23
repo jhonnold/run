@@ -71,6 +71,7 @@ from run_app.api.validation import validation_error_without_input
 from run_app.api.web import SinglePageAppFiles
 from run_app.managers.adjustments import AdjustmentManager
 from run_app.managers.baseline import BaselineManager
+from run_app.managers.carry import CarryManager
 from run_app.managers.claude import ClaudeManager, LoginProbe
 from run_app.managers.disruptions import DisruptionManager
 from run_app.managers.fitness_trend import FitnessTrendManager
@@ -266,6 +267,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:  # noqa: PLR0915 - it 
     )
     app.state.recovery_manager = recovery_manager
     app.state.disruption_manager = DisruptionManager(
+        SqlDisruptionStore(engine),
+        SqlPlanStore(engine),
+        builds=builds,
+        zones=pace_zone_manager,
+        settings=settings_manager,
+        today=date.today,
+        now=now,
+        niggles=HardInputs(SqlDisruptionStore(engine), date.today, SqlNiggleStore(engine)),
+    )
+    app.state.carry_manager = CarryManager(
         SqlDisruptionStore(engine),
         SqlPlanStore(engine),
         builds=builds,

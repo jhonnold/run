@@ -22,8 +22,10 @@ from run_app.errors import (
     PlanChangedError,
 )
 from run_app.managers.adjustments import AdjustmentManager
+from run_app.managers.carry import CarryManager
 from run_app.managers.disruptions import CHANGED, DisruptionManager
 from run_app.models import (
+    Adjustment,
     Disruption,
     DisruptionMode,
     DisruptionState,
@@ -39,6 +41,15 @@ class LostRunBody(OriginalRunBody):
     """A long run or hard session that a disruption took, as it was."""
 
     on: date
+
+
+class CarriedRunBody(OriginalRunBody):
+    """The run that the runner carried over: the day on which it is run, the day that it comes
+    from, and its row in the adjustment log, which can undo it."""
+
+    on: date
+    carried_from: date
+    adjustment_id: int
 
 
 class DisruptionBody(BaseModel):
@@ -60,6 +71,10 @@ class DisruptionBody(BaseModel):
     proposal: AdjustmentRefBody | None
     lost: list[LostRunBody]
     """The long runs and hard sessions that its rules took, by date."""
+    can_carry: bool
+    """Whether the runner can still carry one of them over."""
+    carried: CarriedRunBody | None
+    """Its carried run, null with none."""
 
 
 class DisruptionLimitsBody(BaseModel):
@@ -69,6 +84,7 @@ class DisruptionLimitsBody(BaseModel):
     reduced_run_max_min: int
     proposal_min_days: int
     nearby_weeks: int
+    carry_days: int
 
 
 class DisruptionsResponse(BaseModel):
@@ -118,6 +134,47 @@ class DeletedBody(BaseModel):
     kept: int
 
 
+class CarryOptionBody(BaseModel):
+    """A run that the disruption took, and the easy runs that it can take the place of. With
+    none, `reason` says why."""
+
+    run: LostRunBody
+    targets: list[ActivitySessionBody]
+    reason: str | None
+
+
+class CarryOptionsBody(BaseModel):
+    """What the runner can carry over. With no run, `reason` says why."""
+
+    runs: list[CarryOptionBody]
+    reason: str | None
+
+
+class CarryBody(BaseModel):
+    """The run to carry, by the day that the disruption took it from, and the easy run that it
+    takes the place of."""
+
+    lost_on: date
+    session_id: int
+
+
+class CarryPreviewBody(BaseModel):
+    """The easy run before and the carried run after, what to know first, and the run distance of
+    that calendar week before and after."""
+
+    change: AdjustmentChangeBody
+    warnings: list[str]
+    week_starts_on: date
+    before_m: float
+    after_m: float
+
+
+class SavedCarryBody(BaseModel):
+    """The row of the carry in the adjustment log."""
+
+    adjustment_id: int
+
+
 LIMITS = DisruptionLimitsBody(
     max_days=guardrail_limits.DISRUPTION_MAX_DAYS,
     max_ahead_days=guardrail_limits.DISRUPTION_MAX_AHEAD_DAYS,
@@ -125,6 +182,7 @@ LIMITS = DisruptionLimitsBody(
     reduced_run_max_min=guardrail_limits.REDUCED_RUN_MAX_MIN,
     proposal_min_days=guardrail_limits.DISRUPTION_PROPOSAL_MIN_DAYS,
     nearby_weeks=guardrail_limits.DISRUPTION_NEARBY_WEEKS,
+    carry_days=guardrail_limits.DISRUPTION_CARRY_DAYS,
 )
 NOT_FOUND = "No such disruption."
 ERRORS = (
@@ -144,6 +202,15 @@ def disruption_manager(request: Request) -> DisruptionManager:
     return manager
 
 
+def carry_manager(request: Request) -> CarryManager:
+    manager = request.app.state.carry_manager
+    if not isinstance(manager, CarryManager):
+        msg = "CarryManager is not configured"
+        raise TypeError(msg)
+    return manager
+
+
+CarryManagerDep = Annotated[CarryManager, Depends(carry_manager)]
 DisruptionManagerDep = Annotated[DisruptionManager, Depends(disruption_manager)]
 AdjustmentManagerDep = Annotated[AdjustmentManager, Depends(adjustment_manager)]
 
@@ -185,11 +252,36 @@ def _body(summary: DisruptionSummary) -> DisruptionBody:
         if proposal is None
         else AdjustmentRefBody(id=proposal.id, status=proposal.status, kind=proposal.kind),
         lost=[_lost(s) for s in summary.lost],
+        can_carry=summary.can_carry,
+        carried=None if summary.carried is None else _carried(summary.carried),
+    )
+
+
+def _carried(row: Adjustment) -> CarriedRunBody | None:
+    run = row.changes[0].after
+    if not isinstance(run, RunSession) or run.carried_from is None:
+        return None
+    return CarriedRunBody(
+        on=run.on,
+        carried_from=run.carried_from,
+        adjustment_id=row.id,
+        run_type=run.run_type,
+        distance_m=run.distance_m,
+        pace_zone=run.pace_zone,
+        description=run.description,
+        steps=original_body(run).steps,
     )
 
 
 def _lost(run: RunSession) -> LostRunBody:
-    return LostRunBody(on=run.on, **original_body(run).model_dump())
+    return LostRunBody(
+        on=run.on,
+        run_type=run.run_type,
+        distance_m=run.distance_m,
+        pace_zone=run.pace_zone,
+        description=run.description,
+        steps=original_body(run).steps,
+    )
 
 
 def _saved(
@@ -271,3 +363,49 @@ def delete_disruption(manager: DisruptionManagerDep, disruption_id: int) -> Dele
     except ERRORS as error:
         raise _refused(error) from error
     return DeletedBody(restored=deleted.restored, kept=deleted.kept)
+
+
+@router.get("/disruptions/{disruption_id}/carry")
+def get_carry_options(manager: CarryManagerDep, disruption_id: int) -> CarryOptionsBody:
+    """The runs that the disruption took, each with the days that can take it now."""
+    try:
+        options = manager.options(disruption_id)
+    except ERRORS as error:
+        raise _refused(error) from error
+    return CarryOptionsBody(
+        runs=[
+            CarryOptionBody(
+                run=_lost(o.run), targets=[session_body(t) for t in o.targets], reason=o.reason
+            )
+            for o in options.runs
+        ],
+        reason=options.reason,
+    )
+
+
+@router.post("/disruptions/{disruption_id}/carry/preview")
+def preview_carry(
+    manager: CarryManagerDep, disruption_id: int, body: CarryBody
+) -> CarryPreviewBody:
+    """What the carry would change, with its warnings. It writes nothing."""
+    try:
+        preview = manager.preview(disruption_id, body.lost_on, body.session_id)
+    except ERRORS as error:
+        raise _refused(error) from error
+    return CarryPreviewBody(
+        change=change_body(preview.change),
+        warnings=list(preview.warnings),
+        week_starts_on=preview.week_starts_on,
+        before_m=preview.before_m,
+        after_m=preview.after_m,
+    )
+
+
+@router.post("/disruptions/{disruption_id}/carry", status_code=status.HTTP_201_CREATED)
+def carry_run(manager: CarryManagerDep, disruption_id: int, body: CarryBody) -> SavedCarryBody:
+    """Carry a run over: it applies at once with no approval and no Claude call."""
+    try:
+        adjustment_id = manager.carry(disruption_id, body.lost_on, body.session_id)
+    except ERRORS as error:
+        raise _refused(error) from error
+    return SavedCarryBody(adjustment_id=adjustment_id)

@@ -281,6 +281,7 @@ def test_the_tune_up_races_rebuild_the_active_event_plan(
             "activity": None,
             "steps": [],
             "original": None,
+            "carried_from": None,
         }
     ]
 

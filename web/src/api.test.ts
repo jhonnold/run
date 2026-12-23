@@ -2153,6 +2153,7 @@ describe("the plans client", () => {
       },
     ],
     original: null,
+    carried_from: null,
   };
   const lift = {
     id: 8,
@@ -2260,6 +2261,7 @@ describe("the plans client", () => {
             state: "planned",
             activity: null,
             original: null,
+            carriedFrom: null,
             steps: [
               {
                 kind: "warmup",
@@ -3648,6 +3650,8 @@ describe("disruptionsClient", () => {
         steps: [],
       },
     ],
+    can_carry: true,
+    carried: null,
   };
   const limits = {
     max_days: 28,
@@ -3656,6 +3660,7 @@ describe("disruptionsClient", () => {
     reduced_run_max_min: 30,
     proposal_min_days: 4,
     nearby_weeks: 1,
+    carry_days: 3,
   };
   const draft = {
     startsOn: "2026-12-07",
@@ -3717,6 +3722,8 @@ describe("disruptionsClient", () => {
           steps: [],
         },
       ],
+      canCarry: true,
+      carried: null,
     });
     expect([list.disruptions[0]?.endsOn, list.disruptions[0]?.mode]).toEqual([
       null,
@@ -3729,6 +3736,7 @@ describe("disruptionsClient", () => {
       reducedRunMaxMin: 30,
       proposalMinDays: 4,
       nearbyWeeks: 1,
+      carryDays: 3,
     });
   });
 
@@ -3761,6 +3769,86 @@ describe("disruptionsClient", () => {
     serve(body);
 
     await expect(disruptionsClient.list()).rejects.toThrow(DisruptionError);
+  });
+
+  const long = travel.lost[0];
+  const easy = { ...session, id: 9, on: "2026-12-14", run_type: "easy" };
+
+  it("reads the carried run of a disruption", async () => {
+    const carried = {
+      ...long,
+      on: "2026-12-14",
+      carried_from: "2026-12-13",
+      adjustment_id: 12,
+    };
+    serve({
+      disruptions: [{ ...travel, can_carry: false, carried }],
+      limits,
+    });
+
+    const [listed] = (await disruptionsClient.list()).disruptions;
+
+    expect(listed?.canCarry).toBe(false);
+    expect(listed?.carried).toMatchObject({
+      on: "2026-12-14",
+      carriedFrom: "2026-12-13",
+      runType: "long",
+    });
+    serve({ disruptions: [{ ...travel, carried: long }], limits });
+    await expect(disruptionsClient.list()).rejects.toThrow(DisruptionError);
+  });
+
+  it("reads the carry options, previews a carry and saves it", async () => {
+    serve({
+      runs: [{ run: long, targets: [easy], reason: null }],
+      reason: null,
+    });
+    const options = await disruptionsClient.carryOptions(1);
+    expect(fetch).toHaveBeenCalledWith("/api/disruptions/1/carry", undefined);
+    expect(options.runs[0]?.run.runType).toBe("long");
+    expect(options.runs[0]?.targets[0]?.id).toBe(9);
+    serve({ runs: [{ run: long, targets: null, reason: null }], reason: null });
+    await expect(disruptionsClient.carryOptions(1)).rejects.toThrow(
+      DisruptionError,
+    );
+
+    const body = { lost_on: "2026-12-13", session_id: 9 };
+    const preview = {
+      change: { before: easy, after: { ...easy, run_type: "long" } },
+      warnings: ["Two long runs."],
+      week_starts_on: "2026-12-14",
+      before_m: 40_000,
+      after_m: 51_000,
+    };
+    serve(preview);
+    expect(
+      await disruptionsClient.previewCarry(1, "2026-12-13", 9),
+    ).toMatchObject({
+      change: { after: { id: 9, runType: "long" } },
+      warnings: ["Two long runs."],
+      weekStartsOn: "2026-12-14",
+      beforeM: 40_000,
+      afterM: 51_000,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/disruptions/1/carry/preview",
+      sentWith("POST", body),
+    );
+    serve({ ...preview, warnings: [1] });
+    await expect(
+      disruptionsClient.previewCarry(1, "2026-12-13", 9),
+    ).rejects.toThrow(DisruptionError);
+
+    serve({ adjustment_id: 12 }, 201);
+    await disruptionsClient.carry(1, "2026-12-13", 9);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/disruptions/1/carry",
+      sentWith("POST", body),
+    );
+    serve({ detail: "Another disruption rules this day." }, 409);
+    await expect(disruptionsClient.carry(1, "2026-12-13", 9)).rejects.toThrow(
+      "Another disruption rules this day.",
+    );
   });
 
   it("previews a draft, or the edit of a disruption", async () => {
