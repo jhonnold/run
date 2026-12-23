@@ -14,6 +14,7 @@ from run_app.models import (
     ActivityFile,
     ActivityRoute,
     ActivityType,
+    EffortDistance,
     FileState,
     HeartRateZones,
     HrZoneTime,
@@ -32,6 +33,7 @@ from run_app.models import (
     RepVerdict,
     Result,
     ReviewLap,
+    RunEffort,
     RunReview,
     RunSession,
     RunType,
@@ -56,6 +58,7 @@ from tests.fakes import (
     FakePlanStore,
     FakeRecordingReader,
     FakeResultStore,
+    FakeRunEfforts,
     a_run,
 )
 from tests.plans import HALF, MILE_M, ZONES, lift, run
@@ -90,6 +93,7 @@ def manager_with(  # noqa: PLR0913
     sessions: FakePlanStore | None = None,
     results: tuple[Result, ...] = (),
     matchings: FakeLapMatchingStore | None = None,
+    efforts: FakeRunEfforts | None = None,
 ) -> ReviewManager:
     return ReviewManager(
         FakeActivityLookup(RUN, LIFT),
@@ -104,8 +108,19 @@ def manager_with(  # noqa: PLR0913
             FakeResultStore(*results), FakeActivityLookup(), lambda: RUN_DAY, FakeClock().now
         ),
         matchings=matchings if matchings is not None else FakeLapMatchingStore(),
+        efforts=efforts if efforts is not None else FakeRunEfforts(),
         now=FakeClock().now,
     )
+
+
+def test_a_review_has_the_best_efforts_of_a_run_with_the_ranks_of_the_top_10() -> None:
+    mile = RunEffort(EffortDistance.MILE, 400.0, rank=10)
+    five_k = RunEffort(EffortDistance.FIVE_K, 1300.0, rank=11)
+    efforts = FakeRunEfforts({1: [mile, five_k], 2: [mile]})
+    manager = manager_with(FakeActivityFileSource(), efforts=efforts)
+
+    assert manager.review(1).efforts == (mile, replace(five_k, rank=None))
+    assert manager.review(2).efforts == ()
 
 
 def test_two_opens_download_the_file_once() -> None:

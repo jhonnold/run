@@ -491,6 +491,18 @@ class BestEffort:
 
 
 @dataclass(frozen=True)
+class RunEffort:
+    """A best effort as the page of its run shows it."""
+
+    distance: EffortDistance
+    elapsed_s: float
+    excluded: bool = False
+    """The runner left it out of the records."""
+    rank: int | None = None
+    """Its place in the record list of the distance. None when it is not in the list."""
+
+
+@dataclass(frozen=True)
 class EffortRecord:
     """The best effort of one run over one distance, with its run."""
 
@@ -746,6 +758,8 @@ class RunReview:
     lap_steps: LapSteps | None = None
     """None unless the run links to a hard session with steps and its laps are not from a
     workout on the watch."""
+    efforts: tuple[RunEffort, ...] = ()
+    """The best efforts of the run, shortest distance first. Empty until the run is scanned."""
 
 
 class TriggerKind(StrEnum):

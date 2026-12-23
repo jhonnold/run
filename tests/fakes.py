@@ -94,6 +94,7 @@ from run_app.models import (
     RestTimers,
     Result,
     ReviewLap,
+    RunEffort,
     RunSession,
     RunType,
     SavedDisruption,
@@ -314,6 +315,17 @@ class FakeLapMatchingStore:
 
     def delete(self, garmin_id: int) -> None:
         self.matchings.pop(garmin_id, None)
+
+
+class FakeRunEfforts:
+    def __init__(self, efforts: dict[int, list[RunEffort]] | None = None) -> None:
+        self.efforts = efforts or {}
+
+    def of_run(self, garmin_id: int, ranks: int) -> list[RunEffort]:
+        return [
+            e if e.rank is None or e.rank <= ranks else replace(e, rank=None)
+            for e in self.efforts.get(garmin_id, [])
+        ]
 
 
 class FakeActivityRouteStore:
