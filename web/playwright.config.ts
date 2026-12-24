@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
 
+import { serverEnv } from "./e2e/server-env.ts";
+
 /**
  * The server of a project: its port, a temp database seeded by `seed.py` and then by
  * `extraSeed` if given, and its proposer. `env` comes last and wins.
@@ -24,23 +26,11 @@ function server(
     url: `http://127.0.0.1:${String(port)}/api/health`,
     reuseExistingServer: false,
     env: {
-      RUN_WEB_DIR: resolve(import.meta.dirname, "dist"),
-      RUN_DATABASE_URL: `sqlite:///${join(dataDir, "run.db")}`,
-      RUN_CLAUDE_DIR: join(dataDir, "claude"),
-      RUN_GARMIN_SYNC_MINUTES: "0",
-      RUN_PROPOSER: proposer,
+      ...serverEnv(dataDir, proposer),
       // An extra seed imports the test helpers from the repository root.
       ...(extraSeed === undefined
         ? {}
         : { PYTHONPATH: resolve(import.meta.dirname, "..") }),
-      RUN_HEVY: "fake",
-      // The Hevy workout read is off unless a server turns it on.
-      RUN_HEVY_READ: "off",
-      RUN_RECOVERY_JOB: "0",
-      // The steps job is off, so it never changes a seeded session while a spec runs.
-      RUN_STEPS_JOB: "0",
-      // The weekly review job is off unless a server turns it on.
-      RUN_WEEKLY_REVIEW_JOB: "0",
       ...env,
     },
   };
