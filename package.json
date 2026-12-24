@@ -15,7 +15,8 @@
     "format": "uv run ruff format . && uv run ruff check --fix . && npm -w web run format",
     "check": "npm run lint && npm run test",
     "build": "npm -w web run build",
-    "e2e": "npm -w web run e2e"
+    "e2e": "npm -w web run e2e",
+    "preview": "node web/e2e/preview.ts"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

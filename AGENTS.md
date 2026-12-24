@@ -8,6 +8,14 @@ Use uv for Python and npm for the web app. The Node version is in `.node-version
 
 `npm run check` is the single gate: lint, format checks, strict type checks and all tests for both sides. CI runs the same command, so it should pass before you commit. `npm run format` applies the formatters, and `npm run dev` starts the backend and the app together.
 
+In a shell that is not interactive, `node` can be the system's old version, and the checks then fail to start. Put nodenv first: `export PATH="$HOME/.nodenv/shims:$PATH"`.
+
+To look at a UI change, run `npm run preview -- [path...]`. It builds the app, starts it on a free port with a temporary seeded database, and saves screenshots of each path at 1440 and 390 px. Nothing real is called: the proposer and Hevy are fakes, and the background jobs are off.
+
+- `--seed seed_hand.py` adds a seed from `web/e2e` (a plan, a sick entry, health signals). `--out DIR` says where the screenshots go.
+- `--serve` keeps the app running until Ctrl-C.
+- `web/e2e/preview.ts` lists the other options.
+
 ## Words
 
 Use the terms of `GLOSSARY.md` in code, documents and the interface.

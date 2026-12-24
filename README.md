@@ -19,6 +19,7 @@ npm run dev     # backend on :8000 and the app on :5173
 npm run check   # lint, type checks and all tests (CI runs the same)
 npm run format  # apply the formatters and the safe lint fixes
 npm run e2e     # build the app and run the browser tests against the backend
+npm run preview # screenshots of a seeded app with fakes; options in web/e2e/preview.ts
 ```
 
 `npm run e2e` is not part of `npm run check` or CI. It needs a Chromium for Playwright: run `npx -w web playwright install chromium` once.
