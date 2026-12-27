@@ -904,22 +904,19 @@ def _expired(row: Adjustment) -> str:
     return SUGGESTION_EXPIRED if row.trigger is TriggerKind.HEALTH else EXPIRED
 
 
-def _breaks(failure: GuardrailFailure) -> str:
-    rule = failure.guardrail.replace("_", " ")
-    week = "" if failure.week is None else f" in week {failure.week}"
-    return f"The plan changed since the proposal, and it now breaks {rule}{week}. Nothing changed."
-
-
-def _undo_breaks(failure: GuardrailFailure) -> str:
-    rule = failure.guardrail.replace("_", " ")
-    week = "" if failure.week is None else f" in week {failure.week}"
-    return f"The undo would break {rule}{week}. Nothing changed."
-
-
 def _broken(failure: GuardrailFailure) -> str:
     """For example: heavy legs in week 4."""
     rule = failure.guardrail.replace("_", " ")
     return rule if failure.week is None else f"{rule} in week {failure.week}"
+
+
+def _breaks(failure: GuardrailFailure) -> str:
+    broken = _broken(failure)
+    return f"The plan changed since the proposal, and it now breaks {broken}. Nothing changed."
+
+
+def _undo_breaks(failure: GuardrailFailure) -> str:
+    return f"The undo would break {_broken(failure)}. Nothing changed."
 
 
 def _move_breaks(failures: Sequence[GuardrailFailure]) -> str:

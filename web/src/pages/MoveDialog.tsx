@@ -74,21 +74,69 @@ export type OnMove = (
   sessionId: number,
   fromOn: string,
   on: string,
-  force?: boolean,
+  force: boolean,
 ) => Promise<void>;
 
-/** A move that did not apply: its new day, why, and whether the runner may force it. */
+/** A move that did not apply: the session and its new day, why, and whether the runner may force
+ * it. */
 export interface RefusedMove {
+  move: MoveSession;
   on: string;
   message: string;
   canForce: boolean;
 }
 
-export function refusedMove(on: string, failure: unknown): RefusedMove {
+export interface HandMove {
+  /** What moved, after a move that applied. */
+  moved: string | null;
+  refused: RefusedMove | null;
+  /** While a move is sent, no other starts. */
+  pending: boolean;
+  send: (move: MoveSession, on: string, force: boolean) => void;
+  clearRefused: () => void;
+}
+
+/** The runner's move of a session: it sends one, and keeps what moved or why it did not apply. */
+export function useHandMove(onMove: OnMove | undefined): HandMove {
+  const [moved, setMoved] = useState<string | null>(null);
+  const [refused, setRefused] = useState<RefusedMove | null>(null);
+  const [pending, setPending] = useState(false);
+
+  function send(move: MoveSession, on: string, force: boolean): void {
+    if (onMove === undefined) return;
+    setMoved(null);
+    // A forced move keeps the refusal on view until it applies.
+    if (!force) setRefused(null);
+    setPending(true);
+    onMove(move.id, move.on, on, force)
+      .then(
+        () => {
+          setRefused(null);
+          setMoved(`Moved ${move.name} to ${formatShortDate(on)}.`);
+        },
+        (failure: unknown) => {
+          setRefused({
+            move,
+            on,
+            message:
+              failure instanceof Error ? failure.message : "Unknown error.",
+            canForce: failure instanceof MoveBreaksError,
+          });
+        },
+      )
+      .finally(() => {
+        setPending(false);
+      });
+  }
+
   return {
-    on,
-    message: failure instanceof Error ? failure.message : "Unknown error.",
-    canForce: failure instanceof MoveBreaksError,
+    moved,
+    refused,
+    pending,
+    send,
+    clearRefused: () => {
+      setRefused(null);
+    },
   };
 }
 
@@ -124,10 +172,10 @@ export function MoveRefused({
 interface MoveSectionProps {
   plan: Plan;
   session: MoveSession;
-  /** While the runner forces a move, no other starts. */
+  /** While a move is sent, no other starts. */
   busy: boolean;
-  /** Move the session to the day; the caller shows a refusal. */
-  move: (on: string) => Promise<void>;
+  /** Move the session to the day; the caller shows the result. */
+  move: (on: string) => void;
 }
 
 /**
@@ -141,24 +189,9 @@ export function MoveSection({
   move,
 }: MoveSectionProps): ReactElement {
   const [picked, setDay] = useState<string | null>(null);
-  const [sending, setSaving] = useState(false);
-  const saving = sending || busy;
-  // A forced move takes the session to the picked day: then no day is picked.
+  // A move takes the session to the picked day: then no day is picked.
   const day = picked !== null && session.days.includes(picked) ? picked : null;
   const days = weekDays(isoDate(weekStart(fromIsoDate(session.on))));
-
-  function save(on: string): void {
-    setSaving(true);
-    move(on).then(
-      () => {
-        setSaving(false);
-        setDay(null);
-      },
-      () => {
-        setSaving(false);
-      },
-    );
-  }
 
   return (
     <details className="dialog__hand move">
@@ -172,7 +205,7 @@ export function MoveSection({
             aria-label={formatShortDate(item)}
             aria-pressed={item === (day ?? session.on)}
             aria-current={item === session.on ? "true" : undefined}
-            disabled={saving || !session.days.includes(item)}
+            disabled={busy || !session.days.includes(item)}
             onClick={() => {
               setDay(item);
             }}
@@ -190,9 +223,9 @@ export function MoveSection({
       <button
         type="button"
         className="button button--primary"
-        disabled={day === null || saving}
+        disabled={day === null || busy}
         onClick={() => {
-          if (day !== null) save(day);
+          if (day !== null) move(day);
         }}
       >
         {day === null ? "Move" : `Move to ${formatShortDate(day)}`}

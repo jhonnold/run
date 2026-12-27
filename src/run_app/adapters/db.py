@@ -2437,6 +2437,20 @@ class SqlSickStore(SqlDisruptionStore):
         except (SQLAlchemyError, ValidationError) as error:
             raise DatabaseUnavailableError from error
 
+    def hand_moves(self, plan_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of the plan's moves by hand, oldest first."""
+        query = select(AdjustmentRow).where(
+            AdjustmentRow.plan_id == plan_id,
+            AdjustmentRow.trigger == TriggerKind.HAND_MOVE.value,
+            AdjustmentRow.status == AdjustmentStatus.APPLIED.value,
+        )
+        try:
+            with Session(self._engine) as session:
+                rows = session.scalars(query.order_by(AdjustmentRow.id))
+                return tuple(_adjustment(row) for row in rows)
+        except (SQLAlchemyError, ValidationError) as error:
+            raise DatabaseUnavailableError from error
+
     def skip_sick(  # noqa: PLR0913 - the entry, its plan and writes, the log row and the time
         self,
         disruption_id: int,

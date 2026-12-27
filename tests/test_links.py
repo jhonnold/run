@@ -28,6 +28,7 @@ from run_app.managers.settings import SettingsManager
 from run_app.models import (
     Activity,
     ActivityMove,
+    AdjustedSession,
     BodyPart,
     Disruption,
     DisruptionMode,
@@ -61,6 +62,7 @@ from run_app.workout_links import WorkoutChoices
 from run_app.workouts import compare
 from tests.fakes import (
     FakeActivityLookup,
+    FakeAdjustmentStore,
     FakeDisruptions,
     FakeHevyWorkouts,
     FakeNiggles,
@@ -69,6 +71,7 @@ from tests.fakes import (
     FakeReplacedMeanwhilePlanStore,
     FakeResultStore,
     FakeSettingsStore,
+    FakeSickStore,
     a_run,
     a_strength,
     a_workout,
@@ -720,6 +723,41 @@ def test_a_lift_of_a_sick_day_done_in_hevy_completes_and_is_skipped_again_withou
     manager.link()
     manager.change_workout("w0", None)  # the link removed by hand
     assert _hevy_lifts(plans)[0] == (None, SessionState.SKIPPED, False)
+
+
+@pytest.mark.parametrize("mode", [DisruptionMode.OFF, DisruptionMode.REDUCED])
+def test_a_lift_forced_into_a_disruption_stays_planned_until_it_loses_a_link(
+    mode: DisruptionMode,
+) -> None:
+    plans = _store()
+    plan = plans.plans[0]
+    lift = plan.lifts[0]
+    trip = FakeDisruptions(Disruption(lift.on, lift.on, mode, 1, "Trip"))
+    log = FakeAdjustmentStore(plans)
+    moves = FakeSickStore(plans, log)
+    hevy = FakeHevyWorkouts()
+
+    def link() -> SessionState:
+        LinkManager(
+            plans,
+            FakeActivityLookup(),
+            today=lambda: lift.on,
+            now=lambda: MARK.at,
+            disruptions=trip,
+            moves=moves,
+            workouts=hevy,
+        ).link()
+        return plans.plans[0].lifts[0].state
+
+    # The runner forces the lift from the day before.
+    before = replace(lift, on=lift.on - timedelta(days=1))
+    plans.plans[0] = replace(plan, lifts=(before, *plan.lifts[1:]))
+    log.move(1, AdjustedSession(before, lift), "Forced", MARK.at)
+    assert link() is PLANNED
+    # A range that is saved after the move may hold a done lift: without its link it is skipped.
+    done = replace(lift, state=DONE, hevy_workout_id="gone")
+    plans.plans[0] = replace(plans.plans[0], lifts=(done, *plan.lifts[1:]))
+    assert link() is SessionState.SKIPPED
 
 
 def test_a_hand_link_to_a_lift_of_a_sick_day_is_allowed_for_hevy_as_for_garmin() -> None:

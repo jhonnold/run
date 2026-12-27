@@ -11,8 +11,6 @@ from run_app.errors import DisruptionOverlapError, InvalidDisruptionError
 from run_app.guardrail_limits import SICK_BACKDATE_DAYS, SICK_RAMP_DAYS, SICK_RAMP_SHARE
 from run_app.models import (
     AdjustedSession,
-    Adjustment,
-    AdjustmentStatus,
     Disruption,
     DisruptionMode,
     DistanceUnit,
@@ -23,7 +21,6 @@ from run_app.models import (
     RunType,
     SessionState,
     SkeletonWeek,
-    TriggerKind,
 )
 from run_app.plan import ZONE_OF, week_of
 from run_app.units import meters_per
@@ -74,31 +71,23 @@ def skippable(session: PlanSession) -> bool:
     return undone and session.activity is None and not marked
 
 
-def sick_changes(plan: Plan, entry: Disruption, today: date) -> tuple[AdjustedSession, ...]:
+def sick_changes(
+    plan: Plan,
+    entry: Disruption,
+    today: date,
+    forced: frozenset[tuple[int | None, date]] = frozenset(),
+) -> tuple[AdjustedSession, ...]:
     """Each run and lifting session from the start of the sick entry to today, or to its end,
     that is skippable, skipped with its content as it is, by date. A later session stays
     planned until its day comes. A missed one since the start is skipped too: a sick day counts
-    neither as planned nor as missed."""
+    neither as planned nor as missed. The sessions of `forced` (`forced_sessions`) stay."""
     last = today if entry.ends_on is None else min(today, entry.ends_on)
     pairs = [
         AdjustedSession(s, replace(s, state=SessionState.SKIPPED))
         for s in (*plan.sessions, *plan.lifts)
-        if entry.starts_on <= s.on <= last and skippable(s)
+        if entry.starts_on <= s.on <= last and skippable(s) and (s.id, s.on) not in forced
     ]
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max))
-
-
-def forced_sessions(log: Sequence[Adjustment]) -> frozenset[tuple[int | None, date]]:
-    """The id and the day of each session that the runner moved by hand onto the day of the move
-    itself. While a sick entry is open, that day is sick, so only a forced move does it. A move
-    onto a later day is no choice to train while sick: that day was not sick yet."""
-    return frozenset(
-        (c.after.id, c.after.on)
-        for row in log
-        if row.trigger is TriggerKind.HAND_MOVE and row.status is AdjustmentStatus.APPLIED
-        for c in row.changes
-        if c.after is not None and c.after.on == row.at.astimezone().date()
-    )
 
 
 @dataclass(frozen=True)

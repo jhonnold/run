@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from run_app.adjustments import added_failures
-from run_app.disruptions import as_of, rule_reason
+from run_app.disruptions import as_of, forced_sessions, rule_reason
 from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
 from run_app.managers.plans import (
     NO_DISRUPTIONS,
@@ -31,7 +31,6 @@ from run_app.niggles import niggled
 from run_app.sick import (
     Ramp,
     check_sick,
-    forced_sessions,
     open_entry,
     ramp_changes,
     ramp_level,
@@ -100,8 +99,8 @@ class SickStore(Protocol):
         """The applied log rows of its rule changes: its skips and its ramp."""
         ...
 
-    def later(self, adjustment_id: int) -> tuple[Adjustment, ...]:
-        """The log rows after the row, newest first."""
+    def hand_moves(self, plan_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of the plan's moves by hand, oldest first."""
         ...
 
 
@@ -197,12 +196,8 @@ class SickManager:
         entry, plan = open_entry(disruptions), self._plans.active()
         if entry is None or entry.id is None or plan is None:
             return
-        changes = sick_changes(plan, entry, today)
-        if changes:
-            forced = forced_sessions(self._store.later(0))
-            changes = tuple(
-                c for c in changes if c.before and (c.before.id, c.before.on) not in forced
-            )
+        forced = forced_sessions(self._store.hand_moves(plan.id), disruptions)
+        changes = sick_changes(plan, entry, today, forced)
         if not changes:
             return
         try:

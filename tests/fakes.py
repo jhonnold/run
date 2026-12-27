@@ -1794,6 +1794,14 @@ class FakeSickStore(FakeDisruptionStore):
             saved, self._log(saved, plan_id, writes, ends=ends, reason=reason, at=at), None
         )
 
+    def hand_moves(self, plan_id: int) -> tuple[Adjustment, ...]:
+        return tuple(
+            row
+            for row in sorted(self._adjustments.rows.values(), key=lambda a: a.id)
+            if row.plan_id == plan_id and row.trigger is TriggerKind.HAND_MOVE
+            if row.status is AdjustmentStatus.APPLIED
+        )
+
     def skip_sick(  # noqa: PLR0913 - as the database store
         self,
         disruption_id: int,

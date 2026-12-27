@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Protocol
 
-from run_app.disruptions import inside, skips
+from run_app.disruptions import forced_sessions, inside, skips
 from run_app.errors import (
     ActivityNotFoundError,
     HevyWorkoutNotFoundError,
@@ -25,6 +25,7 @@ from run_app.models import (
     Activity,
     ActivityType,
     AdjustedSession,
+    Adjustment,
     Disruption,
     ExerciseKey,
     LiftingSession,
@@ -145,6 +146,12 @@ class DisruptionList(Protocol):
     def disruptions(self) -> tuple[Disruption, ...]: ...
 
 
+class HandMoveList(Protocol):
+    def hand_moves(self, plan_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of the plan's moves by hand, oldest first."""
+        ...
+
+
 class NiggleList(Protocol):
     def niggles(self) -> tuple[Niggle, ...]: ...
 
@@ -190,6 +197,7 @@ class LinkManager:
         today: Callable[[], date],
         now: Callable[[], datetime],
         disruptions: DisruptionList | None = None,
+        moves: HandMoveList | None = None,
         workouts: HevyWorkouts | None = None,
         tz: tzinfo | None = None,
         niggles: NiggleList | None = None,
@@ -198,7 +206,8 @@ class LinkManager:
     ) -> None:
         """`tz` gives the local date of a Hevy workout; None is the server's time zone. A
         session that loses its link inside an open niggle of `niggles` comes back within its
-        limits, which need the pace `zones` and the distance unit of `settings`."""
+        limits, which need the pace `zones` and the distance unit of `settings`. A session that
+        a move of `moves` forced into a disruption is not skipped."""
         self._niggles = niggles
         self._zones = zones
         self._settings = settings
@@ -207,6 +216,7 @@ class LinkManager:
         self._plans = plans
         self._activities = activities
         self._disruptions = disruptions
+        self._moves = moves
         self._today = today
         self._now = now
         self._lock = threading.Lock()
@@ -448,9 +458,10 @@ class LinkManager:
     ) -> tuple[tuple[RunSession, ...], tuple[LiftingSession, ...], tuple[AdjustedSession, ...]]:
         """The link function over the activities of the plan. It takes no lock. Week 1 of a
         recovery block is optional. A session that a disruption skips stays skipped when it
-        loses its link, and one that is planned again comes back within the limits of the open
-        niggles, which the third item gives as rule changes. `read` are the Hevy workouts when
-        the caller has read them; `unplanned` replaces the stored unplanned Hevy workouts."""
+        loses its link, but one that the runner forced there stays planned. One that is planned
+        again comes back within the limits of the open niggles, which the third item gives as
+        rule changes. `read` are the Hevy workouts when the caller has read them; `unplanned`
+        replaces the stored unplanned Hevy workouts."""
         activities = self._activities.list(since=plan.starts_on)
         workouts: list[HevyWorkout] = []
         if self._workouts is not None:  # The Hevy link first: link_sessions keeps it.
@@ -471,8 +482,12 @@ class LinkManager:
             workouts=workouts,
         )
         ds = () if self._disruptions is None else self._disruptions.disruptions()
-        runs = [_excused(s, ds) for s in runs]
-        lifts = [_excused(s, ds) for s in lifts]
+        moves = () if self._moves is None or not ds else self._moves.hand_moves(plan.id)
+        forced = forced_sessions(moves, ds)
+        # One that loses its link is skipped all the same: a range saved after its move may hold it.
+        forced -= {(s.id, s.on) for s in (*plan.sessions, *plan.lifts) if _linked(s)}
+        runs = [s if (s.id, s.on) in forced else _excused(s, ds) for s in runs]
+        lifts = [s if (s.id, s.on) in forced else _excused(s, ds) for s in lifts]
         ruled_runs, ruled_lifts = self._ruled(plan.sessions, runs), self._ruled(plan.lifts, lifts)
         pairs = zip((*runs, *lifts), (*ruled_runs, *ruled_lifts), strict=True)
         return ruled_runs, ruled_lifts, tuple(AdjustedSession(b, a) for b, a in pairs if b != a)

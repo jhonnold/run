@@ -19,8 +19,8 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
-import { MoveRefused, moveSession, refusedMove } from "./MoveDialog";
-import type { MoveSession, OnMove, RefusedMove } from "./MoveDialog";
+import { MoveRefused, moveSession, useHandMove } from "./MoveDialog";
+import type { MoveSession, OnMove } from "./MoveDialog";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 
@@ -189,14 +189,9 @@ export function DetailWindow({
   limit,
   sickFrom = null,
 }: DetailWindowProps): ReactElement {
-  const [moved, setMoved] = useState<string | null>(null);
-  // The session that the runner drags, and why a move did not apply.
+  const { moved, refused, pending, send, clearRefused } = useHandMove(onMove);
+  // The session that the runner drags.
   const [dragging, setDragging] = useState<MoveSession | null>(null);
-  const [refused, setRefused] = useState<
-    (RefusedMove & { move: MoveSession }) | null
-  >(null);
-  // While a move is sent, no other starts.
-  const [pending, setPending] = useState(false);
   const runDays = new Set(plan.sessions.map((s) => s.on));
   const movable = (session: RunSession | LiftingSession, name: string) =>
     onMove === undefined
@@ -213,7 +208,7 @@ export function DetailWindow({
             event.dataTransfer.setData("text/plain", String(move.id));
             event.dataTransfer.effectAllowed = "move";
             setDragging(move);
-            setRefused(null);
+            clearRefused();
           },
           onDragEnd: () => {
             setDragging(null);
@@ -229,23 +224,6 @@ export function DetailWindow({
     // The day is checked again: a drop event can come from any drag.
     if (move === null || pending || !dropsOn(day)) return;
     send(move, day, false);
-  };
-  const send = (move: MoveSession, day: string, force: boolean): void => {
-    if (onMove === undefined) return;
-    setPending(true);
-    onMove(move.id, move.on, day, force)
-      .then(
-        () => {
-          setRefused(null);
-          setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
-        },
-        (failure: unknown) => {
-          setRefused({ ...refusedMove(day, failure), move });
-        },
-      )
-      .finally(() => {
-        setPending(false);
-      });
   };
   const rowsOf = (day: string): Row[] => [
     ...plan.sessions
