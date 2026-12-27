@@ -41,6 +41,7 @@ from run_app.errors import (
     InvalidProposalError,
     InvalidRequestError,
     InvalidUndoError,
+    MoveBreaksGuardrailError,
     PlanChangedError,
     ProposalNotAppliedError,
     RequestRefusedError,
@@ -453,19 +454,20 @@ class AdjustmentManager:
             raise AdjustmentNotFoundError
         return undone
 
-    def move(self, session_id: int, from_on: date, on: date) -> Adjustment:
+    def move(self, session_id: int, from_on: date, on: date, *, force: bool = False) -> Adjustment:
         """Move a run or lift of the active plan by hand from the day `from_on`, as the page
         showed it, to the day `on` of its own week, and give the log's row of the move: "Your
         change", applied and minor. A session that is no longer on `from_on` gives `MOVE_STALE`.
         The runner's choice of day skips the weekly template for that session; every other
-        guardrail checks the result, the disruptions too. A session on a day in a disruption
-        never moves: the disruption rules it.
+        guardrail checks the result, the disruptions too. With `force`, the runner knows the
+        guardrails that the move breaks: it applies, and the reason in the log names them. A
+        session on a day in a disruption never moves: the disruption rules it.
         It calls no Claude and, as `approve`, does not wait for a check: the store's transaction
         checks again.
 
         Raise `SessionNotFoundError` when the plan has no such run or lift, or
-        `HandMoveRefusedError` with a sentence for the runner. A refused move changes nothing
-        and logs nothing."""
+        `HandMoveRefusedError` with a sentence for the runner: `MoveBreaksGuardrailError` when
+        `force` would apply it. A refused move changes nothing and logs nothing."""
         plan = self._plans.active()
         if plan is None or plan.kind is PlanKind.RECOVERY:
             raise HandMoveRefusedError(MOVE_NO_PLAN)
@@ -490,13 +492,16 @@ class AdjustmentManager:
             raise HandMoveRefusedError(NO_ZONES)
         before = Proposal(plan.weeks, plan.sessions, plan.lifts)
         context = hand_context(self._context(plan, zones, disruptions), (change,))
-        failures = added_failures(before, moved_plan(plan, change), context)
-        if failures:
-            # A disruption is a hard input: its rule is the one to name.
-            first = min(failures, key=lambda f: f.guardrail is not Guardrail.DISRUPTIONS)
-            raise HandMoveRefusedError(_move_breaks(first))
+        # A disruption is a hard input: its rule is the first one to name.
+        failures = sorted(
+            added_failures(before, moved_plan(plan, change), context),
+            key=lambda f: f.guardrail is not Guardrail.DISRUPTIONS,
+        )
+        if failures and not force:
+            raise MoveBreaksGuardrailError(_move_breaks(failures))
+        reason = _move_reason(change, failures)
         try:
-            move_id = self._store.move(plan.id, change, _move_reason(change), self._now())
+            move_id = self._store.move(plan.id, change, reason, self._now())
         except PlanChangedError:
             raise HandMoveRefusedError(MOVE_STALE) from None
         moved = self._store.get(move_id)
@@ -911,16 +916,27 @@ def _undo_breaks(failure: GuardrailFailure) -> str:
     return f"The undo would break {rule}{week}. Nothing changed."
 
 
-def _move_breaks(failure: GuardrailFailure) -> str:
+def _broken(failure: GuardrailFailure) -> str:
+    """For example: heavy legs in week 4."""
     rule = failure.guardrail.replace("_", " ")
-    week = "" if failure.week is None else f" in week {failure.week}"
-    return f"The move breaks {rule}{week}: {failure.detail} Nothing changed."
+    return rule if failure.week is None else f"{rule} in week {failure.week}"
 
 
-def _move_reason(change: AdjustedSession) -> str:
-    """For example: You moved this session from Thu Dec 10 to Fri Dec 11."""
+def _move_breaks(failures: Sequence[GuardrailFailure]) -> str:
+    """Every failure, so that the runner knows all that a forced move breaks."""
+    broken = " It also breaks ".join(f"{_broken(f)}: {f.detail}" for f in failures)
+    return f"The move breaks {broken} Nothing changed."
+
+
+def _move_reason(change: AdjustedSession, failures: Sequence[GuardrailFailure]) -> str:
+    """For example: You moved this session from Thu Dec 10 to Fri Dec 11. A forced move adds the
+    guardrails that it breaks."""
     days = [f"{s.on:%a} {s.on:%b} {s.on.day}" for s in (change.before, change.after) if s]
-    return f"You moved this session from {days[0]} to {days[-1]}."
+    moved = f"You moved this session from {days[0]} to {days[-1]}."
+    if not failures:
+        return moved
+    broken = ", ".join(dict.fromkeys(_broken(f) for f in failures))
+    return f"{moved} You applied it although it breaks {broken}."
 
 
 def undo_later(blocker: Adjustment, disruptions: Sequence[Disruption]) -> str:

@@ -21,6 +21,7 @@ import {
   LinkError,
   paceZonesClient,
   plansClient,
+  MoveBreaksError,
   PlansError,
   predictionsClient,
   RunReviewError,
@@ -2457,7 +2458,7 @@ describe("the plans client", () => {
         {
           method: "POST",
           headers: json,
-          body: '{"from_on":"2026-12-10","on":"2026-12-11"}',
+          body: '{"from_on":"2026-12-10","on":"2026-12-11","force":false}',
         },
       ],
     ]);
@@ -2473,6 +2474,17 @@ describe("the plans client", () => {
 
     await expect(refused).rejects.toThrow(PlansError);
     await expect(refused).rejects.toThrow(detail);
+    await expect(refused).rejects.not.toBeInstanceOf(MoveBreaksError);
+
+    // The runner may force a move that only breaks guardrails.
+    stubFetch(() =>
+      Promise.resolve(
+        Response.json({ detail, can_force: true }, { status: 409 }),
+      ),
+    );
+    const breaks = plansClient.move(7, "2026-12-16", "2026-12-15");
+    await expect(breaks).rejects.toThrow(MoveBreaksError);
+    await expect(breaks).rejects.toThrow(detail);
 
     stubFetch(() =>
       Promise.resolve(

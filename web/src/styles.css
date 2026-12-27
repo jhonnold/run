@@ -2228,6 +2228,12 @@ button.skeleton__col[aria-pressed="true"] .skeleton__bar {
   color: var(--accent);
 }
 
+.move-refused {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
 .plan-error {
   flex-basis: 100%;
   white-space: pre-wrap;

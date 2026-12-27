@@ -222,8 +222,8 @@ export function Today({
           onMove={
             plan.kind === "recovery"
               ? undefined
-              : (sessionId, fromOn, on) =>
-                  plans.move(sessionId, fromOn, on).then(ready)
+              : (sessionId, fromOn, on, force) =>
+                  plans.move(sessionId, fromOn, on, force).then(ready)
           }
           onMarkMobility={(sessionId, done) =>
             (done

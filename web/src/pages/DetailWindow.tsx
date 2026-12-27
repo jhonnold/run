@@ -19,8 +19,8 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
-import { moveSession } from "./MoveDialog";
-import type { MoveSession } from "./MoveDialog";
+import { MoveRefused, moveSession, refusedMove } from "./MoveDialog";
+import type { MoveSession, OnMove, RefusedMove } from "./MoveDialog";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 
@@ -149,9 +149,7 @@ interface DetailWindowProps {
   /** Open the details of a session. */
   onOpen: (key: SessionKey) => void;
   /** Move a session by hand from its day to another day of its week; with none, none drags. */
-  onMove?:
-    | ((sessionId: number, fromOn: string, on: string) => Promise<void>)
-    | undefined;
+  onMove?: OnMove | undefined;
   /** Today's ISO date: a session before it does not move. */
   today?: string;
   /** The ids of the sessions that a waiting proposal holds: they do not move. */
@@ -194,7 +192,9 @@ export function DetailWindow({
   const [moved, setMoved] = useState<string | null>(null);
   // The session that the runner drags, and why a move did not apply.
   const [dragging, setDragging] = useState<MoveSession | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refused, setRefused] = useState<
+    (RefusedMove & { move: MoveSession }) | null
+  >(null);
   // While a move is sent, no other starts.
   const [pending, setPending] = useState(false);
   const runDays = new Set(plan.sessions.map((s) => s.on));
@@ -227,19 +227,20 @@ export function DetailWindow({
     const move = dragging;
     setDragging(null);
     // The day is checked again: a drop event can come from any drag.
-    if (move === null || pending || !dropsOn(day) || onMove === undefined) {
-      return;
-    }
+    if (move === null || pending || !dropsOn(day)) return;
+    send(move, day, false);
+  };
+  const send = (move: MoveSession, day: string, force: boolean): void => {
+    if (onMove === undefined) return;
     setPending(true);
-    onMove(move.id, move.on, day)
+    onMove(move.id, move.on, day, force)
       .then(
         () => {
+          setRefused(null);
           setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
         },
         (failure: unknown) => {
-          setRefused(
-            failure instanceof Error ? failure.message : "Unknown error.",
-          );
+          setRefused({ ...refusedMove(day, failure), move });
         },
       )
       .finally(() => {
@@ -319,9 +320,17 @@ export function DetailWindow({
         </p>
       )}
       {refused !== null && (
-        <p role="alert" className="form-error plan-error">
-          {refused}
-        </p>
+        <MoveRefused
+          refused={refused}
+          busy={pending}
+          onForce={
+            refused.canForce
+              ? () => {
+                  send(refused.move, refused.on, true);
+                }
+              : null
+          }
+        />
       )}
       <div className="detail__weeks">
         {weeks.map(({ week, days }) => {

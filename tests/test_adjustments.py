@@ -60,6 +60,7 @@ from run_app.errors import (
     InvalidProposalError,
     InvalidRequestError,
     InvalidUndoError,
+    MoveBreaksGuardrailError,
     PlanChangedError,
     ProposalNotAppliedError,
     RequestRefusedError,
@@ -76,6 +77,7 @@ from run_app.health_signals import (
     HealthValue,
     NormalRange,
 )
+from run_app.lifting import heavy_legs
 from run_app.managers.adjustments import (
     BUILDING,
     BUSY,
@@ -135,6 +137,7 @@ from run_app.models import (
     Disruption,
     DisruptionMode,
     DistanceUnit,
+    EquipmentProfile,
     Guardrail,
     GuardrailContext,
     GuardrailFailure,
@@ -3129,10 +3132,122 @@ def test_a_refused_move_by_hand_says_why_and_changes_and_logs_nothing(
         adjust.manager.move(session_id, from_on, on)
 
     assert str(refused.value) == sentence
+    assert isinstance(refused.value, MoveBreaksGuardrailError) == (sentence == HARD_DAYS)
     assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
+    if sentence != HARD_DAYS:
+        # Only a guardrail gives way to the runner.
+        with pytest.raises(HandMoveRefusedError) as forced:
+            adjust.manager.move(session_id, from_on, on, force=True)
+        assert str(forced.value) == sentence
+        assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
     assert adjust.proposer.requests == []
     with pytest.raises(SessionNotFoundError):
         Adjust().manager.move(999, on, on)
+
+
+def _heavy_monday() -> FakePlanStore:
+    """The seed plan with a heavy legs lift on Monday of week 3, before Wednesday's threshold."""
+    lift = replace(_plan().lifts[0], on=day(3, 0), id=LIFT_3, profile=EquipmentProfile.GYM)
+    assert heavy_legs(lift)
+    return FakePlanStore(FakePlanBuildStore(), replace(_seed_plan(), lifts=(lift,)))
+
+
+def _heavy(_: Adjust) -> Adjust:
+    return Adjust(plans=_heavy_monday())
+
+
+def _niggled_friday(adjust: Adjust) -> Adjust:
+    """An open niggle rules out hard sessions from Friday of week 3 on."""
+    adjust.niggles.rows.append(replace(ACHILLES_7, starts_on=day(3, 4)))
+    return adjust
+
+
+def _heavy_into_off(_: Adjust) -> Adjust:
+    tuesday = replace(OFF_FRIDAY, starts_on=day(3, 1), ends_on=day(3, 1))
+    return _with_range(Adjust(plans=_heavy_monday()), tuesday)
+
+
+HEAVY_LEGS = (
+    "heavy legs in week 3: Heavy legs lifting on Tuesday 2026-12-22, the day before a hard "
+    "session or a long run."
+)
+
+
+@pytest.mark.parametrize(
+    ("setup", "session_id", "from_on", "on", "sentence", "broken"),
+    [
+        pytest.param(
+            _then(_interval_monday),
+            WEDNESDAY_3,
+            day(3, 2),
+            day(3, 1),
+            HARD_DAYS,
+            "hard days in week 3",
+            id="hard days",
+        ),
+        pytest.param(
+            _heavy,
+            99,
+            day(3, 0),
+            day(3, 1),
+            f"The move breaks {HEAVY_LEGS} Nothing changed.",
+            "heavy legs in week 3",
+            id="heavy legs",
+        ),
+        pytest.param(
+            _heavy_into_off,
+            99,
+            day(3, 0),
+            day(3, 1),
+            "The move breaks disruptions in week 3: A lifting session on 2026-12-22 is in the off "
+            f"disruption. It also breaks {HEAVY_LEGS} Nothing changed.",
+            "disruptions in week 3, heavy legs in week 3",
+            id="an off range and heavy legs",
+        ),
+        pytest.param(
+            _niggled_friday,
+            WEDNESDAY_3,
+            day(3, 2),
+            day(3, 4),
+            "The move breaks disruptions in week 3: The run on 2026-12-25 is a hard session, which "
+            "a niggle at 6 of 10 or more rules out. Nothing changed.",
+            "disruptions in week 3",
+            id="a niggle",
+        ),
+    ],
+)
+def test_the_runner_forces_a_move_past_the_guardrails_that_it_names_and_undoes_it(  # noqa: PLR0913, PLR0917 - the cases
+    setup: Callable[[Adjust], Adjust],
+    session_id: int,
+    from_on: date,
+    on: date,
+    sentence: str,
+    broken: str,
+) -> None:
+    adjust = setup(Adjust())
+    [plan] = before = list(adjust.plans.plans)
+
+    with pytest.raises(MoveBreaksGuardrailError) as refused:
+        adjust.manager.move(session_id, from_on, on)
+    assert str(refused.value) == sentence
+    row = adjust.manager.move(session_id, from_on, on, force=True)
+
+    [moved] = adjust.plans.plans
+    assert {s.id: s.on for s in (*moved.sessions, *moved.lifts)} == {
+        s.id: on if s.id == session_id else s.on for s in (*plan.sessions, *plan.lifts)
+    }
+    assert (row.trigger, row.status, row.kind) == (
+        TriggerKind.HAND_MOVE,
+        AdjustmentStatus.APPLIED,
+        AdjustmentKind.MINOR,
+    )
+    assert row.reason.endswith(f". You applied it although it breaks {broken}.")
+    # The broken guardrail blocks neither a later move nor the undo.
+    later = adjust.manager.move(7, day(4, 0), day(4, 3))
+    adjust.manager.undo(later.id)
+    adjust.manager.undo(row.id)
+    assert adjust.plans.plans == before
+    assert adjust.proposer.requests == []
 
 
 def test_a_move_by_hand_while_claude_answers_a_request_fails_the_request_and_keeps_the_move() -> (
@@ -3405,6 +3520,10 @@ def test_the_api_moves_a_session_by_hand_with_no_claude_call_and_names_a_refusal
 
     with TestClient(app) as client:
         hard = post(day(3, 2), day(3, 1).isoformat())
+        force = {"from_on": day(3, 2).isoformat(), "on": day(3, 1).isoformat(), "force": True}
+        forced = client.post(f"/api/sessions/{ids[day(3, 2)]}/move", json=force)
+        [forced_row] = client.get("/api/adjustments").json()["adjustments"]
+        undone = client.post(f"/api/adjustments/{forced_row['id']}/undo")
         other_week = post(day(3, 5), day(4, 0).isoformat())
         unknown = post(date(2030, 1, 1), day(3, 6).isoformat())
         bad_day = post(day(3, 5), "Sunday")
@@ -3416,7 +3535,11 @@ def test_the_api_moves_a_session_by_hand_with_no_claude_call_and_names_a_refusal
         )
         log = client.get("/api/adjustments").json()["adjustments"]
 
-    assert hard == (409, {"detail": HARD_DAYS})
+    assert hard == (409, {"detail": HARD_DAYS, "can_force": True})
+    on = {s["id"]: s["on"] for s in forced.json()["active"]["sessions"]}
+    assert (forced.status_code, on[ids[day(3, 2)]]) == (200, day(3, 1).isoformat())
+    assert forced_row["reason"].endswith("although it breaks hard days in week 3.")
+    assert undone.status_code == 200
     assert stale == (409, {"detail": MOVE_STALE})
     assert no_from.status_code == 422
     sentence = MOVE_PROBLEMS[MoveProblem.OTHER_WEEK]
@@ -3430,7 +3553,7 @@ def test_the_api_moves_a_session_by_hand_with_no_claude_call_and_names_a_refusal
         day(3, 6).isoformat(),
         day(3, 2).isoformat(),
     )
-    [row] = [a for a in log if a["trigger"] == "hand_move"]
+    row = log[0]
     assert (row["status"], row["kind"], row["tries"], row["undoable"]) == (
         "applied",
         "minor",
@@ -3815,7 +3938,8 @@ def test_a_move_by_hand_never_moves_a_session_out_of_or_into_a_disruption(
     with pytest.raises(HandMoveRefusedError) as refused:
         adjust.manager.move(session_id, from_on, day(3, 4))
 
-    assert str(refused.value) == sentence
+    # The disruption comes first, before any other guardrail that the lift breaks.
+    assert str(refused.value).startswith(sentence.removesuffix(" Nothing changed."))
     assert (adjust.plans.plans, adjust.store.list()) == (plans, log)
 
 
@@ -3833,7 +3957,10 @@ def test_the_api_refuses_a_move_by_hand_into_or_out_of_a_disruption() -> None:
         )
 
     detail = "A session on 2026-12-25 is in the off disruption."
-    assert (into.status_code, into.json()) == (409, {"detail": _breaks_disruptions(detail)})
+    assert (into.status_code, into.json()) == (
+        409,
+        {"detail": _breaks_disruptions(detail), "can_force": True},
+    )
     assert (out.status_code, out.json()) == (409, {"detail": MOVE_DISRUPTED})
     assert adjust.plans.plans == adjust.before
 
@@ -4290,6 +4417,31 @@ def test_while_sick_a_move_by_hand_puts_no_session_on_a_sick_day() -> None:
     [plan] = adjust.plans.plans
     assert next(s.on for s in plan.sessions if s.id == 6) == day(3, 4)
     _no_planned_sick_day(adjust, day(3, 0))
+
+
+def test_a_session_forced_onto_a_sick_day_stays_and_one_moved_there_before_it_is_skipped() -> None:
+    # Thursday of week 3, sick since Monday.
+    thursday = datetime.combine(day(3, 3), time(12))
+    adjust = Adjust(local_now=thursday, now=thursday.astimezone())
+    sick = _sick_from(adjust, day(3, 0))
+    # Saturday's long run goes to Friday, which is not sick yet.
+    adjust.manager.move(6, day(3, 5), day(3, 4))
+    # A lift goes to today: the runner trains while sick.
+    plan = adjust.plans.plans[0]
+    lift = replace(_plan().lifts[0], on=day(3, 5), id=LIFT_3)
+    adjust.plans.plans[0] = replace(plan, lifts=(lift,))
+    adjust.manager.move(LIFT_3, day(3, 5), day(3, 3), force=True)
+
+    sick.skip_days()
+    [after] = adjust.plans.plans
+    assert after.lifts == (replace(lift, on=day(3, 3)),)
+
+    # The next day skips the long run, and still not the forced lift.
+    adjust.local_now += timedelta(days=1)
+    sick.skip_days()
+    [after] = adjust.plans.plans
+    assert after.lifts == (replace(lift, on=day(3, 3)),)
+    assert next(s.state for s in after.sessions if s.id == 6) is SessionState.SKIPPED
 
 
 def test_the_ramp_days_after_well_again_take_an_easy_run_and_no_hard_session() -> None:

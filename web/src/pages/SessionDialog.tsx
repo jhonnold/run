@@ -33,7 +33,13 @@ import {
 import type { SessionKey } from "./DetailWindow";
 import { HeartRateChip } from "./HeartRateZone";
 import { LiftDetails } from "./LiftingCard";
-import { MoveSection, moveSession } from "./MoveDialog";
+import {
+  MoveRefused,
+  MoveSection,
+  moveSession,
+  refusedMove,
+} from "./MoveDialog";
+import type { OnMove, RefusedMove } from "./MoveDialog";
 import { OriginalRun, carriedText } from "./OriginalRun";
 import { RunSteps, stepsMinutes } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
@@ -96,9 +102,7 @@ interface SessionDialogProps {
   /** The plans after a change to a lifting session: its profile or its hand mark. */
   onChanged: (plans: Plans) => void;
   /** Move a session by hand to another day of its week; with none, no session moves. */
-  onMove?:
-    | ((sessionId: number, fromOn: string, on: string) => Promise<void>)
-    | undefined;
+  onMove?: OnMove | undefined;
   /** Mark a mobility session done, or undo the mark; with none, it takes no mark. */
   onMarkMobility?:
     ((sessionId: number, done: boolean) => Promise<void>) | undefined;
@@ -136,7 +140,8 @@ function Details({
   const today = isoDate(now);
   const [asking, setAsking] = useState(false);
   const [moved, setMoved] = useState<string | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refused, setRefused] = useState<RefusedMove | null>(null);
+  const [forcing, setForcing] = useState(false);
   // Escape closes the request in place of this dialog while it is open.
   useEscape(asking ? () => undefined : onClose);
   const { session } = found;
@@ -165,6 +170,25 @@ function Details({
       ? null
       : moveSession(found.session, name, today, held, runDays);
   const canAsk = plan.state === "active" && plan.kind !== "recovery";
+
+  // A refusal reads the plan again: the dialog follows the session, and keeps the sentence when
+  // the session cannot move any more.
+  const send =
+    movable === null || onMove === undefined
+      ? null
+      : (on: string, force: boolean): Promise<void> => {
+          setMoved(null);
+          return onMove(movable.id, movable.on, on, force).then(
+            () => {
+              setRefused(null);
+              setMoved(`Moved ${movable.name} to ${formatShortDate(on)}.`);
+            },
+            (failure: unknown) => {
+              setRefused(refusedMove(on, failure));
+              throw failure;
+            },
+          );
+        };
 
   if (asking) {
     return (
@@ -216,30 +240,32 @@ function Details({
         </p>
       )}
       {refused !== null && (
-        <p role="alert" className="form-error plan-error">
-          {refused}
-        </p>
+        <MoveRefused
+          refused={refused}
+          busy={forcing}
+          onForce={
+            send !== null &&
+            refused.canForce &&
+            movable?.days.includes(refused.on)
+              ? () => {
+                  setForcing(true);
+                  const done = () => {
+                    setForcing(false);
+                  };
+                  send(refused.on, true).then(done, done);
+                }
+              : null
+          }
+        />
       )}
-      {movable !== null && onMove !== undefined && (
+      {movable !== null && send !== null && (
         <MoveSection
           plan={plan}
           session={movable}
+          busy={forcing}
           move={(on) => {
-            setMoved(null);
             setRefused(null);
-            // A refusal reads the plan again: the dialog follows the session, and keeps the
-            // sentence when the session cannot move any more.
-            return onMove(movable.id, movable.on, on).then(
-              () => {
-                setMoved(`Moved ${movable.name} to ${formatShortDate(on)}.`);
-              },
-              (failure: unknown) => {
-                setRefused(
-                  failure instanceof Error ? failure.message : "Unknown error.",
-                );
-                throw failure;
-              },
-            );
+            return send(on, false);
           }}
         />
       )}

@@ -31,6 +31,7 @@ from run_app.niggles import niggled
 from run_app.sick import (
     Ramp,
     check_sick,
+    forced_sessions,
     open_entry,
     ramp_changes,
     ramp_level,
@@ -97,6 +98,10 @@ class SickStore(Protocol):
 
     def rule_rows(self, disruption_id: int) -> tuple[Adjustment, ...]:
         """The applied log rows of its rule changes: its skips and its ramp."""
+        ...
+
+    def later(self, adjustment_id: int) -> tuple[Adjustment, ...]:
+        """The log rows after the row, newest first."""
         ...
 
 
@@ -186,12 +191,18 @@ class SickManager:
     def skip_days(self) -> None:
         """Skip the open sessions of the open sick entry up to today, the days of a downtime
         included. With nothing to skip it writes nothing, so a second run the same day changes
-        nothing. A refusal is logged, and the next run tries again."""
+        nothing. A session that the runner forced onto a sick day stays. A refusal is logged, and
+        the next run tries again."""
         today, disruptions = self._today(), self._store.disruptions()
         entry, plan = open_entry(disruptions), self._plans.active()
         if entry is None or entry.id is None or plan is None:
             return
         changes = sick_changes(plan, entry, today)
+        if changes:
+            forced = forced_sessions(self._store.later(0))
+            changes = tuple(
+                c for c in changes if c.before and (c.before.id, c.before.on) not in forced
+            )
         if not changes:
             return
         try:

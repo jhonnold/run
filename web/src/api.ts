@@ -81,6 +81,7 @@ export async function requestJson(
     throw new Fail(
       errorDetail(body) ??
         `The backend returned status ${String(response.status)}.`,
+      { cause: body },
     );
   }
   return body;
@@ -2757,13 +2758,24 @@ export interface PlansClient {
   /**
    * Move a planned session by hand from its day as the page showed it to another day of its
    * week (ISO dates). Rejects with the backend's sentence when the move is refused, for example
-   * the guardrail that it breaks, or a plan that changed since the page loaded.
+   * the guardrail that it breaks, or a plan that changed since the page loaded. With
+   * `MoveBreaksError`, the same move with `force` applies.
    */
-  move: (sessionId: number, fromOn: string, on: string) => Promise<Plans>;
+  move: (
+    sessionId: number,
+    fromOn: string,
+    on: string,
+    force?: boolean,
+  ) => Promise<Plans>;
 }
 
 export class PlansError extends Error {
   override name = "PlansError";
+}
+
+/** A move by hand that only breaks guardrails: the runner may confirm it and force it. */
+export class MoveBreaksError extends PlansError {
+  override name = "MoveBreaksError";
 }
 
 export function isOneOf<T extends string>(
@@ -3252,15 +3264,32 @@ export const plansClient: PlansClient = {
     parseEventResult(await requestJson("/api/event-result", PlansError)),
   markMobility: (sessionId) => changeMobility(sessionId, "POST"),
   unmarkMobility: (sessionId) => changeMobility(sessionId, "DELETE"),
-  move: async (sessionId, fromOn, on) =>
-    parsePlans(
-      await requestJson(
-        `/api/sessions/${String(sessionId)}/move`,
-        PlansError,
-        sendJson("POST", { from_on: fromOn, on }),
-      ),
-    ),
+  move: async (sessionId, fromOn, on, force = false) => {
+    try {
+      return parsePlans(
+        await requestJson(
+          `/api/sessions/${String(sessionId)}/move`,
+          PlansError,
+          sendJson("POST", { from_on: fromOn, on, force }),
+        ),
+      );
+    } catch (error) {
+      if (error instanceof PlansError && canForce(error.cause)) {
+        throw new MoveBreaksError(error.message, { cause: error });
+      }
+      throw error;
+    }
+  },
 };
+
+function canForce(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "can_force" in body &&
+    body.can_force === true
+  );
+}
 
 function parseFitness(body: unknown): CurrentFitness {
   if (

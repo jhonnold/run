@@ -268,6 +268,10 @@ class HandMoveRefusedError(Exception):
     """The move by hand changed nothing. The message is the plain sentence for the runner."""
 
 
+class MoveBreaksGuardrailError(HandMoveRefusedError):
+    """The move by hand only breaks guardrails, so the runner can confirm it and force it."""
+
+
 class InvalidDisruptionError(Exception):
     """The disruption cannot be saved. The message is the plain sentence for the runner."""
 

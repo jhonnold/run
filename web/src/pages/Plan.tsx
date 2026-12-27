@@ -225,8 +225,8 @@ export function Plan({
   /** The move by hand of the active plan on view; none on a plan that waits or a recovery block. */
   const moveOf = (plan: PlanModel) =>
     plan === active && plan.state === "active" && plan.kind !== "recovery"
-      ? (sessionId: number, fromOn: string, on: string) =>
-          plans.move(sessionId, fromOn, on).then(
+      ? (sessionId: number, fromOn: string, on: string, force?: boolean) =>
+          plans.move(sessionId, fromOn, on, force).then(
             (next) => {
               setState({ kind: "ready", plans: next });
               refresh();

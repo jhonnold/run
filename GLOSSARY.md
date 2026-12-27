@@ -176,7 +176,7 @@ A set of plan changes that Claude returns in a structured form. The guardrails a
 
 ## Guardrail
 
-A rule in code that every plan and every proposal must pass.
+A rule in code that every plan and every proposal must pass. Only a move by hand may break one, after you confirm it.
 
 ## Plan build
 

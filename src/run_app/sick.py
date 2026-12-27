@@ -11,6 +11,8 @@ from run_app.errors import DisruptionOverlapError, InvalidDisruptionError
 from run_app.guardrail_limits import SICK_BACKDATE_DAYS, SICK_RAMP_DAYS, SICK_RAMP_SHARE
 from run_app.models import (
     AdjustedSession,
+    Adjustment,
+    AdjustmentStatus,
     Disruption,
     DisruptionMode,
     DistanceUnit,
@@ -21,6 +23,7 @@ from run_app.models import (
     RunType,
     SessionState,
     SkeletonWeek,
+    TriggerKind,
 )
 from run_app.plan import ZONE_OF, week_of
 from run_app.units import meters_per
@@ -83,6 +86,19 @@ def sick_changes(plan: Plan, entry: Disruption, today: date) -> tuple[AdjustedSe
         if entry.starts_on <= s.on <= last and skippable(s)
     ]
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max))
+
+
+def forced_sessions(log: Sequence[Adjustment]) -> frozenset[tuple[int | None, date]]:
+    """The id and the day of each session that the runner moved by hand onto the day of the move
+    itself. While a sick entry is open, that day is sick, so only a forced move does it. A move
+    onto a later day is no choice to train while sick: that day was not sick yet."""
+    return frozenset(
+        (c.after.id, c.after.on)
+        for row in log
+        if row.trigger is TriggerKind.HAND_MOVE and row.status is AdjustmentStatus.APPLIED
+        for c in row.changes
+        if c.after is not None and c.after.on == row.at.astimezone().date()
+    )
 
 
 @dataclass(frozen=True)
