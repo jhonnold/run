@@ -75,6 +75,25 @@ def disrupted_day(on: date, disruptions: Sequence[Disruption]) -> bool:
     return any(inside(d, on) for d in disruptions)
 
 
+def forced_sessions(
+    moves: Sequence[Adjustment], disruptions: Sequence[Disruption]
+) -> frozenset[tuple[int | None, date]]:
+    """The id and the day of each session that the runner forced onto a day in a disruption, from
+    the log rows of the moves by hand. The rules of a disruption skipped a session that was there
+    before it, so a session still open there was forced. A sick day comes one at a time: only a
+    move on the day itself is forced, as a move onto a later day found it not sick yet."""
+    return frozenset(
+        (s.id, s.on)
+        for row in moves
+        for s in (c.after for c in row.changes)
+        if s is not None
+        and (ranges := [d for d in disruptions if inside(d, s.on)])
+        and all(
+            d.mode is not DisruptionMode.SICK or s.on == row.at.astimezone().date() for d in ranges
+        )
+    )
+
+
 def proposal_key(disruption: Disruption) -> str:
     """The key of the one proposal of the disruption at its revision: a double submit starts
     one, and an edit of its dates or mode a new one."""

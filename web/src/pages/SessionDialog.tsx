@@ -33,7 +33,13 @@ import {
 import type { SessionKey } from "./DetailWindow";
 import { HeartRateChip } from "./HeartRateZone";
 import { LiftDetails } from "./LiftingCard";
-import { MoveSection, moveSession } from "./MoveDialog";
+import {
+  MoveRefused,
+  MoveSection,
+  moveSession,
+  useHandMove,
+} from "./MoveDialog";
+import type { OnMove } from "./MoveDialog";
 import { OriginalRun, carriedText } from "./OriginalRun";
 import { RunSteps, stepsMinutes } from "./RunSteps";
 import { ZONE_LABELS } from "./PaceZone";
@@ -96,9 +102,7 @@ interface SessionDialogProps {
   /** The plans after a change to a lifting session: its profile or its hand mark. */
   onChanged: (plans: Plans) => void;
   /** Move a session by hand to another day of its week; with none, no session moves. */
-  onMove?:
-    | ((sessionId: number, fromOn: string, on: string) => Promise<void>)
-    | undefined;
+  onMove?: OnMove | undefined;
   /** Mark a mobility session done, or undo the mark; with none, it takes no mark. */
   onMarkMobility?:
     ((sessionId: number, done: boolean) => Promise<void>) | undefined;
@@ -135,8 +139,9 @@ function Details({
   const { now } = useSync();
   const today = isoDate(now);
   const [asking, setAsking] = useState(false);
-  const [moved, setMoved] = useState<string | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
+  // A refusal reads the plan again: the dialog follows the session, and keeps the sentence when
+  // the session cannot move any more.
+  const { moved, refused, pending, send } = useHandMove(onMove);
   // Escape closes the request in place of this dialog while it is open.
   useEscape(asking ? () => undefined : onClose);
   const { session } = found;
@@ -216,30 +221,25 @@ function Details({
         </p>
       )}
       {refused !== null && (
-        <p role="alert" className="form-error plan-error">
-          {refused}
-        </p>
+        <MoveRefused
+          refused={refused}
+          busy={pending}
+          onForce={
+            refused.canForce && movable?.days.includes(refused.on)
+              ? () => {
+                  send(movable, refused.on, true);
+                }
+              : null
+          }
+        />
       )}
-      {movable !== null && onMove !== undefined && (
+      {movable !== null && (
         <MoveSection
           plan={plan}
           session={movable}
+          busy={pending}
           move={(on) => {
-            setMoved(null);
-            setRefused(null);
-            // A refusal reads the plan again: the dialog follows the session, and keeps the
-            // sentence when the session cannot move any more.
-            return onMove(movable.id, movable.on, on).then(
-              () => {
-                setMoved(`Moved ${movable.name} to ${formatShortDate(on)}.`);
-              },
-              (failure: unknown) => {
-                setRefused(
-                  failure instanceof Error ? failure.message : "Unknown error.",
-                );
-                throw failure;
-              },
-            );
+            send(movable, on, false);
           }}
         />
       )}

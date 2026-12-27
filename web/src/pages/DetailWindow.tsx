@@ -19,8 +19,8 @@ import {
 } from "../format";
 import { weekDays } from "../weeks";
 import { PROFILE_NAMES, liftSummary } from "./LiftingCard";
-import { moveSession } from "./MoveDialog";
-import type { MoveSession } from "./MoveDialog";
+import { MoveRefused, moveSession, useHandMove } from "./MoveDialog";
+import type { MoveSession, OnMove } from "./MoveDialog";
 import { ZONE_LABELS, formatZone } from "./PaceZone";
 import { SessionChip } from "./SessionChip";
 
@@ -149,9 +149,7 @@ interface DetailWindowProps {
   /** Open the details of a session. */
   onOpen: (key: SessionKey) => void;
   /** Move a session by hand from its day to another day of its week; with none, none drags. */
-  onMove?:
-    | ((sessionId: number, fromOn: string, on: string) => Promise<void>)
-    | undefined;
+  onMove?: OnMove | undefined;
   /** Today's ISO date: a session before it does not move. */
   today?: string;
   /** The ids of the sessions that a waiting proposal holds: they do not move. */
@@ -191,12 +189,9 @@ export function DetailWindow({
   limit,
   sickFrom = null,
 }: DetailWindowProps): ReactElement {
-  const [moved, setMoved] = useState<string | null>(null);
-  // The session that the runner drags, and why a move did not apply.
+  const { moved, refused, pending, send, clearRefused } = useHandMove(onMove);
+  // The session that the runner drags.
   const [dragging, setDragging] = useState<MoveSession | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
-  // While a move is sent, no other starts.
-  const [pending, setPending] = useState(false);
   const runDays = new Set(plan.sessions.map((s) => s.on));
   const movable = (session: RunSession | LiftingSession, name: string) =>
     onMove === undefined
@@ -213,7 +208,7 @@ export function DetailWindow({
             event.dataTransfer.setData("text/plain", String(move.id));
             event.dataTransfer.effectAllowed = "move";
             setDragging(move);
-            setRefused(null);
+            clearRefused();
           },
           onDragEnd: () => {
             setDragging(null);
@@ -227,24 +222,8 @@ export function DetailWindow({
     const move = dragging;
     setDragging(null);
     // The day is checked again: a drop event can come from any drag.
-    if (move === null || pending || !dropsOn(day) || onMove === undefined) {
-      return;
-    }
-    setPending(true);
-    onMove(move.id, move.on, day)
-      .then(
-        () => {
-          setMoved(`Moved ${move.name} to ${formatShortDate(day)}.`);
-        },
-        (failure: unknown) => {
-          setRefused(
-            failure instanceof Error ? failure.message : "Unknown error.",
-          );
-        },
-      )
-      .finally(() => {
-        setPending(false);
-      });
+    if (move === null || pending || !dropsOn(day)) return;
+    send(move, day, false);
   };
   const rowsOf = (day: string): Row[] => [
     ...plan.sessions
@@ -319,9 +298,17 @@ export function DetailWindow({
         </p>
       )}
       {refused !== null && (
-        <p role="alert" className="form-error plan-error">
-          {refused}
-        </p>
+        <MoveRefused
+          refused={refused}
+          busy={pending}
+          onForce={
+            refused.canForce
+              ? () => {
+                  send(refused.move, refused.on, true);
+                }
+              : null
+          }
+        />
       )}
       <div className="detail__weeks">
         {weeks.map(({ week, days }) => {

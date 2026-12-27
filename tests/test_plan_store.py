@@ -1160,6 +1160,11 @@ def test_a_move_by_hand_changes_one_session_and_logs_its_own_applied_row(
     assert plans.get(copy.id) == copy
     # Two rows with no key: each move is its own row, with no call to Claude.
     rows = {row.id: row for row in adjustments.list()}
+    sick: SqlSickStore | FakeSickStore = SqlSickStore(migrated_engine)
+    if isinstance(plans, FakePlanStore) and isinstance(adjustments, FakeAdjustmentStore):
+        sick = FakeSickStore(plans, adjustments)
+    assert sick.hand_moves(plan.id) == (rows[first], rows[second])
+    assert sick.hand_moves(copy.id) == ()
     assert [
         (r.trigger, r.status, r.kind, r.trigger_on, r.trigger_run_type, r.tries, r.facts)
         for r in (rows[first], rows[second])

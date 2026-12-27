@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
 
+import { MoveBreaksError } from "../api";
 import type { LiftingSession, Plan, RunSession } from "../api";
 import { formatShortDate } from "../format";
 import { fromIsoDate, isoDate, weekDays, weekStart } from "../weeks";
@@ -67,11 +68,114 @@ function dayNote(plan: Plan, day: string): string {
   return plan.mobility.some((m) => m.on === day) ? "Mob" : "Rest";
 }
 
+/** Move a session by hand from its day to another day of its week. `force` applies a move that
+ * breaks a guardrail. */
+export type OnMove = (
+  sessionId: number,
+  fromOn: string,
+  on: string,
+  force: boolean,
+) => Promise<void>;
+
+/** A move that did not apply: the session and its new day, why, and whether the runner may force
+ * it. */
+export interface RefusedMove {
+  move: MoveSession;
+  on: string;
+  message: string;
+  canForce: boolean;
+}
+
+export interface HandMove {
+  /** What moved, after a move that applied. */
+  moved: string | null;
+  refused: RefusedMove | null;
+  /** While a move is sent, no other starts. */
+  pending: boolean;
+  send: (move: MoveSession, on: string, force: boolean) => void;
+  clearRefused: () => void;
+}
+
+/** The runner's move of a session: it sends one, and keeps what moved or why it did not apply. */
+export function useHandMove(onMove: OnMove | undefined): HandMove {
+  const [moved, setMoved] = useState<string | null>(null);
+  const [refused, setRefused] = useState<RefusedMove | null>(null);
+  const [pending, setPending] = useState(false);
+
+  function send(move: MoveSession, on: string, force: boolean): void {
+    if (onMove === undefined) return;
+    setMoved(null);
+    // A forced move keeps the refusal on view until it applies.
+    if (!force) setRefused(null);
+    setPending(true);
+    onMove(move.id, move.on, on, force)
+      .then(
+        () => {
+          setRefused(null);
+          setMoved(`Moved ${move.name} to ${formatShortDate(on)}.`);
+        },
+        (failure: unknown) => {
+          setRefused({
+            move,
+            on,
+            message:
+              failure instanceof Error ? failure.message : "Unknown error.",
+            canForce: failure instanceof MoveBreaksError,
+          });
+        },
+      )
+      .finally(() => {
+        setPending(false);
+      });
+  }
+
+  return {
+    moved,
+    refused,
+    pending,
+    send,
+    clearRefused: () => {
+      setRefused(null);
+    },
+  };
+}
+
+/** Why a move did not apply. With `onForce`, the runner can confirm it and apply it anyway. */
+export function MoveRefused({
+  refused,
+  busy,
+  onForce,
+}: {
+  refused: RefusedMove;
+  busy: boolean;
+  onForce: (() => void) | null;
+}): ReactElement {
+  return (
+    <div className="move-refused">
+      <p role="alert" className="form-error plan-error">
+        {refused.message}
+      </p>
+      {onForce !== null && (
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={onForce}
+        >
+          Move to {formatShortDate(refused.on)} anyway
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface MoveSectionProps {
   plan: Plan;
   session: MoveSession;
-  /** Move the session to the day; the caller shows a refusal. */
-  move: (on: string) => Promise<void>;
+  /** While a move is sent, no other starts. */
+  busy: boolean;
+  /** Move the session to the day; the caller shows the result. */
+  move: (on: string) => void;
 }
 
 /**
@@ -81,24 +185,13 @@ interface MoveSectionProps {
 export function MoveSection({
   plan,
   session,
+  busy,
   move,
 }: MoveSectionProps): ReactElement {
-  const [day, setDay] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [picked, setDay] = useState<string | null>(null);
+  // A move takes the session to the picked day: then no day is picked.
+  const day = picked !== null && session.days.includes(picked) ? picked : null;
   const days = weekDays(isoDate(weekStart(fromIsoDate(session.on))));
-
-  function save(on: string): void {
-    setSaving(true);
-    move(on).then(
-      () => {
-        setSaving(false);
-        setDay(null);
-      },
-      () => {
-        setSaving(false);
-      },
-    );
-  }
 
   return (
     <details className="dialog__hand move">
@@ -112,7 +205,7 @@ export function MoveSection({
             aria-label={formatShortDate(item)}
             aria-pressed={item === (day ?? session.on)}
             aria-current={item === session.on ? "true" : undefined}
-            disabled={saving || !session.days.includes(item)}
+            disabled={busy || !session.days.includes(item)}
             onClick={() => {
               setDay(item);
             }}
@@ -130,9 +223,9 @@ export function MoveSection({
       <button
         type="button"
         className="button button--primary"
-        disabled={day === null || saving || !session.days.includes(day)}
+        disabled={day === null || busy}
         onClick={() => {
-          if (day !== null) save(day);
+          if (day !== null) move(day);
         }}
       >
         {day === null ? "Move" : `Move to ${formatShortDate(day)}`}

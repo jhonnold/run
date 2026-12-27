@@ -32,6 +32,7 @@ import { EventDialog } from "./EventDialog";
 import { EventResultCard, useEventResult } from "./EventResultCard";
 import { GuardrailCard } from "./GuardrailCard";
 import { LogResultDialog } from "./LogResultDialog";
+import type { OnMove } from "./MoveDialog";
 import { NextUpCard } from "./NextUpCard";
 import { NextPlanCard } from "./NextPlanCard";
 import { PaceZonesPanel, usePaceZones } from "./PaceZonesPanel";
@@ -223,10 +224,10 @@ export function Plan({
   const event = shown?.kind === "event";
 
   /** The move by hand of the active plan on view; none on a plan that waits or a recovery block. */
-  const moveOf = (plan: PlanModel) =>
+  const moveOf = (plan: PlanModel): OnMove | undefined =>
     plan === active && plan.state === "active" && plan.kind !== "recovery"
-      ? (sessionId: number, fromOn: string, on: string) =>
-          plans.move(sessionId, fromOn, on).then(
+      ? (sessionId, fromOn, on, force) =>
+          plans.move(sessionId, fromOn, on, force).then(
             (next) => {
               setState({ kind: "ready", plans: next });
               refresh();

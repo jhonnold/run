@@ -3,6 +3,7 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from run_app import guardrail_limits, trigger_limits
@@ -18,6 +19,7 @@ from run_app.errors import (
     HandMoveRefusedError,
     InvalidNoteError,
     InvalidRequestError,
+    MoveBreaksGuardrailError,
     ProposalNotAppliedError,
     RequestRefusedError,
     RequestRunningError,
@@ -518,10 +520,18 @@ def undo_adjustment(
 
 class MoveBody(BaseModel):
     """The session's day as the page showed it, and its new day: another day of its own week,
-    from today on."""
+    from today on. `force` applies a move that breaks a guardrail, after the runner confirms."""
 
     from_on: date
     on: date
+    force: bool = False
+
+
+class MoveBreaksBody(BaseModel):
+    """A move that only breaks guardrails: the same move with `force` applies."""
+
+    detail: str
+    can_force: Literal[True] = True
 
 
 MOVE_ERRORS = (SessionNotFoundError, HandMoveRefusedError, DatabaseUnavailableError)
@@ -540,19 +550,29 @@ def _move_refused(error: Exception) -> HTTPException:
     )
 
 
-@router.post("/sessions/{session_id}/move")
+@router.post(
+    "/sessions/{session_id}/move",
+    response_model=PlansBody,
+    responses={status.HTTP_409_CONFLICT: {"model": MoveBreaksBody}},
+)
 def move_session(
     manager: Annotated[AdjustmentManager, Depends(adjustment_manager)],
     plans: PlanManagerDep,
     session_id: int,
     body: MoveBody,
-) -> PlansBody:
+) -> PlansBody | JSONResponse:
     """Move a run or lift of the active plan by hand to another day of its own week, and give
     the plans. The log shows the move as "Your change". It never calls Claude. A refusal changes
-    nothing and gives the sentence that names the rule or the guardrail."""
+    nothing and gives the sentence that names the rule or the guardrail. One for a guardrail
+    alone has `can_force`: the runner may confirm the move and send it again with `force`."""
     try:
-        manager.move(session_id, body.from_on, body.on)
+        manager.move(session_id, body.from_on, body.on, force=body.force)
         current = plans.plans()
+    except MoveBreaksGuardrailError as error:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=MoveBreaksBody(detail=str(error)).model_dump(),
+        )
     except MOVE_ERRORS as error:
         raise _move_refused(error) from error
     return plans_body(current)

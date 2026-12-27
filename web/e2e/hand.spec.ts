@@ -4,7 +4,7 @@ import type { APIRequestContext, Locator, Page } from "@playwright/test";
 // `seed_hand.py` holds a maintenance plan from this Monday. Its week 2 is next week: intervals on
 // Monday, a threshold run on Wednesday, an easy run on Thursday and a long run on Saturday; Friday
 // is not a run day. Every background job is off, so only the runner's moves change the plan. The
-// tests run in order: the second moves the easy run to Friday, and the last moves it back.
+// tests run in order: the drag test moves the easy run to Friday, and the last moves it back.
 test.describe.configure({ mode: "serial" });
 
 interface Session {
@@ -23,6 +23,8 @@ interface PlansBody {
 }
 
 interface Row {
+  id: number;
+  reason: string;
   trigger: string;
   status: string;
   kind: string | null;
@@ -84,6 +86,22 @@ function draggable(page: Page, number: number, name: string): Locator {
   return week(page, number).locator('[draggable="true"]', { hasText: name });
 }
 
+/** The day of week `number` with the index from Monday, a hidden rest day too. */
+function dayItem(page: Page, number: number, index: number): Locator {
+  return week(page, number).locator("li").nth(index);
+}
+
+/** Drag a session to a day. A rest day shows only once the drag has started. */
+async function drag(page: Page, session: Locator, day: Locator): Promise<void> {
+  await session.hover();
+  await page.mouse.down();
+  await page.mouse.move(10, 10, { steps: 5 });
+  // Twice, so that the browser sends a dragover on the day.
+  await day.hover();
+  await day.hover();
+  await page.mouse.up();
+}
+
 /**
  * Opens the Plan page and waits until nothing moves on it: the current fitness, which the page
  * reads after the plan, and the pace zones show, and then the web fonts that their text asks for
@@ -114,22 +132,43 @@ test("a move that breaks a guardrail does not apply, and the page names the guar
   calls = (await log(request)).calls_7_days;
   await openPlan(page);
   await expect(
-    page.getByText("Drag a session to move it inside its week"),
+    page.getByText("Open a session, or drag it inside its week"),
   ).toBeVisible();
 
   // Monday's intervals and a threshold run on Tuesday make two hard days in a row.
-  await draggable(page, 2, "Threshold run").dragTo(
-    week(page, 2).getByRole("listitem").nth(1),
-  );
+  await drag(page, draggable(page, 2, "Threshold run"), dayItem(page, 2, 1));
 
   await expect(
     page.getByRole("region", { name: "Detail window" }).getByRole("alert"),
   ).toContainText("The move breaks hard days in week 2");
   expect(await dayOf(request, "threshold")).toBe(after(monday2, 2));
   expect((await log(request)).adjustments).toEqual([]);
-  await expect(week(page, 2).getByRole("listitem").nth(2)).toContainText(
-    "Threshold run",
+  await expect(dayItem(page, 2, 2)).toContainText("Threshold run");
+});
+
+test("the runner moves the session anyway, the log names the guardrail, and an undo puts it back", async ({
+  page,
+  request,
+}) => {
+  await openPlan(page);
+  await drag(page, draggable(page, 2, "Threshold run"), dayItem(page, 2, 1));
+  const tuesday = after(monday2, 1);
+  await page
+    .getByRole("button", { name: `Move to ${short(tuesday)} anyway` })
+    .click();
+
+  await expect(page.getByRole("status")).toHaveText(
+    `Moved Threshold run to ${short(tuesday)}.`,
   );
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await dayOf(request, "threshold")).toBe(tuesday);
+  const [row] = (await log(request)).adjustments;
+  expect(row?.reason).toContain(
+    "You applied it although it breaks hard days in week 2.",
+  );
+  const undone = await request.post(`/api/adjustments/${String(row?.id)}/undo`);
+  expect(undone.status()).toBe(200);
+  expect(await dayOf(request, "threshold")).toBe(after(monday2, 2));
 });
 
 test("the runner drags Thursday's easy run to Friday, and the plan and the log show it with no Claude call", async ({
@@ -140,30 +179,22 @@ test("the runner drags Thursday's easy run to Friday, and the plan and the log s
   const friday = after(monday2, 4);
   await openPlan(page);
 
-  await draggable(page, 2, "Easy run").dragTo(
-    week(page, 2).getByRole("listitem").nth(4),
-  );
+  await drag(page, draggable(page, 2, "Easy run"), dayItem(page, 2, 4));
 
   await expect(page.getByRole("status")).toHaveText(
     `Moved Easy run to ${short(friday)}.`,
   );
-  await expect(week(page, 2).getByRole("listitem").nth(4)).toContainText(
-    "Easy run",
-  );
-  await expect(week(page, 2).getByRole("listitem").nth(3)).not.toContainText(
-    "Easy run",
-  );
+  await expect(dayItem(page, 2, 4)).toContainText("Easy run");
+  await expect(dayItem(page, 2, 3)).not.toContainText("Easy run");
   expect(await dayOf(request, "easy")).toBe(friday);
   const body = await log(request);
-  expect(body.adjustments).toMatchObject([
-    {
-      trigger: "hand_move",
-      status: "applied",
-      kind: "minor",
-      tries: 0,
-      trigger_on: thursday,
-    },
-  ]);
+  expect(body.adjustments[0]).toMatchObject({
+    trigger: "hand_move",
+    status: "applied",
+    kind: "minor",
+    tries: 0,
+    trigger_on: thursday,
+  });
   expect(body.calls_7_days).toBe(calls);
 
   await page.goto("/adjustments");
@@ -263,7 +294,7 @@ test("on the phone, the runner moves the easy run back to Thursday with its Move
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/plan");
   await expect(
-    page.getByText("Drag a session to move it inside its week"),
+    page.getByText("Open a session, or drag it inside its week"),
   ).toBeHidden();
 
   await page
@@ -279,7 +310,7 @@ test("on the phone, the runner moves the easy run back to Thursday with its Move
   await expect(dialog).toHaveCount(0);
   expect(await dayOf(request, "easy")).toBe(thursday);
   const body = await log(request);
-  expect(body.adjustments.map((a) => a.trigger)).toEqual([
+  expect(body.adjustments.slice(0, 2).map((a) => a.trigger)).toEqual([
     "hand_move",
     "hand_move",
   ]);

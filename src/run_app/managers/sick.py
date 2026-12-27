@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from run_app.adjustments import added_failures
-from run_app.disruptions import as_of, rule_reason
+from run_app.disruptions import as_of, forced_sessions, rule_reason
 from run_app.errors import DisruptionNotFoundError, DisruptionRefusedError, PlanChangedError
 from run_app.managers.plans import (
     NO_DISRUPTIONS,
@@ -99,6 +99,10 @@ class SickStore(Protocol):
         """The applied log rows of its rule changes: its skips and its ramp."""
         ...
 
+    def hand_moves(self, plan_id: int) -> tuple[Adjustment, ...]:
+        """The applied log rows of the plan's moves by hand, oldest first."""
+        ...
+
 
 class PlanSource(Protocol):
     def active(self) -> Plan | None: ...
@@ -186,12 +190,14 @@ class SickManager:
     def skip_days(self) -> None:
         """Skip the open sessions of the open sick entry up to today, the days of a downtime
         included. With nothing to skip it writes nothing, so a second run the same day changes
-        nothing. A refusal is logged, and the next run tries again."""
+        nothing. A session that the runner forced onto a sick day stays. A refusal is logged, and
+        the next run tries again."""
         today, disruptions = self._today(), self._store.disruptions()
         entry, plan = open_entry(disruptions), self._plans.active()
         if entry is None or entry.id is None or plan is None:
             return
-        changes = sick_changes(plan, entry, today)
+        forced = forced_sessions(self._store.hand_moves(plan.id), disruptions)
+        changes = sick_changes(plan, entry, today, forced)
         if not changes:
             return
         try:

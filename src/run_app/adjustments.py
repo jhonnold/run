@@ -79,6 +79,7 @@ NUMBER_RULES = frozenset(
 )
 """The guardrails whose texts hold a percentage or minutes, which a change of distance changes."""
 
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NUMBERS = re.compile(r"-?\d+(?:\.\d+)?(?:%| min\b)")
 
 
@@ -333,8 +334,9 @@ def added_failures(
 
     A failure of `NUMBER_RULES` in a week counts as the one that the plan had when only its
     percentages and minutes differ: a shorter run changes them, and the week broke the rule
-    before. Its dates still count, so a move behaves as with whole failures. Each failure of
-    `before` covers one failure of `after`.
+    before. Its dates still count, so a move behaves as with whole failures. The date of an
+    exercise that a lift may not have does not count: the lift had it on its old day too. Each
+    failure of `before` covers one failure of `after`.
     """
     old = Counter(_key(f) for f in check(before, context))
     added: list[GuardrailFailure] = []
@@ -350,6 +352,8 @@ def added_failures(
 def _key(failure: GuardrailFailure) -> GuardrailFailure:
     if failure.guardrail in NUMBER_RULES and failure.week is not None:
         return replace(failure, detail=_NUMBERS.sub("#", failure.detail))
+    if failure.guardrail is Guardrail.EXERCISES:
+        return replace(failure, detail=_DATE.sub("#", failure.detail))
     return failure
 
 

@@ -23,6 +23,7 @@ import {
   DisruptionError,
   GarminError,
   PaceZonesError,
+  MoveBreaksError,
   PlansError,
   SettingsError,
   NiggleError,
@@ -3720,18 +3721,26 @@ describe("a move by hand", () => {
     expect(days[4]).toHaveTextContent("Fri 12/11EASYEasy run");
   });
 
-  it("names the guardrail that a move breaks, keeps the dialog open and reads the plan again", async () => {
+  it("names the guardrail that a move breaks, keeps the dialog open, reads the plan again and moves the session anyway", async () => {
     const sentence =
       "The move breaks hard days in week 2: Hard sessions on consecutive days up to Thursday 2026-12-10. Nothing changed.";
     let loads = 0;
+    const calls: string[] = [];
+    const plans = plansWith(MOVE_PLANS);
     renderAt("/plan", {
-      plans: plansWith(MOVE_PLANS, {
+      plans: {
+        ...plans,
         get: () => {
           loads += 1;
-          return Promise.resolve(MOVE_PLANS);
+          return plans.get();
         },
-        move: () => Promise.reject(new PlansError(sentence)),
-      }),
+        move: (id, fromOn, on, force) => {
+          calls.push(`${String(id)} ${fromOn} ${on} ${String(force)}`);
+          return force === true
+            ? plans.move(id, fromOn, on)
+            : Promise.reject(new MoveBreaksError(sentence));
+        },
+      },
       now: WEDNESDAY,
     });
 
@@ -3750,6 +3759,17 @@ describe("a move by hand", () => {
     expect(screen.queryByRole("status")).toBeNull();
     // A refusal may come from a plan that changed since the page loaded.
     expect(loads).toBe(2);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Move to Tue 12/8 anyway" }),
+    );
+
+    expect(await within(dialog).findByRole("status")).toHaveTextContent(
+      "Moved 6 x 800 m to Tue 12/8.",
+    );
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Move" })).toBeDisabled();
+    const move = "24 2026-12-09 2026-12-08";
+    expect(calls).toEqual([`${move} false`, `${move} true`]);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -3896,13 +3916,18 @@ describe("a move by hand", () => {
     expect(past.closest("[draggable]")).toBeNull();
   });
 
-  it("names the guardrail of a refused drop, and leaves the session on its day", async () => {
+  it("names the guardrail of a refused drop, leaves the session on its day, and moves it anyway", async () => {
     const sentence =
       "The move breaks hard days in week 2: Hard sessions on consecutive days up to Tuesday 2026-12-08. Nothing changed.";
+    const plans = plansWith(MOVE_PLANS);
     renderAt("/plan", {
-      plans: plansWith(MOVE_PLANS, {
-        move: () => Promise.reject(new PlansError(sentence)),
-      }),
+      plans: {
+        ...plans,
+        move: (id, fromOn, on, force) =>
+          force === true
+            ? plans.move(id, fromOn, on)
+            : Promise.reject(new MoveBreaksError(sentence)),
+      },
       now: WEDNESDAY,
     });
 
@@ -3914,6 +3939,17 @@ describe("a move by hand", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
     expect(days[2]).toHaveTextContent("6 x 800 m");
     expect(days[1]).not.toHaveTextContent("6 x 800 m");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Move to Tue 12/8 anyway" }),
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Moved 6 x 800 m to Tue 12/8.",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(week2).getAllByRole("listitem")[1]).toHaveTextContent(
+      "6 x 800 m",
+    );
   });
 
   it("after a refusal, the dialog follows the session to its day as read again, or closes and keeps the sentence", async () => {
@@ -3948,6 +3984,8 @@ describe("a move by hand", () => {
       within(dialog).getByRole("button", { name: "Move to Tue 12/8" }),
     );
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(stale);
+    // Only a guardrail gives way to the runner.
+    expect(within(dialog).queryByRole("button", { name: /anyway/ })).toBeNull();
     await waitFor(() => {
       expect(dialog).toHaveTextContent("Easy run · Fri 12/11 · week 2");
     });

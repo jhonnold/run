@@ -71,16 +71,21 @@ def skippable(session: PlanSession) -> bool:
     return undone and session.activity is None and not marked
 
 
-def sick_changes(plan: Plan, entry: Disruption, today: date) -> tuple[AdjustedSession, ...]:
+def sick_changes(
+    plan: Plan,
+    entry: Disruption,
+    today: date,
+    forced: frozenset[tuple[int | None, date]] = frozenset(),
+) -> tuple[AdjustedSession, ...]:
     """Each run and lifting session from the start of the sick entry to today, or to its end,
     that is skippable, skipped with its content as it is, by date. A later session stays
     planned until its day comes. A missed one since the start is skipped too: a sick day counts
-    neither as planned nor as missed."""
+    neither as planned nor as missed. The sessions of `forced` (`forced_sessions`) stay."""
     last = today if entry.ends_on is None else min(today, entry.ends_on)
     pairs = [
         AdjustedSession(s, replace(s, state=SessionState.SKIPPED))
         for s in (*plan.sessions, *plan.lifts)
-        if entry.starts_on <= s.on <= last and skippable(s)
+        if entry.starts_on <= s.on <= last and skippable(s) and (s.id, s.on) not in forced
     ]
     return tuple(sorted(pairs, key=lambda c: c.before.on if c.before else date.max))
 
